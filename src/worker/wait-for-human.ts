@@ -1,0 +1,63 @@
+import { runSignal, type RunSignal } from "@/queue/signals";
+import type { PageLike } from "./automation/types";
+
+export type HumanOutcome = "RESOLVED" | "RESUME" | "CANCEL" | "TIMEOUT" | "ABORTED";
+
+export interface WaitDeps {
+  /** Blocking read of new signals after `lastId`; returns parsed signals and the new cursor. */
+  readSignals(lastId: string, blockMs: number): Promise<{ signals: RunSignal[]; lastId: string }>;
+  isResolved(page: PageLike): Promise<boolean>;
+  page: PageLike;
+  attempt: number;
+  timeoutMs: number;
+  signal: AbortSignal;
+  startId: string;
+  pollMs?: number;
+  now?: () => number;
+}
+
+/**
+ * While a human acts, automation is READ-ONLY: it only polls the page and listens for signals.
+ * Signals for other attempts are ignored.
+ */
+export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
+  const now = d.now ?? Date.now;
+  const deadline = now() + d.timeoutMs;
+  let lastId = d.startId;
+  const pollMs = d.pollMs ?? 2000;
+
+  while (now() < deadline) {
+    if (d.signal.aborted) return "ABORTED";
+    const read = await d.readSignals(lastId, pollMs);
+    lastId = read.lastId;
+    for (const s of read.signals) {
+      if (s.attempt !== d.attempt) continue;
+      if (s.kind === "CANCEL") return "CANCEL";
+      if (s.kind === "RESUME") return "RESUME";
+    }
+    try {
+      if (await d.isResolved(d.page)) return "RESOLVED";
+    } catch {
+      /* page may be mid-navigation; try again */
+    }
+  }
+  return "TIMEOUT";
+}
+
+/** Parse raw XREAD/XRANGE stream entries into signals, skipping anything malformed. */
+export function parseSignalEntries(entries: Array<[string, string[]]>): { signals: RunSignal[]; lastId?: string } {
+  const signals: RunSignal[] = [];
+  let lastId: string | undefined;
+  for (const [id, fields] of entries) {
+    lastId = id;
+    const i = fields.indexOf("data");
+    if (i < 0) continue;
+    try {
+      const parsed = runSignal.safeParse(JSON.parse(fields[i + 1]));
+      if (parsed.success) signals.push(parsed.data);
+    } catch {
+      /* ignore malformed entry */
+    }
+  }
+  return { signals, lastId };
+}
