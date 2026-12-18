@@ -1,0 +1,5 @@
+<!doctype html><title>Verify</title>
+<div data-applyos-captcha style="position:fixed;left:100px;top:100px;padding:20px;border:1px solid #888">
+  <button id="v" style="width:200px;height:50px">I'm not a robot</button>
+</div>
+<script>document.getElementById('v').onclick=()=>{document.cookie='ok=1;path=/';location.href='/review'};</script>

@@ -1,0 +1,244 @@
+import http from "node:http";
+import type { Duplex } from "node:stream";
+import { pipeline } from "node:stream";
+import { eq } from "drizzle-orm";
+import type { Logger } from "pino";
+import WebSocket, { createWebSocketStream, WebSocketServer } from "ws";
+import { applications } from "@/db/schema";
+import type { Db } from "@/db/application-transitions";
+import { redeemLiveViewToken, type LiveViewScope } from "@/db/live-view-tokens";
+import { isLive } from "@/domain/application-status";
+import { deriveRunnerSecret, runnerHostName, RUNNER_WEBSOCKIFY_PORT } from "@/lib/runner-secret";
+import { RateLimiter } from "./rate-limit";
+import { RfbClientFilter, RfbPolicyError, type FilterMode } from "./rfb-filter";
+
+export interface StatusEvent {
+  id: string;
+  status: string;
+  attempt: number;
+}
+
+export interface GatewayLimits {
+  controlIdleMs: number;
+  maxSessionMs: number;
+  maxConnsPerApp: number;
+  pingMs: number;
+  slowClientBytes: number;
+  slowClientMs: number;
+  upstreamTimeoutMs: number;
+  statusPollMs: number;
+}
+
+export const DEFAULT_LIMITS: GatewayLimits = {
+  controlIdleMs: 5 * 60_000,
+  maxSessionMs: 30 * 60_000,
+  maxConnsPerApp: 3,
+  pingMs: 15_000,
+  slowClientBytes: 8 * 1024 * 1024,
+  slowClientMs: 10_000,
+  upstreamTimeoutMs: 10_000,
+  statusPollMs: 10_000,
+};
+
+export interface GatewayDeps {
+  db: Db;
+  secretKey: string;
+  allowedOrigins: string[];
+  /** Live status pushes (Redis pub/sub in production). The DB poll is the fallback. */
+  statusEvents: { subscribe(cb: (e: StatusEvent) => void): () => void };
+  log: Logger;
+  upstreamUrl?: (applicationId: string, secret: string) => string;
+  limiter?: RateLimiter;
+  limits?: Partial<GatewayLimits>;
+}
+
+interface Session {
+  appId: string;
+  scope: LiveViewScope;
+  client: WebSocket;
+  upstream: WebSocket;
+  lastInputAt: number;
+  demoted: boolean;
+  closed: boolean;
+  close(code: number, reason: string): void;
+}
+
+const PATH = /^\/live\/([0-9a-f-]{36})$/i;
+const TOKEN_PREFIX = "applyos.token.";
+
+export function createGateway(deps: GatewayDeps) {
+  const limits = { ...DEFAULT_LIMITS, ...deps.limits };
+  const limiter = deps.limiter ?? new RateLimiter();
+  const upstreamUrl =
+    deps.upstreamUrl ?? ((id, secret) => `ws://${runnerHostName(id)}:${RUNNER_WEBSOCKIFY_PORT}/websockify?token=${secret}`);
+  const sessions = new Map<string, Set<Session>>();
+  const statusCache = new Map<string, string>();
+  const attemptCache = new Map<string, number>();
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024, handleProtocols: (p) => (p.has("binary") ? "binary" : false) });
+
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/healthz") res.writeHead(200).end("ok");
+    else res.writeHead(404).end();
+  });
+
+  const deny = (socket: Duplex, code: number, text: string) => {
+    socket.write(`HTTP/1.1 ${code} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    socket.destroy();
+  };
+
+  const effectiveMode = (s: Session): FilterMode =>
+    s.scope === "CONTROL" && !s.demoted && statusCache.get(s.appId) === "AWAITING_HUMAN" ? "CONTROL" : "VIEW";
+
+  const closeApp = (appId: string, code: number, reason: string) => {
+    for (const s of [...(sessions.get(appId) ?? [])]) s.close(code, reason);
+  };
+
+  const onStatus = (e: StatusEvent) => {
+    statusCache.set(e.id, e.status);
+    if (!isLive(e.status as never)) closeApp(e.id, 4009, "run ended");
+    else if (attemptCache.has(e.id) && attemptCache.get(e.id) !== e.attempt) closeApp(e.id, 4009, "new attempt");
+  };
+  const unsubscribe = deps.statusEvents.subscribe(onStatus);
+
+  // Fallback poll for apps that currently have sessions.
+  const poll = setInterval(async () => {
+    for (const appId of sessions.keys()) {
+      try {
+        const [row] = await deps.db
+          .select({ status: applications.status, attempt: applications.attemptCount })
+          .from(applications)
+          .where(eq(applications.id, appId));
+        if (!row) closeApp(appId, 4009, "run ended");
+        else onStatus({ id: appId, status: row.status, attempt: row.attempt });
+      } catch (e) {
+        deps.log.warn({ err: e }, "status poll failed");
+      }
+    }
+  }, limits.statusPollMs);
+  poll.unref();
+
+  server.on("upgrade", async (req, socket, head) => {
+    try {
+      const match = PATH.exec(new URL(req.url ?? "", "http://x").pathname);
+      if (!match) return deny(socket, 404, "Not Found");
+      const appId = match[1].toLowerCase();
+
+      const origin = req.headers.origin;
+      if (!origin || !deps.allowedOrigins.includes(origin)) return deny(socket, 403, "Forbidden");
+
+      const ip = req.socket.remoteAddress ?? "unknown";
+      if (!limiter.allow(ip)) return deny(socket, 429, "Too Many Requests");
+
+      const protocols = String(req.headers["sec-websocket-protocol"] ?? "").split(",").map((s) => s.trim());
+      const token = protocols.find((p) => p.startsWith(TOKEN_PREFIX))?.slice(TOKEN_PREFIX.length);
+      if (!token || !protocols.includes("binary")) return deny(socket, 401, "Unauthorized");
+
+      if ((sessions.get(appId)?.size ?? 0) >= limits.maxConnsPerApp) return deny(socket, 429, "Too Many Requests");
+
+      const redeemed = await redeemLiveViewToken(deps.db, appId, token);
+      if (!redeemed) return deny(socket, 401, "Unauthorized");
+      // Never trust DB fields to steer the connection; they must match what we would compute ourselves.
+      if (redeemed.runnerHost !== runnerHostName(appId) || redeemed.vncWsPort !== RUNNER_WEBSOCKIFY_PORT) {
+        return deny(socket, 403, "Forbidden");
+      }
+
+      const secret = deriveRunnerSecret(deps.secretKey, appId, redeemed.attemptCount);
+      const upstream = new WebSocket(upstreamUrl(appId, secret), "binary", { handshakeTimeout: limits.upstreamTimeoutMs });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          upstream.once("open", resolve);
+          upstream.once("error", reject);
+          upstream.once("unexpected-response", () => reject(new Error("upstream rejected")));
+        });
+      } catch {
+        upstream.terminate();
+        return deny(socket, 502, "Bad Gateway");
+      }
+
+      statusCache.set(appId, redeemed.status);
+      attemptCache.set(appId, redeemed.attemptCount);
+
+      wss.handleUpgrade(req, socket, head, (client) => attach(appId, redeemed.scope, client, upstream));
+    } catch (e) {
+      deps.log.error({ err: e }, "upgrade failed");
+      deny(socket, 500, "Internal Server Error");
+    }
+  });
+
+  function attach(appId: string, scope: LiveViewScope, client: WebSocket, upstream: WebSocket) {
+    const timers: NodeJS.Timeout[] = [];
+    const session: Session = {
+      appId, scope, client, upstream, lastInputAt: Date.now(), demoted: false, closed: false,
+      close(code, reason) {
+        if (session.closed) return;
+        session.closed = true;
+        timers.forEach(clearInterval);
+        timers.forEach(clearTimeout);
+        const set = sessions.get(appId);
+        set?.delete(session);
+        if (set && set.size === 0) {
+          sessions.delete(appId);
+          statusCache.delete(appId);
+          attemptCache.delete(appId);
+        }
+        // Close the client gracefully first so it receives the close code; tear the runner side down once it is gone.
+        const hardStop = setTimeout(() => { client.terminate(); upstream.terminate(); }, 1000);
+        hardStop.unref();
+        client.once("close", () => { clearTimeout(hardStop); upstream.terminate(); });
+        try { client.close(code, reason.slice(0, 100)); } catch { /* already closed */ }
+        if (client.readyState === WebSocket.CLOSED) { clearTimeout(hardStop); upstream.terminate(); }
+        deps.log.info({ applicationId: appId, scope, code }, "live view closed");
+      },
+    };
+    if (!sessions.has(appId)) sessions.set(appId, new Set());
+    sessions.get(appId)!.add(session);
+    deps.log.info({ applicationId: appId, scope }, "live view opened");
+
+    const filter = new RfbClientFilter({
+      getMode: () => effectiveMode(session),
+      onInputForwarded: () => { session.lastInputAt = Date.now(); },
+      onViolation: (err) => session.close(err.code, err.message),
+    });
+    const c = createWebSocketStream(client);
+    const u = createWebSocketStream(upstream);
+    const onErr = (err?: Error | null) => {
+      if (!err) return session.close(1000, "closed");
+      if (err instanceof RfbPolicyError) return session.close(err.code, err.message);
+      session.close(1011, "relay error");
+    };
+    pipeline(c, filter, u, onErr);
+    pipeline(u, c, onErr);
+    client.on("close", () => session.close(1000, "client closed"));
+    upstream.on("close", () => session.close(1001, "runner closed"));
+
+    // Heartbeat, slow-client guard, CONTROL idle demotion.
+    let alive = true;
+    client.on("pong", () => { alive = true; });
+    let slowSince = 0;
+    timers.push(setInterval(() => {
+      if (!alive) return session.close(1001, "ping timeout");
+      alive = false;
+      client.ping();
+      if (client.bufferedAmount > limits.slowClientBytes) {
+        slowSince ||= Date.now();
+        if (Date.now() - slowSince > limits.slowClientMs) session.close(4008, "client too slow");
+      } else slowSince = 0;
+      if (scope === "CONTROL" && !session.demoted && Date.now() - session.lastInputAt > limits.controlIdleMs) {
+        session.demoted = true; // drop to view-only after idling
+      }
+    }, limits.pingMs));
+    timers.push(setTimeout(() => session.close(4010, "max session length"), limits.maxSessionMs));
+  }
+
+  return {
+    server,
+    close() {
+      clearInterval(poll);
+      unsubscribe();
+      for (const set of sessions.values()) for (const s of [...set]) s.close(1001, "gateway shutting down");
+      wss.close();
+      server.close();
+    },
+  };
+}

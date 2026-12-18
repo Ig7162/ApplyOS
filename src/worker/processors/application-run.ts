@@ -1,0 +1,271 @@
+import { DelayedError, type Job } from "bullmq";
+import { eq } from "drizzle-orm";
+import type { Redis } from "ioredis";
+import type { Logger } from "pino";
+import { applications, candidateProfiles } from "@/db/schema";
+import { TransitionConflictError, transitionApplication, updateLiveRunnerFields, type Db } from "@/db/application-transitions";
+import type { FailureCode } from "@/domain/application-transition";
+import { resumeDataSchema } from "@/db/types";
+import { applicationRunPayload } from "@/queue/payloads";
+import { APP_STATUS_CHANNEL, signalsStreamKey } from "@/lib/redis";
+import { deriveRunnerSecret, runnerHostName, RUNNER_WEBSOCKIFY_PORT } from "@/lib/runner-secret";
+import type { WorkerEnv } from "../env";
+import type { DockerClient } from "../docker/client";
+import { buildRunnerContainerSpec, runnerCdpUrl, runnerHealthUrl } from "../docker/spec";
+import type { FormFiller, PageLike } from "../automation/types";
+import { parseSignalEntries, waitForHuman } from "../wait-for-human";
+
+export interface BrowserHandle {
+  page(): Promise<PageLike>;
+  /** Disconnects from CDP only; the container is torn down separately. */
+  close(): Promise<void>;
+}
+
+export interface RunDeps {
+  db: Db;
+  redis: Redis;
+  /** Creates a dedicated connection for blocking stream reads. Caller-owned: we quit() it when done. */
+  createBlockingRedis(): Redis;
+  docker: DockerClient;
+  env: WorkerEnv;
+  seccompProfileJson: string;
+  filler: FormFiller;
+  connectBrowser(cdpUrl: string, secret: string): Promise<BrowserHandle>;
+  log: Logger;
+  /** Aborted on SIGTERM so in-flight runs fail as WORKER_SHUTDOWN. */
+  active: Map<string, AbortController>;
+}
+
+class RunAbort extends Error {
+  constructor(readonly code: FailureCode, message: string) {
+    super(message);
+  }
+}
+
+const HEARTBEAT_TTL_S = 30;
+export const heartbeatKey = (id: string) => `applyos:run:${id}:heartbeat`;
+
+/** RUN_TIMEOUT budget that only ticks while RUNNING (paused while a human is acting). */
+class RunClock {
+  private remaining: number;
+  private timer?: NodeJS.Timeout;
+  private startedAt = 0;
+  constructor(totalMs: number, private onExpire: () => void) {
+    this.remaining = totalMs;
+  }
+  start() {
+    this.startedAt = Date.now();
+    this.timer = setTimeout(this.onExpire, Math.max(this.remaining, 0));
+  }
+  pause() {
+    if (!this.timer) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.remaining -= Date.now() - this.startedAt;
+  }
+}
+
+export async function processApplicationRun(job: Job, token: string | undefined, d: RunDeps): Promise<void> {
+  const payload = applicationRunPayload.parse(job.data);
+  const { applicationId: id, attempt } = payload;
+  const log = d.log.child({ applicationId: id, attempt });
+
+  const [app] = await d.db
+    .select({
+      status: applications.status, attemptCount: applications.attemptCount, jobUrl: applications.jobUrl,
+      candidateProfileId: applications.candidateProfileId,
+    })
+    .from(applications)
+    .where(eq(applications.id, id));
+  if (!app || app.status !== "QUEUED" || app.attemptCount !== attempt) {
+    log.info({ status: app?.status }, "stale job; skipping");
+    return;
+  }
+
+  // Capacity: leave the job queued and look again shortly.
+  const running = (await d.docker.listManaged(d.env.WORKER_HOST_ID)).filter((c) => c.state === "running");
+  if (running.length >= d.env.MAX_RUNNERS) {
+    await job.moveToDelayed(Date.now() + 15_000, token);
+    throw new DelayedError();
+  }
+
+  const publish = (a: { id: string; status: string; attemptCount: number }) =>
+    void d.redis.publish(APP_STATUS_CHANNEL, JSON.stringify({ id: a.id, status: a.status, attempt: a.attemptCount }));
+  const beat = () => d.redis.set(heartbeatKey(id), "1", "EX", HEARTBEAT_TTL_S);
+  await beat();
+  const heartbeat = setInterval(() => void beat().catch(() => {}), 10_000);
+
+  try {
+    await transitionApplication(d.db, {
+      id, from: "QUEUED", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
+    });
+  } catch (e) {
+    clearInterval(heartbeat);
+    await d.redis.del(heartbeatKey(id));
+    if (e instanceof TransitionConflictError) {
+      log.info("lost the claim (cancelled or already claimed)");
+      return;
+    }
+    throw e;
+  }
+
+  const ac = new AbortController();
+  d.active.set(id, ac);
+  const abortWith = (code: FailureCode, msg: string) => ac.abort(new RunAbort(code, msg));
+  const clock = new RunClock(d.env.RUN_TIMEOUT_MS, () => abortWith("RUN_TIMEOUT", "Run exceeded its time budget"));
+  const blocking = d.createBlockingRedis();
+  const key = signalsStreamKey(id);
+
+  const readSignals = async (lastId: string, blockMs: number) => {
+    const res = (await blocking.xread("BLOCK", blockMs, "STREAMS", key, lastId)) as Array<[string, Array<[string, string[]]>]> | null;
+    if (!res) return { signals: [], lastId };
+    const parsed = parseSignalEntries(res[0][1]);
+    return { signals: parsed.signals, lastId: parsed.lastId ?? lastId };
+  };
+  const streamTip = async () => {
+    const last = (await d.redis.xrevrange(key, "+", "-", "COUNT", 1)) as Array<[string, string[]]>;
+    return last[0]?.[0] ?? "0-0";
+  };
+
+  // Background CANCEL watcher, active only while RUNNING.
+  let watcherStop: (() => void) | undefined;
+  const startCancelWatcher = async () => {
+    let stopped = false;
+    let cursor = await streamTip();
+    watcherStop = () => { stopped = true; };
+    void (async () => {
+      while (!stopped && !ac.signal.aborted) {
+        try {
+          const r = await readSignals(cursor, 2000);
+          cursor = r.lastId;
+          if (r.signals.some((s) => s.kind === "CANCEL" && s.attempt === attempt)) {
+            abortWith("CANCELLED", "Cancelled by user");
+          }
+        } catch {
+          if (stopped) return;
+          await new Promise((res) => setTimeout(res, 1000));
+        }
+      }
+    })();
+  };
+  const stopCancelWatcher = () => watcherStop?.();
+
+  let current: "RUNNING" | "AWAITING_HUMAN" = "RUNNING";
+  let containerId: string | undefined;
+  let browser: BrowserHandle | undefined;
+  let outcome: { to: "SUBMITTED" } | { to: "FAILED"; code: FailureCode; reason: string } = {
+    to: "FAILED", code: "AUTOMATION_ERROR", reason: "Automation ended without a result",
+  };
+
+  try {
+    const secret = deriveRunnerSecret(d.env.RUNNER_SECRET_KEY, id, attempt);
+    const spec = buildRunnerContainerSpec({
+      applicationId: id, attempt,
+      cfg: {
+        image: d.env.RUNNER_IMAGE, network: d.env.RUNNER_NETWORK, secretKey: d.env.RUNNER_SECRET_KEY,
+        workerHostId: d.env.WORKER_HOST_ID, seccompProfileJson: d.seccompProfileJson,
+        maxLifetimeMs: d.env.RUNNER_MAX_LIFETIME_MS, chromiumNoSandbox: d.env.RUNNER_CHROMIUM_NO_SANDBOX,
+      },
+    });
+
+    // Container start is the only thing we retry automatically (never the form submission).
+    let lastErr: unknown;
+    for (let i = 1; i <= 3 && !containerId; i++) {
+      try {
+        const cid = await d.docker.createAndStart(spec);
+        containerId = cid;
+        await d.docker.waitHealthy(runnerHealthUrl(id), 30_000, ac.signal);
+      } catch (e) {
+        lastErr = e;
+        if (containerId) await d.docker.stopAndRemove(containerId).catch(() => {});
+        containerId = undefined;
+        ac.signal.throwIfAborted();
+        await new Promise((r) => setTimeout(r, 1000 * i));
+      }
+    }
+    if (!containerId) throw new RunAbort("CONTAINER_START_FAILED", `Could not start runner: ${String(lastErr)}`);
+
+    await updateLiveRunnerFields(d.db, id, attempt, {
+      containerId, runnerHost: runnerHostName(id), vncWsPort: RUNNER_WEBSOCKIFY_PORT,
+    });
+
+    browser = await d.connectBrowser(runnerCdpUrl(id), secret);
+    const page = await browser.page();
+
+    const [prof] = await d.db
+      .select({ resumeData: candidateProfiles.resumeData })
+      .from(candidateProfiles)
+      .where(eq(candidateProfiles.id, app.candidateProfileId));
+    const basics = resumeDataSchema.shape.basics.parse(prof.resumeData.basics);
+
+    clock.start();
+    await startCancelWatcher();
+
+    for await (const step of d.filler.run({
+      page, jobUrl: app.jobUrl, signal: ac.signal, profile: { fullName: basics.fullName, email: basics.email },
+    })) {
+      ac.signal.throwIfAborted();
+      if (step.kind === "CONTINUE") continue;
+      if (step.kind === "SUBMITTED") {
+        outcome = { to: "SUBMITTED" };
+        break;
+      }
+
+      // NEEDS_HUMAN: stop all input, only observe.
+      stopCancelWatcher();
+      clock.pause();
+      const startId = await streamTip();
+      await transitionApplication(d.db, {
+        id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: step.reason, expectedAttempt: attempt, onCommitted: publish,
+      });
+      current = "AWAITING_HUMAN";
+
+      const res = await waitForHuman({
+        readSignals, isResolved: step.isResolved, page, attempt, timeoutMs: d.env.HUMAN_WAIT_TIMEOUT_MS,
+        signal: ac.signal, startId,
+      });
+      if (res === "CANCEL") throw new RunAbort("CANCELLED", "Cancelled by user");
+      if (res === "TIMEOUT") throw new RunAbort("HUMAN_TIMEOUT", "Timed out waiting for a human");
+      if (res === "ABORTED") ac.signal.throwIfAborted();
+
+      await transitionApplication(d.db, {
+        id, from: "AWAITING_HUMAN", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
+        metadata: { resumedBy: res },
+      });
+      current = "RUNNING";
+      clock.start();
+      await startCancelWatcher();
+    }
+  } catch (e) {
+    const reason = ac.signal.aborted ? ac.signal.reason : e;
+    if (reason instanceof RunAbort) outcome = { to: "FAILED", code: reason.code, reason: reason.message };
+    else outcome = { to: "FAILED", code: "AUTOMATION_ERROR", reason: reason instanceof Error ? reason.message : String(reason) };
+    log.warn({ code: (outcome as { code?: string }).code }, "run failed");
+  } finally {
+    stopCancelWatcher();
+    clock.pause();
+    try {
+      if (outcome.to === "SUBMITTED") {
+        await transitionApplication(d.db, { id, from: current, to: "SUBMITTED", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish });
+      } else {
+        await transitionApplication(d.db, {
+          id, from: current, to: "FAILED", actor: ac.signal.reason instanceof RunAbort && ac.signal.reason.code === "CANCELLED" ? "USER" : "WORKER",
+          failureCode: outcome.code, failureReason: outcome.reason, expectedAttempt: attempt, onCommitted: publish,
+        });
+      }
+    } catch (e) {
+      log.error({ err: e }, "could not record final status; reconciler will clean up");
+    }
+    await browser?.close().catch(() => {});
+    if (containerId) await d.docker.stopAndRemove(containerId).catch((e) => log.error({ err: e }, "container teardown failed"));
+    clearInterval(heartbeat);
+    await d.redis.del(heartbeatKey(id)).catch(() => {});
+    blocking.disconnect();
+    d.active.delete(id);
+  }
+}
+
+/** Called on SIGTERM/SIGINT: abort every active run so it fails as WORKER_SHUTDOWN and tears down. */
+export function abortAllRuns(active: Map<string, AbortController>) {
+  for (const ac of active.values()) ac.abort(new RunAbort("WORKER_SHUTDOWN", "Worker is shutting down"));
+}

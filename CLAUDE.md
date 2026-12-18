@@ -9,7 +9,7 @@ This is a personal project (not affiliated with any employer). Next.js here is a
 - Next.js (App Router), TypeScript (strict), Tailwind CSS
 - PostgreSQL 17 + Drizzle ORM (`postgres` driver), migrations via drizzle-kit
 - Redis 7 + BullMQ for job queues (Redis runs with `maxmemory-policy noeviction`)
-- Browser runner: Docker image with Xvfb + Chromium + x11vnc + websockify (noVNC in the UI)
+- Browser runner: Docker image with Xvfb + Chromium + x11vnc + websockify (noVNC in the UI), supervised by a fail-fast `entrypoint.sh` (no supervisord)
 - zod for every validation boundary; pnpm as package manager
 
 ## Architecture
@@ -26,9 +26,9 @@ This is a personal project (not affiliated with any employer). Next.js here is a
 ```
 
 - **Next app** serves UI and route handlers: auth, CRUD, enqueueing jobs. It never runs browsers and never touches the Docker socket.
-- **Worker** is a separate Node process (`pnpm worker:dev`). It consumes BullMQ queues, starts/stops runner containers, drives Playwright, and is the only component that moves an application through its state machine while a run is live.
-- **Gateway** (M2+) is a separate process that authenticates and proxies live-view WebSockets, because Next route handlers cannot upgrade WebSockets.
-- **Runner container**: one per application, ephemeral, no published host ports.
+- **Worker** is a separate Node process (`pnpm worker:dev` on the host, or the `worker` compose service; the compose service is the one that can reach runner containers on macOS). It consumes BullMQ queues, starts/stops runner containers, drives Playwright, and is the only component that moves an application through its state machine while a run is live.
+- **Gateway** (`src/gateway`, `pnpm gateway:dev` / `gateway` compose service) is a separate process that authenticates and proxies live-view WebSockets, because Next route handlers cannot upgrade WebSockets.
+- **Runner container**: one per application, ephemeral, no published host ports, named `applyos-run-<applicationId>` on the `applyos_runners` bridge network (outbound internet allowed so Chromium can load job pages; Postgres and Redis are not attached). "Internal" in this doc means *no published ports*, not Docker's `internal: true`, which would block internet access.
 
 ## Folder structure
 
@@ -48,7 +48,10 @@ src/
   lib/                      env.ts (zod-validated env), redis.ts, small shared utils
   queue/                    queue names + typed job payloads shared by app and worker
   worker/                   BullMQ worker entrypoint and processors
-  gateway/                  live-view WebSocket proxy (M2+)
+  gateway/                  live-view WebSocket proxy: server.ts, rfb-filter.ts (input filtering), env.ts
+  test/                     shared test helpers (in-memory Postgres via PGlite)
+scripts/dev/                dev harness: seed, enqueue, token, signal
+docker/fixtures/            static fixture job site (form -> CAPTCHA-style page -> review -> submitted)
 ```
 
 Import rules:
@@ -62,7 +65,15 @@ Import rules:
 pnpm services:up      # start Postgres + Redis (docker compose)
 pnpm services:down
 pnpm dev              # Next dev server
-pnpm worker:dev       # worker with watch
+pnpm worker:dev       # worker with watch (host; cannot reach runners on macOS, use the compose service)
+pnpm gateway:dev      # gateway with watch
+pnpm test             # Vitest (unit, PGlite DB tests, real-Redis processor tests, gateway tests)
+pnpm runner:build     # build the runner image (applyos-runner:dev)
+pnpm runtime:up       # compose profile 'runtime': worker + gateway + fixtures
+pnpm dev:seed         # create a test application against the fixture site, prints its id
+pnpm dev:enqueue <id> # enqueue it
+pnpm dev:token <id> [--control]   # issue a live-view token (VIEW by default)
+pnpm dev:signal <id> resume|cancel
 pnpm typecheck        # tsc --noEmit
 pnpm lint
 pnpm db:generate      # create a migration from schema.ts changes
@@ -72,7 +83,7 @@ pnpm db:studio
 pnpm db:smoke         # constraint smoke test against the local DB
 ```
 
-Env: copy `.env.example` to `.env` (gitignored). `.env` is used rather than `.env.local` so drizzle-kit and tsx can read it.
+Env: copy `.env.example` to `.env` (set `RUNNER_SECRET_KEY`, at least 32 chars: `openssl rand -hex 32`) (gitignored). `.env` is used rather than `.env.local` so drizzle-kit and tsx can read it.
 
 ## Data model (summary)
 
@@ -95,21 +106,27 @@ Rules:
 - Define and check transitions only in `src/domain/application-status.ts`.
 - Persist with compare-and-swap: `UPDATE ... SET status = $to WHERE id = $id AND status = $from RETURNING *`. Zero rows means illegal or lost a race: throw.
 - In the same transaction insert an `application_events` row.
-- Leaving RUNNING/AWAITING_HUMAN clears `container_id`, `vnc_ws_port`, `vnc_token_hash` and triggers container teardown.
+- Leaving RUNNING/AWAITING_HUMAN for a non-live status clears `container_id`, `runner_host`, `vnc_ws_port` and all `vnc_token_*` columns and triggers container teardown.
+- Use `transitionApplication()` (`src/db/application-transitions.ts`); it does the CAS, the event row, and an optional `expectedAttempt` fence against stale jobs. `buildTransitionPatch()` in `src/domain/application-transition.ts` is the pure part.
 - There is no CANCELLED status; cancel is FAILED with `failure_code = 'CANCELLED'`.
 
 ## Security rules (non-negotiable)
 
 **Live view / takeover**
 - Runner containers run on an internal Docker network and publish NO host ports. x11vnc listens on localhost inside the container; websockify fronts it.
-- Browsers never connect to a container directly. They go through the gateway with a short-lived (~5 min), single-use token. The gateway compares its sha256 against `vnc_token_hash` and checks expiry, ownership, and that status is RUNNING or AWAITING_HUMAN.
-- Sessions are view-only by default. Mouse/keyboard takeover needs a separate server-enforced token (gateway input filtering or x11vnc without `-viewonly`). The noVNC `viewOnly` flag is UI only, not security.
+- Browsers never connect to a container directly. They go through the gateway with a short-lived (5 min), single-use token. `issueLiveViewToken()` stores only the sha256 (`vnc_token_hash`) plus a scope (`VIEW` or `CONTROL`) and expiry; `redeemLiveViewToken()` consumes it atomically. One token slot per application: issuing replaces any unredeemed token. `CONTROL` tokens can only be issued while AWAITING_HUMAN.
+- The token travels in the WebSocket subprotocol (`Sec-WebSocket-Protocol: binary, applyos.token.<token>`), never in the URL or query string. Dev viewer URLs carry it in the `#fragment`.
+- Every port a runner exposes needs the per-runner secret: `deriveRunnerSecret(RUNNER_SECRET_KEY, applicationId, attempt)` (HMAC, never stored). Websockify only accepts it as its token; the CDP guard only accepts it as a bearer token. Without it, hostile page JavaScript in one runner could reach another runner's VNC or CDP.
+- The gateway computes the runner address from the application id and only uses DB fields (`runner_host`, `vnc_ws_port`) as a consistency check, so a tampered row cannot steer it elsewhere (SSRF).
+- Chromium's CDP port is unauthenticated, so it is never exposed directly: `docker/browser-runner/cdp-guard.mjs` checks the bearer token, rewrites `Host`, strips `Origin`, and proxies to loopback.
+- Sessions are view-only by default. Mouse/keyboard takeover needs a `CONTROL` token and is enforced by the gateway's `RfbClientFilter`, which drops input messages (key, pointer, clipboard, desktop-size, QEMU key) unless the session is CONTROL **and** the application is currently AWAITING_HUMAN. When the run resumes, CONTROL sessions drop to view-only, so the human and the bot never drive together. Idle CONTROL sessions demote after 5 minutes. The noVNC `viewOnly` flag is UI only, not security. Unknown RFB messages close the connection (fail closed).
 - Never store a raw VNC token. Never log tokens.
 
 **Containers**
 - One ephemeral container per application with CPU/memory/PID limits, non-root user, read-only root FS except `/tmp`, hard timeout.
-- Only the worker may talk to the Docker API. Never mount the Docker socket into the Next app or gateway.
-- A reaper job reconciles running containers against DB status and kills orphans.
+- Only the worker may talk to the Docker API. Never mount the Docker socket into the Next app or gateway. (In dev the worker holds the socket, which is root-equivalent on the host; put a socket proxy in front before anything real.)
+- Container shape is built by the pure `buildRunnerContainerSpec()` (snapshot-tested): no ports, read-only rootfs, `CapDrop ALL`, no host mounts, limits. Chromium uses `docker/browser-runner/seccomp-chromium.json` (Docker's default profile plus clone/unshare/setns for its sandbox). `--no-sandbox` is dev-only and refused in production.
+- A reaper (`src/worker/processors/reconcile.ts`, runs every 60s) reconciles containers against DB status: kills orphans and stale attempts, fails runs whose worker died (`WORKER_LOST`, no heartbeat) or whose container vanished (`RUNNER_LOST`), times out stuck human waits, and re-enqueues QUEUED applications that lost their job. Scope is one Docker host.
 
 **Personal data**
 - Never log `resume_data`, `eeo_defaults`, `preferences`, or message bodies (use logger redaction).
@@ -124,9 +141,11 @@ Rules:
 
 ## BullMQ
 
-- Use `jobId = applications.id` so a job cannot be enqueued twice.
+- Use `jobId = applications.id` so a job cannot be enqueued twice. Enqueue with `attempts: 1` (never auto-retry a run: it could double-submit) and `removeOnComplete/removeOnFail: true` so a user retry (FAILED -> QUEUED) can re-enqueue under the same id.
 - Redis connections for the worker need `maxRetriesPerRequest: null`.
-- Worker concurrency must not exceed container capacity.
+- Worker concurrency must not exceed container capacity (`MAX_RUNNERS`). `maxStalledCount: 0`: a crashed worker's job fails instead of re-running.
+- Human -> worker signals (RESUME, CANCEL) travel on a per-run Redis Stream (`applyos:run:<id>:signals`), not pub/sub, so none are lost. Status changes are also published on `applyos:app-status` for the gateway.
+- While a human acts (AWAITING_HUMAN) automation is read-only: it only polls the page and listens for signals. CAPTCHAs are never solved or bypassed by automation.
 - Job payloads are zod-validated types in `src/queue`.
 
 ## Coding conventions
@@ -143,8 +162,8 @@ Rules:
 
 ## Roadmap
 
-- **M1** (this milestone): repo init, `CLAUDE.md`, Drizzle schema, local Postgres/Redis, migrations.
-- **M2**: runner image, worker, container lifecycle, live-view gateway.
+- **M1** (done): repo init, `CLAUDE.md`, Drizzle schema, local Postgres/Redis, migrations.
+- **M2** (this milestone): runner image, worker, container lifecycle, live-view gateway, stub filler. Still to do from M2: a dev-only noVNC viewer page and an end-to-end script (both need a Docker daemon to verify).
 - **M3**: auth (Better Auth; adds its own tables in a follow-up migration), profile and resume UI.
 - **M4**: application queue UI, takeover UI, outreach draft review/approval.
 
@@ -152,4 +171,6 @@ Rules:
 
 - Encrypt `eeo_defaults` at rest (application-level AES-GCM) before real users.
 - Playwright connects to Chromium in the runner over CDP from the worker; pin the Playwright version to the image's browser.
-- Decide gateway deployment (standalone Node process vs reverse proxy with `auth_request`).
+- Gateway is a standalone Node process; in M3 also require the session cookie's user to equal the redeemed `user_id`.
+- Before real users: route runner Chromium through an egress proxy that blocks private IP ranges (SSRF), and put a Docker socket proxy in front of the worker.
+- Runs do not survive a worker restart (they fail as `WORKER_SHUTDOWN` and the user retries).
