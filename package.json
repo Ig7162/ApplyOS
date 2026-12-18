@@ -17,7 +17,16 @@
     "worker:dev": "tsx watch --env-file=.env src/worker/index.ts",
     "db:smoke": "tsx --env-file=.env src/db/smoke.ts",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "runner:build": "docker build --build-arg PW_VERSION=$(node -p \"require('./package.json').dependencies['playwright-core']\") -t applyos-runner:dev docker/browser-runner",
+    "runtime:up": "docker compose --profile runtime up -d --wait",
+    "worker:docker": "tsx src/worker/index.ts",
+    "gateway:dev": "tsx watch --env-file=.env src/gateway/index.ts",
+    "gateway:docker": "tsx src/gateway/index.ts",
+    "dev:seed": "tsx --env-file=.env scripts/dev/seed.ts",
+    "dev:enqueue": "tsx --env-file=.env scripts/dev/enqueue.ts",
+    "dev:token": "tsx --env-file=.env scripts/dev/token.ts",
+    "dev:signal": "tsx --env-file=.env scripts/dev/signal.ts"
   },
   "dependencies": {
     "bullmq": "^6.7.16",
