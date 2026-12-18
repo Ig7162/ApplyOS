@@ -42,6 +42,9 @@ export const humanActionReason = pgEnum("human_action_reason", [
 
 export const statusActor = pgEnum("status_actor", ["SYSTEM", "WORKER", "USER"]);
 
+/** VIEW = watch only; CONTROL = may send mouse/keyboard (only honored while AWAITING_HUMAN). */
+export const liveViewScope = pgEnum("live_view_scope", ["VIEW", "CONTROL"]);
+
 export const outreachChannel = pgEnum("outreach_channel", ["EMAIL", "LINKEDIN"]);
 
 export const outreachStatus = pgEnum("outreach_status", [
@@ -163,6 +166,7 @@ export const applications = pgTable(
     vncWsPort: integer("vnc_ws_port"),
     /** sha256 of the short-lived live-view token. The raw token is never stored. */
     vncTokenHash: text("vnc_token_hash"),
+    vncTokenScope: liveViewScope("vnc_token_scope"),
     vncTokenExpiresAt: tstz("vnc_token_expires_at"),
 
     failureCode: text("failure_code"),
@@ -195,7 +199,12 @@ export const applications = pgTable(
     ),
     check(
       "applications_vnc_only_while_live",
-      sql`${t.status} in ('RUNNING','AWAITING_HUMAN') or (${t.vncWsPort} is null and ${t.vncTokenHash} is null)`,
+      sql`${t.status} in ('RUNNING','AWAITING_HUMAN') or (${t.vncWsPort} is null and ${t.vncTokenHash} is null and ${t.vncTokenScope} is null and ${t.vncTokenExpiresAt} is null)`,
+    ),
+    // Token hash, scope and expiry are set and cleared together.
+    check(
+      "applications_vnc_token_consistent",
+      sql`(${t.vncTokenHash} is null) = (${t.vncTokenScope} is null) and (${t.vncTokenHash} is null) = (${t.vncTokenExpiresAt} is null)`,
     ),
   ],
 );

@@ -1,0 +1,5 @@
+CREATE TYPE "public"."live_view_scope" AS ENUM('VIEW', 'CONTROL');--> statement-breakpoint
+ALTER TABLE "applications" DROP CONSTRAINT "applications_vnc_only_while_live";--> statement-breakpoint
+ALTER TABLE "applications" ADD COLUMN "vnc_token_scope" "live_view_scope";--> statement-breakpoint
+ALTER TABLE "applications" ADD CONSTRAINT "applications_vnc_token_consistent" CHECK (("applications"."vnc_token_hash" is null) = ("applications"."vnc_token_scope" is null) and ("applications"."vnc_token_hash" is null) = ("applications"."vnc_token_expires_at" is null));--> statement-breakpoint
+ALTER TABLE "applications" ADD CONSTRAINT "applications_vnc_only_while_live" CHECK ("applications"."status" in ('RUNNING','AWAITING_HUMAN') or ("applications"."vnc_ws_port" is null and "applications"."vnc_token_hash" is null and "applications"."vnc_token_scope" is null and "applications"."vnc_token_expires_at" is null));
