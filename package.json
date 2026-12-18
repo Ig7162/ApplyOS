@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "services:up": "docker compose up -d --wait",
     "services:down": "docker compose down",
     "db:generate": "drizzle-kit generate",
