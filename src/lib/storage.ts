@@ -1,0 +1,102 @@
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+/**
+ * Private object storage. Files are addressed only by opaque keys that the server generates;
+ * clients never see a public URL, only short-lived signed download URLs.
+ */
+export interface ObjectStorage {
+  put(key: string, data: Uint8Array): Promise<void>;
+  get(key: string): Promise<Uint8Array | null>;
+  delete(key: string): Promise<void>;
+}
+
+const KEY_RE = /^resumes\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(pdf|docx)$/;
+
+export function isValidResumeKey(key: string): boolean {
+  return KEY_RE.test(key);
+}
+
+export const resumeKeyOwner = (key: string): string | null => (isValidResumeKey(key) ? key.split("/")[1] : null);
+
+export function newResumeKey(userId: string, ext: "pdf" | "docx"): string {
+  return `resumes/${userId}/${randomUUID()}.${ext}`;
+}
+
+/** Local-disk storage for development. Swap for S3/GCS (same interface) before real users. */
+export class LocalDiskStorage implements ObjectStorage {
+  constructor(private readonly root: string) {}
+
+  private resolve(key: string): string {
+    if (!isValidResumeKey(key)) throw new Error("Invalid storage key");
+    const full = path.resolve(this.root, key);
+    if (!full.startsWith(path.resolve(this.root) + path.sep)) throw new Error("Invalid storage key");
+    return full;
+  }
+
+  async put(key: string, data: Uint8Array): Promise<void> {
+    const file = this.resolve(key);
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeFile(file, data, { mode: 0o600 });
+  }
+
+  async get(key: string): Promise<Uint8Array | null> {
+    try {
+      return new Uint8Array(await readFile(this.resolve(key)));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
+  async delete(key: string): Promise<void> {
+    await rm(this.resolve(key), { force: true });
+  }
+}
+
+// ---------- Upload validation ----------
+
+export const MAX_RESUME_BYTES = 5 * 1024 * 1024;
+
+export type ResumeKind = { ext: "pdf" | "docx"; contentType: string };
+
+/** Decide the file type from its magic bytes. The client-supplied name and MIME type are ignored. */
+export function sniffResume(bytes: Uint8Array): ResumeKind | null {
+  const startsWith = (sig: number[]) => sig.every((b, i) => bytes[i] === b);
+  if (startsWith([0x25, 0x50, 0x44, 0x46, 0x2d])) return { ext: "pdf", contentType: "application/pdf" }; // %PDF-
+  if (startsWith([0x50, 0x4b, 0x03, 0x04])) {
+    return { ext: "docx", contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+  }
+  return null;
+}
+
+// ---------- Signed download URLs ----------
+
+function mac(secret: string, key: string, exp: number): string {
+  return createHmac("sha256", secret).update(`${exp}.${key}`).digest("base64url");
+}
+
+/** Token format: `<exp>.<mac>.<base64url(key)>`. Valid for `ttlSeconds`. */
+export function signStorageKey(secret: string, key: string, ttlSeconds: number, now: Date = new Date()): string {
+  const exp = Math.floor(now.getTime() / 1000) + ttlSeconds;
+  return `${exp}.${mac(secret, key, exp)}.${Buffer.from(key).toString("base64url")}`;
+}
+
+export function verifyStorageToken(secret: string, token: string, now: Date = new Date()): string | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [expStr, sig, encKey] = parts;
+  const exp = Number(expStr);
+  if (!Number.isInteger(exp) || exp < Math.floor(now.getTime() / 1000)) return null;
+  let key: string;
+  try {
+    key = Buffer.from(encKey, "base64url").toString("utf8");
+  } catch {
+    return null;
+  }
+  const a = Buffer.from(sig);
+  const b = Buffer.from(mac(secret, key, exp));
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  return isValidResumeKey(key) ? key : null;
+}
