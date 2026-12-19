@@ -1,7 +1,9 @@
 import { db } from "@/db";
 import { logger } from "@/lib/logger";
 import { APP_STATUS_CHANNEL, createRedis } from "@/lib/redis";
+import { createAuth } from "@/lib/auth-factory";
 import { loadGatewayEnv } from "./env";
+import { createSessionAuthenticator } from "./session-auth";
 import { createGateway, type StatusEvent } from "./server";
 
 async function main() {
@@ -19,10 +21,17 @@ async function main() {
     }
   });
 
+  if (!env.GATEWAY_REQUIRE_SESSION) logger.warn("GATEWAY_REQUIRE_SESSION=false: live view does not check the app session (dev only)");
+
   const gateway = createGateway({
     db,
     secretKey: env.RUNNER_SECRET_KEY,
     allowedOrigins: env.GATEWAY_ALLOWED_ORIGINS,
+    authenticate: env.GATEWAY_REQUIRE_SESSION
+      ? createSessionAuthenticator(
+          createAuth({ db, secret: env.BETTER_AUTH_SECRET!, baseURL: env.BETTER_AUTH_URL, trustedOrigins: env.GATEWAY_ALLOWED_ORIGINS }),
+        )
+      : undefined,
     statusEvents: { subscribe: (cb) => (listeners.add(cb), () => void listeners.delete(cb)) },
     log: logger,
   });

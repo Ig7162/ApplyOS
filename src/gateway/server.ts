@@ -1,3 +1,4 @@
+import type { IncomingHttpHeaders } from "node:http";
 import http from "node:http";
 import type { Duplex } from "node:stream";
 import { pipeline } from "node:stream";
@@ -40,8 +41,16 @@ export const DEFAULT_LIMITS: GatewayLimits = {
   statusPollMs: 10_000,
 };
 
+/** Resolves the logged-in user from the upgrade request's headers (cookie). Null when signed out. */
+export type Authenticate = (headers: IncomingHttpHeaders) => Promise<{ userId: string } | null>;
+
 export interface GatewayDeps {
   db: Db;
+  /**
+   * When set, the WebSocket upgrade also needs a valid app session, and the session's user must be
+   * the user the live-view token was issued to. Leave unset only for local smoke tests (see gateway/env.ts).
+   */
+  authenticate?: Authenticate;
   secretKey: string;
   allowedOrigins: string[];
   /** Live status pushes (Redis pub/sub in production). The DB poll is the fallback. */
@@ -136,8 +145,13 @@ export function createGateway(deps: GatewayDeps) {
 
       if ((sessions.get(appId)?.size ?? 0) >= limits.maxConnsPerApp) return deny(socket, 429, "Too Many Requests");
 
+      // Check the session before redeeming so a request without one cannot burn the single-use token.
+      const who = deps.authenticate ? await deps.authenticate(req.headers) : null;
+      if (deps.authenticate && !who) return deny(socket, 401, "Unauthorized");
+
       const redeemed = await redeemLiveViewToken(deps.db, appId, token);
       if (!redeemed) return deny(socket, 401, "Unauthorized");
+      if (who && redeemed.userId !== who.userId) return deny(socket, 403, "Forbidden");
       // Never trust DB fields to steer the connection; they must match what we would compute ourselves.
       if (redeemed.runnerHost !== runnerHostName(appId) || redeemed.vncWsPort !== RUNNER_WEBSOCKIFY_PORT) {
         return deny(socket, 403, "Forbidden");

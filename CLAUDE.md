@@ -10,6 +10,7 @@ This is a personal project (not affiliated with any employer). Next.js here is a
 - PostgreSQL 17 + Drizzle ORM (`postgres` driver), migrations via drizzle-kit
 - Redis 7 + BullMQ for job queues (Redis runs with `maxmemory-policy noeviction`)
 - Browser runner: Docker image with Xvfb + Chromium + x11vnc + websockify (noVNC in the UI), supervised by a fail-fast `entrypoint.sh` (no supervisord)
+- Better Auth (email + password, Drizzle adapter, uuid ids) for authentication
 - zod for every validation boundary; pnpm as package manager
 
 ## Architecture
@@ -48,7 +49,7 @@ src/
   lib/                      env.ts (zod-validated env), redis.ts, small shared utils
   queue/                    queue names + typed job payloads shared by app and worker
   worker/                   BullMQ worker entrypoint and processors
-  gateway/                  live-view WebSocket proxy: server.ts, rfb-filter.ts (input filtering), env.ts
+  gateway/                  live-view WebSocket proxy: server.ts, rfb-filter.ts (input filtering), session-auth.ts, env.ts
   test/                     shared test helpers (in-memory Postgres via PGlite)
 scripts/dev/                dev harness: seed, enqueue, token, signal
 docker/fixtures/            static fixture job site (form -> CAPTCHA-style page -> review -> submitted)
@@ -83,7 +84,7 @@ pnpm db:studio
 pnpm db:smoke         # constraint smoke test against the local DB
 ```
 
-Env: copy `.env.example` to `.env` (set `RUNNER_SECRET_KEY`, at least 32 chars: `openssl rand -hex 32`) (gitignored). `.env` is used rather than `.env.local` so drizzle-kit and tsx can read it.
+Env: copy `.env.example` to `.env` (set `RUNNER_SECRET_KEY`, at least 32 chars: `openssl rand -hex 32`) (gitignored). `.env` is used rather than `.env.local` so drizzle-kit and tsx can read it. Auth also needs `BETTER_AUTH_SECRET` (at least 32 chars; `openssl rand -hex 32`) and `BETTER_AUTH_URL`; uploads go to `STORAGE_DIR` (default `.data/uploads`, gitignored).
 
 ## Data model (summary)
 
@@ -128,10 +129,18 @@ Rules:
 - Container shape is built by the pure `buildRunnerContainerSpec()` (snapshot-tested): no ports, read-only rootfs, `CapDrop ALL`, no host mounts, limits. Chromium uses `docker/browser-runner/seccomp-chromium.json` (Docker's default profile plus clone/unshare/setns for its sandbox). `--no-sandbox` is dev-only and refused in production.
 - A reaper (`src/worker/processors/reconcile.ts`, runs every 60s) reconciles containers against DB status: kills orphans and stale attempts, fails runs whose worker died (`WORKER_LOST`, no heartbeat) or whose container vanished (`RUNNER_LOST`), times out stuck human waits, and re-enqueues QUEUED applications that lost their job. Scope is one Docker host.
 
+**Authentication and authorization**
+- Sessions are Better Auth cookies (`sessions` table). The Next `proxy.ts` is only an optimistic redirect for signed-out users; it is NOT a security boundary.
+- Every page, route handler and Server Action that touches user data calls `verifySession()` (`src/lib/session.ts`) itself and scopes queries by the returned `userId`. Layouts do not re-render on navigation, so never rely on them for checks. Server Actions are public endpoints.
+- Post-login `next` redirects go through `safeNextPath()` (relative paths only).
+- Auth error messages are generic (no account enumeration) and credentials are never logged.
+- The gateway (`GATEWAY_REQUIRE_SESSION`, default true) validates the session cookie on every live-view upgrade, before redeeming the token, and requires the session's user to equal the token's `user_id`. `false` exists only for cookie-less `wscat` smoke tests and is refused in production.
+
 **Personal data**
 - Never log `resume_data`, `eeo_defaults`, `preferences`, or message bodies (use logger redaction).
 - EEO answers: fill only when a form asks, and answer `DECLINE` whenever `eeoDefaults.consentedAt` is null. Do not select `eeo_defaults` unless needed; use explicit column lists.
-- Files (resumes) live in private storage; store keys, hand out signed URLs.
+- Files (resumes) live in private storage (`src/lib/storage.ts`); the DB stores only the opaque key (`resumes/<userId>/<uuid>.<ext>`). Keys are server-generated, upload type is decided by magic bytes (PDF/DOCX, 5 MB max), and downloads go through `/api/files/<token>`: a 5-minute HMAC-signed URL that additionally requires the caller to own the key.
+- EEO choices are only stored when the user ticks the consent box; unticking resets every answer to `DECLINE` and clears `consentedAt`. The server (not the client) stamps the consent time (`resolveEeo`).
 - EEO fields must be encrypted at the application level before any real users (tracked follow-up).
 
 **Outreach**
@@ -163,14 +172,17 @@ Rules:
 ## Roadmap
 
 - **M1** (done): repo init, `CLAUDE.md`, Drizzle schema, local Postgres/Redis, migrations.
-- **M2** (this milestone): runner image, worker, container lifecycle, live-view gateway, stub filler. Still to do from M2: a dev-only noVNC viewer page and an end-to-end script (both need a Docker daemon to verify).
-- **M3**: auth (Better Auth; adds its own tables in a follow-up migration), profile and resume UI.
+- **M2** (done): runner image, worker, container lifecycle, live-view gateway, stub filler. Still open from M2: a dev-only noVNC viewer page and an end-to-end script (both need a Docker daemon to verify).
+- **M3** (this milestone): Better Auth (migration 0002), login/signup/dashboard, profile editor (basics, work, education, skills, preferences, EEO consent), resume upload with private storage, gateway session check.
 - **M4**: application queue UI, takeover UI, outreach draft review/approval.
 
 ## Open items
 
 - Encrypt `eeo_defaults` at rest (application-level AES-GCM) before real users.
 - Playwright connects to Chromium in the runner over CDP from the worker; pin the Playwright version to the image's browser.
-- Gateway is a standalone Node process; in M3 also require the session cookie's user to equal the redeemed `user_id`.
+- Email verification and password reset need an email sender (drafts only, never auto-send); `requireEmailVerification` is off until then.
+- Production cookies: the gateway must be reachable on a host that receives the session cookie (same site, or set Better Auth cross-subdomain cookies) and its origin must be in `GATEWAY_ALLOWED_ORIGINS`.
+- Replace `LocalDiskStorage` with S3/GCS (same `ObjectStorage` interface) before real users; serve downloads from a separate origin or keep `Content-Disposition: attachment` + `nosniff`.
+- Add malware scanning for uploads and a per-user upload quota before real users.
 - Before real users: route runner Chromium through an egress proxy that blocks private IP ranges (SSRF), and put a Docker socket proxy in front of the worker.
 - Runs do not survive a worker restart (they fail as `WORKER_SHUTDOWN` and the user retries).
