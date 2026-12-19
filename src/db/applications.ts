@@ -1,0 +1,112 @@
+import { and, desc, eq } from "drizzle-orm";
+import { transitionApplication, type Db } from "@/db/application-transitions";
+import { applications, candidateProfiles, type ApplicationStatus } from "@/db/schema";
+import { normalizeJobUrl } from "@/domain/job-url";
+import { z } from "zod";
+
+export const newApplicationInput = z.object({
+  jobUrl: z.string().trim().min(1).max(2048),
+  company: z.string().trim().min(1, "Required").max(200),
+  role: z.string().trim().min(1, "Required").max(200),
+});
+
+export type CreateResult =
+  | { kind: "created"; id: string; attemptCount: number }
+  | { kind: "duplicate"; id: string }
+  | { kind: "invalid"; error: string }
+  | { kind: "no_profile" };
+
+/** Queue a new application for the user's default profile. Duplicate job URLs return the existing row. */
+export async function createApplication(db: Db, userId: string, raw: z.infer<typeof newApplicationInput>): Promise<CreateResult> {
+  const input = newApplicationInput.parse(raw);
+  const url = normalizeJobUrl(input.jobUrl);
+  if (!url.ok) return { kind: "invalid", error: url.error };
+
+  const [profile] = await db
+    .select({ id: candidateProfiles.id })
+    .from(candidateProfiles)
+    .where(and(eq(candidateProfiles.userId, userId), eq(candidateProfiles.isDefault, true)))
+    .limit(1);
+  if (!profile) return { kind: "no_profile" };
+
+  const [created] = await db
+    .insert(applications)
+    .values({
+      userId,
+      candidateProfileId: profile.id,
+      jobUrl: url.url,
+      jobUrlNormalized: url.normalized,
+      company: input.company,
+      role: input.role,
+      atsProvider: url.ats,
+    })
+    .onConflictDoNothing({ target: [applications.userId, applications.jobUrlNormalized] })
+    .returning({ id: applications.id, attemptCount: applications.attemptCount });
+  if (created) return { kind: "created", id: created.id, attemptCount: created.attemptCount };
+
+  const [existing] = await db
+    .select({ id: applications.id })
+    .from(applications)
+    .where(and(eq(applications.userId, userId), eq(applications.jobUrlNormalized, url.normalized)))
+    .limit(1);
+  return { kind: "duplicate", id: existing.id };
+}
+
+export interface ApplicationRow {
+  id: string;
+  company: string;
+  role: string;
+  jobUrl: string;
+  status: ApplicationStatus;
+  humanActionReason: string | null;
+  failureCode: string | null;
+  attemptCount: number;
+  queuedAt: Date;
+}
+
+export async function listApplications(db: Db, userId: string, limit = 100): Promise<ApplicationRow[]> {
+  return db
+    .select({
+      id: applications.id,
+      company: applications.company,
+      role: applications.role,
+      jobUrl: applications.jobUrl,
+      status: applications.status,
+      humanActionReason: applications.humanActionReason,
+      failureCode: applications.failureCode,
+      attemptCount: applications.attemptCount,
+      queuedAt: applications.queuedAt,
+    })
+    .from(applications)
+    .where(eq(applications.userId, userId))
+    .orderBy(desc(applications.queuedAt))
+    .limit(limit);
+}
+
+async function ownedStatus(db: Db, userId: string, id: string) {
+  const [row] = await db
+    .select({ status: applications.status, attemptCount: applications.attemptCount })
+    .from(applications)
+    .where(and(eq(applications.id, id), eq(applications.userId, userId)))
+    .limit(1);
+  return row ?? null;
+}
+
+/** QUEUED -> FAILED(CANCELLED). Null if not yours. Throws TransitionConflictError if it is no longer queued. */
+export async function cancelQueuedApplication(db: Db, userId: string, id: string) {
+  if (!(await ownedStatus(db, userId, id))) return null;
+  return transitionApplication(db, {
+    id,
+    from: "QUEUED",
+    to: "FAILED",
+    actor: "USER",
+    failureCode: "CANCELLED",
+    failureReason: "Cancelled by user before it started",
+  });
+}
+
+/** FAILED -> QUEUED (attempt_count + 1). Null if not yours. Throws TransitionConflictError if it is no longer failed. */
+export async function retryApplication(db: Db, userId: string, id: string) {
+  if (!(await ownedStatus(db, userId, id))) return null;
+  return transitionApplication(db, { id, from: "FAILED", to: "QUEUED", actor: "USER" });
+}

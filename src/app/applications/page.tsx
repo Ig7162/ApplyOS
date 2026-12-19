@@ -1,0 +1,56 @@
+import Link from "next/link";
+import { db } from "@/db";
+import { listApplications } from "@/db/applications";
+import { AddApplicationForm } from "@/components/applications/add-application-form";
+import { verifySession } from "@/lib/session";
+import { cancelApplicationAction, retryApplicationAction } from "./actions";
+
+const small = "text-sm underline";
+
+function IdForm({ id, action, children, danger }: { id: string; action: (f: FormData) => Promise<void>; children: string; danger?: boolean }) {
+  return (
+    <form action={action}>
+      <input type="hidden" name="id" value={id} />
+      <button type="submit" className={`${small} ${danger ? "text-red-600" : ""}`}>{children}</button>
+    </form>
+  );
+}
+
+export default async function ApplicationsPage() {
+  const { userId } = await verifySession();
+  const rows = await listApplications(db, userId);
+  return (
+    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
+      <header className="flex items-center justify-between">
+        <h1 className="text-2xl font-semibold">Applications</h1>
+        <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
+      </header>
+      <AddApplicationForm />
+      {rows.length === 0 ? (
+        <p className="text-sm text-zinc-600 dark:text-zinc-400">Nothing queued yet.</p>
+      ) : (
+        <ul className="flex flex-col divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+          {rows.map((r) => (
+            <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
+              <div className="flex min-w-0 flex-col">
+                <span className="font-medium">{r.role} at {r.company}</span>
+                <a href={r.jobUrl} target="_blank" rel="noopener noreferrer" className="truncate text-xs text-zinc-500 underline">{r.jobUrl}</a>
+              </div>
+              <div className="flex items-center gap-4">
+                <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-medium dark:bg-zinc-800">
+                  {r.status === "AWAITING_HUMAN" ? "NEEDS YOU" : r.status}
+                  {r.status === "FAILED" && r.failureCode ? ` · ${r.failureCode}` : ""}
+                </span>
+                {r.status === "RUNNING" || r.status === "AWAITING_HUMAN" ? (
+                  <Link href={`/applications/${r.id}/live`} className={small}>{r.status === "AWAITING_HUMAN" ? "Take over" : "Watch"}</Link>
+                ) : null}
+                {r.status === "QUEUED" ? <IdForm id={r.id} action={cancelApplicationAction} danger>Cancel</IdForm> : null}
+                {r.status === "FAILED" ? <IdForm id={r.id} action={retryApplicationAction}>Retry</IdForm> : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </main>
+  );
+}

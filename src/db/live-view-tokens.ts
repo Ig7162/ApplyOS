@@ -10,13 +10,26 @@ export type LiveViewScope = "VIEW" | "CONTROL";
  * Issue a live-view token (one slot per application; replaces any unredeemed token).
  * CONTROL tokens may only be issued while AWAITING_HUMAN. Returns the raw token ONCE; only its hash is stored.
  */
-export async function issueLiveViewToken(db: Db, applicationId: string, scope: LiveViewScope, now = new Date()) {
+export async function issueLiveViewToken(
+  db: Db,
+  applicationId: string,
+  scope: LiveViewScope,
+  now = new Date(),
+  /** When given, the application must belong to this user (use from any user-facing code path). */
+  ownerUserId?: string,
+) {
   const raw = generateLiveViewToken();
   const statuses = scope === "CONTROL" ? (["AWAITING_HUMAN"] as const) : LIVE_STATUSES;
   const rows = await db
     .update(applications)
     .set({ vncTokenHash: hashLiveViewToken(raw), vncTokenScope: scope, vncTokenExpiresAt: liveViewTokenExpiry(now) })
-    .where(and(eq(applications.id, applicationId), inArray(applications.status, [...statuses])))
+    .where(
+      and(
+        eq(applications.id, applicationId),
+        inArray(applications.status, [...statuses]),
+        ownerUserId ? eq(applications.userId, ownerUserId) : undefined,
+      ),
+    )
     .returning({ id: applications.id });
   if (rows.length === 0) throw new Error(`Cannot issue ${scope} token for application ${applicationId} in its current state`);
   return { token: raw, expiresAt: liveViewTokenExpiry(now) };
