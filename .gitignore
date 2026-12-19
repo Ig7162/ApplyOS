@@ -42,3 +42,6 @@ next-env.d.ts
 
 # keep the committed env template
 !.env.example
+
+# local dev uploads (private object storage)
+/.data/

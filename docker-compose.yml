@@ -63,6 +63,9 @@ services:
       REDIS_URL: redis://redis:6379
       RUNNER_SECRET_KEY: ${RUNNER_SECRET_KEY:?set RUNNER_SECRET_KEY in .env}
       GATEWAY_ALLOWED_ORIGINS: ${GATEWAY_ALLOWED_ORIGINS:-http://localhost:3000}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      GATEWAY_REQUIRE_SESSION: ${GATEWAY_REQUIRE_SESSION:-true}
     volumes:
       - .:/app
       - gateway_node_modules:/app/node_modules

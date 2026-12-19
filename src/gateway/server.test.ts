@@ -223,3 +223,46 @@ describe("gateway", () => {
     ws!.close();
   });
 });
+
+describe("gateway session check", () => {
+  const COOKIE = "applyos.session_token=abc";
+  const connectWithCookie = (id: string, token: string, cookie?: string) =>
+    new Promise<Result>((resolve) => {
+      const headers: Record<string, string> = { Origin: ORIGIN };
+      if (cookie) headers.Cookie = cookie;
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/live/${id}`, ["binary", `applyos.token.${token}`], { headers });
+      ws.on("open", () => resolve({ ws }));
+      ws.on("unexpected-response", (_r, res) => resolve({ status: res.statusCode }));
+      ws.on("error", () => {});
+    });
+
+  it("rejects a missing or unknown session before redeeming the token, then accepts the owner", async () => {
+    const app = await liveApp();
+    await start({ authenticate: async (h) => (h.cookie === COOKIE ? { userId: app.userId } : null) });
+    const { token } = await issueLiveViewToken(db, app.id, "VIEW");
+
+    expect((await connectWithCookie(app.id, token)).status).toBe(401);
+    expect((await connectWithCookie(app.id, token, "other=1")).status).toBe(401);
+    // The failed attempts above must not have consumed the single-use token.
+    const ok = await connectWithCookie(app.id, token, COOKIE);
+    expect(ok.ws).toBeDefined();
+    ok.ws?.close();
+  });
+
+  it("rejects a session that belongs to a different user than the token", async () => {
+    const app = await liveApp();
+    await start({ authenticate: async () => ({ userId: "00000000-0000-4000-8000-000000000000" }) });
+    const { token } = await issueLiveViewToken(db, app.id, "VIEW");
+    expect((await connectWithCookie(app.id, token, COOKIE)).status).toBe(403);
+  });
+
+  it("treats an authenticator that throws as a server error, never as access", async () => {
+    const app = await liveApp();
+    await start({ authenticate: async () => { throw new Error("boom"); } });
+    const { token } = await issueLiveViewToken(db, app.id, "VIEW");
+    const r = await connectWithCookie(app.id, token, COOKIE);
+    expect(r.ws).toBeUndefined();
+    expect(r.status).toBe(500);
+  });
+});
+
