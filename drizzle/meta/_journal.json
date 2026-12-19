@@ -15,6 +15,13 @@
       "when": 1797624179999,
       "tag": "0001_puzzling_mac_gargan",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797643870153,
+      "tag": "0002_white_blindfold",
+      "breakpoints": true
     }
   ]
 }

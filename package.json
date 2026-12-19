@@ -29,6 +29,7 @@
     "dev:signal": "tsx --env-file=.env scripts/dev/signal.ts"
   },
   "dependencies": {
+    "better-auth": "^1.7.31",
     "bullmq": "^6.7.16",
     "dockerode": "^5.0.1",
     "drizzle-orm": "^0.45.4",
