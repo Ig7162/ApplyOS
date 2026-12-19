@@ -46,6 +46,7 @@ src/
     index.ts                drizzle client singleton
   domain/
     application-status.ts   status state machine (only place transitions are defined)
+    job-url.ts              normalizeJobUrl: validation (public hosts only) + dedupe key; one test file per ATS
   lib/                      env.ts (zod-validated env), redis.ts, small shared utils
   queue/                    queue names + typed job payloads shared by app and worker
   worker/                   BullMQ worker entrypoint and processors
@@ -114,6 +115,7 @@ Rules:
 ## Security rules (non-negotiable)
 
 **Live view / takeover**
+- The viewer page never puts a token in a URL: a session-checked Server Action issues it (owner-scoped in the same UPDATE) and the client passes it in the WebSocket subprotocol. `viewOnly` in noVNC is cosmetic; the gateway filter is the enforcement.
 - Runner containers run on an internal Docker network and publish NO host ports. x11vnc listens on localhost inside the container; websockify fronts it.
 - Browsers never connect to a container directly. They go through the gateway with a short-lived (5 min), single-use token. `issueLiveViewToken()` stores only the sha256 (`vnc_token_hash`) plus a scope (`VIEW` or `CONTROL`) and expiry; `redeemLiveViewToken()` consumes it atomically. One token slot per application: issuing replaces any unredeemed token. `CONTROL` tokens can only be issued while AWAITING_HUMAN.
 - The token travels in the WebSocket subprotocol (`Sec-WebSocket-Protocol: binary, applyos.token.<token>`), never in the URL or query string. Dev viewer URLs carry it in the `#fragment`.
@@ -173,8 +175,8 @@ Rules:
 
 - **M1** (done): repo init, `CLAUDE.md`, Drizzle schema, local Postgres/Redis, migrations.
 - **M2** (done): runner image, worker, container lifecycle, live-view gateway, stub filler. Still open from M2: a dev-only noVNC viewer page and an end-to-end script (both need a Docker daemon to verify).
-- **M3** (this milestone): Better Auth (migration 0002), login/signup/dashboard, profile editor (basics, work, education, skills, preferences, EEO consent), resume upload with private storage, gateway session check.
-- **M4**: application queue UI, takeover UI, outreach draft review/approval.
+- **M3** (done, PR #2): Better Auth (migration 0002), login/signup/dashboard, profile editor (basics, work, education, skills, preferences, EEO consent), resume upload with private storage, gateway session check.
+- **M4** (this milestone): noVNC live viewer + takeover (`/applications/<id>/live`) and application queue UI (`/applications`: add, cancel, retry) are done; outreach draft review/approval is next.
 
 ## Open items
 
@@ -182,6 +184,8 @@ Rules:
 - Playwright connects to Chromium in the runner over CDP from the worker; pin the Playwright version to the image's browser.
 - Email verification and password reset need an email sender (drafts only, never auto-send); `requireEmailVerification` is off until then.
 - Production cookies: the gateway must be reachable on a host that receives the session cookie (same site, or set Better Auth cross-subdomain cookies) and its origin must be in `GATEWAY_ALLOWED_ORIGINS`.
+- Job URLs are validated for public hosts only at input time (no localhost, private IPs, bare IPs, non-http(s)); DNS rebinding and redirects to private ranges are still covered only by the planned egress proxy.
+- The live viewer has been typechecked and its token/signal logic tested, but not driven in a real browser against a running runner (needs a Docker daemon).
 - Replace `LocalDiskStorage` with S3/GCS (same `ObjectStorage` interface) before real users; serve downloads from a separate origin or keep `Content-Disposition: attachment` + `nosniff`.
 - Add malware scanning for uploads and a per-user upload quota before real users.
 - Before real users: route runner Chromium through an egress proxy that blocks private IP ranges (SSRF), and put a Docker socket proxy in front of the worker.

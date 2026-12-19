@@ -15,7 +15,8 @@ const btn = "rounded-md border border-zinc-300 px-3 py-1.5 text-sm disabled:opac
 
 const REASONS: Record<string, string> = {
   CAPTCHA: "A CAPTCHA needs you.",
-  LOGIN: "A login is needed.",
+  LOGIN_REQUIRED: "A login is needed.",
+  UNKNOWN_FIELD: "The form asked something I could not answer.",
   FINAL_REVIEW: "Review the application and submit it yourself.",
 };
 
