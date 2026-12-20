@@ -1,0 +1,49 @@
+import Link from "next/link";
+import { DraftCard } from "@/components/outreach/draft-card";
+import { db } from "@/db";
+import { listOwnedOutreachDrafts } from "@/db/outreach-queries";
+import { verifySession } from "@/lib/session";
+
+export default async function OutreachPage() {
+  const { userId } = await verifySession();
+  const drafts = await listOwnedOutreachDrafts(db, userId);
+
+  return (
+    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
+      <header className="flex items-center justify-between">
+        <h1 className="text-2xl font-semibold">Outreach</h1>
+        <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
+      </header>
+      <p className="text-sm text-zinc-600 dark:text-zinc-400">
+        Nothing is sent without your approval. Editing an approved draft clears the approval, so what goes out is always the version you approved.
+      </p>
+      {drafts.length === 0 ? (
+        <p className="text-sm text-zinc-600 dark:text-zinc-400">No drafts yet.</p>
+      ) : (
+        <ul className="flex flex-col gap-4">
+          {drafts.map((d) => (
+            <DraftCard
+              // Remount on any server-side change so local edit state never outlives the version it was based on.
+              key={`${d.id}:${d.contentVersion}:${d.status}`}
+              draft={{
+                id: d.id,
+                channel: d.channel,
+                status: d.status,
+                recruiterName: d.recruiterName,
+                recruiterEmail: d.recruiterEmail,
+                recruiterLinkedinUrl: d.recruiterLinkedinUrl,
+                subject: d.subject,
+                generatedMessage: d.generatedMessage,
+                editedMessage: d.editedMessage,
+                contentVersion: d.contentVersion,
+                failureReason: d.failureReason,
+                company: d.company,
+                role: d.role,
+              }}
+            />
+          ))}
+        </ul>
+      )}
+    </main>
+  );
+}
