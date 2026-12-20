@@ -116,3 +116,41 @@ export const eeoEnvelopeSchema = z
   })
   .strict();
 export type EeoEnvelope = z.infer<typeof eeoEnvelopeSchema>;
+
+// ---------- Job search criteria ----------
+
+const keywordList = (max: number) => z.array(z.string().trim().min(1).max(60)).max(max);
+
+/**
+ * What the user is looking for. Matching is rule-based and free (no model call). Defaults are for an entry-level
+ * software search in North Carolina that also accepts remote and out-of-state roles.
+ */
+export const jobCriteriaSchema = z.object({
+  /** A title must contain at least one of these (word match). */
+  titleKeywords: keywordList(20).min(1),
+  /** A title must ALSO contain one of these, so "associate" does not pull in sales or marketing roles. Empty = no check. */
+  requireAnyOf: keywordList(30),
+  /** A title containing any of these is dropped. */
+  excludeWords: keywordList(40),
+  /** Preferred cities: matches in them rank first. */
+  cities: keywordList(20),
+  /** Preferred states as two-letter codes: matches in them rank right after the cities. */
+  states: z.array(z.string().trim().length(2).transform((v) => v.toUpperCase())).max(10),
+  includeRemote: z.boolean(),
+  /** Drop postings located outside the United States. */
+  usOnly: z.boolean(),
+  /** Drop postings that ask for more years of experience than this (the posting text is checked). */
+  maxYears: z.number().int().min(0).max(15),
+});
+export type JobCriteria = z.infer<typeof jobCriteriaSchema>;
+
+export const DEFAULT_JOB_CRITERIA: JobCriteria = {
+  titleKeywords: ["software engineer", "new grad", "associate", "junior"],
+  requireAnyOf: ["engineer", "developer", "software", "swe", "programmer", "full stack", "fullstack", "backend", "back end", "frontend", "front end", "salesforce"],
+  excludeWords: ["senior", "sr", "staff", "principal", "lead", "manager", "director", "head", "vp", "architect", "intern", "internship", "ii", "iii", "iv"],
+  cities: ["Wilmington", "Raleigh", "Cary", "Charlotte"],
+  states: ["NC"],
+  includeRemote: true,
+  usOnly: true,
+  maxYears: 1,
+};

@@ -33,6 +33,14 @@ const schema = z.object({
   OUTREACH_SENDING_TIMEOUT_MS: z.coerce.number().int().positive().default(10 * 60_000),
   /** Blind-copy the user on every send so they have a record and can verify delivery. */
   OUTREACH_BCC_SELF: boolDefaultTrue,
+
+  /** Job discovery: the worker reads public company job lists on a schedule. Set false to switch it off. */
+  JOB_SYNC_ENABLED: boolDefaultTrue,
+  /** How often every company list is read again. */
+  JOB_SYNC_INTERVAL_MINUTES: z.coerce.number().int().min(15).default(360),
+  /** Pause between company lists (and Workday pages) so the job boards are never hammered. */
+  JOB_SYNC_REQUEST_GAP_MS: z.coerce.number().int().nonnegative().default(400),
+  JOB_SYNC_MAX_SOURCES_PER_RUN: z.coerce.number().int().positive().default(300),
 });
 
 export type WorkerEnv = z.infer<typeof schema>;

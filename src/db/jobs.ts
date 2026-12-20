@@ -1,0 +1,346 @@
+import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import type { Db } from "@/db/application-transitions";
+import { createApplication } from "@/db/applications";
+import {
+  jobMatches,
+  jobPostings,
+  jobSearches,
+  jobSources,
+  type JobMatchStatus,
+  type JobSourceAts,
+} from "@/db/schema";
+import { DEFAULT_JOB_CRITERIA, jobCriteriaSchema, type JobCriteria } from "@/db/types";
+import { matchPosting } from "@/domain/job-match";
+import { parseSourceInput, STARTER_SOURCES } from "@/domain/job-sources";
+import type { FetchErrorCode, NormalizedPosting } from "@/lib/ats-fetchers";
+
+/** Stop adding sources beyond this: every source is fetched on a schedule. */
+export const MAX_JOB_SOURCES = 400;
+/** A source that fails this many syncs in a row is switched off until someone re-enables it. */
+export const MAX_CONSECUTIVE_FAILURES = 5;
+
+/* --------------------------------- sources -------------------------------- */
+
+export async function ensureStarterSources(db: Db): Promise<void> {
+  await db
+    .insert(jobSources)
+    .values(STARTER_SOURCES.map((s) => ({ ats: s.ats, slug: s.slug, label: s.label })))
+    .onConflictDoNothing({ target: [jobSources.ats, jobSources.slug] });
+}
+
+export type AddSourceResult =
+  | { kind: "created"; label: string }
+  | { kind: "exists"; label: string }
+  | { kind: "invalid"; error: string }
+  | { kind: "limit" };
+
+export async function addJobSource(db: Db, input: string): Promise<AddSourceResult> {
+  const parsed = parseSourceInput(input);
+  if (!parsed.ok) return { kind: "invalid", error: parsed.error };
+  const { ats, slug } = parsed.source;
+
+  const [existing] = await db
+    .select({ label: jobSources.label, enabled: jobSources.enabled })
+    .from(jobSources)
+    .where(and(eq(jobSources.ats, ats), eq(jobSources.slug, slug)))
+    .limit(1);
+  if (existing) {
+    // Adding it again is how a user switches a failed source back on.
+    await db
+      .update(jobSources)
+      .set({ enabled: true, consecutiveFailures: 0, lastErrorCode: null, lastSyncedAt: null })
+      .where(and(eq(jobSources.ats, ats), eq(jobSources.slug, slug)));
+    return { kind: "exists", label: existing.label };
+  }
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(jobSources);
+  if ((n ?? 0) >= MAX_JOB_SOURCES) return { kind: "limit" };
+
+  const label = slug.split("/")[0] ?? slug;
+  await db.insert(jobSources).values({ ats, slug, label }).onConflictDoNothing({ target: [jobSources.ats, jobSources.slug] });
+  return { kind: "created", label };
+}
+
+export interface SourceSummary {
+  total: number;
+  enabled: number;
+  failing: number;
+  lastSyncedAt: Date | null;
+  openJobs: number;
+}
+
+export async function summarizeSources(db: Db): Promise<SourceSummary> {
+  const [row] = await db
+    .select({
+      total: sql<number>`count(*)::int`,
+      enabled: sql<number>`count(*) filter (where ${jobSources.enabled})::int`,
+      failing: sql<number>`count(*) filter (where ${jobSources.lastErrorCode} is not null)::int`,
+      lastSyncedAt: sql<Date | null>`max(${jobSources.lastSyncedAt})`,
+      openJobs: sql<number>`coalesce(sum(${jobSources.openJobCount}), 0)::int`,
+    })
+    .from(jobSources);
+  return {
+    total: row?.total ?? 0,
+    enabled: row?.enabled ?? 0,
+    failing: row?.failing ?? 0,
+    lastSyncedAt: row?.lastSyncedAt ? new Date(row.lastSyncedAt) : null,
+    openJobs: row?.openJobs ?? 0,
+  };
+}
+
+export interface DueSource {
+  id: string;
+  ats: JobSourceAts;
+  slug: string;
+}
+
+/** Enabled sources not synced within `minAgeMs`, never-synced first. `force` ignores the age. */
+export async function listDueSources(db: Db, now: Date, minAgeMs: number, force: boolean, limit: number): Promise<DueSource[]> {
+  const cutoff = new Date(now.getTime() - minAgeMs);
+  return db
+    .select({ id: jobSources.id, ats: jobSources.ats, slug: jobSources.slug })
+    .from(jobSources)
+    .where(and(eq(jobSources.enabled, true), force ? undefined : or(isNull(jobSources.lastSyncedAt), lt(jobSources.lastSyncedAt, cutoff))))
+    .orderBy(sql`${jobSources.lastSyncedAt} asc nulls first`)
+    .limit(limit);
+}
+
+/* -------------------------------- postings -------------------------------- */
+
+const UPSERT_BATCH = 400;
+
+export async function upsertPostings(db: Db, sourceId: string, postings: readonly NormalizedPosting[], seenAt: Date): Promise<void> {
+  for (let i = 0; i < postings.length; i += UPSERT_BATCH) {
+    const chunk = postings.slice(i, i + UPSERT_BATCH);
+    await db
+      .insert(jobPostings)
+      .values(
+        chunk.map((p) => ({
+          sourceId,
+          externalId: p.externalId,
+          title: p.title,
+          location: p.location,
+          country: p.country,
+          remote: p.remote,
+          url: p.url,
+          urlNormalized: p.urlNormalized,
+          minYears: p.minYears,
+          postedAt: p.postedAt,
+          firstSeenAt: seenAt,
+          lastSeenAt: seenAt,
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [jobPostings.sourceId, jobPostings.externalId],
+        set: {
+          title: sql`excluded.title`,
+          location: sql`excluded.location`,
+          country: sql`excluded.country`,
+          remote: sql`excluded.remote`,
+          url: sql`excluded.url`,
+          urlNormalized: sql`excluded.url_normalized`,
+          minYears: sql`excluded.min_years`,
+          postedAt: sql`excluded.posted_at`,
+          lastSeenAt: sql`excluded.last_seen_at`,
+          closedAt: sql`null`,
+        },
+      });
+  }
+}
+
+/** After a COMPLETE list was read: anything not seen in it is closed. */
+export async function closeUnseenPostings(db: Db, sourceId: string, seenAt: Date): Promise<void> {
+  await db
+    .update(jobPostings)
+    .set({ closedAt: seenAt })
+    .where(and(eq(jobPostings.sourceId, sourceId), isNull(jobPostings.closedAt), lt(jobPostings.lastSeenAt, seenAt)));
+}
+
+export async function recordSourceSuccess(db: Db, sourceId: string, now: Date): Promise<void> {
+  const [{ n }] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(jobPostings)
+    .where(and(eq(jobPostings.sourceId, sourceId), isNull(jobPostings.closedAt)));
+  await db
+    .update(jobSources)
+    .set({ lastSyncedAt: now, lastErrorCode: null, consecutiveFailures: 0, openJobCount: n ?? 0 })
+    .where(eq(jobSources.id, sourceId));
+}
+
+export async function recordSourceFailure(db: Db, sourceId: string, code: FetchErrorCode, now: Date): Promise<void> {
+  await db
+    .update(jobSources)
+    .set({
+      lastSyncedAt: now,
+      lastErrorCode: code,
+      consecutiveFailures: sql`${jobSources.consecutiveFailures} + 1`,
+      enabled: sql`case when ${jobSources.consecutiveFailures} + 1 >= ${MAX_CONSECUTIVE_FAILURES} then false else ${jobSources.enabled} end`,
+    })
+    .where(eq(jobSources.id, sourceId));
+}
+
+/* -------------------------------- criteria -------------------------------- */
+
+export async function getJobCriteria(db: Db, userId: string): Promise<JobCriteria> {
+  const [row] = await db.select({ criteria: jobSearches.criteria }).from(jobSearches).where(eq(jobSearches.userId, userId)).limit(1);
+  if (!row) return DEFAULT_JOB_CRITERIA;
+  const parsed = jobCriteriaSchema.safeParse(row.criteria);
+  return parsed.success ? parsed.data : DEFAULT_JOB_CRITERIA;
+}
+
+export async function saveJobCriteria(db: Db, userId: string, raw: unknown): Promise<JobCriteria> {
+  const criteria = jobCriteriaSchema.parse(raw);
+  await db
+    .insert(jobSearches)
+    .values({ userId, criteria })
+    .onConflictDoUpdate({ target: jobSearches.userId, set: { criteria, updatedAt: new Date() } });
+  return criteria;
+}
+
+export async function listUsersWithSearch(db: Db): Promise<string[]> {
+  const rows = await db.select({ userId: jobSearches.userId }).from(jobSearches);
+  return rows.map((r) => r.userId);
+}
+
+/* --------------------------------- matches -------------------------------- */
+
+export interface MatchRunReport {
+  considered: number;
+  matched: number;
+  added: number;
+  removed: number;
+}
+
+/**
+ * Apply the user's search to every open posting. New fits become NEW matches, scores of untouched matches refresh, and
+ * NEW matches that no longer fit (or whose posting closed) are removed. Anything the user acted on is left alone.
+ */
+export async function runMatchingForUser(db: Db, userId: string, now: Date): Promise<MatchRunReport> {
+  const criteria = await getJobCriteria(db, userId);
+  const postings = await db
+    .select({
+      id: jobPostings.id,
+      title: jobPostings.title,
+      location: jobPostings.location,
+      country: jobPostings.country,
+      remote: jobPostings.remote,
+      minYears: jobPostings.minYears,
+      postedAt: jobPostings.postedAt,
+    })
+    .from(jobPostings)
+    .where(isNull(jobPostings.closedAt));
+
+  const fits = new Map<string, number>();
+  for (const p of postings) {
+    const r = matchPosting(p, criteria, now);
+    if (r.ok) fits.set(p.id, r.score);
+  }
+
+  const existing = await db
+    .select({ id: jobMatches.id, postingId: jobMatches.postingId, status: jobMatches.status, score: jobMatches.score })
+    .from(jobMatches)
+    .where(eq(jobMatches.userId, userId));
+  const have = new Map(existing.map((m) => [m.postingId, m]));
+
+  const toInsert = [...fits].filter(([postingId]) => !have.has(postingId)).map(([postingId, score]) => ({ userId, postingId, score }));
+  for (let i = 0; i < toInsert.length; i += 500) {
+    await db.insert(jobMatches).values(toInsert.slice(i, i + 500)).onConflictDoNothing({ target: [jobMatches.userId, jobMatches.postingId] });
+  }
+
+  const staleIds = existing.filter((m) => m.status === "NEW" && !fits.has(m.postingId)).map((m) => m.id);
+  for (let i = 0; i < staleIds.length; i += 500) {
+    await db.delete(jobMatches).where(and(eq(jobMatches.userId, userId), eq(jobMatches.status, "NEW"), inArray(jobMatches.id, staleIds.slice(i, i + 500))));
+  }
+
+  for (const m of existing) {
+    const score = fits.get(m.postingId);
+    if (score !== undefined && score !== m.score && (m.status === "NEW" || m.status === "SAVED")) {
+      await db.update(jobMatches).set({ score }).where(and(eq(jobMatches.id, m.id), eq(jobMatches.userId, userId)));
+    }
+  }
+  return { considered: postings.length, matched: fits.size, added: toInsert.length, removed: staleIds.length };
+}
+
+export interface MatchRow {
+  matchId: string;
+  status: JobMatchStatus;
+  score: number;
+  company: string;
+  title: string;
+  location: string;
+  url: string;
+  minYears: number | null;
+  postedAt: Date | null;
+  ats: JobSourceAts;
+}
+
+/** Open, undecided matches first by score. Owner-scoped. */
+export async function listJobMatches(db: Db, userId: string, statuses: readonly JobMatchStatus[] = ["NEW", "SAVED"], limit = 200): Promise<MatchRow[]> {
+  return db
+    .select({
+      matchId: jobMatches.id,
+      status: jobMatches.status,
+      score: jobMatches.score,
+      company: jobSources.label,
+      title: jobPostings.title,
+      location: jobPostings.location,
+      url: jobPostings.url,
+      minYears: jobPostings.minYears,
+      postedAt: jobPostings.postedAt,
+      ats: jobSources.ats,
+    })
+    .from(jobMatches)
+    .innerJoin(jobPostings, eq(jobPostings.id, jobMatches.postingId))
+    .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
+    .where(and(eq(jobMatches.userId, userId), inArray(jobMatches.status, [...statuses]), isNull(jobPostings.closedAt)))
+    .orderBy(desc(jobMatches.score), sql`${jobPostings.postedAt} desc nulls last`, asc(jobMatches.id))
+    .limit(limit);
+}
+
+/** NEW/SAVED/DISMISSED only; queuing goes through queueJobMatches. Returns how many rows changed. */
+export async function setMatchStatus(db: Db, userId: string, matchIds: readonly string[], status: "SAVED" | "DISMISSED" | "NEW"): Promise<number> {
+  if (matchIds.length === 0) return 0;
+  const rows = await db
+    .update(jobMatches)
+    .set({ status })
+    .where(and(eq(jobMatches.userId, userId), inArray(jobMatches.id, [...matchIds]), inArray(jobMatches.status, ["NEW", "SAVED", "DISMISSED"])))
+    .returning({ id: jobMatches.id });
+  return rows.length;
+}
+
+export interface QueuedFromMatch {
+  applicationId: string;
+  attemptCount: number;
+  created: boolean;
+}
+
+export interface QueueMatchesResult {
+  queued: QueuedFromMatch[];
+  skipped: number;
+  noProfile: boolean;
+}
+
+/** Turn ticked matches into queued applications (same path as pasting a link). Never submits anything. */
+export async function queueJobMatches(db: Db, userId: string, matchIds: readonly string[]): Promise<QueueMatchesResult> {
+  const result: QueueMatchesResult = { queued: [], skipped: 0, noProfile: false };
+  if (matchIds.length === 0) return result;
+
+  const rows = await db
+    .select({ matchId: jobMatches.id, company: jobSources.label, title: jobPostings.title, url: jobPostings.url })
+    .from(jobMatches)
+    .innerJoin(jobPostings, eq(jobPostings.id, jobMatches.postingId))
+    .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
+    .where(and(eq(jobMatches.userId, userId), inArray(jobMatches.id, [...matchIds]), inArray(jobMatches.status, ["NEW", "SAVED"])));
+  result.skipped = matchIds.length - rows.length;
+
+  for (const row of rows) {
+    const r = await createApplication(db, userId, { jobUrl: row.url, company: row.company.slice(0, 200), role: row.title.slice(0, 200) });
+    if (r.kind === "no_profile") return { ...result, noProfile: true };
+    if (r.kind === "invalid") {
+      result.skipped += 1;
+      continue;
+    }
+    await db.update(jobMatches).set({ status: "QUEUED", applicationId: r.id }).where(and(eq(jobMatches.id, row.matchId), eq(jobMatches.userId, userId)));
+    if (r.kind === "created") result.queued.push({ applicationId: r.id, attemptCount: r.attemptCount, created: true });
+  }
+  return result;
+}

@@ -12,3 +12,7 @@ export const outreachSendPayload = z.object({
   version: z.number().int().positive(),
 });
 export type OutreachSendPayload = z.infer<typeof outreachSendPayload>;
+
+/** `force` ignores how recently each company list was read (the "Refresh now" button). */
+export const jobSyncPayload = z.object({ force: z.boolean().default(false) });
+export type JobSyncPayload = z.infer<typeof jobSyncPayload>;

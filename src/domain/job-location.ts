@@ -1,0 +1,108 @@
+import { hasWord } from "./job-text";
+
+/** How well a posting's location fits the user. Higher index is better. */
+export const LOCATION_TIERS = ["OTHER", "US", "REMOTE_US", "PREFERRED_STATE", "PREFERRED_CITY"] as const;
+export type LocationTier = (typeof LOCATION_TIERS)[number];
+
+export interface LocationInput {
+  readonly text: string;
+  /** ISO code or name when the job board provides one. */
+  readonly country?: string | null;
+  readonly remoteFlag?: boolean | null;
+}
+
+export interface LocationPrefs {
+  readonly cities: readonly string[];
+  readonly states: readonly string[];
+}
+
+export interface LocationVerdict {
+  readonly tier: LocationTier;
+  readonly remote: boolean;
+  /** True when at least one place in the text is in the United States (or is a bare "Remote"). */
+  readonly us: boolean;
+}
+
+const US_STATES: Readonly<Record<string, string>> = {
+  AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut", DE: "Delaware",
+  DC: "District of Columbia", FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois", IN: "Indiana", IA: "Iowa",
+  KS: "Kansas", KY: "Kentucky", LA: "Louisiana", ME: "Maine", MD: "Maryland", MA: "Massachusetts", MI: "Michigan", MN: "Minnesota",
+  MS: "Mississippi", MO: "Missouri", MT: "Montana", NE: "Nebraska", NV: "Nevada", NH: "New Hampshire", NJ: "New Jersey",
+  NM: "New Mexico", NY: "New York", NC: "North Carolina", ND: "North Dakota", OH: "Ohio", OK: "Oklahoma", OR: "Oregon",
+  PA: "Pennsylvania", RI: "Rhode Island", SC: "South Carolina", SD: "South Dakota", TN: "Tennessee", TX: "Texas", UT: "Utah",
+  VT: "Vermont", VA: "Virginia", WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming",
+};
+
+const FOREIGN = [
+  "canada", "toronto", "vancouver", "montreal", "ottawa", "calgary", "united kingdom", "uk", "london", "england", "scotland", "ireland",
+  "dublin", "germany", "berlin", "munich", "france", "paris", "netherlands", "amsterdam", "spain", "madrid", "barcelona", "portugal",
+  "lisbon", "poland", "warsaw", "india", "bangalore", "bengaluru", "hyderabad", "pune", "mumbai", "delhi", "chennai", "singapore",
+  "japan", "tokyo", "australia", "sydney", "melbourne", "brazil", "sao paulo", "mexico", "argentina", "colombia", "chile", "israel",
+  "tel aviv", "china", "beijing", "shanghai", "hong kong", "korea", "seoul", "emea", "apac", "latam", "europe", "philippines", "vietnam",
+  "uae", "dubai", "nigeria", "kenya", "south africa", "romania", "sweden", "stockholm", "denmark", "copenhagen", "norway", "finland",
+  "switzerland", "zurich", "italy", "milan", "turkey", "istanbul", "new zealand", "taiwan", "indonesia", "czech", "prague", "ukraine",
+  "lithuania", "estonia", "serbia", "bulgaria", "hungary", "budapest", "belgium", "brussels", "austria", "vienna", "greece", "pakistan",
+  "bangladesh", "egypt", "saudi arabia", "costa rica", "peru", "uruguay", "thailand", "malaysia", "kuala lumpur",
+];
+
+function isForeign(part: string): boolean {
+  const lower = part.toLowerCase();
+  const masked = lower.replace(/new mexico/g, "").replace(/\bindiana\b/g, "");
+  return FOREIGN.some((f) => hasWord(masked, f));
+}
+
+function stateCodeOf(part: string): string | null {
+  const abbr = /,\s*([A-Z]{2})(?:\b|$)/.exec(part);
+  if (abbr?.[1] && US_STATES[abbr[1]]) return abbr[1];
+  for (const [code, name] of Object.entries(US_STATES)) {
+    if (hasWord(part, name)) return code;
+  }
+  return null;
+}
+
+function isUnknownMulti(part: string): boolean {
+  return /^\d+\s+locations?$/i.test(part.trim()) || /^multiple locations?$/i.test(part.trim());
+}
+
+const COUNTRY_US = /^(us|usa|u\.s\.a?\.?|united states(?: of america)?)$/i;
+
+/** Classify a posting's location text. Multiple places ("A; B | C") are scored by the best one. */
+export function classifyLocation(input: LocationInput, prefs: LocationPrefs): LocationVerdict {
+  const wanted = new Set(prefs.states.map((s) => s.toUpperCase()));
+  const country = input.country?.trim() ?? "";
+  const countryKnown = country.length > 0;
+  const countryIsUs = countryKnown && COUNTRY_US.test(country);
+
+  const parts = input.text.split(/[;|•·]/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) parts.push("");
+
+  let bestIndex = 0;
+  let remote = input.remoteFlag === true;
+  let us = false;
+
+  for (const part of parts) {
+    if (hasWord(part, "remote") || hasWord(part, "anywhere")) remote = true;
+    let tier: LocationTier = "OTHER";
+    const foreign = isForeign(part) || (countryKnown && !countryIsUs && parts.length === 1);
+    if (!foreign) {
+      const state = stateCodeOf(part);
+      const mentionsUs = /\b(united states|usa|u\.s\.)\b/i.test(part) || /\bUS\b/.test(part) || countryIsUs;
+      const isRemotePart = hasWord(part, "remote") || input.remoteFlag === true;
+      if (prefs.cities.some((c) => hasWord(part, c)) && (state === null || wanted.size === 0 || wanted.has(state))) {
+        tier = "PREFERRED_CITY";
+      } else if (state && wanted.has(state)) {
+        tier = "PREFERRED_STATE";
+      } else if (isRemotePart && (state === null || mentionsUs)) {
+        tier = "REMOTE_US";
+      } else if (state || mentionsUs || isUnknownMulti(part)) {
+        tier = "US";
+      } else if (isRemotePart) {
+        tier = "REMOTE_US";
+      }
+      if (tier !== "OTHER") us = true;
+    }
+    const idx = LOCATION_TIERS.indexOf(tier);
+    if (idx > bestIndex) bestIndex = idx;
+  }
+  return { tier: LOCATION_TIERS[bestIndex] ?? "OTHER", remote, us };
+}
