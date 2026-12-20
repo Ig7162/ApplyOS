@@ -14,6 +14,7 @@ export default async function DashboardPage() {
       </header>
       <nav className="flex gap-4 text-sm">
         <Link href="/applications" className="underline">Applications</Link>
+        <Link href="/outreach" className="underline">Outreach</Link>
         <Link href="/profile" className="underline">Profile &amp; resume</Link>
       </nav>
       <p className="text-sm text-zinc-600 dark:text-zinc-400">Queue job postings under Applications; the live view opens when a run needs you.</p>

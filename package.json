@@ -24,6 +24,7 @@
     "gateway:dev": "tsx watch --env-file=.env src/gateway/index.ts",
     "gateway:docker": "tsx src/gateway/index.ts",
     "dev:seed": "tsx --env-file=.env scripts/dev/seed.ts",
+    "dev:outreach-seed": "tsx --env-file=.env scripts/dev/outreach-seed.ts",
     "dev:enqueue": "tsx --env-file=.env scripts/dev/enqueue.ts",
     "dev:token": "tsx --env-file=.env scripts/dev/token.ts",
     "dev:signal": "tsx --env-file=.env scripts/dev/signal.ts"
