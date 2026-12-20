@@ -4,8 +4,8 @@ import type { Redis } from "ioredis";
 import { applications } from "@/db/schema";
 import type { Db } from "@/db/application-transitions";
 import { signalsStreamKey } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN } from "./names";
-import { applicationRunPayload } from "./payloads";
+import { QUEUE_APPLICATION_RUN, QUEUE_OUTREACH_SEND } from "./names";
+import { applicationRunPayload, outreachSendPayload } from "./payloads";
 import { runSignal, SIGNAL_STREAM_MAXLEN, SIGNAL_STREAM_TTL_SECONDS, type RunSignal } from "./signals";
 
 export function createRunQueue(connection: Redis) {
@@ -33,4 +33,28 @@ export async function sendRunSignal(redis: Redis, applicationId: string, signal:
   const key = signalsStreamKey(applicationId);
   await redis.xadd(key, "MAXLEN", "~", SIGNAL_STREAM_MAXLEN, "*", "data", JSON.stringify(parsed));
   await redis.expire(key, SIGNAL_STREAM_TTL_SECONDS);
+}
+
+export function createOutreachQueue(connection: Redis) {
+  return new Queue(QUEUE_OUTREACH_SEND, { connection });
+}
+
+/** BullMQ job ids cannot contain ":", so this uses a dash. One job per (draft, approved version). */
+export function outreachSendJobId(draftId: string, version: number): string {
+  return `${draftId}-v${version}`;
+}
+
+/**
+ * Queues an approved email. `delayMs` is the undo window: editing or rejecting the draft before it elapses makes the
+ * job a no-op (the worker's claim fails). attempts: 1 and removal on finish: a send is never retried automatically.
+ */
+export async function enqueueOutreachSend(queue: Queue, draftId: string, version: number, delayMs: number) {
+  const payload = outreachSendPayload.parse({ draftId, version });
+  return queue.add("send", payload, {
+    jobId: outreachSendJobId(draftId, version),
+    delay: delayMs,
+    attempts: 1,
+    removeOnComplete: true,
+    removeOnFail: true,
+  });
 }

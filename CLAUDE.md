@@ -155,6 +155,7 @@ Rules:
 - Use `jobId = applications.id` so a job cannot be enqueued twice. Enqueue with `attempts: 1` (never auto-retry a run: it could double-submit) and `removeOnComplete/removeOnFail: true` so a user retry (FAILED -> QUEUED) can re-enqueue under the same id.
 - Redis connections for the worker need `maxRetriesPerRequest: null`.
 - Worker concurrency must not exceed container capacity (`MAX_RUNNERS`). `maxStalledCount: 0`: a crashed worker's job fails instead of re-running.
+- Outreach emails use their own queue (`outreach-send`): the Next app enqueues on approval with `jobId = <draftId>-v<contentVersion>`, a delay (`OUTREACH_SEND_DELAY_MS`, the undo window), `attempts: 1`. The worker claims APPROVED -> SENDING for that exact version BEFORE it contacts the mail server, so an edit, reject or manual send in the meantime makes the job a no-op. A send is never retried automatically; a crash mid-send leaves SENDING and the reaper fails it as delivery unknown. Mail goes From our domain with the user's name, Reply-To the user, Bcc the user (`OUTREACH_BCC_SELF`), and a deterministic Message-ID per (draft, version). Never log addresses or bodies; failure reasons use SMTP codes only.
 - Human -> worker signals (RESUME, CANCEL) travel on a per-run Redis Stream (`applyos:run:<id>:signals`), not pub/sub, so none are lost. Status changes are also published on `applyos:app-status` for the gateway.
 - While a human acts (AWAITING_HUMAN) automation is read-only: it only polls the page and listens for signals. CAPTCHAs are never solved or bypassed by automation.
 - Job payloads are zod-validated types in `src/queue`.
@@ -189,4 +190,5 @@ Rules:
 - Replace `LocalDiskStorage` with S3/GCS (same `ObjectStorage` interface) before real users; serve downloads from a separate origin or keep `Content-Disposition: attachment` + `nosniff`.
 - Add malware scanning for uploads and a per-user upload quota before real users.
 - Before real users: route runner Chromium through an egress proxy that blocks private IP ranges (SSRF), and put a Docker socket proxy in front of the worker.
+- Outreach send: no per-user daily send cap or rate limit yet (add before real users); attachments (resume) are not sent; configure SPF/DKIM/DMARC for `MAIL_FROM_ADDRESS` before sending real mail; draft generation (LLM) is not built.
 - Runs do not survive a worker restart (they fail as `WORKER_SHUTDOWN` and the user retries).

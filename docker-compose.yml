@@ -28,6 +28,13 @@ services:
       timeout: 3s
       retries: 10
 
+  # Dev SMTP sink: the worker sends outreach here. Read mail at http://localhost:8025.
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
   # ---- Runtime services (opt in with: docker compose --profile runtime up) ----
   # Dev only: the worker holds the Docker socket, which is root-equivalent on the host.
   worker:
@@ -43,6 +50,8 @@ services:
       RUNNER_NETWORK: applyos_runners
       RUNNER_CHROMIUM_NO_SANDBOX: ${RUNNER_CHROMIUM_NO_SANDBOX:-false}
       WORKER_HOST_ID: compose
+      MAIL_SMTP_URL: smtp://mailpit:1025
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-outreach@applyos.local}
     volumes:
       - .:/app
       - worker_node_modules:/app/node_modules

@@ -114,6 +114,10 @@ async function transitionDraft(exec: Db, params: TransitionParams): Promise<Outr
       actor: actorKind(params.actor),
     });
 
+    if (params.to !== "APPROVED" && params.expectedVersion !== undefined && params.expectedVersion !== row.contentVersion) {
+      throw new OutreachTransitionError("VERSION_MISMATCH", "The draft changed after this job was queued");
+    }
+
     if (params.to === "APPROVED") {
       if (params.expectedVersion !== row.contentVersion) {
         throw new OutreachTransitionError(
@@ -332,11 +336,13 @@ export function reopenFailedOutreach(exec: Db, userId: string, draftId: string):
 
 /**
  * Worker claim: APPROVED -> SENDING (EMAIL only). Call this BEFORE talking to the mail provider and send
- * only if it returns a draft. Use `effectiveMessage(draft)` for the body.
+ * only if it returns a draft. Use `effectiveMessage(draft)` for the body. Pass the content version the job was
+ * queued for so a stale job can never send a newer version early.
  */
-export function claimOutreachForSending(exec: Db, draftId: string): Promise<OutreachDraft> {
+export function claimOutreachForSending(exec: Db, draftId: string, expectedVersion?: number): Promise<OutreachDraft> {
   return transitionDraft(exec, {
     draftId,
+    ...(expectedVersion !== undefined ? { expectedVersion } : {}),
     actor: { kind: "WORKER" },
     to: "SENDING",
     message: "Claimed for sending",
