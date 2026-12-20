@@ -79,7 +79,7 @@ function ActionForm(props: {
   );
 }
 
-export function DraftCard({ draft }: { draft: DraftCardData }) {
+export function DraftCard({ draft, sendDelaySeconds }: { draft: DraftCardData; sendDelaySeconds: number }) {
   const effective = draft.editedMessage ?? draft.generatedMessage;
   const editable = draft.status === "DRAFT" || draft.status === "APPROVED";
   const wasEdited = draft.editedMessage !== null && draft.editedMessage !== draft.generatedMessage;
@@ -137,7 +137,10 @@ export function DraftCard({ draft }: { draft: DraftCardData }) {
           <input type="hidden" name="expectedVersion" value={draft.contentVersion} />
           {draft.status === "APPROVED" ? (
             <p className="text-sm text-amber-700 dark:text-amber-400">
-              Approved. Saving any change clears the approval and you will need to approve again.
+              {draft.channel === "EMAIL"
+                ? `Approved. It is sent about ${sendDelaySeconds} seconds after approval, with replies going to you. Saving a change or rejecting before then cancels it.`
+                : "Approved. Send it yourself, then mark it sent."}{" "}
+              Saving any change clears the approval.
             </p>
           ) : null}
           <label className="flex flex-col gap-1 text-sm">
@@ -194,11 +197,11 @@ export function DraftCard({ draft }: { draft: DraftCardData }) {
           <pre className="whitespace-pre-wrap font-sans">{effective}</pre>
           {draft.status === "FAILED" && draft.failureReason ? (
             <span role="alert" className="text-red-600">
-              Failed: {draft.failureReason}. Check your sent mail before approving it again, in case it did go out.
+              Failed: {draft.failureReason} Check your inbox for a copy before approving it again, in case it did go out.
             </span>
           ) : null}
           {draft.status === "SENDING" ? (
-            <span className="text-zinc-500">Sending. If this stays here, check your sent mail before doing anything else.</span>
+            <span className="text-zinc-500">Sending now. If this stays here, check your inbox for a copy before doing anything else.</span>
           ) : null}
         </div>
       )}

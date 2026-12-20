@@ -1,12 +1,16 @@
 import Link from "next/link";
+import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { DraftCard } from "@/components/outreach/draft-card";
 import { db } from "@/db";
 import { listOwnedOutreachDrafts } from "@/db/outreach-queries";
+import { env } from "@/lib/env";
 import { verifySession } from "@/lib/session";
 
 export default async function OutreachPage() {
   const { userId } = await verifySession();
   const drafts = await listOwnedOutreachDrafts(db, userId);
+  const sendDelaySeconds = Math.round(env.OUTREACH_SEND_DELAY_MS / 1000);
+  const inFlight = drafts.some((d) => d.status === "SENDING" || (d.status === "APPROVED" && d.channel === "EMAIL"));
 
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
@@ -14,6 +18,7 @@ export default async function OutreachPage() {
         <h1 className="text-2xl font-semibold">Outreach</h1>
         <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
       </header>
+      <AutoRefresh active={inFlight} />
       <p className="text-sm text-zinc-600 dark:text-zinc-400">
         Nothing is sent without your approval. Editing an approved draft clears the approval, so what goes out is always the version you approved.
       </p>
@@ -25,6 +30,7 @@ export default async function OutreachPage() {
             <DraftCard
               // Remount on any server-side change so local edit state never outlives the version it was based on.
               key={`${d.id}:${d.contentVersion}:${d.status}`}
+              sendDelaySeconds={sendDelaySeconds}
               draft={{
                 id: d.id,
                 channel: d.channel,

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 const bool = z.enum(["true", "false"]).default("false").transform((v) => v === "true");
+const boolDefaultTrue = z.enum(["true", "false"]).default("true").transform((v) => v === "true");
 
 const schema = z.object({
   DATABASE_URL: z.string().url(),
@@ -16,14 +17,36 @@ const schema = z.object({
   HUMAN_WAIT_TIMEOUT_MS: z.coerce.number().int().positive().default(30 * 60_000),
   RUNNER_MAX_LIFETIME_MS: z.coerce.number().int().positive().default(60 * 60_000),
   WORKER_HOST_ID: z.string().default("local"),
+
+  /** Outreach email. Without MAIL_SMTP_URL the send worker stays off and approved emails wait. Never log this URL: it holds credentials. */
+  MAIL_SMTP_URL: z.string().url().optional(),
+  /** Sender address. Use a domain you control with SPF/DKIM; replies go to the user via Reply-To. */
+  MAIL_FROM_ADDRESS: z.string().email().default("outreach@applyos.local"),
+  OUTREACH_SEND_CONCURRENCY: z.coerce.number().int().positive().default(2),
+  /** Must match the Next app's OUTREACH_SEND_DELAY_MS; the reaper uses it to spot approved emails that lost their job. */
+  OUTREACH_SEND_DELAY_MS: z.coerce.number().int().nonnegative().default(30_000),
+  /** A draft stuck in SENDING longer than this is failed as "delivery unknown" (never retried automatically). */
+  OUTREACH_SENDING_TIMEOUT_MS: z.coerce.number().int().positive().default(10 * 60_000),
+  /** Blind-copy the user on every send so they have a record and can verify delivery. */
+  OUTREACH_BCC_SELF: boolDefaultTrue,
 });
 
 export type WorkerEnv = z.infer<typeof schema>;
+
+/** Production mail must use TLS: smtps://, or smtp:// with ?requireTLS=true. */
+export function smtpUrlUsesTls(value: string): boolean {
+  const url = new URL(value);
+  return url.protocol === "smtps:" || url.searchParams.get("requireTLS") === "true";
+}
 
 export function loadWorkerEnv(source: NodeJS.ProcessEnv = process.env): WorkerEnv {
   const env = schema.parse(source);
   if (env.NODE_ENV === "production" && env.RUNNER_CHROMIUM_NO_SANDBOX) {
     throw new Error("RUNNER_CHROMIUM_NO_SANDBOX is not allowed in production");
+  }
+  if (env.NODE_ENV === "production" && env.MAIL_SMTP_URL) {
+    if (!source.MAIL_FROM_ADDRESS) throw new Error("MAIL_FROM_ADDRESS must be set in production when MAIL_SMTP_URL is set");
+    if (!smtpUrlUsesTls(env.MAIL_SMTP_URL)) throw new Error("MAIL_SMTP_URL must use TLS in production (smtps:// or ?requireTLS=true)");
   }
   return env;
 }

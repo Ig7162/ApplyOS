@@ -45,3 +45,4 @@ next-env.d.ts
 
 # local dev uploads (private object storage)
 /.data/
+.pnpm-store/
