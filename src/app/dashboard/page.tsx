@@ -13,6 +13,7 @@ export default async function DashboardPage() {
         </form>
       </header>
       <nav className="flex gap-4 text-sm">
+        <Link href="/jobs" className="underline">Jobs</Link>
         <Link href="/applications" className="underline">Applications</Link>
         <Link href="/outreach" className="underline">Outreach</Link>
         <Link href="/profile" className="underline">Profile &amp; resume</Link>

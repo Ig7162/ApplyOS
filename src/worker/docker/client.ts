@@ -24,7 +24,11 @@ const is404 = (e: unknown) => (e as { statusCode?: number }).statusCode === 404;
 export function createDockerClient(docker = new Docker()): DockerClient {
   return {
     async createAndStart(spec) {
-      const container = await docker.createContainer(spec);
+      // dockerode turns the WHOLE options object into the URL's query string unless `_query` is given. The spec holds
+      // the seccomp profile (tens of KB), which the socket proxy rejects as "414 URI Too Long". Only `name` is a query
+      // parameter of /containers/create; everything else belongs in the body.
+      const { name, ...body } = spec;
+      const container = await docker.createContainer({ _query: name ? { name } : {}, _body: body } as unknown as ContainerCreateOptions);
       await container.start();
       return container.id;
     },

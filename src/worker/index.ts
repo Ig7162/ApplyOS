@@ -4,8 +4,10 @@ import { chromium } from "playwright-core";
 import { db } from "@/db";
 import { logger } from "@/lib/logger";
 import { createRedis } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND } from "@/queue/names";
-import { createOutreachQueue, createRunQueue } from "@/queue/enqueue";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND } from "@/queue/names";
+import { createJobSyncQueue, createOutreachQueue, createRunQueue } from "@/queue/enqueue";
+import { jobSyncPayload } from "@/queue/payloads";
+import { runJobSync } from "./processors/job-sync";
 import { stubFiller } from "./automation/stub-filler";
 import { createDockerClient } from "./docker/client";
 import { loadWorkerEnv } from "./env";
@@ -79,6 +81,33 @@ async function main() {
   if (!outreachWorker) logger.warn("MAIL_SMTP_URL is not set: outreach emails will not be sent");
   outreachWorker?.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "outreach job failed"));
 
+  // Job discovery: one run at a time (concurrency 1); upserts are idempotent if two hosts ever overlap.
+  const jobSyncQueue = env.JOB_SYNC_ENABLED ? createJobSyncQueue(createRedis(env.REDIS_URL, { blocking: true })) : null;
+  const jobSyncWorker = jobSyncQueue
+    ? new Worker(
+        QUEUE_JOB_SYNC,
+        async (job) => {
+          const { force } = jobSyncPayload.parse(job.data ?? {});
+          await runJobSync(
+            {
+              db, log: logger, now: () => new Date(),
+              sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+              minAgeMs: Math.floor(env.JOB_SYNC_INTERVAL_MINUTES * 60_000 * 0.9),
+              gapMs: env.JOB_SYNC_REQUEST_GAP_MS,
+              maxSourcesPerRun: env.JOB_SYNC_MAX_SOURCES_PER_RUN,
+              fetcher: { fetch: (url, init) => fetch(url, init), now: () => new Date(), gapMs: env.JOB_SYNC_REQUEST_GAP_MS, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) },
+            },
+            force,
+          );
+        },
+        { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 1, lockDuration: 10 * 60_000, maxStalledCount: 0 },
+      )
+    : null;
+  if (jobSyncQueue) {
+    await jobSyncQueue.upsertJobScheduler("job-sync", { every: env.JOB_SYNC_INTERVAL_MINUTES * 60_000 }, { name: "sync", data: { force: false } });
+  }
+  jobSyncWorker?.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job sync failed"));
+
   runWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job failed"));
   logger.info({ maxRunners: env.MAX_RUNNERS, host: env.WORKER_HOST_ID }, "worker started");
 
@@ -88,7 +117,7 @@ async function main() {
     stopping = true;
     logger.info({ sig }, "shutting down");
     abortAllRuns(active); // runs fail as WORKER_SHUTDOWN and tear down their containers
-    await Promise.allSettled([runWorker.close(), maintWorker.close(), outreachWorker?.close()]);
+    await Promise.allSettled([runWorker.close(), maintWorker.close(), outreachWorker?.close(), jobSyncWorker?.close()]);
     process.exit(0);
   };
   process.on("SIGTERM", () => void shutdown("SIGTERM"));

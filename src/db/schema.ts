@@ -19,6 +19,7 @@ import {
   type EeoDefaults,
   type EeoEnvelope,
   type EventMetadata,
+  type JobCriteria,
   type ResumeData,
 } from "./types";
 
@@ -61,6 +62,11 @@ export const outreachStatus = pgEnum("outreach_status", [
   "REJECTED",
   "FAILED",
 ]);
+
+/** Where a job list comes from. WORKDAY slugs are `tenant/wdN/site`. */
+export const jobSourceAts = pgEnum("job_source_ats", ["GREENHOUSE", "LEVER", "ASHBY", "WORKDAY"]);
+
+export const jobMatchStatus = pgEnum("job_match_status", ["NEW", "SAVED", "DISMISSED", "QUEUED"]);
 
 /* -------------------------------------------------------------------------- */
 /* Shared column helpers                                                      */
@@ -482,3 +488,103 @@ export type NewOutreachEvent = typeof outreachEvents.$inferInsert;
 export type ApplicationStatus = (typeof applicationStatus.enumValues)[number];
 export type OutreachStatus = (typeof outreachStatus.enumValues)[number];
 export type OutreachChannel = (typeof outreachChannel.enumValues)[number];
+
+/* -------------------------------------------------------------------------- */
+/* Job discovery                                                              */
+/* -------------------------------------------------------------------------- */
+
+/** A company job list on a public ATS. Shared by all users; the worker fetches each one on a schedule. */
+export const jobSources = pgTable(
+  "job_sources",
+  {
+    id: id(),
+    ats: jobSourceAts("ats").notNull(),
+    slug: text("slug").notNull(),
+    label: text("label").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    lastSyncedAt: tstz("last_synced_at"),
+    /** A short code only (NOT_FOUND, HTTP_ERROR, ...), never a response body. */
+    lastErrorCode: text("last_error_code"),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    openJobCount: integer("open_job_count").notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("job_sources_ats_slug_uq").on(t.ats, t.slug),
+    index("job_sources_enabled_synced_idx").on(t.enabled, t.lastSyncedAt),
+    check("job_sources_failures_nonneg", sql`${t.consecutiveFailures} >= 0`),
+  ],
+);
+
+/** One open role. Only what the inbox needs: no description text is stored. */
+export const jobPostings = pgTable(
+  "job_postings",
+  {
+    id: id(),
+    sourceId: uuid("source_id")
+      .notNull()
+      .references(() => jobSources.id, { onDelete: "cascade" }),
+    externalId: text("external_id").notNull(),
+    title: text("title").notNull(),
+    location: text("location").notNull().default(""),
+    country: text("country"),
+    remote: boolean("remote"),
+    url: text("url").notNull(),
+    urlNormalized: text("url_normalized").notNull(),
+    /** Highest "N years of experience" the posting text asks for; null when it asks for none or text was not available. */
+    minYears: integer("min_years"),
+    postedAt: tstz("posted_at"),
+    firstSeenAt: tstz("first_seen_at").notNull().defaultNow(),
+    lastSeenAt: tstz("last_seen_at").notNull().defaultNow(),
+    closedAt: tstz("closed_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("job_postings_source_external_uq").on(t.sourceId, t.externalId),
+    index("job_postings_open_idx").on(t.closedAt, t.lastSeenAt),
+    index("job_postings_source_idx").on(t.sourceId),
+  ],
+);
+
+/** The user's saved search (one per user). */
+export const jobSearches = pgTable(
+  "job_searches",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    criteria: jsonb("criteria").$type<JobCriteria>().notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex("job_searches_user_uq").on(t.userId)],
+);
+
+/** A posting that fits a user's search. The user decides what gets queued; nothing is applied to automatically. */
+export const jobMatches = pgTable(
+  "job_matches",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    postingId: uuid("posting_id")
+      .notNull()
+      .references(() => jobPostings.id, { onDelete: "cascade" }),
+    score: integer("score").notNull(),
+    status: jobMatchStatus("status").notNull().default("NEW"),
+    applicationId: uuid("application_id").references(() => applications.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("job_matches_user_posting_uq").on(t.userId, t.postingId),
+    index("job_matches_user_status_score_idx").on(t.userId, t.status, t.score.desc()),
+    check("job_matches_score_range", sql`${t.score} between 0 and 100`),
+  ],
+);
+
+export type JobSourceAts = (typeof jobSourceAts.enumValues)[number];
+export type JobMatchStatus = (typeof jobMatchStatus.enumValues)[number];

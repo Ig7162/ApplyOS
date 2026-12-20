@@ -3,9 +3,9 @@ import type { Queue } from "bullmq";
 import type { Redis } from "ioredis";
 import { env } from "./env";
 import { createRedis } from "./redis";
-import { createOutreachQueue, createRunQueue } from "@/queue/enqueue";
+import { createJobSyncQueue, createOutreachQueue, createRunQueue } from "@/queue/enqueue";
 
-const g = globalThis as unknown as { applyosRedis?: Redis; applyosRunQueue?: Queue; applyosOutreachQueue?: Queue };
+const g = globalThis as unknown as { applyosRedis?: Redis; applyosRunQueue?: Queue; applyosOutreachQueue?: Queue; applyosJobSyncQueue?: Queue };
 
 /** Non-blocking Redis connection for the Next app (signals, enqueue). One per process. */
 export function getRedis(): Redis {
@@ -21,4 +21,9 @@ export function getRunQueue(): Queue {
 export function getOutreachQueue(): Queue {
   g.applyosOutreachQueue ??= createOutreachQueue(createRedis(env.REDIS_URL, { blocking: true }));
   return g.applyosOutreachQueue;
+}
+
+export function getJobSyncQueue(): Queue {
+  g.applyosJobSyncQueue ??= createJobSyncQueue(createRedis(env.REDIS_URL, { blocking: true }));
+  return g.applyosJobSyncQueue;
 }

@@ -4,8 +4,8 @@ import type { Redis } from "ioredis";
 import { applications } from "@/db/schema";
 import type { Db } from "@/db/application-transitions";
 import { signalsStreamKey } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_OUTREACH_SEND } from "./names";
-import { applicationRunPayload, outreachSendPayload } from "./payloads";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND } from "./names";
+import { applicationRunPayload, jobSyncPayload, outreachSendPayload } from "./payloads";
 import { runSignal, SIGNAL_STREAM_MAXLEN, SIGNAL_STREAM_TTL_SECONDS, type RunSignal } from "./signals";
 
 export function createRunQueue(connection: Redis) {
@@ -53,6 +53,20 @@ export async function enqueueOutreachSend(queue: Queue, draftId: string, version
   return queue.add("send", payload, {
     jobId: outreachSendJobId(draftId, version),
     delay: delayMs,
+    attempts: 1,
+    removeOnComplete: true,
+    removeOnFail: true,
+  });
+}
+
+export function createJobSyncQueue(connection: Redis) {
+  return new Queue(QUEUE_JOB_SYNC, { connection });
+}
+
+/** "Refresh now". One job id, so pressing the button repeatedly while a refresh is queued or running adds nothing. */
+export async function enqueueJobSyncNow(queue: Queue) {
+  return queue.add("sync-now", jobSyncPayload.parse({ force: true }), {
+    jobId: "job-sync-now",
     attempts: 1,
     removeOnComplete: true,
     removeOnFail: true,
