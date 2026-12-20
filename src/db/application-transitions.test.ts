@@ -105,6 +105,15 @@ describe("live view tokens", () => {
     expect(await redeemLiveViewToken(db, app.id, token)).not.toBeNull();
   });
 
+  it("a different user cannot redeem or burn the token; the owner still can, once", async () => {
+    const app = await toRunning();
+    const { user: other } = await seedApplication(db);
+    const { token } = await issueLiveViewToken(db, app.id, "VIEW");
+    expect(await redeemLiveViewToken(db, app.id, token, other.id)).toBeNull();
+    expect(await redeemLiveViewToken(db, app.id, token, app.userId)).toMatchObject({ userId: app.userId, scope: "VIEW" });
+    expect(await redeemLiveViewToken(db, app.id, token, app.userId)).toBeNull();
+  });
+
   it("rejects an expired token", async () => {
     const app = await toRunning();
     const { token } = await issueLiveViewToken(db, app.id, "VIEW", new Date(Date.now() - 10 * 60_000));

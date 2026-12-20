@@ -54,8 +54,8 @@ export default async function JobsPage() {
       <section className="flex flex-col gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
         <h2 className="text-lg font-medium">LinkedIn and Indeed</h2>
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
-          ApplyOS does not read these sites (they ban accounts that automate them). Open a search in your own browser, find a role, then paste its link under
-          {" "}<Link href="/applications" className="underline">Applications</Link> to queue it.
+          ApplyOS does not read these sites (they ban accounts that automate them). Open a search in your own browser, find a role, open its Apply button, and paste the company&apos;s application page link under
+          {" "}<Link href="/applications" className="underline">Applications</Link>.
         </p>
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
           {links.map((l) => (

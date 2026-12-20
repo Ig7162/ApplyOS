@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import pino from "pino";
 import WebSocket, { WebSocketServer } from "ws";
 import { transitionApplication, updateLiveRunnerFields } from "@/db/application-transitions";
-import { issueLiveViewToken } from "@/db/live-view-tokens";
+import { issueLiveViewToken, redeemLiveViewToken } from "@/db/live-view-tokens";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { deriveRunnerSecret } from "@/lib/runner-secret";
 import { createGateway, type StatusEvent } from "./server";
@@ -170,6 +170,23 @@ describe("gateway", () => {
     expect(await code).toBe(4009);
   });
 
+  it("ignores status events for applications nobody is watching", async () => {
+    await start();
+    const app = await liveApp();
+    emit({ id: app.id, status: "RUNNING", attempt: 0 });
+    emit({ id: "00000000-0000-4000-8000-000000000001", status: "SUBMITTED", attempt: 3 });
+    expect(gw.trackedApplicationCount()).toBe(0);
+
+    // A watched app is tracked while its session is open and released when it closes.
+    const { token } = await issueLiveViewToken(db, app.id, "VIEW");
+    const { ws } = await connect(app.id, token);
+    expect(gw.trackedApplicationCount()).toBe(1);
+    const code = closed(ws!);
+    emit({ id: app.id, status: "SUBMITTED", attempt: 0 });
+    expect(await code).toBe(4009);
+    expect(gw.trackedApplicationCount()).toBe(0);
+  });
+
   it("closes the connection on an unsupported RFB message", async () => {
     await start();
     const app = await liveApp();
@@ -253,7 +270,9 @@ describe("gateway session check", () => {
     const app = await liveApp();
     await start({ authenticate: async () => ({ userId: "00000000-0000-4000-8000-000000000000" }) });
     const { token } = await issueLiveViewToken(db, app.id, "VIEW");
-    expect((await connectWithCookie(app.id, token, COOKIE)).status).toBe(403);
+    // Refused at the redeem itself, so the owner's single-use token is not burned.
+    expect((await connectWithCookie(app.id, token, COOKIE)).status).toBe(401);
+    expect(await redeemLiveViewToken(db, app.id, token, app.userId)).not.toBeNull();
   });
 
   it("treats an authenticator that throws as a server error, never as access", async () => {

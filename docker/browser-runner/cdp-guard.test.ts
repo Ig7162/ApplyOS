@@ -70,4 +70,20 @@ describe("cdp-guard", () => {
     expect(upstreamHeaders?.authorization).toBeUndefined();
     ws!.close();
   });
+
+  it("answers 503 (and keeps serving) when Chrome returns 200 with invalid JSON", async () => {
+    const badChrome = http.createServer((_req, res) => res.writeHead(200, { "content-type": "application/json" }).end("<html>not json"));
+    await new Promise<void>((r) => badChrome.listen(0, "127.0.0.1", r));
+    const badGuard = createCdpGuard({ secret: SECRET, chromeHost: "127.0.0.1", chromePort: (badChrome.address() as AddressInfo).port });
+    await new Promise<void>((r) => badGuard.listen(0, "127.0.0.1", r));
+    const port = (badGuard.address() as AddressInfo).port;
+    try {
+      const health = () => new Promise<number>((r) => http.get({ port, path: "/healthz" }, (res) => r(res.statusCode ?? 0)));
+      expect(await health()).toBe(503);
+      expect(await health()).toBe(503); // still alive after the first bad response
+    } finally {
+      badGuard.close();
+      badChrome.close();
+    }
+  });
 });

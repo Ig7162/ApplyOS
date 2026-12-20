@@ -1,6 +1,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import { transitionApplication, type Db } from "@/db/application-transitions";
 import { applications, candidateProfiles, type ApplicationStatus } from "@/db/schema";
+import { isBlockedSite } from "@/domain/job-posting";
 import { normalizeJobUrl } from "@/domain/job-url";
 import { z } from "zod";
 
@@ -21,6 +22,13 @@ export async function createApplication(db: Db, userId: string, raw: z.infer<typ
   const input = newApplicationInput.parse(raw);
   const url = normalizeJobUrl(input.jobUrl);
   if (!url.ok) return { kind: "invalid", error: url.error };
+  // The runner would open the link in an automated browser, which gets LinkedIn and Indeed accounts banned.
+  if (isBlockedSite(new URL(url.url).hostname)) {
+    return {
+      kind: "invalid",
+      error: "ApplyOS does not automate LinkedIn or Indeed. Paste the company's own application link instead (the page the site's Apply button opens).",
+    };
+  }
 
   const [profile] = await db
     .select({ id: candidateProfiles.id })

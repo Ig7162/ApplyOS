@@ -19,6 +19,26 @@ describe("matchPosting", () => {
     expect(reason(post({ title: "Associate Software Engineer" }))).toBe("OK");
     expect(reason(post({ title: "Software Engineer" }))).toBe("OK");
   });
+  it("accepts the common entry-level engineering titles", () => {
+    for (const title of [
+      "Full Stack Engineer", "Backend Engineer", "Frontend Engineer", "Software Development Engineer", "Web Developer", "Salesforce Developer",
+      "Programmer Analyst", "Applications Developer", "Application Engineer", "Systems Engineer", "Platform Engineer", "Cloud Engineer", "Data Engineer",
+      "Engineer I", "Developer I", "Entry-Level Developer", "Software Quality Engineer", "Site Reliability Engineer",
+      "DevOps Engineer", "Security Engineer", "Software Engineer I",
+    ]) {
+      expect(reason(post({ title })), title).toBe("OK");
+    }
+  });
+  it("rejects non-software engineering disciplines and non-engineering functions", () => {
+    for (const title of [
+      "Mechanical Engineer", "Electrical Engineer", "Civil Engineer", "Chemical Engineer", "Biomedical Engineer", "Industrial Engineer", "Aerospace Engineer",
+      "Structural Engineer", "Hardware Engineer", "Firmware Engineer", "Sales Engineer", "Solutions Engineer", "Field Engineer", "Account Executive",
+      "Technical Recruiter", "Engineering Technician", "Engineering Manager", "Technical Lead, Payments", "Software Engineer Intern", "Senior Software Engineer",
+      "Software Engineer III", "Staff Engineer", "Principal Engineer", "IT Support Specialist", "Member of Technical Staff", "Staff Machine Learning Engineer", "Staff Mobile Engineer",
+    ]) {
+      expect(reason(post({ title })), title).not.toBe("OK");
+    }
+  });
   it("keeps 'associate' to engineering roles", () => {
     expect(reason(post({ title: "Associate Product Manager" }))).toBe("TITLE");
     expect(reason(post({ title: "Sales Associate" }))).toBe("TITLE");

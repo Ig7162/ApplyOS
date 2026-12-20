@@ -29,7 +29,23 @@ export function createDockerClient(docker = new Docker()): DockerClient {
       // parameter of /containers/create; everything else belongs in the body.
       const { name, ...body } = spec;
       const container = await docker.createContainer({ _query: name ? { name } : {}, _body: body } as unknown as ContainerCreateOptions);
-      await container.start();
+      try {
+        await container.start();
+      } catch (startError) {
+        // The name is fixed per application, so a leaked container would make every retry fail with 409 "name in use"
+        // and hide this error. Remove it, then surface the real start failure.
+        try {
+          await container.remove({ force: true });
+        } catch (removeError) {
+          if (!is404(removeError)) {
+            // Keep the real start failure as the cause, but say the container may still exist so it is not a silent leak.
+            throw new Error(`${String(startError)} (cleanup also failed; the reaper will collect the orphan: ${String(removeError)})`, {
+              cause: startError,
+            });
+          }
+        }
+        throw startError;
+      }
       return container.id;
     },
 

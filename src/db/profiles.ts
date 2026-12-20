@@ -23,12 +23,12 @@ export interface EditableProfile {
   baseResumeKey: string | null;
 }
 
-/** Load the user's default profile for the editor. Explicit columns; always scoped to the owner. */
 /** `keyring` defaults to the one configured in the environment (EEO_ENCRYPTION_KEY); tests pass their own. */
 export interface EeoKeyOptions {
   keyring?: EeoKeyring | null;
 }
 
+/** Load the user's default profile for the editor. Explicit columns; always scoped to the owner. */
 export async function getDefaultProfile(db: Db, userId: string, options: EeoKeyOptions = {}): Promise<EditableProfile | null> {
   const [row] = await db
     .select({

@@ -47,6 +47,25 @@ describe("createApplication", () => {
     expect((await createApplication(db, user.id, input({ jobUrl: "nope" }))).kind).toBe("invalid");
   });
 
+  it("rejects LinkedIn and Indeed links without inserting a row, but accepts a Greenhouse link", async () => {
+    const { user } = await seedApplication(db);
+    const before = (await listApplications(db, user.id)).length;
+    for (const jobUrl of [
+      "https://linkedin.com/jobs/view/123",
+      "https://www.linkedin.com/jobs/view/123",
+      "https://uk.linkedin.com/jobs/view/123",
+      "https://indeed.com/viewjob?jk=abc",
+      "https://www.indeed.com/viewjob?jk=abc",
+      "https://uk.indeed.com/viewjob?jk=abc",
+      "https://www.indeed.co.uk/viewjob?jk=abc",
+    ]) {
+      const r = await createApplication(db, user.id, input({ jobUrl }));
+      expect(r, jobUrl).toMatchObject({ kind: "invalid", error: expect.stringContaining("company's own application link") });
+    }
+    expect(await listApplications(db, user.id)).toHaveLength(before);
+    expect((await createApplication(db, user.id, input({ jobUrl: "https://boards.greenhouse.io/acme/jobs/777" }))).kind).toBe("created");
+  });
+
   it("allows two users to queue the same posting", async () => {
     const a = await seedApplication(db);
     const b = await seedApplication(db);

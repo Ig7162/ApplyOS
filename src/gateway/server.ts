@@ -104,6 +104,9 @@ export function createGateway(deps: GatewayDeps) {
   };
 
   const onStatus = (e: StatusEvent) => {
+    // The worker publishes every application's status changes. The caches only mean something while a session exists
+    // (the upgrade path seeds them from the redeemed row), so ignore the rest or they would grow forever.
+    if (!sessions.has(e.id)) return;
     statusCache.set(e.id, e.status);
     if (!isLive(e.status as never)) closeApp(e.id, 4009, "run ended");
     else if (attemptCache.has(e.id) && attemptCache.get(e.id) !== e.attempt) closeApp(e.id, 4009, "new attempt");
@@ -149,7 +152,8 @@ export function createGateway(deps: GatewayDeps) {
       const who = deps.authenticate ? await deps.authenticate(req.headers) : null;
       if (deps.authenticate && !who) return deny(socket, 401, "Unauthorized");
 
-      const redeemed = await redeemLiveViewToken(deps.db, appId, token);
+      // Scope the redeem to the session's user so someone else holding a leaked token cannot consume it.
+      const redeemed = await redeemLiveViewToken(deps.db, appId, token, who?.userId);
       if (!redeemed) return deny(socket, 401, "Unauthorized");
       if (who && redeemed.userId !== who.userId) return deny(socket, 403, "Forbidden");
       // Never trust DB fields to steer the connection; they must match what we would compute ourselves.
@@ -247,6 +251,8 @@ export function createGateway(deps: GatewayDeps) {
 
   return {
     server,
+    /** Test-only: how many applications have cached status/attempt entries. Must be 0 when no session is open. */
+    trackedApplicationCount: () => new Set([...statusCache.keys(), ...attemptCache.keys()]).size,
     close() {
       clearInterval(poll);
       unsubscribe();
