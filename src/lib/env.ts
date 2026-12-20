@@ -6,6 +6,24 @@ const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   /** Undo window between approving an email and the worker sending it. */
   OUTREACH_SEND_DELAY_MS: z.coerce.number().int().nonnegative().default(30_000),
+  /** Server-only. Without it draft writing is switched off. An empty value counts as unset. */
+  ANTHROPIC_API_KEY: z
+    .string()
+    .optional()
+    .transform((v) => v?.trim() || undefined),
+  /** Optional. Raises Jina Reader's rate limit; reading works without it. Server-only. */
+  JINA_API_KEY: z
+    .string()
+    .optional()
+    .transform((v) => v?.trim() || undefined),
+  /** Set to "false" to never send job links to Jina Reader. Users can still paste a description. */
+  JOB_POSTING_FETCH: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
+  OUTREACH_MODEL: z.string().default("claude-sonnet-5-5"),
+  /** Per-user cap on generated drafts per hour (each one is a paid model call). */
+  OUTREACH_GEN_PER_HOUR: z.coerce.number().int().positive().default(10),
 });
 
 export const env = envSchema.parse(process.env);

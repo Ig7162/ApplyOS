@@ -1,14 +1,16 @@
 import Link from "next/link";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { DraftCard } from "@/components/outreach/draft-card";
+import { GenerateDraftForm } from "@/components/outreach/generate-form";
 import { db } from "@/db";
+import { listApplications } from "@/db/applications";
 import { listOwnedOutreachDrafts } from "@/db/outreach-queries";
 import { env } from "@/lib/env";
 import { verifySession } from "@/lib/session";
 
 export default async function OutreachPage() {
   const { userId } = await verifySession();
-  const drafts = await listOwnedOutreachDrafts(db, userId);
+  const [drafts, applications] = await Promise.all([listOwnedOutreachDrafts(db, userId), listApplications(db, userId)]);
   const sendDelaySeconds = Math.round(env.OUTREACH_SEND_DELAY_MS / 1000);
   const inFlight = drafts.some((d) => d.status === "SENDING" || (d.status === "APPROVED" && d.channel === "EMAIL"));
 
@@ -19,6 +21,11 @@ export default async function OutreachPage() {
         <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
       </header>
       <AutoRefresh active={inFlight} />
+      <GenerateDraftForm
+        enabled={Boolean(env.ANTHROPIC_API_KEY)}
+        fetchEnabled={env.JOB_POSTING_FETCH}
+        applications={applications.map((a) => ({ id: a.id, label: `${a.role} at ${a.company}` }))}
+      />
       <p className="text-sm text-zinc-600 dark:text-zinc-400">
         Nothing is sent without your approval. Editing an approved draft clears the approval, so what goes out is always the version you approved.
       </p>

@@ -15,7 +15,13 @@ import { logger } from "@/lib/logger";
 import { getOutreachQueue } from "@/lib/queue-server";
 import { verifySession } from "@/lib/session";
 import { enqueueOutreachSend } from "@/queue/enqueue";
-import { outreachErrorState, type OutreachActionState } from "./messages";
+import { generateOutreachDraft } from "@/db/outreach-generate";
+import { GenerationError, generateOutreachInputSchema } from "@/domain/outreach-generation";
+import { consumeGenerationQuota } from "@/lib/generation-quota";
+import { getPostingFetcher } from "@/lib/job-posting-fetcher-server";
+import { getOutreachModel } from "@/lib/outreach-model-server";
+import { getRedis } from "@/lib/queue-server";
+import { generationErrorState, outreachErrorState, postingStatusMessage, type OutreachActionState } from "./messages";
 
 const uuid = z.string().uuid();
 const version = z.coerce.number().int().positive();
@@ -121,4 +127,47 @@ export async function reopenOutreachAction(_prev: OutreachActionState, formData:
   return run(async () => {
     await reopenFailedOutreach(db, userId, draftId.data);
   }, "Reopened. Review and approve it again.");
+}
+
+function blankToUndefined(value: string | undefined): string | undefined {
+  return value === undefined || value.trim() === "" ? undefined : value;
+}
+
+/** Writes a DRAFT with the model. It still needs your review and approval before anything is sent. */
+export async function generateOutreachAction(_prev: OutreachActionState, formData: FormData): Promise<OutreachActionState> {
+  const { userId } = await verifySession();
+  const model = getOutreachModel();
+  if (!model) return generationErrorState(new GenerationError("NOT_CONFIGURED", "not configured")) ?? INVALID;
+
+  const parsed = generateOutreachInputSchema.safeParse({
+    applicationId: text(formData, "applicationId"),
+    channel: text(formData, "channel"),
+    recruiterName: text(formData, "recruiterName"),
+    recruiterEmail: blankToUndefined(text(formData, "recruiterEmail")),
+    recruiterLinkedinUrl: blankToUndefined(text(formData, "recruiterLinkedinUrl")),
+    note: blankToUndefined(text(formData, "note")),
+    postingText: blankToUndefined(text(formData, "postingText")),
+    fetchPosting: formData.get("fetchPosting") === "on",
+  });
+  if (!parsed.success) return { fieldErrors: z.flattenError(parsed.error).fieldErrors };
+
+  // Fail closed: if the counter is unavailable, do not make a paid call.
+  let allowed = false;
+  try {
+    allowed = (await consumeGenerationQuota(getRedis(), userId, env.OUTREACH_GEN_PER_HOUR)).allowed;
+  } catch (err) {
+    logger.warn({ err }, "generation quota check failed");
+    return { error: "Couldn't start a draft right now. Try again in a moment." };
+  }
+  if (!allowed) return generationErrorState(new GenerationError("RATE_LIMITED", "limit")) ?? INVALID;
+
+  try {
+    const { posting } = await generateOutreachDraft(db, model, userId, parsed.data, getPostingFetcher());
+    revalidatePath("/outreach");
+    return { ok: true, message: postingStatusMessage(posting) };
+  } catch (err) {
+    const state = generationErrorState(err) ?? outreachErrorState(err);
+    if (!state) throw err;
+    return state;
+  }
 }
