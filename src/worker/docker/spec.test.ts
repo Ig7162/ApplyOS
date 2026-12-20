@@ -36,3 +36,29 @@ describe("runner container spec", () => {
     expect(spec.name).toBe("applyos-run-11111111-1111-1111-1111-111111111111");
   });
 });
+
+describe("runner egress proxy settings", () => {
+  const build = (extra: Record<string, unknown>) =>
+    buildRunnerContainerSpec({ applicationId: "11111111-1111-1111-1111-111111111111", attempt: 1, cfg: { ...cfg, ...extra } });
+
+  it("passes the proxy to the runner only when configured", () => {
+    expect(build({}).Env?.some((e) => e.startsWith("RUNNER_EGRESS_PROXY"))).toBe(false);
+    const env = build({ egressProxy: "http://egress-proxy:3128" }).Env ?? [];
+    expect(env).toContain("RUNNER_EGRESS_PROXY=http://egress-proxy:3128");
+    expect(env.some((e) => e.startsWith("RUNNER_PROXY_BYPASS"))).toBe(false);
+  });
+
+  it("passes a bypass list only together with a proxy", () => {
+    expect(build({ proxyBypass: "fixtures" }).Env?.some((e) => e.startsWith("RUNNER_PROXY_BYPASS"))).toBe(false);
+    expect(build({ egressProxy: "http://egress-proxy:3128", proxyBypass: "fixtures" }).Env).toContain("RUNNER_PROXY_BYPASS=fixtures");
+  });
+
+  it("does not loosen the container otherwise", () => {
+    const h = build({ egressProxy: "http://egress-proxy:3128" }).HostConfig!;
+    expect(h.CapDrop).toEqual(["ALL"]);
+    expect(h.Privileged).toBeUndefined();
+    expect(h.Binds).toBeUndefined();
+    expect(h.NetworkMode).toBe("applyos_runners");
+  });
+});
+

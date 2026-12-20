@@ -36,7 +36,30 @@ services:
       - "127.0.0.1:8025:8025"
 
   # ---- Runtime services (opt in with: docker compose --profile runtime up) ----
-  # Dev only: the worker holds the Docker socket, which is root-equivalent on the host.
+  # The only container that sees the Docker socket. It filters the API: containers can be listed, created, started,
+  # stopped and removed; images, volumes, networks, swarm and the rest are refused (exec into an existing container is not, but a create request already grants more than that). It cannot look inside a
+  # create request, so this narrows what a compromised worker can do but does not make the socket safe.
+  docker-proxy:
+    profiles: ["runtime"]
+    image: tecnativa/docker-socket-proxy:latest
+    environment:
+      CONTAINERS: 1
+      POST: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [dockerapi]
+
+  # The only way out for runner browsers. Refuses private networks, cloud metadata and non-web ports.
+  egress-proxy:
+    profiles: ["runtime"]
+    build: ./docker/egress-proxy
+    networks: [runners, egress]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/3128'"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   worker:
     profiles: ["runtime"]
     image: node:22-bookworm-slim
@@ -50,16 +73,21 @@ services:
       RUNNER_NETWORK: applyos_runners
       RUNNER_CHROMIUM_NO_SANDBOX: ${RUNNER_CHROMIUM_NO_SANDBOX:-false}
       WORKER_HOST_ID: compose
+      DOCKER_HOST: tcp://docker-proxy:2375
+      RUNNER_EGRESS_PROXY: http://egress-proxy:3128
+      # Dev only: the fixture site lives on the runner network and is reached directly.
+      RUNNER_PROXY_BYPASS: fixtures
       MAIL_SMTP_URL: smtp://mailpit:1025
       MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-outreach@applyos.local}
     volumes:
       - .:/app
       - worker_node_modules:/app/node_modules
-      - /var/run/docker.sock:/var/run/docker.sock
-    networks: [default, runners]
+    networks: [default, runners, dockerapi]
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+      docker-proxy: { condition: service_started }
+      egress-proxy: { condition: service_healthy }
     stop_grace_period: 45s
 
   gateway:
@@ -95,10 +123,18 @@ services:
     networks: [runners]
 
 networks:
-  # Runner containers live here. No ports are ever published from it; outbound internet is allowed
-  # so Chromium can load job pages. Postgres and Redis are NOT attached to it.
+  # Runner containers live here. No ports are published, Postgres and Redis are not attached, and the network has no
+  # route to the internet: internal means traffic can only leave through the egress proxy (which is attached to both).
   runners:
     name: applyos_runners
+    internal: true
+  # Only the egress proxy attaches to this one. It is the proxy's way out to the internet.
+  egress:
+    name: applyos_egress
+  # Only the worker and the Docker proxy.
+  dockerapi:
+    name: applyos_dockerapi
+    internal: true
 
 volumes:
   pgdata:

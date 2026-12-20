@@ -9,6 +9,10 @@ export interface RunnerSpecConfig {
   seccompProfileJson: string;
   maxLifetimeMs: number;
   chromiumNoSandbox: boolean;
+  /** Where Chromium must send all traffic (e.g. http://egress-proxy:3128). Unset only in plain local dev. */
+  egressProxy?: string | undefined;
+  /** Extra hosts Chromium reaches directly, `;` separated. Dev only (the fixture site); empty in production. */
+  proxyBypass?: string | undefined;
   now?: Date;
 }
 
@@ -40,6 +44,8 @@ export function buildRunnerContainerSpec(p: { applicationId: string; attempt: nu
       `CDP_GUARD_SECRET=${secret}`,
       `RUNNER_MAX_SECONDS=${Math.floor(cfg.maxLifetimeMs / 1000)}`,
       `RUNNER_CHROMIUM_NO_SANDBOX=${cfg.chromiumNoSandbox ? "true" : "false"}`,
+      ...(cfg.egressProxy ? [`RUNNER_EGRESS_PROXY=${cfg.egressProxy}`] : []),
+      ...(cfg.egressProxy && cfg.proxyBypass ? [`RUNNER_PROXY_BYPASS=${cfg.proxyBypass}`] : []),
     ],
     Labels: {
       [RUNNER_LABELS.managed]: "true",

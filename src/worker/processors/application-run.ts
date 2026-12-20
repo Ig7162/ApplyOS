@@ -165,6 +165,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         image: d.env.RUNNER_IMAGE, network: d.env.RUNNER_NETWORK, secretKey: d.env.RUNNER_SECRET_KEY,
         workerHostId: d.env.WORKER_HOST_ID, seccompProfileJson: d.seccompProfileJson,
         maxLifetimeMs: d.env.RUNNER_MAX_LIFETIME_MS, chromiumNoSandbox: d.env.RUNNER_CHROMIUM_NO_SANDBOX,
+        egressProxy: d.env.RUNNER_EGRESS_PROXY, proxyBypass: d.env.RUNNER_PROXY_BYPASS,
       },
     });
 
