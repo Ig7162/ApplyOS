@@ -25,7 +25,10 @@ describe("createSessionAuthenticator (real Better Auth on PGlite)", () => {
     expect(await authenticate({ cookie })).toEqual({ userId: up.user.id });
     expect(await authenticate({})).toBeNull();
     expect(await authenticate({ cookie: "x=y" })).toBeNull();
-    expect(await authenticate({ cookie: cookie.replace(/=./, "=Z") })).toBeNull();
+    // Always change the first token character (a fixed replacement is a no-op when the token starts with it).
+    const tampered = cookie.replace(/=(.)/, (_m, c: string) => `=${c === "Z" ? "Y" : "Z"}`);
+    expect(tampered).not.toBe(cookie);
+    expect(await authenticate({ cookie: tampered })).toBeNull();
   });
 });
 
