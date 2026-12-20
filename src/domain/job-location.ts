@@ -19,8 +19,6 @@ export interface LocationPrefs {
 export interface LocationVerdict {
   readonly tier: LocationTier;
   readonly remote: boolean;
-  /** True when at least one place in the text is in the United States (or is a bare "Remote"). */
-  readonly us: boolean;
 }
 
 const US_STATES: Readonly<Record<string, string>> = {
@@ -78,7 +76,6 @@ export function classifyLocation(input: LocationInput, prefs: LocationPrefs): Lo
 
   let bestIndex = 0;
   let remote = input.remoteFlag === true;
-  let us = false;
 
   for (const part of parts) {
     if (hasWord(part, "remote") || hasWord(part, "anywhere")) remote = true;
@@ -99,10 +96,9 @@ export function classifyLocation(input: LocationInput, prefs: LocationPrefs): Lo
       } else if (isRemotePart) {
         tier = "REMOTE_US";
       }
-      if (tier !== "OTHER") us = true;
     }
     const idx = LOCATION_TIERS.indexOf(tier);
     if (idx > bestIndex) bestIndex = idx;
   }
-  return { tier: LOCATION_TIERS[bestIndex] ?? "OTHER", remote, us };
+  return { tier: LOCATION_TIERS[bestIndex] ?? "OTHER", remote };
 }

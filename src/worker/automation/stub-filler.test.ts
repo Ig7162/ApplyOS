@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { stubFiller } from "./stub-filler";
-import type { PageLike, StepResult } from "./types";
+import type { LocatorLike, PageLike, StepResult } from "./types";
+import { buildCandidateAnswers } from "@/domain/candidate-answers";
+
+const unused = {
+  inputValue: async () => "",
+  isChecked: async () => false,
+  selectOption: async () => undefined,
+  check: async () => undefined,
+  setInputFiles: async () => undefined,
+  nth: (): LocatorLike => ({ ...unused, count: async () => 0, fill: async () => undefined, click: async () => undefined, nth: unused.nth }),
+  allTextContents: async () => [],
+};
 
 /** A scripted fake site: url -> which markers exist. */
 function fakePage(site: Record<string, string[]>, transitions: Record<string, string>) {
@@ -11,7 +22,11 @@ function fakePage(site: Record<string, string[]>, transitions: Record<string, st
     goto: async (u) => void (url = u),
     waitForLoadState: async () => {},
     content: async () => "",
-    locator: (sel) => ({
+    evaluate: async () => {
+      throw new Error("unused by the stub filler");
+    },
+    locator: (sel): LocatorLike => ({
+      ...unused,
       count: async () => ((site[url] ?? []).includes(sel) ? 1 : 0),
       fill: async (v) => void calls.push(`fill ${sel}=${v}`),
       click: async () => {
@@ -23,7 +38,15 @@ function fakePage(site: Record<string, string[]>, transitions: Record<string, st
   return { page, calls, setUrl: (u: string) => (url = u) };
 }
 
-const profile = { fullName: "Ada", email: "ada@example.com" };
+const profile = {
+  fullName: "Ada",
+  email: "ada@example.com",
+  answers: buildCandidateAnswers(
+    { schemaVersion: 1, basics: { fullName: "Ada", email: "ada@example.com", location: { country: "US" }, links: [] }, work: [], education: [], skills: [], certifications: [], projects: [] },
+    {},
+  ),
+  resume: null,
+};
 const site = {
   "http://f/job/basic": ["[data-applyos-form]"],
   "http://f/captcha": ["[data-applyos-captcha]"],

@@ -6,6 +6,7 @@ import type { NormalizedPosting } from "@/lib/ats-fetchers";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import {
   addJobSource,
+  closeStalePostings,
   closeUnseenPostings,
   ensureStarterSources,
   getJobCriteria,
@@ -57,6 +58,14 @@ describe("sources", () => {
     expect(s.enabled).toBe(s.total);
   });
 
+  it("seeds only an empty table, so a removed starter source stays removed", async () => {
+    const [first] = await db.select({ id: jobSources.id }).from(jobSources).where(eq(jobSources.slug, "stripe"));
+    await db.delete(jobSources).where(eq(jobSources.id, first!.id));
+    await ensureStarterSources(db);
+    expect(await db.select().from(jobSources).where(eq(jobSources.slug, "stripe"))).toHaveLength(0);
+    await db.insert(jobSources).values({ ats: "GREENHOUSE", slug: "stripe", label: "stripe" });
+  });
+
   it("adds a company from a link, recognizes repeats and refuses junk", async () => {
     expect(await addJobSource(db, "https://jobs.lever.co/newco")).toEqual({ kind: "created", label: "newco" });
     expect(await addJobSource(db, "lever:newco")).toMatchObject({ kind: "exists" });
@@ -78,17 +87,39 @@ describe("sources", () => {
     const stale = await source("due-stale");
     await recordSourceSuccess(db, fresh.id, t0);
     await recordSourceSuccess(db, stale.id, later(-600));
-    const due = await listDueSources(db, t0, 5 * 60 * 60_000, false, 1000);
+    const due = await listDueSources(db, t0, 5 * 60 * 60_000, 1000);
     const slugs = due.map((d) => d.slug);
     expect(slugs).toContain("due-stale");
     expect(slugs).not.toContain("due-fresh");
     expect(slugs).not.toContain("flaky".concat("x"));
-    const forced = await listDueSources(db, t0, 5 * 60 * 60_000, true, 1000);
-    expect(forced.map((d) => d.slug)).toContain("due-fresh");
+  });
+
+  it("a forced run uses a short floor: a source read 1 minute ago is skipped, one read 30 minutes ago is not", async () => {
+    const justNow = await source("floor-recent");
+    const older = await source("floor-older");
+    const never = await source("floor-never");
+    await recordSourceSuccess(db, justNow.id, later(-1));
+    await recordSourceSuccess(db, older.id, later(-30));
+    const slugs = (await listDueSources(db, t0, 10 * 60_000, 1000)).map((d) => d.slug);
+    expect(slugs).not.toContain("floor-recent");
+    expect(slugs).toContain("floor-older");
+    expect(slugs).toContain(never.slug);
   });
 });
 
 describe("postings", () => {
+  it("closes open postings last seen before the cutoff and leaves recent and already-closed ones", async () => {
+    await closeAllPostings();
+    const s = await source("stale-sweep");
+    await upsertPostings(db, s.id, [posting("old")], later(-60 * 24 * 30));
+    await upsertPostings(db, s.id, [posting("fresh")], later(-60 * 24 * 2));
+    expect(await closeStalePostings(db, later(-60 * 24 * 21), t0)).toBe(1);
+    const rows = await db.select().from(jobPostings).where(eq(jobPostings.sourceId, s.id));
+    expect(rows.find((r) => r.externalId === "old")?.closedAt?.getTime()).toBe(t0.getTime());
+    expect(rows.find((r) => r.externalId === "fresh")?.closedAt).toBeNull();
+    expect(await closeStalePostings(db, later(-60 * 24 * 21), t0)).toBe(0);
+  });
+
   it("upserts, updates in place, closes what disappeared and reopens what returns", async () => {
     const s = await source("acme-sync");
     await upsertPostings(db, s.id, [posting("1"), posting("2")], t0);

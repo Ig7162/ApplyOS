@@ -48,7 +48,13 @@ export interface RedeemedToken {
  * Atomically consume a token (single use: the UPDATE clears the columns). The old scope is captured with a
  * locked subselect because RETURNING only sees post-update values.
  */
-export async function redeemLiveViewToken(db: Db, applicationId: string, rawToken: string): Promise<RedeemedToken | null> {
+export async function redeemLiveViewToken(
+  db: Db,
+  applicationId: string,
+  rawToken: string,
+  /** When given, only this user's application can be redeemed, so another user cannot burn the token. */
+  ownerUserId?: string,
+): Promise<RedeemedToken | null> {
   const hash = hashLiveViewToken(rawToken);
   const result = await db.execute(sql`
     UPDATE applications a
@@ -60,6 +66,7 @@ export async function redeemLiveViewToken(db: Db, applicationId: string, rawToke
            AND vnc_token_hash = ${hash}
            AND vnc_token_expires_at > now()
            AND status IN ('RUNNING','AWAITING_HUMAN')
+           ${ownerUserId ? sql`AND user_id = ${ownerUserId}` : sql``}
            FOR UPDATE
       ) old
      WHERE a.id = old.id

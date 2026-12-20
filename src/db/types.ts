@@ -127,11 +127,11 @@ const keywordList = (max: number) => z.array(z.string().trim().min(1).max(60)).m
  */
 export const jobCriteriaSchema = z.object({
   /** A title must contain at least one of these (word match). */
-  titleKeywords: keywordList(20).min(1),
+  titleKeywords: keywordList(30).min(1),
   /** A title must ALSO contain one of these, so "associate" does not pull in sales or marketing roles. Empty = no check. */
-  requireAnyOf: keywordList(30),
+  requireAnyOf: keywordList(40),
   /** A title containing any of these is dropped. */
-  excludeWords: keywordList(40),
+  excludeWords: keywordList(80),
   /** Preferred cities: matches in them rank first. */
   cities: keywordList(20),
   /** Preferred states as two-letter codes: matches in them rank right after the cities. */
@@ -144,10 +144,22 @@ export const jobCriteriaSchema = z.object({
 });
 export type JobCriteria = z.infer<typeof jobCriteriaSchema>;
 
+/**
+ * Defaults are deliberately broad: a new grad wants many matches, and the guards below keep the noise out.
+ * - `titleKeywords` carry the role words (the first six also feed the LinkedIn/Indeed search links, so the best queries come first), so "Backend Engineer" or "Web Developer" qualify without "software".
+ * - `requireAnyOf` stops the bare early-career words ("associate", "junior") from pulling in non-engineering roles.
+ * - `excludeWords` drops seniority and non-software disciplines. Bare "staff" is excluded on purpose: it also rejects
+ *   "Member of Technical Staff", which is the cheaper miss for a new grad. QA, data, cloud, platform, security, SRE
+ *   and devops roles are intentionally NOT excluded.
+ */
 export const DEFAULT_JOB_CRITERIA: JobCriteria = {
-  titleKeywords: ["software engineer", "new grad", "associate", "junior"],
+  titleKeywords: ["software engineer", "new grad", "software developer", "junior", "associate", "developer", "engineer", "swe", "programmer"],
   requireAnyOf: ["engineer", "developer", "software", "swe", "programmer", "full stack", "fullstack", "backend", "back end", "frontend", "front end", "salesforce"],
-  excludeWords: ["senior", "sr", "staff", "principal", "lead", "manager", "director", "head", "vp", "architect", "intern", "internship", "ii", "iii", "iv"],
+  excludeWords: [
+    "senior", "sr", "staff", "principal", "lead", "manager", "director", "head", "vp", "architect", "intern", "internship", "ii", "iii", "iv",
+    "mechanical", "electrical", "civil", "chemical", "biomedical", "aerospace", "structural", "industrial engineer", "hardware engineer", "firmware engineer",
+    "sales engineer", "solutions engineer", "field engineer", "account executive", "recruiter", "technician",
+  ],
   cities: ["Wilmington", "Raleigh", "Cary", "Charlotte"],
   states: ["NC"],
   includeRemote: true,

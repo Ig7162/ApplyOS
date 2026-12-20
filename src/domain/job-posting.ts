@@ -9,7 +9,7 @@ export type PostingTargetResult =
   | { ok: false; reason: "INVALID" | "BLOCKED_SITE" };
 
 /** LinkedIn and Indeed forbid automated reading. The user pastes the description for those instead. */
-function isBlockedSite(host: string): boolean {
+export function isBlockedSite(host: string): boolean {
   const labels = host.toLowerCase().split(".");
   return host === "linkedin.com" || host.endsWith(".linkedin.com") || labels.includes("indeed");
 }

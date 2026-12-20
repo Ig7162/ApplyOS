@@ -13,6 +13,6 @@ export const outreachSendPayload = z.object({
 });
 export type OutreachSendPayload = z.infer<typeof outreachSendPayload>;
 
-/** `force` ignores how recently each company list was read (the "Refresh now" button). */
+/** `force` relaxes the per-source age check to a short floor (the "Refresh now" button). */
 export const jobSyncPayload = z.object({ force: z.boolean().default(false) });
 export type JobSyncPayload = z.infer<typeof jobSyncPayload>;

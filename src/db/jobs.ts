@@ -21,7 +21,10 @@ export const MAX_CONSECUTIVE_FAILURES = 5;
 
 /* --------------------------------- sources -------------------------------- */
 
+/** One-time seed: only runs while the table is empty, so later syncs do not redo ~60 upserts or resurrect removed rows. */
 export async function ensureStarterSources(db: Db): Promise<void> {
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(jobSources);
+  if ((n ?? 0) > 0) return;
   await db
     .insert(jobSources)
     .values(STARTER_SOURCES.map((s) => ({ ats: s.ats, slug: s.slug, label: s.label })))
@@ -93,13 +96,13 @@ export interface DueSource {
   slug: string;
 }
 
-/** Enabled sources not synced within `minAgeMs`, never-synced first. `force` ignores the age. */
-export async function listDueSources(db: Db, now: Date, minAgeMs: number, force: boolean, limit: number): Promise<DueSource[]> {
+/** Enabled sources not synced within `minAgeMs`, never-synced first. */
+export async function listDueSources(db: Db, now: Date, minAgeMs: number, limit: number): Promise<DueSource[]> {
   const cutoff = new Date(now.getTime() - minAgeMs);
   return db
     .select({ id: jobSources.id, ats: jobSources.ats, slug: jobSources.slug })
     .from(jobSources)
-    .where(and(eq(jobSources.enabled, true), force ? undefined : or(isNull(jobSources.lastSyncedAt), lt(jobSources.lastSyncedAt, cutoff))))
+    .where(and(eq(jobSources.enabled, true), or(isNull(jobSources.lastSyncedAt), lt(jobSources.lastSyncedAt, cutoff))))
     .orderBy(sql`${jobSources.lastSyncedAt} asc nulls first`)
     .limit(limit);
 }
@@ -153,6 +156,20 @@ export async function closeUnseenPostings(db: Db, sourceId: string, seenAt: Date
     .update(jobPostings)
     .set({ closedAt: seenAt })
     .where(and(eq(jobPostings.sourceId, sourceId), isNull(jobPostings.closedAt), lt(jobPostings.lastSeenAt, seenAt)));
+}
+
+/**
+ * Closes every open posting last seen before `cutoff`. Covers what closeUnseenPostings cannot: Workday lists are
+ * never complete, and a source that stopped syncing (switched off, deleted board) never reports its postings gone.
+ * Returns how many were closed.
+ */
+export async function closeStalePostings(db: Db, cutoff: Date, closedAt: Date): Promise<number> {
+  const rows = await db
+    .update(jobPostings)
+    .set({ closedAt })
+    .where(and(isNull(jobPostings.closedAt), lt(jobPostings.lastSeenAt, cutoff)))
+    .returning({ id: jobPostings.id });
+  return rows.length;
 }
 
 export async function recordSourceSuccess(db: Db, sourceId: string, now: Date): Promise<void> {

@@ -20,7 +20,16 @@ export function createCdpGuard({ secret, chromeHost = "127.0.0.1", chromePort = 
         .get({ host: chromeHost, port: chromePort, path, headers: { Host: `127.0.0.1:${chromePort}` } }, (res) => {
           let body = "";
           res.on("data", (c) => (body += c));
-          res.on("end", () => (res.statusCode === 200 ? resolve(JSON.parse(body)) : reject(new Error(`status ${res.statusCode}`))));
+          res.on("end", () => {
+            if (res.statusCode !== 200) return reject(new Error(`status ${res.statusCode}`));
+            // A throw inside this event handler would be an uncaught exception that kills the guard (and with it the
+            // runner container), so turn a bad body into a rejection the callers already handle.
+            try {
+              resolve(JSON.parse(body));
+            } catch (e) {
+              reject(e);
+            }
+          });
         })
         .on("error", reject);
     });

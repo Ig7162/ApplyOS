@@ -37,8 +37,10 @@ services:
 
   # ---- Runtime services (opt in with: docker compose --profile runtime up) ----
   # The only container that sees the Docker socket. It filters the API: containers can be listed, created, started,
-  # stopped and removed; images, volumes, networks, swarm and the rest are refused (exec into an existing container is not, but a create request already grants more than that). It cannot look inside a
-  # create request, so this narrows what a compromised worker can do but does not make the socket safe.
+  # stopped and removed; images, volumes, networks, swarm and the rest are refused. Creating an exec instance
+  # (POST /containers/<id>/exec) is allowed, but starting one (POST /exec/<id>/start) is refused with 403 because the
+  # proxy's EXEC permission is off, so exec cannot be used. It cannot look inside a create request, so this narrows
+  # what a compromised worker can do but does not make the socket safe.
   docker-proxy:
     profiles: ["runtime"]
     image: tecnativa/docker-socket-proxy:latest

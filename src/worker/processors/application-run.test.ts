@@ -3,12 +3,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import pino from "pino";
 import { Redis } from "ioredis";
-import { applicationEvents, applications } from "@/db/schema";
+import { applicationEvents, applications, candidateProfiles } from "@/db/schema";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { sendRunSignal } from "@/queue/enqueue";
 import { loadWorkerEnv } from "../env";
 import type { DockerClient } from "../docker/client";
-import type { FormFiller, StepResult } from "../automation/types";
+import type { FileUpload, FillerContext, FormFiller, StepResult } from "../automation/types";
 import { processApplicationRun, type RunDeps } from "./application-run";
 
 const PORT = 6400 + Math.floor(Math.random() * 400);
@@ -50,7 +50,7 @@ function makeDocker(over: Partial<DockerClient> = {}) {
 function makeDeps(filler: FormFiller, docker: DockerClient, env: Record<string, string> = {}): RunDeps {
   return {
     db, redis, createBlockingRedis: () => new Redis(`redis://127.0.0.1:${PORT}`, { maxRetriesPerRequest: null }),
-    docker, env: loadWorkerEnv({ ...baseEnv, ...env } as never), seccompProfileJson: "{}", filler,
+    docker, env: loadWorkerEnv({ ...baseEnv, ...env } as never), seccompProfileJson: "{}", filler, loadResume: async () => null,
     connectBrowser: async () => ({ page: async () => ({}) as never, close: async () => {} }),
     log: pino({ level: "silent" }), active: new Map(),
   };
@@ -186,5 +186,78 @@ describe("processApplicationRun", () => {
     await processApplicationRun(job(app.id, 5), "t", makeDeps(scripted([]), docker));
     expect((await finalState(app.id)).status).toBe("QUEUED");
     expect(docker.createAndStart).not.toHaveBeenCalled();
+  });
+});
+
+describe("filler context wiring", () => {
+  const KEY = "resumes/11111111-1111-1111-1111-111111111111/22222222-2222-2222-2222-222222222222.pdf";
+  const upload: FileUpload = { name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-") };
+  const capture = () => {
+    const seen: FillerContext[] = [];
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run(c) {
+        seen.push(c);
+        yield { kind: "SUBMITTED" };
+      },
+    };
+    return { seen, filler };
+  };
+  const richProfile = (profileId: string) =>
+    db.update(candidateProfiles).set({
+      resumeData: {
+        schemaVersion: 1,
+        basics: { fullName: "Grace Hopper", email: "grace@example.com", phone: "555-0100", location: { city: "Wilmington", region: "NC", country: "US" }, links: [{ label: "LinkedIn", url: "https://linkedin.com/in/gh" }] },
+        work: [{ company: "Navy", title: "Rear Admiral", startDate: "2000-01", endDate: null, highlights: [] }], education: [], skills: [], certifications: [], projects: [],
+      },
+      preferences: { workAuthorization: "US citizen", requiresSponsorship: false },
+      baseResumeKey: KEY,
+    }).where(eq(candidateProfiles.id, profileId));
+
+  it("hands the filler answers built from resume + preferences and the loaded resume", async () => {
+    const { app, profile } = await seedApplication(db);
+    await richProfile(profile.id);
+    const { seen, filler } = capture();
+    const loadResume = vi.fn(async () => upload);
+    await processApplicationRun(job(app.id), "t", { ...makeDeps(filler, makeDocker().docker), loadResume });
+
+    expect(loadResume).toHaveBeenCalledWith(KEY);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].profile).toMatchObject({
+      fullName: "Grace Hopper", email: "grace@example.com", resume: upload,
+      answers: { firstName: "Grace", lastName: "Hopper", phone: "555-0100", city: "Wilmington", linkedinUrl: "https://linkedin.com/in/gh", currentCompany: "Navy", authorizedToWorkInUS: true, requiresSponsorship: false },
+    });
+    expect((await finalState(app.id)).status).toBe("SUBMITTED");
+  });
+
+  it("a resume that cannot be loaded does not fail the run", async () => {
+    const { app, profile } = await seedApplication(db);
+    await richProfile(profile.id);
+    const { seen, filler } = capture();
+    await processApplicationRun(job(app.id), "t", { ...makeDeps(filler, makeDocker().docker), loadResume: async () => { throw new Error("disk gone"); } });
+    expect(seen[0].profile.resume).toBeNull();
+    expect((await finalState(app.id)).status).toBe("SUBMITTED");
+  });
+
+  it("with no stored resume key nothing is loaded", async () => {
+    const { app } = await seedApplication(db);
+    const { seen, filler } = capture();
+    const loadResume = vi.fn(async () => upload);
+    await processApplicationRun(job(app.id), "t", { ...makeDeps(filler, makeDocker().docker), loadResume });
+    expect(loadResume).not.toHaveBeenCalled();
+    expect(seen[0].profile.resume).toBeNull();
+  });
+
+  it("never reads another user's profile, even if the application points at it", async () => {
+    const mine = await seedApplication(db);
+    const theirs = await seedApplication(db);
+    await richProfile(theirs.profile.id);
+    await db.update(applications).set({ candidateProfileId: theirs.profile.id }).where(eq(applications.id, mine.app.id));
+    const { seen, filler } = capture();
+    const loadResume = vi.fn(async () => upload);
+    await processApplicationRun(job(mine.app.id), "t", { ...makeDeps(filler, makeDocker().docker), loadResume });
+    expect(seen).toHaveLength(0);
+    expect(loadResume).not.toHaveBeenCalled();
+    expect(await finalState(mine.app.id)).toMatchObject({ status: "FAILED", failureCode: "AUTOMATION_ERROR" });
   });
 });

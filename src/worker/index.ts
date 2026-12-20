@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import { Worker } from "bullmq";
 import { chromium } from "playwright-core";
 import { db } from "@/db";
@@ -7,8 +8,13 @@ import { createRedis } from "@/lib/redis";
 import { QUEUE_APPLICATION_RUN, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND } from "@/queue/names";
 import { createJobSyncQueue, createOutreachQueue, createRunQueue } from "@/queue/enqueue";
 import { jobSyncPayload } from "@/queue/payloads";
-import { runJobSync } from "./processors/job-sync";
+import { FORCED_SYNC_MIN_AGE_MS, runJobSync } from "./processors/job-sync";
 import { stubFiller } from "./automation/stub-filler";
+import { greenhouseFiller } from "./automation/greenhouse-filler";
+import { createSelectFiller } from "./automation/select-filler";
+import { loadResumeFile } from "./automation/resume-loader";
+import type { PageLike } from "./automation/types";
+import { LocalDiskStorage } from "@/lib/storage";
 import { createDockerClient } from "./docker/client";
 import { loadWorkerEnv } from "./env";
 import { abortAllRuns, processApplicationRun, type BrowserHandle } from "./processors/application-run";
@@ -30,13 +36,17 @@ async function main() {
   const outreachQueue = createOutreachQueue(createRedis(env.REDIS_URL, { blocking: true }));
   const docker = createDockerClient();
   const active = new Map<string, AbortController>();
+  // storage-server.ts is `server-only`, so the worker builds its own reader over the same directory.
+  const storage = new LocalDiskStorage(path.resolve(process.env.STORAGE_DIR ?? ".data/uploads"));
+  const filler = createSelectFiller([greenhouseFiller], stubFiller);
 
   const connectBrowser = async (cdpUrl: string, secret: string): Promise<BrowserHandle> => {
     const browser = await chromium.connectOverCDP(cdpUrl, { headers: { Authorization: `Bearer ${secret}` }, timeout: 30_000 });
     return {
       page: async () => {
         const ctx = browser.contexts()[0] ?? (await browser.newContext());
-        return (ctx.pages()[0] ?? (await ctx.newPage())) as never; // Playwright Page satisfies PageLike structurally
+        const page = ctx.pages()[0] ?? (await ctx.newPage());
+        return page satisfies PageLike; // compile-time proof that Playwright's Page fits our structural subset
       },
       close: () => browser.close(),
     };
@@ -47,7 +57,7 @@ async function main() {
     (job, token) =>
       processApplicationRun(job, token, {
         db, redis, createBlockingRedis: () => createRedis(env.REDIS_URL, { blocking: true }), docker, env, seccompProfileJson,
-        filler: stubFiller, connectBrowser, log: logger, active,
+        filler, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active,
       }),
     { connection: bullConn, concurrency: env.MAX_RUNNERS, lockDuration: 60_000, maxStalledCount: 0 },
   );
@@ -93,6 +103,8 @@ async function main() {
               db, log: logger, now: () => new Date(),
               sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
               minAgeMs: Math.floor(env.JOB_SYNC_INTERVAL_MINUTES * 60_000 * 0.9),
+              forceMinAgeMs: FORCED_SYNC_MIN_AGE_MS,
+              postingStaleDays: env.JOB_POSTING_STALE_DAYS,
               gapMs: env.JOB_SYNC_REQUEST_GAP_MS,
               maxSourcesPerRun: env.JOB_SYNC_MAX_SOURCES_PER_RUN,
               fetcher: { fetch: (url, init) => fetch(url, init), now: () => new Date(), gapMs: env.JOB_SYNC_REQUEST_GAP_MS, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) },

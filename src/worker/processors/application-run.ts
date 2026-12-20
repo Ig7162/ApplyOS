@@ -1,18 +1,19 @@
 import { DelayedError, type Job } from "bullmq";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { applications, candidateProfiles } from "@/db/schema";
 import { TransitionConflictError, transitionApplication, updateLiveRunnerFields, type Db } from "@/db/application-transitions";
 import type { FailureCode } from "@/domain/application-transition";
-import { resumeDataSchema } from "@/db/types";
+import { applicationPreferencesSchema, resumeDataSchema, type ResumeData } from "@/db/types";
+import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { applicationRunPayload } from "@/queue/payloads";
 import { APP_STATUS_CHANNEL, signalsStreamKey } from "@/lib/redis";
 import { deriveRunnerSecret, runnerHostName, RUNNER_WEBSOCKIFY_PORT } from "@/lib/runner-secret";
 import type { WorkerEnv } from "../env";
 import type { DockerClient } from "../docker/client";
 import { buildRunnerContainerSpec, runnerCdpUrl, runnerHealthUrl } from "../docker/spec";
-import type { FormFiller, PageLike } from "../automation/types";
+import type { AutomationLog, FileUpload, FormFiller, PageLike } from "../automation/types";
 import { parseSignalEntries, waitForHuman } from "../wait-for-human";
 
 export interface BrowserHandle {
@@ -30,6 +31,8 @@ export interface RunDeps {
   env: WorkerEnv;
   seccompProfileJson: string;
   filler: FormFiller;
+  /** Loads the stored resume for upload. Null when there is none or it cannot be read; never fails the run. */
+  loadResume(key: string): Promise<FileUpload | null>;
   connectBrowser(cdpUrl: string, secret: string): Promise<BrowserHandle>;
   log: Logger;
   /** Aborted on SIGTERM so in-flight runs fail as WORKER_SHUTDOWN. */
@@ -193,17 +196,46 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     browser = await d.connectBrowser(runnerCdpUrl(id), secret);
     const page = await browser.page();
 
+    // Scoped by the application's owner: the profile must belong to the same user as the application.
     const [prof] = await d.db
-      .select({ resumeData: candidateProfiles.resumeData })
-      .from(candidateProfiles)
-      .where(eq(candidateProfiles.id, app.candidateProfileId));
+      .select({
+        resumeData: candidateProfiles.resumeData,
+        preferences: candidateProfiles.preferences,
+        baseResumeKey: candidateProfiles.baseResumeKey,
+      })
+      .from(applications)
+      .innerJoin(
+        candidateProfiles,
+        and(eq(candidateProfiles.id, applications.candidateProfileId), eq(candidateProfiles.userId, applications.userId)),
+      )
+      .where(eq(applications.id, id));
+    if (!prof) throw new RunAbort("AUTOMATION_ERROR", "Candidate profile not found for this application");
     const basics = resumeDataSchema.shape.basics.parse(prof.resumeData.basics);
+    const fullResume = resumeDataSchema.safeParse(prof.resumeData);
+    const resume: ResumeData = fullResume.success
+      ? fullResume.data
+      : { schemaVersion: 1, basics, work: [], education: [], skills: [], certifications: [], projects: [] };
+    if (!fullResume.success) log.warn("stored resume failed full validation; answering from basics only");
+    const prefsParsed = applicationPreferencesSchema.safeParse(prof.preferences);
+    if (!prefsParsed.success) log.warn("stored preferences failed validation; ignoring them");
+    const answers = buildCandidateAnswers(resume, prefsParsed.success ? prefsParsed.data : {});
+
+    let resumeFile: FileUpload | null = null;
+    if (prof.baseResumeKey) {
+      try {
+        resumeFile = await d.loadResume(prof.baseResumeKey);
+      } catch (e) {
+        log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load the stored resume; continuing without it");
+      }
+    }
+    const autoLog: AutomationLog = (event, data) => log.info({ event, ...data }, "automation");
 
     clock.start();
     await startCancelWatcher();
 
     for await (const step of d.filler.run({
-      page, jobUrl: app.jobUrl, signal: ac.signal, profile: { fullName: basics.fullName, email: basics.email },
+      page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
+      profile: { fullName: basics.fullName, email: basics.email, answers, resume: resumeFile },
     })) {
       ac.signal.throwIfAborted();
       if (step.kind === "CONTINUE") continue;

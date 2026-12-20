@@ -41,6 +41,8 @@ const schema = z.object({
   /** Pause between company lists (and Workday pages) so the job boards are never hammered. */
   JOB_SYNC_REQUEST_GAP_MS: z.coerce.number().int().nonnegative().default(400),
   JOB_SYNC_MAX_SOURCES_PER_RUN: z.coerce.number().int().positive().default(300),
+  /** An open posting not seen for this many days is closed (Workday lists are never complete; dead sources stop reporting). */
+  JOB_POSTING_STALE_DAYS: z.coerce.number().int().min(1).default(21),
 });
 
 export type WorkerEnv = z.infer<typeof schema>;
