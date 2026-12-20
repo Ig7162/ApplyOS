@@ -1,0 +1,53 @@
+import { normalizeJobUrl } from "./job-url";
+
+export const MAX_POSTING_CHARS = 20_000;
+/** Below this the page is almost certainly not a posting (a login wall, an error, an empty shell). */
+export const MIN_POSTING_CHARS = 300;
+
+export type PostingTargetResult =
+  | { ok: true; target: string }
+  | { ok: false; reason: "INVALID" | "BLOCKED_SITE" };
+
+/** LinkedIn and Indeed forbid automated reading. The user pastes the description for those instead. */
+function isBlockedSite(host: string): boolean {
+  const labels = host.toLowerCase().split(".");
+  return host === "linkedin.com" || host.endsWith(".linkedin.com") || labels.includes("indeed");
+}
+
+/**
+ * The URL that may be sent to the reader service: a public http(s) link, no credentials, no tracking parameters,
+ * no fragment, and not one of the blocked sites. Reuses the same public-host check as queueing an application.
+ */
+export function postingTargetUrl(jobUrl: string): PostingTargetResult {
+  const checked = normalizeJobUrl(jobUrl);
+  if (!checked.ok) return { ok: false, reason: "INVALID" };
+  const url = new URL(checked.url);
+  if (isBlockedSite(url.hostname)) return { ok: false, reason: "BLOCKED_SITE" };
+  // `normalized` is host + path + the query with tracking parameters removed.
+  return { ok: true, target: `${url.protocol}//${checked.normalized}` };
+}
+
+/** The fixed reader host with the target appended. The host never comes from user input. */
+export function jinaReaderUrl(target: string): string {
+  return `https://r.jina.ai/${target}`;
+}
+
+/** Normalizes line endings, drops control characters, collapses blank runs and caps the length. */
+export function cleanPostingText(raw: string): string {
+  let out = "";
+  for (const ch of raw.replace(/\r\n?/g, "\n")) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code === 0x0a || code === 0x09 || (code >= 0x20 && code !== 0x7f && code !== 0x85 && code !== 0x2028 && code !== 0x2029)) {
+      out += ch;
+    }
+  }
+  const collapsed = out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return collapsed.length > MAX_POSTING_CHARS ? `${collapsed.slice(0, MAX_POSTING_CHARS)}\n[truncated]` : collapsed;
+}
+
+export function isUsablePosting(text: string): boolean {
+  return text.length >= MIN_POSTING_CHARS;
+}
+
+/** Where the posting text came from, or why there is none. Shown to the user after a draft is written. */
+export type PostingStatus = "PASTED" | "FETCHED" | "UNAVAILABLE" | "SKIPPED_BLOCKED_SITE" | "NOT_REQUESTED";

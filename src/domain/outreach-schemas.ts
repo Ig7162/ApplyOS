@@ -5,7 +5,7 @@ import { z } from "zod";
  * Rejects control characters. Single-line fields (subject, names) reject all of them, including CR/LF,
  * which blocks email header injection. Bodies may contain tab, LF and CR.
  */
-function hasControlChars(value: string, allowWhitespace: boolean): boolean {
+export function hasControlChars(value: string, allowWhitespace: boolean): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if (code === 0x7f || code === 0x85 || code === 0x2028 || code === 0x2029) {
@@ -20,23 +20,23 @@ function hasControlChars(value: string, allowWhitespace: boolean): boolean {
   return false;
 }
 
-const singleLine = z
+export const singleLine = z
   .string()
   .trim()
   .min(1)
   .max(200)
   .refine((v) => !hasControlChars(v, false), "Must be a single line without control characters");
 
-const messageBody = z
+export const messageBody = z
   .string()
   .min(1)
   .max(10_000)
   .refine((v) => v.trim().length > 0, "Message must not be blank")
   .refine((v) => !hasControlChars(v, true), "Message contains control characters");
 
-const emailAddress = z.string().trim().toLowerCase().max(254).email();
+export const emailAddress = z.string().trim().toLowerCase().max(254).email();
 
-const linkedinUrl = z
+export const linkedinUrl = z
   .string()
   .trim()
   .max(500)

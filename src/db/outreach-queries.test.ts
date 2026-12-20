@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import { createOutreachDraft, approveOutreachDraft } from "@/db/outreach-transitions";
+import { outreachDrafts } from "@/db/schema";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { listOwnedOutreachDrafts } from "./outreach-queries";
 
@@ -35,8 +37,12 @@ describe("listOwnedOutreachDrafts", () => {
     const { user } = await seedApplication(db);
     const first = await createOutreachDraft(db, user.id, "WORKER", email("First"));
     await approveOutreachDraft(db, user.id, { draftId: first.id, expectedVersion: 1 });
-    await createOutreachDraft(db, user.id, "WORKER", email("Second"));
-    await createOutreachDraft(db, user.id, "WORKER", email("Third"));
+    const second = await createOutreachDraft(db, user.id, "WORKER", email("Second"));
+    const third = await createOutreachDraft(db, user.id, "WORKER", email("Third"));
+    // Drafts created back to back can share a timestamp on a fast machine, so set distinct ones explicitly.
+    for (const [draft, minute] of [[first, 1], [second, 2], [third, 3]] as const) {
+      await db.update(outreachDrafts).set({ createdAt: new Date(Date.UTC(2026, 11, 20, 12, minute)) }).where(eq(outreachDrafts.id, draft.id));
+    }
 
     const names = (await listOwnedOutreachDrafts(db, user.id)).map((r) => `${r.status}:${r.recruiterName}`);
     expect(names).toEqual(["DRAFT:Third", "DRAFT:Second", "APPROVED:First"]);

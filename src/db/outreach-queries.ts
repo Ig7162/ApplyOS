@@ -51,7 +51,7 @@ export async function listOwnedOutreachDrafts(db: Db, userId: string, limit = 10
     .from(outreachDrafts)
     .leftJoin(applications, eq(applications.id, outreachDrafts.applicationId))
     .where(eq(outreachDrafts.userId, userId))
-    .orderBy(desc(outreachDrafts.createdAt))
+    .orderBy(desc(outreachDrafts.createdAt), desc(outreachDrafts.id))
     .limit(limit);
 
   // Array.prototype.sort is stable, so newest-first order is kept within a status.
