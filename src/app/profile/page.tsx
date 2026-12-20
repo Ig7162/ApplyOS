@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { db } from "@/db";
-import { getDefaultProfile } from "@/db/profiles";
+import { EeoKeyMissingError } from "@/db/eeo-storage";
+import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
 import { ProfileForm } from "@/components/profile/profile-form";
 import { ResumeUpload } from "@/components/profile/resume-upload";
 import { verifySession } from "@/lib/session";
@@ -9,7 +10,21 @@ import { storageSigningSecret } from "@/lib/storage-server";
 
 export default async function ProfilePage() {
   const session = await verifySession();
-  const profile = await getDefaultProfile(db, session.userId);
+  let profile: EditableProfile | null;
+  try {
+    profile = await getDefaultProfile(db, session.userId);
+  } catch (err) {
+    if (!(err instanceof EeoKeyMissingError)) throw err;
+    return (
+      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 p-8">
+        <h1 className="text-2xl font-semibold">Profile &amp; resume</h1>
+        <p role="alert" className="text-sm text-red-600">
+          Your saved EEO answers are encrypted, but EEO_ENCRYPTION_KEY is missing on the server, so the profile can&apos;t be opened.
+          Put the key back in .env and restart the app. Without the original key those answers cannot be recovered.
+        </p>
+      </main>
+    );
+  }
   const resumeUrl = profile?.baseResumeKey
     ? `/api/files/${signStorageKey(storageSigningSecret(), profile.baseResumeKey, 300)}`
     : null;

@@ -1,17 +1,24 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { candidateProfiles, users } from "@/db/schema";
 import { parseProfileForm } from "@/domain/profile-form";
 import { createTestDb, type TestDb } from "@/test/pglite";
+import { parseEeoKey } from "@/lib/eeo-crypto";
 import { getDefaultProfile, saveDefaultProfile, setBaseResumeKey } from "./profiles";
+
+const keyring = { current: parseEeoKey("d".repeat(64)), previous: [] };
 
 let ctx: Awaited<ReturnType<typeof createTestDb>>;
 let db: TestDb;
 beforeAll(async () => {
+  vi.stubEnv("EEO_ENCRYPTION_KEY", "d".repeat(64)); // reads of consented (encrypted) answers use the environment key
   ctx = await createTestDb();
   db = ctx.db;
 });
-afterAll(async () => ctx.close());
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await ctx.close();
+});
 
 async function newUser(): Promise<string> {
   const [u] = await db.insert(users).values({ email: `${crypto.randomUUID()}@example.com`, name: "T" }).returning({ id: users.id });
@@ -49,11 +56,11 @@ describe("profiles data layer", () => {
   it("stamps consent once, keeps it across saves, and clears it on withdrawal", async () => {
     const uid = await newUser();
     const t1 = new Date("2026-01-01T00:00:00Z");
-    await saveDefaultProfile(db, uid, parsed({ eeoConsent: "on", eeoGender: "Female" }), t1);
+    await saveDefaultProfile(db, uid, parsed({ eeoConsent: "on", eeoGender: "Female" }), t1, { keyring });
     let p = await getDefaultProfile(db, uid);
     expect(p?.eeoDefaults).toMatchObject({ gender: "Female", consentedAt: t1.toISOString() });
 
-    await saveDefaultProfile(db, uid, parsed({ eeoConsent: "on", eeoGender: "Male" }), new Date("2026-06-01T00:00:00Z"));
+    await saveDefaultProfile(db, uid, parsed({ eeoConsent: "on", eeoGender: "Male" }), new Date("2026-06-01T00:00:00Z"), { keyring });
     p = await getDefaultProfile(db, uid);
     expect(p?.eeoDefaults).toMatchObject({ gender: "Male", consentedAt: t1.toISOString() });
 

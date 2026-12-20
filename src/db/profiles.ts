@@ -3,24 +3,33 @@ import type { Db } from "@/db/application-transitions";
 import { candidateProfiles } from "@/db/schema";
 import {
   applicationPreferencesSchema,
-  eeoDefaultsSchema,
   resumeDataSchema,
   type ApplicationPreferences,
+  EEO_ALL_DECLINE,
   type EeoDefaults,
   type ResumeData,
 } from "@/db/types";
 import { resolveEeo, type ParsedProfile } from "@/domain/profile-form";
+import { loadEeoKeyring, type EeoKeyring } from "@/lib/eeo-crypto";
+import { prepareStoredEeo, tryReadStoredEeo } from "./eeo-storage";
 
 export interface EditableProfile {
   id: string;
   resumeData: ResumeData;
   preferences: ApplicationPreferences;
   eeoDefaults: EeoDefaults;
+  /** The saved EEO answers could not be read (lost or changed key). They are shown as all DECLINE until re-entered. */
+  eeoUnreadable: boolean;
   baseResumeKey: string | null;
 }
 
 /** Load the user's default profile for the editor. Explicit columns; always scoped to the owner. */
-export async function getDefaultProfile(db: Db, userId: string): Promise<EditableProfile | null> {
+/** `keyring` defaults to the one configured in the environment (EEO_ENCRYPTION_KEY); tests pass their own. */
+export interface EeoKeyOptions {
+  keyring?: EeoKeyring | null;
+}
+
+export async function getDefaultProfile(db: Db, userId: string, options: EeoKeyOptions = {}): Promise<EditableProfile | null> {
   const [row] = await db
     .select({
       id: candidateProfiles.id,
@@ -33,12 +42,14 @@ export async function getDefaultProfile(db: Db, userId: string): Promise<Editabl
     .where(and(eq(candidateProfiles.userId, userId), eq(candidateProfiles.isDefault, true)))
     .limit(1);
   if (!row) return null;
+  const eeo = tryReadStoredEeo(row.eeoDefaults, row.id, options.keyring === undefined ? loadEeoKeyring() : options.keyring);
   // jsonb is untyped at runtime: re-validate on the way out so the UI never renders a malformed row.
   return {
     id: row.id,
     resumeData: resumeDataSchema.parse(row.resumeData),
     preferences: applicationPreferencesSchema.parse(row.preferences),
-    eeoDefaults: eeoDefaultsSchema.parse(row.eeoDefaults),
+    eeoDefaults: eeo.ok ? eeo.eeo : EEO_ALL_DECLINE,
+    eeoUnreadable: !eeo.ok,
     baseResumeKey: row.baseResumeKey,
   };
 }
@@ -49,7 +60,9 @@ export async function saveDefaultProfile(
   userId: string,
   parsed: ParsedProfile,
   now: Date = new Date(),
+  options: EeoKeyOptions = {},
 ): Promise<{ id: string }> {
+  const keyring = options.keyring === undefined ? loadEeoKeyring() : options.keyring;
   const resumeData = resumeDataSchema.parse(parsed.resumeData);
   const preferences = applicationPreferencesSchema.parse(parsed.preferences);
 
@@ -61,22 +74,22 @@ export async function saveDefaultProfile(
       .for("update")
       .limit(1);
 
-    const eeoDefaults = resolveEeo(
-      parsed.eeo,
-      existing ? { consentedAt: eeoDefaultsSchema.parse(existing.eeoDefaults).consentedAt } : null,
-      now,
-    );
+    // The old consent time is only needed to keep it when consent continues. Withdrawing never needs the key, and
+    // answers that can no longer be read are simply replaced (consent is then stamped again).
+    const previous = parsed.eeo.consent && existing ? tryReadStoredEeo(existing.eeoDefaults, existing.id, keyring) : null;
+    const eeoAnswers = resolveEeo(parsed.eeo, previous?.ok ? { consentedAt: previous.eeo.consentedAt } : null, now);
 
     if (existing) {
       await tx
         .update(candidateProfiles)
-        .set({ resumeData, preferences, eeoDefaults, updatedAt: now })
+        .set({ resumeData, preferences, eeoDefaults: prepareStoredEeo(eeoAnswers, existing.id, keyring), updatedAt: now })
         .where(and(eq(candidateProfiles.id, existing.id), eq(candidateProfiles.userId, userId)));
       return { id: existing.id };
     }
+    const id = crypto.randomUUID(); // chosen here because the ciphertext is bound to the profile id
     const [created] = await tx
       .insert(candidateProfiles)
-      .values({ userId, isDefault: true, resumeData, preferences, eeoDefaults })
+      .values({ id, userId, isDefault: true, resumeData, preferences, eeoDefaults: prepareStoredEeo(eeoAnswers, id, keyring) })
       .returning({ id: candidateProfiles.id });
     return { id: created.id };
   });

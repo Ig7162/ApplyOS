@@ -98,3 +98,21 @@ export type ApplicationPreferences = z.infer<typeof applicationPreferencesSchema
 
 export const eventMetadataSchema = z.record(z.string(), z.unknown());
 export type EventMetadata = z.infer<typeof eventMetadataSchema>;
+
+// ---------- Encrypted EEO answers ----------
+
+/**
+ * What `candidate_profiles.eeo_defaults` holds once the user has consented and given real answers: AES-256-GCM
+ * ciphertext, bound to the profile id. `.strict()` so a plaintext EeoDefaults object can never pass for an envelope.
+ */
+export const eeoEnvelopeSchema = z
+  .object({
+    v: z.literal(1),
+    /** Fingerprint of the key that encrypted it, so rotation knows which key to use. */
+    kid: z.string().min(1),
+    iv: z.string().min(1),
+    ct: z.string().min(1),
+    tag: z.string().min(1),
+  })
+  .strict();
+export type EeoEnvelope = z.infer<typeof eeoEnvelopeSchema>;

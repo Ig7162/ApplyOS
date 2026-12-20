@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { db } from "@/db";
+import { EeoKeyMissingError } from "@/db/eeo-storage";
 import { saveDefaultProfile, setBaseResumeKey } from "@/db/profiles";
 import { parseProfileForm } from "@/domain/profile-form";
 import { verifySession } from "@/lib/session";
@@ -20,7 +21,14 @@ export async function saveProfileAction(_prev: ProfileFormState, formData: FormD
   const { userId } = await verifySession();
   const parsed = parseProfileForm(formData);
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, error: "Please fix the highlighted fields." };
-  await saveDefaultProfile(db, userId, parsed.value);
+  try {
+    await saveDefaultProfile(db, userId, parsed.value);
+  } catch (err) {
+    if (err instanceof EeoKeyMissingError) {
+      return { error: "Saving EEO answers needs EEO_ENCRYPTION_KEY. Add it to .env (generate one with: openssl rand -hex 32) and restart the app." };
+    }
+    throw err;
+  }
   revalidatePath("/profile");
   return { ok: true };
 }
