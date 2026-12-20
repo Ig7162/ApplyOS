@@ -1,3 +1,4 @@
+// src/db/schema.ts
 import { relations, sql } from "drizzle-orm";
 import {
   boolean,
@@ -47,9 +48,14 @@ export const liveViewScope = pgEnum("live_view_scope", ["VIEW", "CONTROL"]);
 
 export const outreachChannel = pgEnum("outreach_channel", ["EMAIL", "LINKEDIN"]);
 
+/**
+ * SENDING is a worker-held claim between APPROVED and SENT so a message can never be sent twice.
+ * LinkedIn is draft-only and never enters SENDING (enforced in the domain and by a CHECK).
+ */
 export const outreachStatus = pgEnum("outreach_status", [
   "DRAFT",
   "APPROVED",
+  "SENDING",
   "SENT",
   "REJECTED",
   "FAILED",
@@ -295,6 +301,16 @@ export const applicationEvents = pgTable(
 /* outreach_drafts                                                            */
 /* -------------------------------------------------------------------------- */
 
+/*
+ * Approval is bound to a content version: every edit of subject, message or recipient bumps
+ * content_version, and an edit while APPROVED drops the draft back to DRAFT. The approval_gate CHECK
+ * guarantees approved_version = content_version for APPROVED/SENDING/SENT, so what is sent is
+ * exactly what the user approved.
+ *
+ * CHECKs that mention 'SENDING' compare status::text. A literal for a value added by
+ * ALTER TYPE ... ADD VALUE cannot be used in the same transaction that adds it, and drizzle runs
+ * pending migrations in one transaction.
+ */
 export const outreachDrafts = pgTable(
   "outreach_drafts",
   {
@@ -314,9 +330,15 @@ export const outreachDrafts = pgTable(
     generatedMessage: text("generated_message").notNull(),
     /** The user's edited version, if any. Send this when present. */
     editedMessage: text("edited_message"),
+    /** Bumped on every content edit (subject, message, recipient). Approval is bound to a version. */
+    contentVersion: integer("content_version").notNull().default(1),
 
     status: outreachStatus("status").notNull().default("DRAFT"),
     approvedAt: tstz("approved_at"),
+    /** The content_version the user approved. Equals content_version while APPROVED/SENDING/SENT. */
+    approvedVersion: integer("approved_version"),
+    /** Set only while SENDING (worker claim time). */
+    sendingStartedAt: tstz("sending_started_at"),
     sentAt: tstz("sent_at"),
     failureReason: text("failure_reason"),
 
@@ -328,6 +350,7 @@ export const outreachDrafts = pgTable(
   },
   (t) => [
     index("outreach_drafts_user_status_idx").on(t.userId, t.status),
+    index("outreach_drafts_status_idx").on(t.status),
     index("outreach_drafts_application_idx").on(t.applicationId),
     check(
       "outreach_drafts_has_contact",
@@ -337,13 +360,54 @@ export const outreachDrafts = pgTable(
       "outreach_drafts_channel_matches_contact",
       sql`(${t.channel} <> 'EMAIL' or ${t.recruiterEmail} is not null) and (${t.channel} <> 'LINKEDIN' or ${t.recruiterLinkedinUrl} is not null)`,
     ),
-    // Human-approval gate enforced in the database: nothing is APPROVED or SENT without a recorded approval.
+    check("outreach_drafts_content_version_positive", sql`${t.contentVersion} >= 1`),
+    // Human-approval gate enforced in the database: nothing is APPROVED, SENDING or SENT without a
+    // recorded approval of the exact content version that is about to go out.
     check(
       "outreach_drafts_approval_gate",
-      sql`${t.status} not in ('APPROVED','SENT') or ${t.approvedAt} is not null`,
+      sql`${t.status}::text not in ('APPROVED','SENDING','SENT') or (${t.approvedAt} is not null and ${t.approvedVersion} = ${t.contentVersion})`,
     ),
-    check("outreach_drafts_sent_requires_ts", sql`${t.status} <> 'SENT' or ${t.sentAt} is not null`),
+    check("outreach_drafts_approval_paired", sql`(${t.approvedAt} is null) = (${t.approvedVersion} is null)`),
+    check(
+      "outreach_drafts_unapproved_states",
+      sql`${t.status}::text not in ('DRAFT','REJECTED') or ${t.approvedAt} is null`,
+    ),
+    check("outreach_drafts_sending_requires_ts", sql`(${t.status}::text = 'SENDING') = (${t.sendingStartedAt} is not null)`),
+    check("outreach_drafts_sent_requires_ts", sql`${t.status}::text <> 'SENT' or ${t.sentAt} is not null`),
+    check("outreach_drafts_sent_ts_only_when_sent", sql`${t.sentAt} is null or ${t.status}::text = 'SENT'`),
+    check("outreach_drafts_failed_requires_reason", sql`${t.status}::text <> 'FAILED' or ${t.failureReason} is not null`),
+    // LinkedIn is draft-only: the user sends it manually, so it never enters the worker's SENDING state.
+    check(
+      "outreach_drafts_linkedin_never_sending",
+      sql`${t.channel}::text <> 'LINKEDIN' or ${t.status}::text <> 'SENDING'`,
+    ),
+    check(
+      "outreach_drafts_email_needs_subject",
+      sql`${t.channel}::text <> 'EMAIL' or ${t.status}::text in ('DRAFT','REJECTED') or (${t.subject} is not null and length(btrim(${t.subject})) > 0)`,
+    ),
   ],
+);
+
+/* -------------------------------------------------------------------------- */
+/* outreach_events (audit log of outreach status changes and edits)           */
+/* -------------------------------------------------------------------------- */
+
+/** Never store message bodies in metadata; versions, ids and flags only. */
+export const outreachEvents = pgTable(
+  "outreach_events",
+  {
+    id: id(),
+    draftId: uuid("draft_id")
+      .notNull()
+      .references(() => outreachDrafts.id, { onDelete: "cascade" }),
+    fromStatus: outreachStatus("from_status"),
+    toStatus: outreachStatus("to_status").notNull(),
+    actor: statusActor("actor").notNull(),
+    message: text("message"),
+    metadata: jsonb("metadata").$type<EventMetadata>().notNull().default(sql`'{}'::jsonb`),
+    createdAt: createdAt(),
+  },
+  (t) => [index("outreach_events_draft_created_idx").on(t.draftId, t.createdAt)],
 );
 
 /* -------------------------------------------------------------------------- */
@@ -385,9 +449,14 @@ export const applicationEventsRelations = relations(applicationEvents, ({ one })
   application: one(applications, { fields: [applicationEvents.applicationId], references: [applications.id] }),
 }));
 
-export const outreachDraftsRelations = relations(outreachDrafts, ({ one }) => ({
+export const outreachDraftsRelations = relations(outreachDrafts, ({ one, many }) => ({
   user: one(users, { fields: [outreachDrafts.userId], references: [users.id] }),
   application: one(applications, { fields: [outreachDrafts.applicationId], references: [applications.id] }),
+  events: many(outreachEvents),
+}));
+
+export const outreachEventsRelations = relations(outreachEvents, ({ one }) => ({
+  draft: one(outreachDrafts, { fields: [outreachEvents.draftId], references: [outreachDrafts.id] }),
 }));
 
 /* -------------------------------------------------------------------------- */
@@ -404,4 +473,8 @@ export type ApplicationEvent = typeof applicationEvents.$inferSelect;
 export type NewApplicationEvent = typeof applicationEvents.$inferInsert;
 export type OutreachDraft = typeof outreachDrafts.$inferSelect;
 export type NewOutreachDraft = typeof outreachDrafts.$inferInsert;
+export type OutreachEvent = typeof outreachEvents.$inferSelect;
+export type NewOutreachEvent = typeof outreachEvents.$inferInsert;
 export type ApplicationStatus = (typeof applicationStatus.enumValues)[number];
+export type OutreachStatus = (typeof outreachStatus.enumValues)[number];
+export type OutreachChannel = (typeof outreachChannel.enumValues)[number];
