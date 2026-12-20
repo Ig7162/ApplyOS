@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { DraftCard } from "@/components/outreach/draft-card";
 import { GenerateDraftForm } from "@/components/outreach/generate-form";
+import { ManualDraftForm } from "@/components/outreach/manual-form";
 import { db } from "@/db";
 import { listApplications } from "@/db/applications";
 import { listOwnedOutreachDrafts } from "@/db/outreach-queries";
@@ -24,6 +25,10 @@ export default async function OutreachPage() {
       <GenerateDraftForm
         enabled={Boolean(env.ANTHROPIC_API_KEY)}
         fetchEnabled={env.JOB_POSTING_FETCH}
+        applications={applications.map((a) => ({ id: a.id, label: `${a.role} at ${a.company}` }))}
+      />
+      <ManualDraftForm
+        defaultOpen={!env.ANTHROPIC_API_KEY}
         applications={applications.map((a) => ({ id: a.id, label: `${a.role} at ${a.company}` }))}
       />
       <p className="text-sm text-zinc-600 dark:text-zinc-400">

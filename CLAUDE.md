@@ -74,6 +74,7 @@ pnpm runner:build     # build the runner image (applyos-runner:dev)
 pnpm runtime:up       # compose profile 'runtime': worker + gateway + fixtures
 pnpm dev:seed         # create a test application against the fixture site, prints its id
 pnpm dev:enqueue <id> # enqueue it
+pnpm dev:outreach-seed <email>  # two sample outreach drafts for an existing user (mail goes to Mailpit, http://localhost:8025)
 pnpm dev:token <id> [--control]   # issue a live-view token (VIEW by default)
 pnpm dev:signal <id> resume|cancel
 pnpm typecheck        # tsc --noEmit
@@ -143,7 +144,7 @@ Rules:
 - EEO answers: fill only when a form asks, and answer `DECLINE` whenever `eeoDefaults.consentedAt` is null. Do not select `eeo_defaults` unless needed; use explicit column lists.
 - Files (resumes) live in private storage (`src/lib/storage.ts`); the DB stores only the opaque key (`resumes/<userId>/<uuid>.<ext>`). Keys are server-generated, upload type is decided by magic bytes (PDF/DOCX, 5 MB max), and downloads go through `/api/files/<token>`: a 5-minute HMAC-signed URL that additionally requires the caller to own the key.
 - EEO choices are only stored when the user ticks the consent box; unticking resets every answer to `DECLINE` and clears `consentedAt`. The server (not the client) stamps the consent time (`resolveEeo`).
-- EEO fields must be encrypted at the application level before any real users (tracked follow-up).
+- EEO answers are encrypted at rest with AES-256-GCM (`src/lib/eeo-crypto.ts`, `src/db/eeo-storage.ts`) as soon as the user consents and gives a real answer; all-DECLINE with no consent stays plain because it holds nothing sensitive. The ciphertext is bound to the profile id (AAD), the key comes from `EEO_ENCRYPTION_KEY` (never the database), and writes refuse rather than fall back to plaintext without it. Read and write the column only through `readStoredEeo`/`prepareStoredEeo`. Rotate: move the old key to `EEO_ENCRYPTION_KEY_PREVIOUS`, set a new `EEO_ENCRYPTION_KEY`, run `pnpm db:encrypt-eeo`. A lost key means lost answers: back it up.
 
 **Outreach**
 - Nothing is sent without a recorded human approval (`approved_at`); the DB enforces it.
@@ -177,11 +178,11 @@ Rules:
 - **M1** (done): repo init, `CLAUDE.md`, Drizzle schema, local Postgres/Redis, migrations.
 - **M2** (done): runner image, worker, container lifecycle, live-view gateway, stub filler. Still open from M2: a dev-only noVNC viewer page and an end-to-end script (both need a Docker daemon to verify).
 - **M3** (done, PR #2): Better Auth (migration 0002), login/signup/dashboard, profile editor (basics, work, education, skills, preferences, EEO consent), resume upload with private storage, gateway session check.
-- **M4** (this milestone): noVNC live viewer + takeover (`/applications/<id>/live`) and application queue UI (`/applications`: add, cancel, retry) are done; outreach draft review/approval is next.
+- **M4** (done, PRs #5-#7): noVNC live viewer + takeover (`/applications/<id>/live`), application queue UI (`/applications`), outreach drafts (written by the model, or by hand), review/approval bound to a content version, and an email send worker with an undo window.
+- **M5** (next): the real form filler (deterministic field mapping first, the model only for leftovers, unknown fields hand off to the human), plus the pre-launch safety items below.
 
 ## Open items
 
-- Encrypt `eeo_defaults` at rest (application-level AES-GCM) before real users.
 - Playwright connects to Chromium in the runner over CDP from the worker; pin the Playwright version to the image's browser.
 - Email verification and password reset need an email sender (drafts only, never auto-send); `requireEmailVerification` is off until then.
 - Production cookies: the gateway must be reachable on a host that receives the session cookie (same site, or set Better Auth cross-subdomain cookies) and its origin must be in `GATEWAY_ALLOWED_ORIGINS`.

@@ -17,6 +17,7 @@ import {
   EEO_ALL_DECLINE,
   type ApplicationPreferences,
   type EeoDefaults,
+  type EeoEnvelope,
   type EventMetadata,
   type ResumeData,
 } from "./types";
@@ -172,9 +173,12 @@ export const candidateProfiles = pgTable(
 
     /** Structured resume. Validate with resumeDataSchema before writing. */
     resumeData: jsonb("resume_data").$type<ResumeData>().notNull(),
-    /** EEO answers. Sensitive: never log, never select by default. All DECLINE until the user consents. */
+    /**
+     * EEO answers. Sensitive: never log, never select by default. All DECLINE until the user consents.
+     * With real answers it is an AES-256-GCM envelope; read and write it only through src/db/eeo-storage.ts.
+     */
     eeoDefaults: jsonb("eeo_defaults")
-      .$type<EeoDefaults>()
+      .$type<EeoDefaults | EeoEnvelope>()
       .notNull()
       .default(sql.raw(`'${JSON.stringify(EEO_ALL_DECLINE)}'::jsonb`)),
     /** Non-EEO screening answers (work authorization, salary, notice period...). */

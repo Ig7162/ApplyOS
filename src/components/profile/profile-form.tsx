@@ -190,6 +190,12 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
 
       <fieldset className={box}>
         <legend className={legend}>Voluntary self-identification (EEO)</legend>
+        {p?.eeoUnreadable ? (
+          <p role="alert" className="text-sm text-amber-700 dark:text-amber-400">
+            Your saved EEO answers couldn&apos;t be read with the current encryption key, so they are shown as declined. Re-enter
+            them and save to store them again. Old answers can only be recovered with the key that encrypted them.
+          </p>
+        ) : null}
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
           Optional. By default every EEO question is answered “Decline to self-identify”. Answers below are used only
           if you tick the box, and unticking it resets them all to decline.

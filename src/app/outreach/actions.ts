@@ -5,6 +5,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import {
   approveOutreachDraft,
+  createOutreachDraft,
   editOutreachDraft,
   markOutreachSentManually,
   rejectOutreachDraft,
@@ -21,6 +22,7 @@ import { consumeGenerationQuota } from "@/lib/generation-quota";
 import { getPostingFetcher } from "@/lib/job-posting-fetcher-server";
 import { getOutreachModel } from "@/lib/outreach-model-server";
 import { getRedis } from "@/lib/queue-server";
+import { manualDraftFieldErrors, parseManualDraftForm } from "./manual-draft";
 import { generationErrorState, outreachErrorState, postingStatusMessage, type OutreachActionState } from "./messages";
 
 const uuid = z.string().uuid();
@@ -170,4 +172,16 @@ export async function generateOutreachAction(_prev: OutreachActionState, formDat
     if (!state) throw err;
     return state;
   }
+}
+
+/** Saves a draft the user wrote themselves. No model, no cost. It still needs review and approval like any other. */
+export async function createManualDraftAction(_prev: OutreachActionState, formData: FormData): Promise<OutreachActionState> {
+  const { userId } = await verifySession();
+  const parsed = parseManualDraftForm(formData);
+  if (!parsed.success) return { fieldErrors: manualDraftFieldErrors(parsed.error) };
+
+  return run(async () => {
+    await createOutreachDraft(db, userId, "USER", parsed.data);
+    return "Draft saved. Review and approve it below.";
+  }, "Draft saved.");
 }
