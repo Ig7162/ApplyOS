@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import { loadWorkerEnv } from "./env";
+
+const base = {
+  DATABASE_URL: "postgres://a:b@localhost:5432/x",
+  REDIS_URL: "redis://localhost:6379",
+  RUNNER_SECRET_KEY: "x".repeat(32),
+};
+
+const production = {
+  ...base,
+  NODE_ENV: "production" as const,
+  DOCKER_HOST: "tcp://docker-proxy:2375",
+  RUNNER_EGRESS_PROXY: "http://egress-proxy:3128",
+};
+
+describe("worker env in production", () => {
+  it("accepts the Docker socket proxy plus the egress proxy", () => {
+    expect(() => loadWorkerEnv(production)).not.toThrow();
+  });
+
+  it("refuses to run without a Docker socket proxy", () => {
+    expect(() => loadWorkerEnv({ ...production, DOCKER_HOST: undefined })).toThrow(/socket proxy/);
+    expect(() => loadWorkerEnv({ ...production, DOCKER_HOST: "unix:///var/run/docker.sock" })).toThrow(/socket proxy/);
+  });
+
+  it("refuses to run without an egress proxy", () => {
+    expect(() => loadWorkerEnv({ ...production, RUNNER_EGRESS_PROXY: undefined })).toThrow(/RUNNER_EGRESS_PROXY/);
+  });
+
+  it("refuses a direct-connection bypass list", () => {
+    expect(() => loadWorkerEnv({ ...production, RUNNER_PROXY_BYPASS: "fixtures" })).toThrow(/development only/);
+  });
+});
+
+describe("worker env in development", () => {
+  it("needs neither proxy", () => {
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: "development" })).not.toThrow();
+  });
+
+  it("allows the fixture bypass", () => {
+    expect(loadWorkerEnv({ ...base, NODE_ENV: "development", RUNNER_EGRESS_PROXY: "http://egress-proxy:3128", RUNNER_PROXY_BYPASS: "fixtures" }).RUNNER_PROXY_BYPASS).toBe("fixtures");
+  });
+});

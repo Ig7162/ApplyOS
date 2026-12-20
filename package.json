@@ -18,6 +18,7 @@
     "db:smoke": "tsx --env-file=.env src/db/smoke.ts",
     "test": "vitest run",
     "test:watch": "vitest",
+    "ops:verify-egress": "bash scripts/ops/verify-egress.sh",
     "runner:build": "docker build --build-arg PW_VERSION=$(node -p \"require('./package.json').dependencies['playwright-core']\") -t applyos-runner:dev docker/browser-runner",
     "runtime:up": "docker compose --profile runtime up -d --wait",
     "worker:docker": "tsx src/worker/index.ts",

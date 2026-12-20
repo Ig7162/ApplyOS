@@ -17,6 +17,10 @@ const schema = z.object({
   HUMAN_WAIT_TIMEOUT_MS: z.coerce.number().int().positive().default(30 * 60_000),
   RUNNER_MAX_LIFETIME_MS: z.coerce.number().int().positive().default(60 * 60_000),
   WORKER_HOST_ID: z.string().default("local"),
+  /** Proxy that every runner browser must use. Required in production; the runner network has no other way out. */
+  RUNNER_EGRESS_PROXY: z.string().url().optional(),
+  /** Hosts Chromium may reach directly, `;` separated (dev: the fixture site). Must stay empty in production. */
+  RUNNER_PROXY_BYPASS: z.string().optional(),
 
   /** Outreach email. Without MAIL_SMTP_URL the send worker stays off and approved emails wait. Never log this URL: it holds credentials. */
   MAIL_SMTP_URL: z.string().url().optional(),
@@ -43,6 +47,15 @@ export function loadWorkerEnv(source: NodeJS.ProcessEnv = process.env): WorkerEn
   const env = schema.parse(source);
   if (env.NODE_ENV === "production" && env.RUNNER_CHROMIUM_NO_SANDBOX) {
     throw new Error("RUNNER_CHROMIUM_NO_SANDBOX is not allowed in production");
+  }
+  if (env.NODE_ENV === "production") {
+    // The Docker socket is root on the host. In production the worker may only reach it through the filtering proxy.
+    const dockerHost = source.DOCKER_HOST ?? "";
+    if (!dockerHost.startsWith("tcp://")) {
+      throw new Error("In production the worker must reach Docker through the socket proxy: set DOCKER_HOST=tcp://<proxy>:2375");
+    }
+    if (!env.RUNNER_EGRESS_PROXY) throw new Error("RUNNER_EGRESS_PROXY must be set in production so runner browsers cannot reach private networks");
+    if (env.RUNNER_PROXY_BYPASS) throw new Error("RUNNER_PROXY_BYPASS is for local development only and is not allowed in production");
   }
   if (env.NODE_ENV === "production" && env.MAIL_SMTP_URL) {
     if (!source.MAIL_FROM_ADDRESS) throw new Error("MAIL_FROM_ADDRESS must be set in production when MAIL_SMTP_URL is set");

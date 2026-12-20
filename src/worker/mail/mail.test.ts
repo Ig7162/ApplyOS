@@ -60,16 +60,19 @@ describe("worker mail env", () => {
     expect(smtpUrlUsesTls("smtp://smtp.example.com:25")).toBe(false);
   });
 
+  // Production also requires the Docker socket proxy and the egress proxy (see src/worker/env.ts).
+  const prod = { NODE_ENV: "production" as const, DOCKER_HOST: "tcp://docker-proxy:2375", RUNNER_EGRESS_PROXY: "http://egress-proxy:3128" };
+
   it("allows plain smtp in development, refuses it in production", () => {
     expect(() => loadWorkerEnv({ ...base, MAIL_SMTP_URL: "smtp://localhost:1025" })).not.toThrow();
     expect(() =>
-      loadWorkerEnv({ ...base, NODE_ENV: "production", MAIL_SMTP_URL: "smtp://mail.example.com:25", MAIL_FROM_ADDRESS: "a@example.com" }),
+      loadWorkerEnv({ ...base, ...prod, MAIL_SMTP_URL: "smtp://mail.example.com:25", MAIL_FROM_ADDRESS: "a@example.com" }),
     ).toThrow(/TLS/);
   });
 
   it("requires an explicit From address in production", () => {
     expect(() =>
-      loadWorkerEnv({ ...base, NODE_ENV: "production", MAIL_SMTP_URL: "smtps://u:p@mail.example.com:465" }),
+      loadWorkerEnv({ ...base, ...prod, MAIL_SMTP_URL: "smtps://u:p@mail.example.com:465" }),
     ).toThrow(/MAIL_FROM_ADDRESS/);
   });
 });

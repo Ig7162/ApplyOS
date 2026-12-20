@@ -36,6 +36,18 @@ if [ "${RUNNER_CHROMIUM_NO_SANDBOX:-false}" = "true" ]; then
   EXTRA_FLAGS+=(--no-sandbox)
 fi
 
+# All browser traffic goes through the egress proxy, which refuses private networks. The runner network has no route
+# to the internet, so there is no way around it. "<-loopback>" also sends 127.0.0.1 through the proxy (where it is
+# refused), so a hostile page cannot probe this container's own services. RUNNER_PROXY_BYPASS adds direct hosts
+# (dev fixture site only).
+if [ -n "${RUNNER_EGRESS_PROXY:-}" ]; then
+  BYPASS='<-loopback>'
+  if [ -n "${RUNNER_PROXY_BYPASS:-}" ]; then BYPASS="${BYPASS};${RUNNER_PROXY_BYPASS}"; fi
+  EXTRA_FLAGS+=("--proxy-server=${RUNNER_EGRESS_PROXY}" "--proxy-bypass-list=${BYPASS}")
+else
+  echo "WARNING: no egress proxy configured; the browser has unrestricted network access (dev only)" >&2
+fi
+
 DISPLAY=:99 "$CHROMIUM" \
   --remote-debugging-port=9222 \
   --user-data-dir=/tmp/profile \
