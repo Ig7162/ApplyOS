@@ -12,6 +12,7 @@ import { APP_STATUS_CHANNEL, signalsStreamKey } from "@/lib/redis";
 import { deriveRunnerSecret, runnerHostName, RUNNER_WEBSOCKIFY_PORT } from "@/lib/runner-secret";
 import type { WorkerEnv } from "../env";
 import type { DockerClient } from "../docker/client";
+import { formatRunnerDiagnostics, isContainerGone, toSingleLineReason } from "../docker/diagnostics";
 import { buildRunnerContainerSpec, runnerCdpUrl, runnerHealthUrl } from "../docker/spec";
 import type { AutomationLog, FileUpload, FormFiller, PageLike } from "../automation/types";
 import { parseSignalEntries, waitForHuman } from "../wait-for-human";
@@ -65,6 +66,18 @@ class RunClock {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.remaining -= Date.now() - this.startedAt;
+  }
+}
+
+/** Docker's embedded DNS is flaky from the worker, so prefer the container IP; the hostname is only a fallback. */
+async function resolveRunnerHost(docker: DockerClient, cid: string, network: string, fallback: string, signal: AbortSignal): Promise<string> {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    signal.throwIfAborted();
+    const ip = await docker.runnerAddress(cid, network);
+    if (ip) return ip;
+    if (Date.now() >= deadline) return fallback;
+    await new Promise((r) => setTimeout(r, 250));
   }
 }
 
@@ -155,6 +168,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
   let current: "RUNNING" | "AWAITING_HUMAN" = "RUNNING";
   let containerId: string | undefined;
+  let runnerHost = runnerHostName(id);
   let browser: BrowserHandle | undefined;
   let outcome: { to: "SUBMITTED" } | { to: "FAILED"; code: FailureCode; reason: string } = {
     to: "FAILED", code: "AUTOMATION_ERROR", reason: "Automation ended without a result",
@@ -178,22 +192,31 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       try {
         const cid = await d.docker.createAndStart(spec);
         containerId = cid;
-        await d.docker.waitHealthy(runnerHealthUrl(id), 30_000, ac.signal);
+        const isAlive = async () => !isContainerGone((await d.docker.inspectRunner(cid)).status);
+        runnerHost = await resolveRunnerHost(d.docker, cid, d.env.RUNNER_NETWORK, runnerHostName(id), ac.signal);
+        await d.docker.waitHealthy(runnerHealthUrl(runnerHost), d.env.RUNNER_HEALTH_TIMEOUT_MS, ac.signal, isAlive);
       } catch (e) {
         lastErr = e;
-        if (containerId) await d.docker.stopAndRemove(containerId).catch(() => {});
+        if (containerId) {
+          // Read state and logs BEFORE removal: afterwards the exit code and output are gone. inspectRunner never throws.
+          if (!ac.signal.aborted) {
+            const diag = formatRunnerDiagnostics(await d.docker.inspectRunner(containerId));
+            lastErr = new Error(`${e instanceof Error ? e.message : String(e)}; ${diag}`, { cause: e });
+          }
+          await d.docker.stopAndRemove(containerId).catch((removeErr) => log.warn({ err: removeErr }, "could not remove runner after failed start"));
+        }
         containerId = undefined;
         ac.signal.throwIfAborted();
         await new Promise((r) => setTimeout(r, 1000 * i));
       }
     }
-    if (!containerId) throw new RunAbort("CONTAINER_START_FAILED", `Could not start runner: ${String(lastErr)}`);
+    if (!containerId) throw new RunAbort("CONTAINER_START_FAILED", toSingleLineReason(`Could not start runner: ${String(lastErr)}`));
 
     await updateLiveRunnerFields(d.db, id, attempt, {
       containerId, runnerHost: runnerHostName(id), vncWsPort: RUNNER_WEBSOCKIFY_PORT,
     });
 
-    browser = await d.connectBrowser(runnerCdpUrl(id), secret);
+    browser = await d.connectBrowser(runnerCdpUrl(runnerHost), secret);
     const page = await browser.page();
 
     // Scoped by the application's owner: the profile must belong to the same user as the application.

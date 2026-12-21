@@ -16,6 +16,8 @@ const schema = z.object({
   RUN_TIMEOUT_MS: z.coerce.number().int().positive().default(15 * 60_000),
   HUMAN_WAIT_TIMEOUT_MS: z.coerce.number().int().positive().default(30 * 60_000),
   RUNNER_MAX_LIFETIME_MS: z.coerce.number().int().positive().default(60 * 60_000),
+  /** How long a new runner container gets to answer its health check before the start attempt fails. */
+  RUNNER_HEALTH_TIMEOUT_MS: z.coerce.number().int().min(5000).default(60_000),
   WORKER_HOST_ID: z.string().default("local"),
   /** Proxy that every runner browser must use. Required in production; the runner network has no other way out. */
   RUNNER_EGRESS_PROXY: z.string().url().optional(),

@@ -74,6 +74,6 @@ export function buildRunnerContainerSpec(p: { applicationId: string; attempt: nu
   };
 }
 
-export const runnerCdpUrl = (applicationId: string) => `ws://${runnerHostName(applicationId)}:${RUNNER_CDP_GUARD_PORT}/cdp`;
-export const runnerHealthUrl = (applicationId: string) => `http://${runnerHostName(applicationId)}:${RUNNER_CDP_GUARD_PORT}/healthz`;
+export const runnerCdpUrl = (host: string) => `ws://${host}:${RUNNER_CDP_GUARD_PORT}/cdp`;
+export const runnerHealthUrl = (host: string) => `http://${host}:${RUNNER_CDP_GUARD_PORT}/healthz`;
 export { RUNNER_WEBSOCKIFY_PORT };

@@ -42,3 +42,15 @@ describe("worker env in development", () => {
     expect(loadWorkerEnv({ ...base, NODE_ENV: "development", RUNNER_EGRESS_PROXY: "http://egress-proxy:3128", RUNNER_PROXY_BYPASS: "fixtures" }).RUNNER_PROXY_BYPASS).toBe("fixtures");
   });
 });
+
+describe("RUNNER_HEALTH_TIMEOUT_MS", () => {
+  it("defaults to 60000", () => {
+    expect(loadWorkerEnv({ ...base, NODE_ENV: "development" }).RUNNER_HEALTH_TIMEOUT_MS).toBe(60_000);
+  });
+
+  it("accepts an override and rejects values below 5000", () => {
+    expect(loadWorkerEnv({ ...base, NODE_ENV: "development" as const, RUNNER_HEALTH_TIMEOUT_MS: "5000" }).RUNNER_HEALTH_TIMEOUT_MS).toBe(5000);
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: "development" as const, RUNNER_HEALTH_TIMEOUT_MS: "4999" })).toThrow();
+    expect(() => loadWorkerEnv({ ...base, NODE_ENV: "development" as const, RUNNER_HEALTH_TIMEOUT_MS: "abc" })).toThrow();
+  });
+});

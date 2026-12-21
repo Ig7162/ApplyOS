@@ -40,6 +40,8 @@ function makeDocker(over: Partial<DockerClient> = {}) {
   const docker: DockerClient = {
     createAndStart: vi.fn(async () => "cid-1"),
     waitHealthy: vi.fn(async () => {}),
+    inspectRunner: vi.fn(async () => ({ status: "running", exitCode: null, oomKilled: false, logTail: "" })),
+    runnerAddress: vi.fn(async () => "172.30.0.5"),
     stopAndRemove: vi.fn(async (id: string) => void removed.push(id)),
     listManaged: vi.fn(async () => []),
     ...over,
@@ -100,6 +102,29 @@ describe("processApplicationRun", () => {
     expect(await eventPath(app.id)).toEqual(["QUEUED>RUNNING", "RUNNING>AWAITING_HUMAN", "AWAITING_HUMAN>RUNNING", "RUNNING>SUBMITTED"]);
     expect(removed).toEqual(["cid-1"]);
     expect(await redis.exists(`applyos:run:${app.id}:heartbeat`)).toBe(0);
+  });
+
+  it("uses the container IP for both the health and CDP URLs", async () => {
+    const { app } = await seedApplication(db);
+    const { docker } = makeDocker({ runnerAddress: vi.fn(async () => "172.30.0.9") });
+    const deps = makeDeps(scripted([{ kind: "SUBMITTED" }]), docker);
+    const connectBrowser = vi.fn(deps.connectBrowser);
+    await processApplicationRun(job(app.id), "t", { ...deps, connectBrowser });
+
+    expect(docker.runnerAddress).toHaveBeenCalledWith("cid-1", deps.env.RUNNER_NETWORK);
+    expect(vi.mocked(docker.waitHealthy).mock.calls[0]?.[0]).toBe("http://172.30.0.9:9223/healthz");
+    expect(connectBrowser.mock.calls[0]?.[0]).toBe("ws://172.30.0.9:9223/cdp");
+  });
+
+  it("falls back to the hostname when no IP is available", { timeout: 20_000 }, async () => {
+    const { app } = await seedApplication(db);
+    const { docker } = makeDocker({ runnerAddress: vi.fn(async () => null) });
+    const deps = makeDeps(scripted([{ kind: "SUBMITTED" }]), docker);
+    const connectBrowser = vi.fn(deps.connectBrowser);
+    await processApplicationRun(job(app.id), "t", { ...deps, connectBrowser });
+
+    expect(vi.mocked(docker.waitHealthy).mock.calls[0]?.[0]).toBe(`http://applyos-run-${app.id}:9223/healthz`);
+    expect(connectBrowser.mock.calls[0]?.[0]).toBe(`ws://applyos-run-${app.id}:9223/cdp`);
   });
 
   it("CANCEL while awaiting a human fails the run as CANCELLED", async () => {
@@ -165,6 +190,43 @@ describe("processApplicationRun", () => {
     await processApplicationRun(job(app.id), "t", makeDeps(scripted([]), docker));
     expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "CONTAINER_START_FAILED" });
     expect(docker.createAndStart).toHaveBeenCalledTimes(3);
+  }, 30_000);
+
+  it("health failure reports container state and log tail, and still removes the container", async () => {
+    const { app } = await seedApplication(db);
+    const { docker, removed } = makeDocker({
+      waitHealthy: vi.fn(async () => { throw new Error("runner not healthy within 5000ms: TypeError: fetch failed"); }),
+      inspectRunner: vi.fn(async () => ({ status: "exited", exitCode: 1, oomKilled: false, logTail: "line one\nChromium crashed" })),
+    });
+    await processApplicationRun(job(app.id), "t", makeDeps(scripted([]), docker));
+    const state = await finalState(app.id);
+    expect(state).toMatchObject({ status: "FAILED", failureCode: "CONTAINER_START_FAILED" });
+    const reason = state?.failureReason ?? "";
+    expect(reason).toContain("fetch failed");
+    expect(reason).toContain("container status=exited exitCode=1 oom=false");
+    expect(reason).toContain("logs: line one | Chromium crashed");
+    expect(reason).not.toContain("\n");
+    expect(reason.length).toBeLessThanOrEqual(1500);
+    expect(docker.createAndStart).toHaveBeenCalledTimes(3);
+    expect(removed).toEqual(["cid-1", "cid-1", "cid-1"]);
+  }, 30_000);
+
+  it("fails fast when the container is no longer alive, using the configured timeout", async () => {
+    const { app } = await seedApplication(db);
+    const waitHealthy = vi.fn(async (_url: string, _timeoutMs: number, _signal?: AbortSignal, isAlive?: () => Promise<boolean>) => {
+      if (!isAlive) throw new Error("no isAlive hook passed");
+      if (!(await isAlive())) throw new Error("runner container is not running (stopped before becoming healthy)");
+    });
+    const { docker, removed } = makeDocker({
+      waitHealthy,
+      inspectRunner: vi.fn(async () => ({ status: "exited", exitCode: 137, oomKilled: true, logTail: "Killed" })),
+    });
+    await processApplicationRun(job(app.id), "t", makeDeps(scripted([]), docker, { RUNNER_HEALTH_TIMEOUT_MS: "7000" }));
+    const state = await finalState(app.id);
+    expect(state?.failureReason).toContain("runner container is not running");
+    expect(state?.failureReason).toContain("exitCode=137 oom=true");
+    expect(waitHealthy).toHaveBeenCalledWith(expect.any(String), 7000, expect.anything(), expect.any(Function));
+    expect(removed.length).toBe(3);
   }, 30_000);
 
   it("shutdown abort fails the run as WORKER_SHUTDOWN", async () => {

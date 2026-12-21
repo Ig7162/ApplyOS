@@ -1,6 +1,10 @@
+import { isIPv4 } from "node:net";
 import Docker from "dockerode";
 import type { ContainerCreateOptions } from "dockerode";
 import { RUNNER_LABELS } from "./spec";
+import { demuxDockerLogs, sanitizeLogTail, UNKNOWN_DIAGNOSTICS, type RunnerDiagnostics } from "./diagnostics";
+
+export type { RunnerDiagnostics };
 
 export interface ManagedContainer {
   id: string;
@@ -14,9 +18,22 @@ export interface ManagedContainer {
 
 export interface DockerClient {
   createAndStart(spec: ContainerCreateOptions): Promise<string>;
-  waitHealthy(url: string, timeoutMs: number, signal?: AbortSignal): Promise<void>;
+  /** `isAlive` is polled after each failed probe; when it resolves false the wait fails at once instead of burning the timeout. */
+  waitHealthy(url: string, timeoutMs: number, signal?: AbortSignal, isAlive?: () => Promise<boolean>): Promise<void>;
+  /** Container state plus a redacted log tail, for failure reports. Never throws: returns "unknown" diagnostics on any error. */
+  inspectRunner(containerId: string): Promise<RunnerDiagnostics>;
+  /** The container's IPv4 on `network` (from inspect), so callers need no DNS. Never throws: null when unavailable. */
+  runnerAddress(containerId: string, network: string): Promise<string | null>;
   stopAndRemove(containerId: string): Promise<void>;
   listManaged(workerHost: string): Promise<ManagedContainer[]>;
+}
+
+/** `TypeError: fetch failed` hides the real reason in `cause` (ECONNREFUSED, ENOTFOUND...). */
+function describeError(e: unknown): string {
+  const cause = e instanceof Error && e.cause instanceof Error ? e.cause : undefined;
+  const code = cause ? (cause as { code?: unknown }).code : undefined;
+  const detail = cause ? ` (cause: ${typeof code === "string" ? code : cause.message})` : "";
+  return `${String(e)}${detail}`;
 }
 
 const is404 = (e: unknown) => (e as { statusCode?: number }).statusCode === 404;
@@ -49,7 +66,7 @@ export function createDockerClient(docker = new Docker()): DockerClient {
       return container.id;
     },
 
-    async waitHealthy(url, timeoutMs, signal) {
+    async waitHealthy(url, timeoutMs, signal, isAlive) {
       const deadline = Date.now() + timeoutMs;
       let lastErr: unknown;
       while (Date.now() < deadline) {
@@ -61,9 +78,40 @@ export function createDockerClient(docker = new Docker()): DockerClient {
         } catch (e) {
           lastErr = e;
         }
+        if (isAlive && !(await isAlive())) {
+          throw new Error(`runner container is not running (stopped before becoming healthy): ${describeError(lastErr)}`);
+        }
         await new Promise((r) => setTimeout(r, 500));
       }
-      throw new Error(`runner not healthy within ${timeoutMs}ms: ${String(lastErr)}`);
+      throw new Error(`runner not healthy within ${timeoutMs}ms: ${describeError(lastErr)}`);
+    },
+
+    async inspectRunner(containerId) {
+      try {
+        const container = docker.getContainer(containerId);
+        const info = await container.inspect();
+        const logs = await container.logs({ stdout: true, stderr: true, tail: 40, follow: false });
+        return {
+          status: info.State.Status,
+          exitCode: typeof info.State.ExitCode === "number" ? info.State.ExitCode : null,
+          oomKilled: info.State.OOMKilled === true,
+          logTail: sanitizeLogTail(demuxDockerLogs(logs)),
+        };
+      } catch {
+        // Diagnostics are best effort and must never mask the original start failure. Nothing is logged: the error
+        // text from the Docker API can echo request details.
+        return { ...UNKNOWN_DIAGNOSTICS };
+      }
+    },
+
+    async runnerAddress(containerId, network) {
+      try {
+        const info = await docker.getContainer(containerId).inspect();
+        const ip = info.NetworkSettings?.Networks?.[network]?.IPAddress;
+        return typeof ip === "string" && isIPv4(ip) ? ip : null;
+      } catch {
+        return null;
+      }
     },
 
     async stopAndRemove(containerId) {
