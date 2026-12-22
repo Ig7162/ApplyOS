@@ -103,5 +103,6 @@ describe("bundle", () => {
 
   it("says when logs are unavailable", () => {
     expect(buildDiagnosticsBundle({ ...input, logLines: null })).toContain("worker log: unavailable");
+    expect(buildDiagnosticsBundle({ ...input, logLines: null, logError: "NO_WORKER" })).toContain("worker log: unavailable (NO_WORKER)");
   });
 });

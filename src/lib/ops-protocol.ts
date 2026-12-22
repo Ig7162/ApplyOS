@@ -25,7 +25,9 @@ export const OPS_REQUESTS_KEY = "applyos:ops:requests";
 /** A request older than this is dropped, so nothing queued while ops was down fires later. */
 export const OPS_REQUEST_MAX_AGE_MS = 60_000;
 export const opsLogsReplyKey = (requestId: string) => `applyos:ops:reply:${requestId}`;
-export const opsLogsReplySchema = z.object({ lines: z.array(z.string()) });
+/** `error` is a short code (e.g. NO_WORKER) saying why there are no lines; it is never free text. */
+export const opsLogsReplySchema = z.object({ lines: z.array(z.string()), error: z.string().regex(/^[A-Z0-9_]{1,40}$/).optional() });
+export type OpsLogsReply = z.infer<typeof opsLogsReplySchema>;
 
 export const OPS_STATUS_KEY = "applyos:ops:status";
 export const OPS_STATUS_TTL_S = 180;

@@ -1,8 +1,9 @@
 /** The two check loops and the fixed actions. All I/O comes in through `OpsDeps`, so this is tested with fakes. */
 import type { Logger } from "pino";
 import { diagnoseNetwork, serviceStatus, type ComposePsRow } from "@/lib/doctor";
-import { filterLogLines } from "@/lib/diagnostics-bundle";
-import { WORKER_STALE_MS, type OpsFixAction, type OpsStatus, type WorkerStatus } from "@/lib/ops-protocol";
+import { filterLogLines, sanitizeLine } from "@/lib/diagnostics-bundle";
+import { WORKER_STALE_MS, type OpsFixAction, type OpsLogsReply, type OpsStatus, type WorkerStatus } from "@/lib/ops-protocol";
+import { redactSecrets } from "@/worker/docker/diagnostics";
 import type { OpsDocker, ServiceContainer } from "./docker";
 import {
   EGRESS_RESTART_EVERY_MS,
@@ -40,6 +41,20 @@ const RESTART_ACTIONS: Record<Exclude<OpsFixAction, "requeue_stuck">, HealableSe
 
 const isHealable = (s: string): s is HealableService => (HEALABLE_SERVICES as readonly string[]).includes(s);
 const errName = (e: unknown) => (e instanceof Error ? e.name : "unknown");
+
+const WORKER_LOG_TAIL = 5000;
+const WORKER_LOG_WINDOW_S = 6 * 60 * 60;
+
+/** What may be logged about a failed Docker call: no tokens, at most 200 characters of the message. */
+function errDetail(e: unknown) {
+  const statusCode = (e as { statusCode?: unknown } | null)?.statusCode;
+  const message = e instanceof Error ? redactSecrets(e.message) : "";
+  return {
+    errName: errName(e),
+    ...(typeof statusCode === "number" ? { statusCode } : {}),
+    errMessage: message ? (sanitizeLine(message)?.slice(0, 200) ?? "[removed: looked sensitive]") : "",
+  };
+}
 
 export function createOpsService(d: OpsDeps) {
   const budget = new RestartBudget();
@@ -189,10 +204,22 @@ export function createOpsService(d: OpsDeps) {
     await restart(check, c);
   }
 
-  /** This application's lines from the worker log, already sanitized. Empty when there is no compose worker. */
-  async function workerLogs(applicationId: string): Promise<string[]> {
-    const worker = (await d.docker.listServices()).find((s) => s.service === "worker");
-    return worker ? filterLogLines(await d.docker.logs(worker.id, 5000), applicationId) : [];
+  /** This application's lines from the worker log, already sanitized. Never throws: a failure becomes an `error` code. */
+  async function workerLogs(applicationId: string): Promise<OpsLogsReply> {
+    let failed = "DOCKER_LIST_FAILED";
+    try {
+      const workers = (await d.docker.listServices()).filter((s) => s.service === "worker");
+      // A stopped one-off (`compose run worker`) carries the same label: prefer the running one.
+      const worker = workers.find((s) => s.state === "running") ?? workers[0];
+      if (!worker) return { lines: [], error: "NO_WORKER" };
+      failed = "DOCKER_LOGS_FAILED";
+      const since = Math.floor(d.now() / 1000) - WORKER_LOG_WINDOW_S;
+      return { lines: filterLogLines(await d.docker.logs(worker.id, WORKER_LOG_TAIL, since), applicationId) };
+    } catch (e) {
+      const detail = errDetail(e);
+      d.log.warn(detail, "ops.logs_failed");
+      return { lines: [], error: detail.statusCode === undefined ? failed : `${failed}_${detail.statusCode}` };
+    }
   }
 
   return { healCycle, fixCycle, runAction, workerLogs };

@@ -93,6 +93,8 @@ export interface DiagnosticsInput {
   fields: ReadonlyArray<{ label: string; outcome: string; required: boolean }>;
   /** Null when the ops service or the worker logs could not be read. */
   logLines: readonly string[] | null;
+  /** The ops service's code for why the logs could not be read; absent when it did not answer at all. */
+  logError?: string;
 }
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -116,7 +118,7 @@ export function buildDiagnosticsBundle(input: DiagnosticsInput, maxBytes = DIAGN
     c ? `run report: ${c.filled} filled, ${c.ai} AI, ${c.needsYou} need you, ${c.skipped} skipped` : "run report: none",
     ...input.fields.map((f) => `  [${f.outcome}]${f.required ? " required" : ""} ${safe(f.label)}`),
     "",
-    input.logLines === null ? "worker log: unavailable (is the ops service running?)" : "worker log:",
+    input.logLines === null ? `worker log: unavailable (${input.logError ?? "is the ops service running?"})` : "worker log:",
   ];
   let text = head.join("\n");
   if (bytes(text) > maxBytes) {

@@ -121,6 +121,46 @@ describe("manual actions", () => {
   });
 });
 
+describe("worker logs", () => {
+  const id = "3f1c2b9a-1111-4222-8333-944445555666";
+
+  it("returns this application's lines from the running worker, over the last 6 hours", async () => {
+    const { ops, state, deps } = setup([{ ...box("worker", "", "old"), state: "exited" }, box("worker", "healthy", "live")]);
+    const logs = vi.fn(async () => `${JSON.stringify({ applicationId: id, msg: "run.start" })}\n`);
+    deps.docker.logs = logs;
+    const reply = await ops.workerLogs(id);
+    expect(reply.error).toBeUndefined();
+    expect(reply.lines).toEqual(["run.start"]);
+    expect(logs).toHaveBeenCalledWith("live", 5000, state.now / 1000 - 6 * 60 * 60);
+  });
+
+  it("answers NO_WORKER when there is none", async () => {
+    const { ops } = setup([box("gateway")]);
+    expect(await ops.workerLogs(id)).toEqual({ lines: [], error: "NO_WORKER" });
+  });
+
+  it("replies with a code instead of throwing, and logs no secrets", async () => {
+    const written: string[] = [];
+    const { deps } = setup([box("worker")]);
+    deps.log = pino({}, { write: (line: string) => void written.push(line) });
+    const secret = "a1b2c3d4".repeat(8);
+    deps.docker.logs = async () => {
+      throw Object.assign(new Error(`(HTTP code 403) unexpected - ${secret} ${"x ".repeat(300)}`), { statusCode: 403 });
+    };
+    const ops = createOpsService(deps);
+    expect(await ops.workerLogs(id)).toEqual({ lines: [], error: "DOCKER_LOGS_FAILED_403" });
+    const entry = JSON.parse(written[0] ?? "{}") as { statusCode: number; errMessage: string };
+    expect(entry.statusCode).toBe(403);
+    expect(entry.errMessage.length).toBeLessThanOrEqual(200);
+    expect(written.join("")).not.toContain(secret);
+
+    deps.docker.listServices = async () => {
+      throw new Error("ECONNREFUSED");
+    };
+    expect(await ops.workerLogs(id)).toEqual({ lines: [], error: "DOCKER_LIST_FAILED" });
+  });
+});
+
 describe("RestartBudget", () => {
   it("stays degraded until recovered", () => {
     const b = new RestartBudget();

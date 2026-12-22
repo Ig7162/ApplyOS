@@ -5,7 +5,7 @@ import { rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
-import { count, eq, inArray } from "drizzle-orm";
+import { count, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { deleteOldOpsEvents, recordOpsEvent } from "@/db/ops-events";
@@ -204,8 +204,8 @@ async function main() {
       if (!request || Date.now() - request.at > OPS_REQUEST_MAX_AGE_MS) continue;
       if (request.type === "logs") {
         // Not chained: someone is waiting on the page.
-        const lines = await ops.workerLogs(request.applicationId);
-        await redis.set(opsLogsReplyKey(request.requestId), JSON.stringify({ lines }), "EX", 60);
+        const reply = await ops.workerLogs(request.applicationId);
+        await redis.set(opsLogsReplyKey(request.requestId), JSON.stringify(reply), "EX", 60);
       } else if (request.type === "fix") {
         void serially("action", async () => {
           await ops.runAction(request.action);

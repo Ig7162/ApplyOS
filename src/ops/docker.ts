@@ -20,7 +20,18 @@ export interface OpsDocker {
   listServices(): Promise<ServiceContainer[]>;
   restart(containerId: string): Promise<void>;
   imageExists(name: string): Promise<boolean>;
-  logs(containerId: string, tail: number): Promise<string>;
+  /** `since` is in Unix seconds. */
+  logs(containerId: string, tail: number, since?: number): Promise<string>;
+}
+
+/**
+ * dockerode gives a Buffer for `follow: false` (multiplexed unless the container has a TTY). Its modem returns a parsed
+ * object instead when the whole body happens to be JSON (a TTY container with a single log line).
+ */
+export function decodeDockerLogs(body: unknown): string {
+  if (Buffer.isBuffer(body)) return demuxDockerLogs(body);
+  if (typeof body === "string") return demuxDockerLogs(Buffer.from(body));
+  return body === null || body === undefined ? "" : JSON.stringify(body);
 }
 
 export function createOpsDocker(docker = new Docker(), selfId = hostname()): OpsDocker {
@@ -60,9 +71,9 @@ export function createOpsDocker(docker = new Docker(), selfId = hostname()): Ops
         throw e;
       }
     },
-    async logs(containerId, tail) {
-      const buf = await docker.getContainer(containerId).logs({ stdout: true, stderr: true, tail, follow: false });
-      return demuxDockerLogs(buf);
+    async logs(containerId, tail, since) {
+      const options = { stdout: true, stderr: true, tail, follow: false as const, ...(since === undefined ? {} : { since }) };
+      return decodeDockerLogs(await docker.getContainer(containerId).logs(options));
     },
   };
 }

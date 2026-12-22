@@ -19,20 +19,20 @@ import { getRedis } from "@/lib/queue-server";
 import { reportKeyring } from "@/lib/report-keyring";
 import { verifySession } from "@/lib/session";
 
-/** Asks the ops service for this application's worker log lines. Null when it does not answer in time. */
-async function workerLogLines(applicationId: string): Promise<string[] | null> {
+/** Asks the ops service for this application's worker log lines. `logLines` is null when there are none to show. */
+async function workerLogLines(applicationId: string): Promise<{ logLines: string[] | null; logError?: string }> {
   const redis = getRedis();
   const requestId = randomUUID();
   const request: OpsRequest = { type: "logs", applicationId, requestId, at: Date.now() };
   await redis.lpush(OPS_REQUESTS_KEY, JSON.stringify(request));
   await redis.expire(OPS_REQUESTS_KEY, 120);
   // Polled, not BLPOP: the web app shares one Redis connection.
-  for (let i = 0; i < 25; i++) {
+  for (let i = 0; i < 40; i++) {
     const reply = parseStored(opsLogsReplySchema, await redis.get(opsLogsReplyKey(requestId)));
-    if (reply) return reply.lines;
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    if (reply) return reply.error ? { logLines: null, logError: reply.error } : { logLines: reply.lines };
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  return null;
+  return { logLines: null };
 }
 
 export async function getDiagnosticsAction(applicationId: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
@@ -55,7 +55,7 @@ export async function getDiagnosticsAction(applicationId: string): Promise<{ ok:
     fields: view
       ? [...view.needsYou, ...view.ai, ...view.filled, ...view.autoAck, ...view.skipped].map((e) => ({ label: e.label, outcome: e.outcome, required: e.required }))
       : [],
-    logLines: await workerLogLines(parsed.data),
+    ...(await workerLogLines(parsed.data)),
   });
   return { ok: true, text };
 }
