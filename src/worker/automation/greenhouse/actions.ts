@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { chooseComboboxOption, searchQueries, type ComboboxMatch } from "@/domain/form-field-mapping";
+import { chooseComboboxOption, searchQueries, type ComboboxMatch, normalizeOptionText } from "@/domain/form-field-mapping";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { APPLY_SELECTOR } from "./enumerate";
 
@@ -541,9 +541,14 @@ export class GuardedActor {
     const queries = searchQueries(wanted, extra.alt ?? []);
     const at: Progress = { step: "open" };
     const matchIn = (texts: string[]): number | null => {
+      // Identical suggestions (a location listed twice) are one choice: the first of them.
+      const norm = texts.map(normalizeOptionText);
+      const firsts = texts.flatMap((_, i) => (norm.indexOf(norm[i] ?? "") === i ? [i] : []));
+      const distinct = firsts.map((i) => texts[i] ?? "");
       for (const target of targets) {
-        const idx = chooseComboboxOption(texts, target, hints, extra.match ?? "exact");
-        if (idx !== null && !SUBMIT_LIKE.test(texts[idx] ?? "")) return idx;
+        const found = chooseComboboxOption(distinct, target, hints, extra.match ?? "exact");
+        const idx = found === null ? undefined : firsts[found];
+        if (idx !== undefined && !SUBMIT_LIKE.test(texts[idx] ?? "")) return idx;
       }
       return null;
     };

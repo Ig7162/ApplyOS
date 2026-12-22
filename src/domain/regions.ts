@@ -1,4 +1,4 @@
-/** US states, DC and Canadian provinces/territories: pure lookup used to answer "which state do you reside in". */
+/** US states, DC, Puerto Rico and Canadian provinces/territories: pure lookup for state questions and location boxes. */
 
 export interface Region {
   name: string;
@@ -19,6 +19,7 @@ export const REGIONS: readonly Region[] = [
   { name: "South Carolina", code: "SC" }, { name: "South Dakota", code: "SD" }, { name: "Tennessee", code: "TN" }, { name: "Texas", code: "TX" },
   { name: "Utah", code: "UT" }, { name: "Vermont", code: "VT" }, { name: "Virginia", code: "VA" }, { name: "Washington", code: "WA" },
   { name: "West Virginia", code: "WV" }, { name: "Wisconsin", code: "WI" }, { name: "Wyoming", code: "WY" },
+  { name: "Puerto Rico", code: "PR" },
   { name: "Alberta", code: "AB" }, { name: "British Columbia", code: "BC" }, { name: "Manitoba", code: "MB" }, { name: "New Brunswick", code: "NB" },
   { name: "Newfoundland and Labrador", code: "NL" }, { name: "Northwest Territories", code: "NT" }, { name: "Nova Scotia", code: "NS" },
   { name: "Nunavut", code: "NU" }, { name: "Ontario", code: "ON" }, { name: "Prince Edward Island", code: "PE" }, { name: "Quebec", code: "QC" },
@@ -30,4 +31,12 @@ export function findRegion(input: string): Region | null {
   const t = input.trim().toLowerCase();
   if (!t) return null;
   return REGIONS.find((r) => r.name.toLowerCase() === t || r.code.toLowerCase() === t) ?? null;
+}
+
+const CANADIAN_CODES: ReadonlySet<string> = new Set(["AB", "BC", "MB", "NB", "NL", "NT", "NS", "NU", "ON", "PE", "QC", "SK", "YT"]);
+
+/** The two-letter code of a US state, DC or Puerto Rico, given its name or code. Null for anything else. */
+export function usStateCode(input: string): string | null {
+  const region = findRegion(input);
+  return region && !CANADIAN_CODES.has(region.code) ? region.code : null;
 }

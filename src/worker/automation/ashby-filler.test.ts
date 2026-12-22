@@ -338,6 +338,25 @@ describe("location and resume failures", () => {
     expect(r.fake.actions.some((a) => a.type === "click" && a.tag === "DIV")).toBe(false);
   });
 
+  const TWINS = ["Washington, NC, USA", "Washington, NC, USA"];
+  const pick = async (suggestions: (typed: string) => string[]) => {
+    const fake = createFakeAshbyPage([locationField()], { suggestions });
+    const [field] = await readAshbyFields(fake.page, true);
+    await new AshbyActor(fake.page, fast).pickLocation(field?.selector ?? "", "Washington, North Carolina");
+    return fake.actions;
+  };
+  const clicked = (actions: Awaited<ReturnType<typeof pick>>) => actions.filter((a) => a.type === "click" && a.tag === "DIV").map((a) => a.text);
+
+  it("types the state code and picks one of two identical suggestions", async () => {
+    const actions = await pick((q) => (q === "Washington, NC" ? TWINS : []));
+    expect(clicked(actions)).toEqual(["Washington, NC, USA"]);
+  });
+
+  it("falls back to the city alone", async () => {
+    const actions = await pick((q) => (q === "Washington" ? ["Washington, DC, USA", "Washington, NC, USA"] : []));
+    expect(clicked(actions)).toEqual(["Washington, NC, USA"]);
+  });
+
   it("accepts an upload shown only by file name", async () => {
     const r = await run({ fields: [resumeField()], page: { replaceFileInput: true } });
     expect(r.outcome("Resume")).toBe("RESUME_UPLOADED");

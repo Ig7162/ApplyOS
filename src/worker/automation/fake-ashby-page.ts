@@ -151,7 +151,8 @@ export interface FakeAction {
 }
 
 export interface FakeAshbyOptions {
-  suggestions?: string[];
+  /** A function answers by the typed text. */
+  suggestions?: string[] | ((typed: string) => string[]);
   /** Suggestions are filtered by the typed text (a curated list); without it they all show for any text. */
   filterSuggestions?: boolean;
   /** A Yes/No button that ignores clicks. */
@@ -187,7 +188,8 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
   const openMenu = (input: FakeEl) => {
     for (const c of [...listbox.children]) c.remove();
     const city = input.value.split(",")[0]?.toLowerCase() ?? "";
-    const all = city === "" ? [] : (opts.suggestions ?? []);
+    const offered = typeof opts.suggestions === "function" ? opts.suggestions(input.value) : (opts.suggestions ?? []);
+    const all = city === "" ? [] : offered;
     const hits = opts.filterSuggestions ? all.filter((s) => s.toLowerCase().includes(input.value.toLowerCase())) : all;
     input.setAttribute("aria-expanded", hits.length > 0 ? "true" : "false");
     input.setAttribute("aria-controls", ":r0:");

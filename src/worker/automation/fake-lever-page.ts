@@ -15,8 +15,8 @@ export interface FakeLeverOptions {
   prefill?: Record<string, string>;
   /** The same, but only once something else has been typed (a slow parser). */
   latePrefill?: Record<string, string>;
-  /** Suggestions the location box offers once typed into. */
-  suggestions?: string[];
+  /** Suggestions the location box offers once typed into; a function answers by the typed text. */
+  suggestions?: string[] | ((typed: string) => string[]);
   /** Clicking a suggestion does not set the hidden input. */
   hiddenNeverSet?: boolean;
 }
@@ -35,6 +35,8 @@ export function createFakeLeverPage(specs: LeverFieldSpec[], init: FakeLeverOpti
   let typedLocation = false;
   let late = init.latePrefill;
   let hidden = "";
+
+  const offered = (): string[] => (typeof init.suggestions === "function" ? init.suggestions(values.get(LOCATION) ?? "") : (init.suggestions ?? []));
 
   const specOf = (sel: string) => specs.find((s) => s.selector === sel || s.optionSelectors?.includes(sel));
   const isFilled = (s: LeverFieldSpec): boolean => {
@@ -63,7 +65,7 @@ export function createFakeLeverPage(specs: LeverFieldSpec[], init: FakeLeverOpti
       actions.push({ type: "click", selector });
       const m = suggestionSelector.exec(selector);
       if (!m) return;
-      const text = (init.suggestions ?? [])[Number(m[1])] ?? "";
+      const text = offered()[Number(m[1])] ?? "";
       values.set(LOCATION, text);
       if (!init.hiddenNeverSet) hidden = JSON.stringify({ name: text });
     },
@@ -113,7 +115,7 @@ export function createFakeLeverPage(specs: LeverFieldSpec[], init: FakeLeverOpti
         const tag = s.kind === "select" || s.kind === "textarea" ? s.kind : "input";
         return { found: true, tag, type: tag === "input" ? (s.kind === "checkboxes" ? "checkbox" : s.kind) : "", inButton: false };
       }
-      if (fn === probeLocationSuggestions) return { texts: typedLocation ? (init.suggestions ?? []) : [], same: typedLocation };
+      if (fn === probeLocationSuggestions) return { texts: typedLocation ? offered() : [], same: typedLocation };
       if (fn === visibleChallenge) return false;
       return undefined;
     }) as PageLike["evaluate"],

@@ -2,6 +2,7 @@ import { FormNotFoundError } from "./form-not-found";
 import { isBesideSignature, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
 import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, matchLanguageOptions, matchOption, pronounCandidates, type FieldKind } from "@/domain/form-field-mapping";
+import type { Place } from "@/domain/location-suggestions";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { ActionError } from "./greenhouse/actions";
@@ -10,7 +11,6 @@ import { challengeShowing, installNameShim, loginWall } from "./greenhouse-fille
 import { LEVER_DESCRIPTION, visitForDescription } from "./job-description";
 import { LeverActor } from "./lever/actions";
 import { enumerateLeverFields, leverFieldsSchema, LEVER_FORM_SELECTOR, type LeverField } from "./lever/enumerate";
-import type { Place } from "./lever/location";
 import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";

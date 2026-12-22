@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { chooseComboboxOption, isOtherSchoolOption, mayBeSchool, normalizeOptionText, searchQueries } from "@/domain/form-field-mapping";
+import { locationQueries, matchLocations, parsePlace } from "@/domain/location-suggestions";
+import { usStateCode } from "@/domain/regions";
 import { abortablePage, ActionError, ActionQueue, type ActorConfig } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { resolveLocationOptions } from "./enumerate";
@@ -110,27 +112,36 @@ export class AshbyActor {
   }
 
   /**
-   * Types "City, State" with real keystrokes and clicks the ONE suggestion that starts with it. With no single match the
-   * box is cleared and NO_OPTION is thrown.
+   * Types "City, ST" (then the other `locationQueries` of a US place) with real keystrokes and clicks the ONE suggestion
+   * that starts with "City, State"; identical suggestions count as one. With no single match the box is cleared and
+   * NO_OPTION is thrown.
    */
   pickLocation(entry: string, query: string): Promise<void> {
     const selector = `${entry} [data-applyos-control]`;
+    const place = parsePlace(query);
+    const queries = place.region && usStateCode(place.region) ? locationQueries(place) : [query];
     return this.timed(
       async (page) => {
         const input = await this.control(page, selector, TEXT_TYPES);
         await input.click();
-        await this.clearSearch(input);
-        await input.pressSequentially(query, { delay: TYPE_DELAY_MS });
-        const { texts, stable } = await this.stableOptions(page, selector);
-        const wanted = normalizeOptionText(query);
-        const hits = texts.flatMap((t, i) => (`${normalizeOptionText(t)} `.startsWith(`${wanted} `) ? [i] : []));
-        if (!stable || hits.length !== 1) {
+        let seen: string[] = [];
+        for (const typed of queries) {
           await this.clearSearch(input);
-          throw new ActionError("NO_OPTION", { optionsSeen: texts.length, optionsSample: texts.slice(0, 4).map((t) => t.slice(0, 40)) });
+          await input.pressSequentially(typed, { delay: TYPE_DELAY_MS });
+          const { texts, stable } = await this.stableOptions(page, selector);
+          if (texts.length > 0) seen = texts;
+          const hits = stable ? matchLocations(texts, place) : [];
+          const [hit] = hits;
+          if (hit && hits.length === 1) {
+            await this.clickSuggestion(page, input, hit.index, hit.prefix);
+            return;
+          }
+          if (hits.length > 1) break;
         }
-        await this.clickSuggestion(page, input, hits[0] ?? 0, wanted);
+        await this.clearSearch(input);
+        throw new ActionError("NO_OPTION", { optionsSeen: seen.length, optionsSample: seen.slice(0, 4).map((t) => t.slice(0, 40)) });
       },
-      this.cfg.fieldTimeoutMs + this.cfg.optionWaitMs + TYPE_DELAY_MS * query.length + POLL_MS * 15,
+      queries.reduce((ms, q) => ms + this.cfg.optionWaitMs + TYPE_DELAY_MS * q.length, this.cfg.fieldTimeoutMs + POLL_MS * 15),
     );
   }
 
