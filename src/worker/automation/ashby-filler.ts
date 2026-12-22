@@ -92,6 +92,7 @@ export async function ashbyConfirmationShown(page: PageLike): Promise<boolean> {
 type Plan =
   | { do: "text"; value: string; ack?: AckCategory[] }
   | { do: "location"; value: string }
+  | { do: "school"; value: string; alt: string[] }
   | { do: "yesno"; yes: boolean; ack?: AckCategory[] }
   | { do: "check"; indexes: number[]; ack?: AckCategory[] }
   | { do: "resume" }
@@ -203,6 +204,7 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
     return v === "yes" || v === "no" ? { do: "yesno", yes: v === "yes" } : unanswered;
   }
   if (f.kind === "radio") return choose(value);
+  if (f.kind === "combobox" && result.school) return { do: "school", value, alt: result.alt ?? [] };
   return f.kind === "combobox" ? { do: "location", value } : { do: "text", value };
 }
 
@@ -304,6 +306,10 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             break;
           case "location":
             await actor.pickLocation(f.selector, plan.value);
+            break;
+          case "school":
+            // The review shows what was actually picked.
+            plan.value = await actor.pickSchool(f.selector, plan.value, plan.alt);
             break;
           case "yesno":
             await actor.answerYesNo(f.selector, plan.yes);
@@ -449,7 +455,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         const plan = done.find((d) => d.field.id === f.id)?.plan;
         if (outcome !== "FILLED" || !plan) return [unfilledOutcome(f.required), "none", undefined];
         const value =
-          plan.do === "text" || plan.do === "location"
+          plan.do === "text" || plan.do === "location" || plan.do === "school"
             ? plan.value
             : plan.do === "yesno"
               ? plan.yes

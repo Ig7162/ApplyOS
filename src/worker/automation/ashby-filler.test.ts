@@ -369,3 +369,27 @@ describe("acknowledgments", () => {
     expect(planAshbyField(date, answers, null, true)).toEqual({ do: "human" });
   });
 });
+
+describe("school combobox with a curated list", () => {
+  const QUESTION = "What University do you currently attend?";
+  const CURATED = ["Dartmouth College", "Northeastern University", "Other"];
+  const school = (suggestions: string[]) => run({ fields: [locationField(QUESTION)], page: { suggestions, filterSuggestions: true } });
+
+  it("picks Other after every search for the school came up empty", async () => {
+    const r = await school(CURATED);
+    expect(r.value(QUESTION)).toBe("Other");
+    expect(r.outcome(QUESTION)).toBe("FILLED");
+    expect(r.reasons).toEqual(["FINAL_REVIEW"]);
+  });
+
+  it("picks the real school when it is listed", async () => {
+    const r = await school([...CURATED, "University of North Carolina Wilmington"]);
+    expect(r.value(QUESTION)).toBe("University of North Carolina Wilmington");
+  });
+
+  it("leaves a near miss to the human instead of answering Other", async () => {
+    const r = await school([...CURATED, "Wilmington University"]);
+    expect(r.value(QUESTION)).toBe("");
+    expect(r.outcome(QUESTION)).toBe("DEGRADED:NO_OPTION");
+  });
+});

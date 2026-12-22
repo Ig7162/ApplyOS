@@ -5,6 +5,8 @@
 
 export type PickSpec =
   | { kind: "location"; ordinal: number; saved: string[]; openToAny: boolean }
+  /** One "which office would you prefer" question (no ordinal). */
+  | { kind: "office"; saved: string[]; openToAny: boolean }
   | { kind: "engineering"; ordinal: number; saved: string[] }
   /** `start` and `today` are YYYY-MM-DD; `graduation` is YYYY-MM. */
   | { kind: "startDate"; start: string; today: string; graduation?: string };
@@ -57,6 +59,9 @@ function ordinalOf(n: string): number | null {
 
 const OPEN_ENDED_RE = /^(why|how|describe|tell|explain|is|are|do|does|would|will|can|have)\b/;
 const LOCATION_RE = /\blocation preferences?\b|\bpreference\b.*\boffice location\b|\bpreferred (office|work )?locations?\b|\bpreferred office\b/;
+/** "Which office would you prefer to work from?", "Which of these office locations would you prefer?" */
+const WHICH_OFFICE_RE =
+  /\b(which|what)\b.*\b(offices?|locations?)\b.*\b(would|do|will) you (most )?prefer\b|\b(offices?|locations?)\b.*\bprefer to (work (from|in|out of|at)|be based)\b/;
 const NOT_LOCATION_RE = /\b(days?|schedule|relocat\w*)\b/;
 const ENGINEERING_RE =
   /\bengineer(ing)? (profile|preferences?)\b|\b(types?|areas?|kinds?) of (software )?engineering\b.*\binterest\w*|\bengineering (interests?|focus areas?)\b/;
@@ -66,7 +71,7 @@ export type RankedTopic = "location" | "engineering";
 export function classifyRanked(n: string): { topic: RankedTopic; ordinal: number | null } | null {
   if (OPEN_ENDED_RE.test(n)) return null;
   if (ENGINEERING_RE.test(n)) return { topic: "engineering", ordinal: ordinalOf(n) };
-  if (LOCATION_RE.test(n) && !NOT_LOCATION_RE.test(n)) return { topic: "location", ordinal: ordinalOf(n) };
+  if ((LOCATION_RE.test(n) || WHICH_OFFICE_RE.test(n)) && !NOT_LOCATION_RE.test(n)) return { topic: "location", ordinal: ordinalOf(n) };
   return null;
 }
 
@@ -120,6 +125,16 @@ export function rankLocationOptions(options: readonly string[], saved: readonly 
     });
   }
   return ranked;
+}
+
+const ANY_OFFICE_RE = /^(no (strong )?preference|any|any (office|location)|open to any( (office|location))?|flexible)$/;
+
+/** The first saved city the list offers; else, when open to any, its "No preference" choice. */
+function officeIndex(options: readonly string[], saved: readonly string[], openToAny: boolean): number | null {
+  const ranked = rankLocationOptions(options, saved, false)[0];
+  if (ranked !== undefined) return ranked;
+  const any = openToAny ? options.findIndex((o) => ANY_OFFICE_RE.test(norm(o))) : -1;
+  return any >= 0 ? any : null;
 }
 
 // ---------- engineering interests ----------
@@ -247,6 +262,7 @@ function startDateIndex(options: readonly string[], spec: Extract<PickSpec, { ki
 /** The index of the option that answers, or null (the human chooses). */
 export function pickSavedAnswer(spec: PickSpec, options: readonly string[]): number | null {
   if (spec.kind === "startDate") return startDateIndex(options, spec);
+  if (spec.kind === "office") return officeIndex(options, spec.saved, spec.openToAny);
   const ranked = spec.kind === "location" ? rankLocationOptions(options, spec.saved, spec.openToAny) : rankInterestOptions(options, spec.saved);
   return ranked[spec.ordinal - 1] ?? null;
 }

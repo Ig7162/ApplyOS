@@ -5,7 +5,7 @@ import type { CandidateAnswers } from "./candidate-answers";
 import { isComplianceTopic } from "./compliance-answers";
 import { DECLINE_RE } from "./eeo-mapping";
 import { offerDeadlineText } from "./saved-answers";
-import { isEeoLabel, isOfficeAttendanceLabel, isRankedPreferenceLabel, isStartDateLabel, normalizeLabel } from "./form-field-mapping";
+import { isEeoLabel, isOfficeAttendanceLabel, isOfficeChoiceLabel, isRankedPreferenceLabel, isStartDateLabel, normalizeLabel } from "./form-field-mapping";
 
 /**
  * Pure rules of the AI step: what may be asked, what is sent, and what of the reply is believed. No I/O, no logging.
@@ -95,7 +95,7 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (/\brelocat/.test(n) && !facts.relocation) return "NOT_ESTABLISHED";
   if (PREVIOUS_EMPLOYER_RE.test(n) && !facts.previouslyEmployed) return "NOT_ESTABLISHED";
   // Ranked choices must not repeat each other: the saved ranking (through the rules) or the human.
-  if (!isTextKind(q.kind) && isRankedPreferenceLabel(q.label)) return "NOT_ESTABLISHED";
+  if (!isTextKind(q.kind) && (isRankedPreferenceLabel(q.label) || isOfficeChoiceLabel(q.label))) return "NOT_ESTABLISHED";
   // Office attendance is a commitment: only the saved answer (through the rules) speaks for the candidate.
   if (!isTextKind(q.kind) && isOfficeAttendanceLabel(n)) return "NOT_ESTABLISHED";
   return null;

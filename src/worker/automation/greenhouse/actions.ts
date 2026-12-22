@@ -20,8 +20,15 @@ export interface OptionsInfo {
   optionsSample: string[];
 }
 
-/** Two polls (stability) always run, so each wait may overrun optionWaitMs by about one poll interval. */
-const POLL_SLACK_MS = 300;
+const POLL_MS = 150;
+/** A non-empty list is stable once this many consecutive polls show the same texts. These polls always run. */
+const STABLE_POLLS = 3;
+/** Each wait may overrun optionWaitMs by the polls that always run. */
+const POLL_SLACK_MS = STABLE_POLLS * POLL_MS;
+/** A remote search shows a stale "No options" before "Loading...": only one that lasts this long is believed. */
+export const NO_OPTIONS_SETTLE_MS = 900;
+/** How long a settled list that matches nothing is given to be replaced by late results before the next query. */
+const STALE_RECHECK_MS = 450;
 const SAMPLE_MAX_OPTIONS = 4;
 const SAMPLE_MAX_CHARS = 40;
 
@@ -85,6 +92,8 @@ const menuProbeSchema = z.object({
   diag: menuDiagSchema,
   /** The field's own menu is open and shows a "No options" notice (no option elements). */
   noOptions: z.boolean().default(false),
+  /** The field's own menu shows a "Loading..." notice: a search is still running. */
+  loading: z.boolean().default(false),
 });
 export type MenuProbe = z.infer<typeof menuProbeSchema>;
 
@@ -181,7 +190,15 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
   });
   const noticeRoot = shell ?? input.parentElement;
   const noOptions = texts.length === 0 && noticeRoot !== null && Array.from(noticeRoot.querySelectorAll('[class*="menu-notice--no-options"]')).some(isVisible);
-  return { texts, via, diag, noOptions };
+  const menuRoots = [noticeRoot, controlsId !== "" ? document.getElementById(controlsId) : null];
+  const loading = menuRoots.some(
+    (root) =>
+      root !== null &&
+      Array.from(root.querySelectorAll('[class*="menu-notice"]')).some(
+        (el) => isVisible(el) && ((el.getAttribute("class") || "").includes("menu-notice--loading") || /^loading/i.test((el.textContent || "").trim())),
+      ),
+  );
+  return { texts, via, diag, noOptions, loading };
 }
 
 /** After an option click: does this input's field now hold a value? Self-contained (runs in the page). */
@@ -205,6 +222,8 @@ export function blurCombobox(): void {
   const el = document.activeElement;
   if (el instanceof HTMLInputElement && (el.getAttribute("role") === "combobox" || el.hasAttribute("aria-autocomplete"))) el.blur();
 }
+
+const sameTexts = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((t, i) => t === b[i]);
 
 /** The step a running action is in, so a timeout can name it. */
 interface Progress {
@@ -450,7 +469,7 @@ export class GuardedActor {
     if (first.stable) return first;
     // Clicking an open menu would close it: only wait longer.
     if (first.probe.diag.expanded === "true") return this.stableMenu(page, selector);
-    if (first.probe.texts.length > 0 || first.probe.noOptions) return first;
+    if (first.probe.texts.length > 0 || first.probe.noOptions || first.probe.loading) return first;
     mark(at, "open");
     await input.click();
     mark(at, "poll");
@@ -459,7 +478,7 @@ export class GuardedActor {
 
   /** Time allowed for a combobox action that may type `queries` searches, each with two full menu waits. */
   private comboboxBudget(queries: number): number {
-    return this.cfg.fieldTimeoutMs + (2 * (this.cfg.optionWaitMs + POLL_SLACK_MS) + TYPE_DELAY_MS * 40) * queries;
+    return this.cfg.fieldTimeoutMs + (2 * (this.cfg.optionWaitMs + POLL_SLACK_MS) + NO_OPTIONS_SETTLE_MS + TYPE_DELAY_MS * 40) * queries;
   }
 
   /** Probes this input's own menu once (never page-global options) and tags its options for clicking. */
@@ -471,22 +490,28 @@ export class GuardedActor {
   }
 
   /**
-   * Polls (every 150 ms, bounded by optionWaitMs) until two consecutive polls return the same non-empty texts, so a menu
-   * that is still loading or changing is never acted on. At least two polls always run. `stable` is false on timeout.
+   * Polls (every POLL_MS, bounded by optionWaitMs) until the menu is stable, so one that is still loading or changing is
+   * never acted on: the same non-empty texts on STABLE_POLLS consecutive polls, or "No options" seen without a break for
+   * NO_OPTIONS_SETTLE_MS. A loading menu is never stable. At least STABLE_POLLS polls always run. `stable` is false on
+   * timeout.
    */
   private async stableMenu(page: PageLike, selector: string): Promise<{ probe: MenuProbe; stable: boolean }> {
     const deadline = Date.now() + this.cfg.optionWaitMs;
-    let prev: string[] | null = null;
-    let prevNoOptions = false;
+    let prev: string[] = [];
+    let repeats = 0;
+    let noOptionsSince: number | null = null;
     for (let polls = 1; ; polls += 1) {
       const probe = await this.probe(page, selector);
-      const same = prev !== null && prev.length === probe.texts.length && prev.every((t, i) => t === probe.texts[i]);
-      if (probe.texts.length > 0 && same) return { probe, stable: true };
-      if (probe.texts.length === 0 && probe.noOptions && prev !== null && prev.length === 0 && prevNoOptions) return { probe, stable: true };
-      prevNoOptions = probe.noOptions;
-      if (polls >= 2 && Date.now() >= deadline) return { probe, stable: false };
+      const listed = !probe.loading && probe.texts.length > 0;
+      repeats = !listed ? 0 : repeats > 0 && sameTexts(prev, probe.texts) ? repeats + 1 : 1;
+      if (repeats >= STABLE_POLLS) return { probe, stable: true };
       prev = probe.texts;
-      await this.cfg.sleep(150);
+      if (!probe.loading && probe.texts.length === 0 && probe.noOptions) {
+        noOptionsSince ??= Date.now();
+        if (Date.now() - noOptionsSince >= NO_OPTIONS_SETTLE_MS) return { probe, stable: true };
+      } else noOptionsSince = null;
+      if (polls >= STABLE_POLLS && Date.now() >= deadline) return { probe, stable: false };
+      await this.cfg.sleep(POLL_MS);
     }
   }
 
@@ -509,12 +534,19 @@ export class GuardedActor {
    * Types into a react-select input, then clicks the one matching role=option. react-select filters by a substring that
    * must really occur in the label, so `searchQueries` yields wanted, `extra.alt`, then shorter fallbacks; each is typed
    * in turn and the menu's options are scored against `wanted` (then the alternates), never against the query. A
-   * visible "No options" menu moves on at once.
+   * "No options" menu that has settled moves on; a settled list that matches nothing is read once more first.
    */
   pickComboboxOption(selector: string, wanted: string, hints: string[], extra: { alt?: string[]; match?: ComboboxMatch; keepSelected?: boolean } = {}): Promise<void> {
     const targets = [wanted, ...(extra.alt ?? [])];
     const queries = searchQueries(wanted, extra.alt ?? []);
     const at: Progress = { step: "open" };
+    const matchIn = (texts: string[]): number | null => {
+      for (const target of targets) {
+        const idx = chooseComboboxOption(texts, target, hints, extra.match ?? "exact");
+        if (idx !== null && !SUBMIT_LIKE.test(texts[idx] ?? "")) return idx;
+      }
+      return null;
+    };
     return this.timed(async (page) => {
       const input = this.loc(page, selector);
       await page.evaluate(blurCombobox, undefined);
@@ -523,18 +555,23 @@ export class GuardedActor {
         const { probe, stable } = await this.typeQuery(page, input, selector, query, extra.keepSelected, at);
         last = probe;
         if (!stable || probe.texts.length === 0) continue;
-        for (const target of targets) {
-          const idx = chooseComboboxOption(probe.texts, target, hints, extra.match ?? "exact");
-          if (idx !== null && !SUBMIT_LIKE.test(probe.texts[idx] ?? "")) {
-            mark(at, "click");
-            await this.clickOption(page, selector, idx);
-            return;
-          }
+        let idx = matchIn(probe.texts);
+        if (idx === null) {
+          // The list may still be the previous search's: look once more before giving up on this query.
+          await this.cfg.sleep(STALE_RECHECK_MS);
+          const again = await this.probe(page, selector);
+          last = again;
+          if (!again.loading && !sameTexts(probe.texts, again.texts)) idx = matchIn(again.texts);
+        }
+        if (idx !== null) {
+          mark(at, "click");
+          await this.clickOption(page, selector, idx);
+          return;
         }
       }
       await this.clearSearch(input, extra.keepSelected); // leave the search box empty so nothing half-typed remains
       throw this.noOption(last ?? (await this.probe(page, selector)));
-    }, this.comboboxBudget(queries.length), at);
+    }, this.comboboxBudget(queries.length) + STALE_RECHECK_MS * queries.length, at);
   }
 
   /**
@@ -609,7 +646,7 @@ export class GuardedActor {
       const idx = probe.texts.findIndex((t) => words.every((w) => t.toLowerCase().includes(w)) && !SUBMIT_LIKE.test(t));
       if (!stable || words.length === 0 || idx < 0) throw this.noOption(probe);
       await this.clickOption(page, selector, idx);
-    }, this.cfg.fieldTimeoutMs + 2 * (this.cfg.optionWaitMs + POLL_SLACK_MS) + TYPE_DELAY_MS * value.length);
+    }, this.cfg.fieldTimeoutMs + 2 * (this.cfg.optionWaitMs + POLL_SLACK_MS) + NO_OPTIONS_SETTLE_MS + TYPE_DELAY_MS * value.length);
   }
 
   /** Clicks the page's own "Apply" control, which tagApplyControl() only tags when its text is exactly Apply / Apply Now / Apply for this job. */

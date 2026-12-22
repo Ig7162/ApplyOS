@@ -437,3 +437,74 @@ describe("salary rule never answers a comfort question", () => {
     expect(mapField(t("Are you comfortable with the compensation range advertised on the role posting?"), { salaryMin: 90000 } as CandidateAnswers).kind).not.toBe("TEXT");
   });
 });
+
+describe("first and last name asked together", () => {
+  const who = { ...answers, firstName: "Ada", lastName: "Lovelace", fullName: "Ada Lovelace" };
+  const text = (label: string) => mapField({ key: "#n", label, kind: "text", required: true }, who);
+
+  it.each(["First & Last Name", "First and Last Name", "Preferred First & Last Name*", "First/Last Name", "Preferred first and last name"])(
+    "answers the full name for %s",
+    (label) => expect(text(label)).toEqual({ kind: "VALUE", value: "Ada Lovelace" }),
+  );
+
+  it("leaves the single-name questions alone", () => {
+    expect(text("Preferred First Name")).toEqual({ kind: "VALUE", value: "Ada" });
+    expect(text("Last Name")).toEqual({ kind: "VALUE", value: "Lovelace" });
+  });
+});
+
+describe("a school list without the saved school", () => {
+  const who = { ...answers, school: "UNC Wilmington" };
+  const curated = ["Dartmouth College", "Northeastern University", "Georgia Institute of Technology", "Other"];
+  const radio = (options: string[], label = "What University do you currently attend?") =>
+    mapField({ key: "#s", label, kind: "radio", required: true, options }, who);
+
+  it("chooses Other", () => {
+    expect(radio(curated)).toEqual({ kind: "VALUE", value: "Other" });
+    expect(radio(["Dartmouth College", "My school is not listed"])).toEqual({ kind: "VALUE", value: "My school is not listed" });
+  });
+
+  it("prefers the real school, and never chooses Other over a near miss", () => {
+    expect(radio([...curated, "University of North Carolina Wilmington"])).toEqual({ kind: "VALUE", value: "University of North Carolina Wilmington" });
+    expect(radio([...curated, "UNCW"]).kind).toBe("NEEDS_HUMAN");
+    expect(radio([...curated, "Wilmington University"]).kind).toBe("NEEDS_HUMAN");
+  });
+
+  it("is only for the school rule", () => {
+    expect(radio(["Master's Degree", "Other"], "Degree").kind).toBe("NEEDS_HUMAN");
+  });
+
+  it("adds Other as the last target and the last search of a combobox", () => {
+    const r = mapField({ key: "#s", label: "School", kind: "combobox", required: true }, who);
+    if (r.kind !== "VALUE" || typeof r.value !== "string") throw new Error("expected a value");
+    const targets = [r.value, ...(r.alt ?? [])];
+    const queries = searchQueries(r.value, r.alt);
+    expect(queries.slice(-2)).toEqual(["Other", "Not listed"]);
+    const list = ["Other", "University of North Carolina Wilmington"];
+    const pick = (texts: string[]) => targets.map((t) => chooseComboboxOption(texts, t)).find((i) => i !== null);
+    expect(pick(list)).toBe(1);
+    expect(pick(curated)).toBe(3);
+  });
+});
+
+describe("one preferred office", () => {
+  const who = { ...answers, locationPreferences: ["Raleigh, NC", "New York, NY"], openToAnyLocation: true };
+  const radio = (label: string, options: string[], a = who) => mapField({ key: "#o", label, kind: "radio", required: true, options }, a);
+  const sierra = "Which Sierra office would you prefer to work from?";
+  const offices = ["San Francisco office", "New York office", "No preference"];
+
+  it("picks the first saved city on offer", () => {
+    expect(radio(sierra, offices)).toEqual({ kind: "VALUE", value: "New York office" });
+    expect(radio("Which one of the following IXL office locations would you prefer?", ["San Mateo, CA", "Raleigh, NC"])).toEqual({
+      kind: "VALUE",
+      value: "Raleigh, NC",
+    });
+  });
+
+  it("takes No preference only when open to any office, else leaves it", () => {
+    const elsewhere = { ...who, locationPreferences: ["Austin, TX"] };
+    expect(radio(sierra, offices, elsewhere)).toEqual({ kind: "VALUE", value: "No preference" });
+    expect(radio(sierra, offices, { ...elsewhere, openToAnyLocation: false }).kind).toBe("NEEDS_HUMAN");
+    expect(radio(sierra, offices.slice(0, 2), elsewhere).kind).toBe("NEEDS_HUMAN");
+  });
+});

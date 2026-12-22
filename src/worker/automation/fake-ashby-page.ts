@@ -152,6 +152,8 @@ export interface FakeAction {
 
 export interface FakeAshbyOptions {
   suggestions?: string[];
+  /** Suggestions are filtered by the typed text (a curated list); without it they all show for any text. */
+  filterSuggestions?: boolean;
   /** A Yes/No button that ignores clicks. */
   deadButtons?: boolean;
   /** The upload replaces the input with the file name (as a re-rendering page would). */
@@ -185,7 +187,8 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
   const openMenu = (input: FakeEl) => {
     for (const c of [...listbox.children]) c.remove();
     const city = input.value.split(",")[0]?.toLowerCase() ?? "";
-    const hits = (opts.suggestions ?? []).length > 0 && city !== "" ? (opts.suggestions ?? []) : [];
+    const all = city === "" ? [] : (opts.suggestions ?? []);
+    const hits = opts.filterSuggestions ? all.filter((s) => s.toLowerCase().includes(input.value.toLowerCase())) : all;
     input.setAttribute("aria-expanded", hits.length > 0 ? "true" : "false");
     input.setAttribute("aria-controls", ":r0:");
     hits.forEach((text, i) => listbox.append(h("div", { id: `:r${i + 3}:`, role: "option" }, text)));

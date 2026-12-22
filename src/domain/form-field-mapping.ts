@@ -76,6 +76,8 @@ export type MappingResult =
       suggest?: string[];
       /** Combobox whose option is picked from its listed texts by a saved ranked preference or start date. */
       pick?: PickSpec;
+      /** A school combobox: `alt` ends with the "Other" options, to be picked only when the school is not listed. */
+      school?: boolean;
       /** An agreement made for the user because they opted in. */
       ack?: AckCategory[];
     }
@@ -180,7 +182,7 @@ export function searchQueries(wanted: string, alts: string[] = []): string[] {
     out.push(t);
   };
   add(wanted);
-  for (const a of alts) add(a);
+  for (const a of alts) if (!isOtherSchoolOption(a)) add(a);
 
   add(wanted.split(/ - |,|\(/)[0]);
   const words = wanted
@@ -192,6 +194,12 @@ export function searchQueries(wanted: string, alts: string[] = []): string[] {
   add(longest);
   add(words[0]);
   if (words[0]) add(stemWord(words[0]));
+  // A school with an "Other" fallback: search every name's most telling word ("Wilmington") before giving up on it, and
+  // only then "Other" (which also lists "Other school", and so on).
+  if (alts.some(isOtherSchoolOption)) {
+    for (const name of [wanted, ...alts.filter((a) => !isOtherSchoolOption(a))]) add(tellingWord(name));
+    for (const q of ["Other", "Not listed"]) if (alts.includes(q)) add(q);
+  }
   return out;
 }
 
@@ -425,7 +433,7 @@ export function mapGraduationConfirmation(
 // ---------- rules ----------
 
 type RuleAnswer =
-  | { text: string; alt?: string[]; hints?: string[]; match?: ComboboxMatch; suggest?: string[]; choose?: SavedChoiceKind; pick?: PickSpec; several?: string[] }
+  | { text: string; alt?: string[]; hints?: string[]; match?: ComboboxMatch; suggest?: string[]; choose?: SavedChoiceKind; pick?: PickSpec; several?: string[]; school?: boolean }
   | { yesNo: boolean }
   | undefined;
 interface Rule {
@@ -470,7 +478,12 @@ function rankedAnswer(n: string, f: FieldDescriptor, a: CandidateAnswers): RuleA
   if (first === undefined && !openToAny) return undefined;
   if (f.multi && q.ordinal === null) return saved.length > 0 ? { text: saved.join(", "), several: saved } : undefined;
   const ordinal = q.ordinal ?? 1;
-  const pick: PickSpec = q.topic === "location" ? { kind: "location", ordinal, saved, openToAny } : { kind: "engineering", ordinal, saved };
+  const pick: PickSpec =
+    q.topic === "engineering"
+      ? { kind: "engineering", ordinal, saved }
+      : q.ordinal === null
+        ? { kind: "office", saved, openToAny }
+        : { kind: "location", ordinal, saved, openToAny };
   return { text: saved[ordinal - 1] ?? first ?? "Any location", pick };
 }
 
@@ -491,6 +504,11 @@ export function mapRankedCheckboxes(f: { label: string; required: boolean; optio
 export function isRankedPreferenceLabel(label: string): boolean {
   const q = classifyRanked(normalizeLabel(label));
   return q !== null && q.ordinal !== null;
+}
+
+/** True for any question choosing among offices: only the saved locations answer it. */
+export function isOfficeChoiceLabel(label: string): boolean {
+  return classifyRanked(normalizeLabel(label))?.topic === "location";
 }
 
 /** True when the label asks about an offer or recruiting-process deadline. */
@@ -668,6 +686,8 @@ const RULES: Rule[] = [
     test: (n, f) => f.kind !== "textarea" && isOfficeAttendanceLabel(n),
     answer: (n, _f, a) => yesNo(officeAnswer(n, a.inOfficeOk)),
   },
+  // Before firstName/lastName, which would each take half of it. No preferred first name is stored.
+  { name: "firstAndLastName", test: (n) => /\bfirst (and |or )?last names?\b/.test(n), answer: (_n, _f, a) => text(a.fullName) },
   { name: "firstName", test: (n) => /\b(first name|given name|preferred name|preferred first name)\b/.test(n), answer: (_n, _f, a) => text(a.firstName) },
   { name: "lastName", test: (n) => /\b(last name|surname|family name)\b/.test(n), answer: (_n, _f, a) => text(a.lastName) },
   { name: "fullName", test: (n) => /^(your |legal )?name$|\b(full name|legal name)\b/.test(n), answer: (_n, _f, a) => text(a.fullName) },
@@ -824,10 +844,19 @@ const RULES: Rule[] = [
     answer: (_n, f, a) => {
       if (!a.school) return undefined;
       // A plain list of schools: token / abbreviation matching picks the page's own spelling.
-      const listed = f.kind === "select" || f.kind === "radio" ? chooseSchoolOption(f.options ?? [], a.school) : null;
+      const options = f.options ?? [];
+      const choiceKind = f.kind === "select" || f.kind === "radio";
+      const listed = choiceKind ? chooseSchoolOption(options, a.school) : null;
       if (listed) return { text: listed };
       const [first, ...rest] = schoolCandidates(a.school);
-      return first ? { text: first, alt: rest } : undefined;
+      if (!first) return undefined;
+      if (f.kind === "combobox") return { text: first, alt: [...rest, ...OTHER_SCHOOL_OPTIONS], school: true };
+      // "Other" only when nothing in the list could be the saved school.
+      if (choiceKind && !firstMatch(options, [first, ...rest]) && !options.some((o) => mayBeSchool(o, a.school ?? ""))) {
+        const other = options.find(isOtherSchoolOption);
+        if (other) return { text: other };
+      }
+      return { text: first, alt: rest };
     },
   },
   {
@@ -896,6 +925,7 @@ function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): Mappin
       ...(f.kind === "combobox" && ans.match ? { match: ans.match } : {}),
       ...(f.kind === "combobox" && ans.choose ? { choose: ans.choose } : {}),
       ...(f.kind === "combobox" && ans.pick ? { pick: ans.pick } : {}),
+      ...(f.kind === "combobox" && ans.school ? { school: true } : {}),
       ...(ans.suggest && ans.suggest.length > 0 && f.kind !== "combobox" ? { suggest: ans.suggest } : {}),
     };
   }
@@ -1000,6 +1030,39 @@ export function schoolCandidates(school: string): string[] {
   const uOf = /^u\.? ?of (.+)$/i.exec(s);
   if (uOf?.[1]) out.push(`University of ${uOf[1]}`);
   return [...new Set(out.filter((x) => x !== ""))];
+}
+
+/** What a school list offers when the school is not on it. */
+const OTHER_SCHOOL_OPTIONS = ["Other", "Other school", "Other university", "Not listed", "My school is not listed"];
+
+export function isOtherSchoolOption(text: string): boolean {
+  const n = normalizeOptionText(text);
+  return OTHER_SCHOOL_OPTIONS.some((o) => normalizeOptionText(o) === n);
+}
+
+const SCHOOL_GENERIC: ReadonlySet<string> = new Set(["university", "college", "school", "institute", "state", "of", "the", "at", "and"]);
+
+/** The last word of a school name that is not generic: "wilmington", "duke". */
+function tellingWord(name: string): string | undefined {
+  return normalizeOptionText(name)
+    .split(" ")
+    .filter((t) => !SCHOOL_GENERIC.has(t))
+    .at(-1);
+}
+
+/**
+ * Could this option be the saved school under another spelling (an abbreviation, or its most telling word such as
+ * "Wilmington")? Errs towards yes: a yes leaves the question to the human instead of answering "Other".
+ */
+export function mayBeSchool(option: string, school: string): boolean {
+  if (isOtherSchoolOption(option)) return false;
+  const wanted = schoolCandidates(school).map(normalizeOptionText);
+  if (schoolCandidates(option).some((c) => wanted.includes(normalizeOptionText(c)))) return true;
+  const padded = ` ${normalizeOptionText(option)} `;
+  return wanted.some((w) => {
+    const telling = tellingWord(w);
+    return padded.includes(` ${w} `) || (telling !== undefined && padded.includes(` ${telling} `));
+  });
 }
 
 // ---------- choice lists that are not yes/no or a plain spelling of the answer ----------

@@ -47,6 +47,8 @@ export interface FakeFieldSpec extends Omit<RawField, "filled" | "eeoSection"> {
   ignoresBlur?: boolean;
   /** Real clock: the menu opens at once but lists nothing (still loading) for this long. */
   menuDelayMs?: number;
+  /** Remote search: what the open menu shows on the Nth probe (from 1) after `query` was typed. Overrides the other menu options. */
+  remoteMenu?: (query: string, poll: number) => { texts?: string[]; noOptions?: boolean; loading?: boolean };
 }
 
 /** One rendered option: its text and the field whose menu it belongs to (null: the phone-country list). */
@@ -239,6 +241,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     const open = s ? openMenus.has(s.selector) : false;
     let menu: string[] = [];
     let noOptions = false;
+    let loading = false;
     if (s && open) {
       const n = (pollCounts.get(s.selector) ?? 0) + 1;
       pollCounts.set(s.selector, n);
@@ -250,6 +253,12 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
       if (s.menuDelayMs !== undefined && Date.now() - (openedAt.get(s.selector) ?? 0) < s.menuDelayMs) {
         menu = [];
         noOptions = false;
+      }
+      if (s.remoteMenu) {
+        const shown = s.remoteMenu(searches.get(s.selector) ?? "", n);
+        menu = shown.texts ?? [];
+        noOptions = shown.noOptions ?? false;
+        loading = shown.loading ?? false;
       }
     }
     let via: "controls" | "activedescendant" | "ancestor" | "instance" | "none" = "none";
@@ -263,6 +272,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     return {
       texts: marked.map((m) => m.text),
       noOptions,
+      loading,
       via,
       diag: {
         expanded: open ? "true" : "false",

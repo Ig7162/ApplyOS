@@ -173,3 +173,9 @@ describe("parseWriteReply", () => {
     expect(parseWriteReply(write("123456"), { ...essay, maxLength: 5 }, context).kind).toBe("INVALID");
   });
 });
+
+it("never asks the model which office the candidate prefers", () => {
+  const facts = { workAuthorization: true, sponsorship: true, relocation: true, previouslyEmployed: true };
+  const q = { label: "Which Sierra office would you prefer to work from?", kind: "radio" as const, options: ["San Francisco office", "No preference"] };
+  expect(aiBlockReason(q, facts)).toBe("NOT_ESTABLISHED");
+});

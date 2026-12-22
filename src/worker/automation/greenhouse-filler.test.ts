@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { z } from "zod";
@@ -697,6 +697,42 @@ describe("option lookup is scoped to the combobox being filled", () => {
     await actor.pickComboboxOption("#degree", "Bachelor's Degree", []);
     // The transient one-item menu would have made this index 0; the settled menu has it at index 1.
     expect(fake.actions.filter((a) => a.type === "click")).toEqual([{ type: "click", selector: '[data-applyos-opt="1"]', detail: "Bachelor's Degree" }]);
+  });
+
+  /** Date.now() and the actor's sleep share one fake clock, so settle times are exact. */
+  async function onFakeClock(spec: FakeFieldSpec, work: (actor: GuardedActor, fake: ReturnType<typeof createFakeGreenhousePage>) => Promise<void>) {
+    let now = 0;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const fake = createFakeGreenhousePage([spec]);
+      await work(new GuardedActor(fake.page, { fieldTimeoutMs: 2000, optionWaitMs: 4000, sleep: async (ms) => void (now += ms) }), fake);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("waits through a remote search's stale 'No options' and 'Loading...' before judging the results", async () => {
+    const wilmington = ["Wilmington College", "University of North Carolina - Wilmington", "Wilmington University"];
+    const queries = new Set<string>();
+    const remoteMenu: FakeFieldSpec["remoteMenu"] = (query, poll) => {
+      queries.add(query);
+      if (query !== "Wilmington" || poll <= 2) return { noOptions: true };
+      return poll <= 4 ? { loading: true } : { texts: wilmington };
+    };
+    await onFakeClock({ ...school, remoteMenu }, async (actor, fake) => {
+      await actor.pickComboboxOption("#school", "UNC Wilmington", [], { alt: ["University of North Carolina Wilmington"] });
+      expect(clicked(fake)).toEqual(["University of North Carolina - Wilmington"]);
+    });
+    expect([...queries].filter((q) => q !== "")).toEqual(["UNC Wilmington", "University of North Carolina Wilmington", "Wilmington"]);
+  });
+
+  it("re-matches when a settled list that matched nothing is replaced on one more look", async () => {
+    const remoteMenu: FakeFieldSpec["remoteMenu"] = (_query, poll) => ({ texts: poll <= 3 ? ["Old Result College"] : ["Other College", "Duke University"] });
+    await onFakeClock({ ...school, remoteMenu }, async (actor, fake) => {
+      await actor.pickComboboxOption("#school", "Duke University", []);
+      expect(clicked(fake)).toEqual(["Duke University"]);
+      expect(fake.actions.filter((a) => a.type === "type")).toHaveLength(1);
+    });
   });
 
   it("NO_OPTION emits menu_probe with structure only (no option texts, no values)", async () => {
