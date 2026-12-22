@@ -1,3 +1,5 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import type Docker from "dockerode";
 import { describe, expect, it, vi } from "vitest";
 import { createDockerClient } from "./client";
@@ -89,5 +91,18 @@ describe("waitHealthy with isAlive", () => {
     const started = Date.now();
     await expect(client.waitHealthy("http://127.0.0.1:1/healthz", 20_000, undefined, async () => false)).rejects.toThrow(/not running/);
     expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it("probes immediately: a healthy endpoint returns without any poll delay", async () => {
+    const server = http.createServer((_q, r) => r.writeHead(200).end());
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const started = Date.now();
+      await createDockerClient({} as Docker).waitHealthy(`http://127.0.0.1:${port}/healthz`, 10_000);
+      expect(Date.now() - started).toBeLessThan(200);
+    } finally {
+      server.close();
+    }
   });
 });

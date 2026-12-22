@@ -1,0 +1,141 @@
+import { z } from "zod";
+import { ACK_DESCRIPTIONS, ackCategories } from "./acknowledgments";
+import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
+
+/**
+ * The review report: what a run filled, shown to the user before they press Submit. Pure. Entries hold personal data:
+ * never log them. Every value goes through `sanitizeReportValue`; build entries with `reportEntry`.
+ */
+
+export const REPORT_LABEL_MAX = 200;
+export const REPORT_VALUE_MAX = 1000;
+/** AI answers are shown in full so the user can read them; a 150-word draft can pass 1000 characters. */
+export const REPORT_AI_VALUE_MAX = 2000;
+export const REPORT_MAX_ENTRIES = 300;
+
+export const fillOutcomeSchema = z.enum(["FILLED", "AI_FILLED", "AI_DRAFT", "SKIPPED", "NEEDS_YOU", "FAILED", "AUTO_ACK"]);
+export const fillSourceSchema = z.enum(["profile", "saved_answer", "eeo", "ai", "page", "you", "none"]);
+export type FillOutcome = z.infer<typeof fillOutcomeSchema>;
+export type FillSource = z.infer<typeof fillSourceSchema>;
+
+export const fillReportEntrySchema = z.object({
+  label: z.string().max(REPORT_LABEL_MAX),
+  kind: z.string().max(40),
+  required: z.boolean(),
+  outcome: fillOutcomeSchema,
+  source: fillSourceSchema,
+  value: z.string().max(REPORT_AI_VALUE_MAX).optional(),
+});
+export type FillReportEntry = z.infer<typeof fillReportEntrySchema>;
+export const fillReportEntriesSchema = z.array(fillReportEntrySchema).max(REPORT_MAX_ENTRIES);
+
+export interface ReportValueInput {
+  label: string;
+  kind: string;
+  outcome: FillOutcome;
+  source: FillSource;
+  value?: string | readonly string[] | undefined;
+}
+
+const DEMOGRAPHIC_RE = /\b(sex|lgbtq?\w*|date of birth|birth date|birthday|age)\b/;
+const SECRET_RE = /\b(password|passcode|ssn|social security)\b/;
+const PHONE_LABEL_RE = /\b(phone|mobile|telephone|cell)\b/;
+const EMAIL_RE = /([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g;
+const PHONE_SHAPE_RE = /^\+?[\d\s().-]{10,}$/;
+const EMBEDDED_PHONE_RE = /(?<![\w/])\+?\d{0,3}[\s.-]?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?![\w/])/g;
+
+const maskPhone = (value: string): string => `***${value.replace(/\D/g, "").slice(-4)}`;
+const truncate = (value: string, max: number): string => (value.length <= max ? value : `${value.slice(0, max - 1)}…`);
+
+/** The only way a value may enter a report. Undefined = show no value. Safe to apply twice. */
+export function sanitizeReportValue(input: ReportValueInput): string | undefined {
+  const label = normalizeLabel(input.label);
+  if (input.source === "eeo" || isEeoLabel(input.label) || DEMOGRAPHIC_RE.test(label)) return undefined;
+  if (input.kind === "password" || SECRET_RE.test(label)) return undefined;
+  let value = (typeof input.value === "string" ? input.value : (input.value ?? []).join("; ")).trim();
+  if (value === "") return undefined;
+
+  if (input.kind === "file") return truncate(value.split(/[\\/]/).pop() ?? "", REPORT_LABEL_MAX) || undefined;
+  if (input.kind === "tel" || PHONE_SHAPE_RE.test(value)) return maskPhone(value);
+  // A phone question answered in free text ("yes, 910...") is masked too; "Mobile Developer experience: yes" is not.
+  if (PHONE_LABEL_RE.test(label) && value.replace(/\D/g, "").length >= 7) return maskPhone(value);
+  value = value
+    .replace(EMAIL_RE, (_, local: string, domain: string) => `${local.slice(0, 1)}***@${domain}`)
+    .replace(EMBEDDED_PHONE_RE, (phone) => ` ${maskPhone(phone)}`)
+    .trim();
+  const ai = input.outcome === "AI_DRAFT" || input.outcome === "AI_FILLED";
+  return truncate(value, ai ? REPORT_AI_VALUE_MAX : REPORT_VALUE_MAX);
+}
+
+/** A validated, sanitized entry. Every filler builds its entries with this. */
+export function reportEntry(input: ReportValueInput & { required: boolean }): FillReportEntry {
+  const label = truncate(input.label.replace(/\s+/g, " ").trim(), REPORT_LABEL_MAX);
+  // A rule only ever fills an agreement when the user opted in, so say so: the review lists these apart.
+  const acks = input.outcome === "FILLED" && (input.source === "saved_answer" || input.source === "profile") ? ackCategories({ label: input.label }) : [];
+  const value = sanitizeReportValue(acks.length > 0 ? { ...input, value: `Acknowledged automatically: ${acks.map((c) => ACK_DESCRIPTIONS[c]).join(", ")}` } : input);
+  return {
+    label,
+    kind: input.kind.slice(0, 40),
+    required: input.required,
+    outcome: acks.length > 0 ? "AUTO_ACK" : input.outcome,
+    source: acks.length > 0 ? "saved_answer" : input.source,
+    ...(value !== undefined ? { value } : {}),
+  };
+}
+
+const SAVED_ANSWER_RE =
+  /\b(sponsor\w*|visa|authori[sz]ed|relocat\w*|salary|compensation|start date|pronouns?|languages?|hear|referr\w*|state|province|previously|former\w*)\b/;
+
+/** Where a rule-made answer came from: a saved application answer or preference, else the profile/resume. */
+export function ruleSource(label: string): "saved_answer" | "profile" {
+  return SAVED_ANSWER_RE.test(normalizeLabel(label)) ? "saved_answer" : "profile";
+}
+
+/** The report outcome for a field nothing was written to. */
+export const unfilledOutcome = (required: boolean): FillOutcome => (required ? "NEEDS_YOU" : "SKIPPED");
+
+export interface ReportCounts {
+  filled: number;
+  ai: number;
+  needsYou: number;
+  skipped: number;
+}
+export const reportCountsSchema = z.object({
+  filled: z.number().int().nonnegative(),
+  ai: z.number().int().nonnegative(),
+  needsYou: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative(),
+});
+
+export interface ReportView {
+  /** Required first. */
+  needsYou: FillReportEntry[];
+  ai: FillReportEntry[];
+  filled: FillReportEntry[];
+  /** Agreements made for the user; counted as filled. */
+  autoAck: FillReportEntry[];
+  skipped: FillReportEntry[];
+  counts: ReportCounts;
+}
+
+export function buildReportView(entries: readonly FillReportEntry[]): ReportView {
+  const of = (...outcomes: FillOutcome[]) => entries.filter((e) => outcomes.includes(e.outcome));
+  const needsYou = of("NEEDS_YOU", "FAILED").sort((a, b) => Number(b.required) - Number(a.required));
+  const ai = of("AI_DRAFT", "AI_FILLED");
+  const filled = of("FILLED");
+  const skipped = of("SKIPPED");
+  const autoAck = of("AUTO_ACK");
+  return { needsYou, ai, filled, autoAck, skipped, counts: { filled: filled.length + autoAck.length, ai: ai.length, needsYou: needsYou.length, skipped: skipped.length } };
+}
+
+/** Required fields still waiting for the user. */
+export const requiredLeft = (view: ReportView): number => view.needsYou.filter((e) => e.required).length;
+
+/** "Needs you" is listed only while something required is left; optional leftovers then count as skipped. */
+export function reviewSections(view: ReportView): Pick<ReportView, "needsYou" | "skipped"> {
+  return requiredLeft(view) > 0 ? { needsYou: view.needsYou, skipped: view.skipped } : { needsYou: [], skipped: [...view.needsYou, ...view.skipped] };
+}
+
+export function formatReportCounts(c: ReportCounts): string {
+  return `${c.filled} filled · ${c.ai} AI · ${c.needsYou} ${c.needsYou === 1 ? "needs" : "need"} you`;
+}

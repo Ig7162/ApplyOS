@@ -45,7 +45,7 @@ describe("worker env in development", () => {
 
 describe("RUNNER_HEALTH_TIMEOUT_MS", () => {
   it("defaults to 60000", () => {
-    expect(loadWorkerEnv({ ...base, NODE_ENV: "development" }).RUNNER_HEALTH_TIMEOUT_MS).toBe(60_000);
+    expect(loadWorkerEnv({ ...base, NODE_ENV: "development" }).RUNNER_HEALTH_TIMEOUT_MS).toBe(180_000);
   });
 
   it("accepts an override and rejects values below 5000", () => {

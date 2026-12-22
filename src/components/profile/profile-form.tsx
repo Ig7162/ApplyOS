@@ -3,6 +3,7 @@
 import { useActionState, useState } from "react";
 import { saveProfileAction, type ProfileFormState } from "@/app/profile/actions";
 import type { EditableProfile } from "@/db/profiles";
+import { REGIONS } from "@/domain/regions";
 
 const field =
   "w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-black outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50";
@@ -44,7 +45,7 @@ function useRows<T>(initial: T[], blank: T) {
   };
 }
 
-const tri = (v: boolean | undefined) => (v === undefined ? "" : v ? "yes" : "no");
+const tri = (v: boolean | null | undefined) => (v === undefined || v === null ? "" : v ? "yes" : "no");
 
 export function ProfileForm({ defaults }: { defaults: Defaults }) {
   const [state, action, pending] = useActionState<ProfileFormState, FormData>(saveProfileAction, {});
@@ -52,6 +53,7 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
   const basics = p?.resumeData.basics;
   const prefs = p?.preferences;
   const eeo = p?.eeoDefaults;
+  const common = p?.commonAnswers;
   const err = state.fieldErrors ?? {};
   const [consent, setConsent] = useState(Boolean(eeo?.consentedAt));
 
@@ -130,13 +132,13 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
 
       <fieldset className={box}>
         <legend className={legend}>Education</legend>
-        {edu.rows.map((r) => (
+        {edu.rows.map((r, i) => (
           <div key={r.id} className="flex flex-col gap-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
             <div className="grid gap-2 sm:grid-cols-2">
               <Field label="Institution"><input name={`edu.${r.id}.institution`} defaultValue={r.value.institution} className={field} /></Field>
               <Field label="Degree"><input name={`edu.${r.id}.degree`} defaultValue={r.value.degree} className={field} /></Field>
               <Field label="Field of study"><input name={`edu.${r.id}.field`} defaultValue={r.value.field} className={field} /></Field>
-              <Field label="GPA"><input name={`edu.${r.id}.gpa`} defaultValue={r.value.gpa} className={field} /></Field>
+              <Field label="GPA (leave blank to answer yourself)" error={err[`education.${i}.gpa`]}><input name={`edu.${r.id}.gpa`} defaultValue={r.value.gpa} className={field} /></Field>
               <Field label="Start"><input name={`edu.${r.id}.startDate`} type="month" defaultValue={r.value.startDate} className={field} /></Field>
               <Field label="End"><input name={`edu.${r.id}.endDate`} type="month" defaultValue={r.value.endDate} className={field} /></Field>
             </div>
@@ -186,6 +188,136 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
             <input name="earliestStartDate" type="date" defaultValue={prefs?.earliestStartDate} className={field} />
           </Field>
         </div>
+      </fieldset>
+
+      <fieldset className={box}>
+        <legend className={legend}>Common application answers</legend>
+        <p className="text-sm text-neutral-600">
+          Used to answer screening questions that nearly every application asks. Anything left as “Not set” is handed to you
+          during the run. Not part of the EEO section.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Legally authorized to work in the US" error={err["common.authorizedToWorkUS"]}>
+            <select name="authorizedToWorkUS" defaultValue={tri(common?.authorizedToWorkUS)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+          </Field>
+          <Field label="Need immigration sponsorship now" error={err["common.needsSponsorshipNow"]}>
+            <select name="needsSponsorshipNow" defaultValue={tri(common?.needsSponsorshipNow)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+          </Field>
+          <Field label="Will need sponsorship in the future" error={err["common.needsSponsorshipFuture"]}>
+            <select name="needsSponsorshipFuture" defaultValue={tri(common?.needsSponsorshipFuture)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+          </Field>
+          <Field label="State or province of residence" error={err["common.residenceState"]}>
+            <input name="residenceState" list="region-options" defaultValue={common?.residenceState ?? ""} placeholder="e.g. North Carolina" className={field} />
+            <datalist id="region-options">
+              {REGIONS.map((r) => <option key={r.code} value={r.name} />)}
+            </datalist>
+          </Field>
+          <Field label="How you usually hear about jobs" error={err["common.referralSource"]}>
+            <select name="referralSource" defaultValue={common?.referralSource ?? ""} className={field}>
+              <option value="">Not set</option><option value="LinkedIn">LinkedIn</option><option value="Job board">Job board</option>
+              <option value="Company website">Company website</option><option value="Other">Other</option>
+            </select>
+          </Field>
+          <Field label="Have you previously worked at the company you're applying to?" error={err["common.previouslyEmployedAtEmployer"]}>
+            <select name="previouslyEmployedAtEmployer" defaultValue={tri(common?.previouslyEmployedAtEmployer)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+          </Field>
+          <Field label="Willing to work in the office?" error={err["common.inOfficeOk"]}>
+            <select name="inOfficeOk" defaultValue={common?.inOfficeOk ?? ""} className={field}>
+              <option value="">Not set</option><option value="remote_only">Remote only</option>
+              <option value="hybrid_ok">Hybrid (a few days a week) OK</option><option value="onsite_ok">Fully onsite OK</option>
+            </select>
+          </Field>
+          <Field label="Are you 18 or older?" error={err["common.is18OrOlder"]}>
+            <select name="is18OrOlder" defaultValue={tri(common?.is18OrOlder)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+          </Field>
+          <Field label="Preferred coding language" error={err["common.preferredCodingLanguage"]}>
+            <input name="preferredCodingLanguage" maxLength={40} defaultValue={common?.preferredCodingLanguage ?? ""} placeholder="e.g. Python" className={field} />
+          </Field>
+          <Field label="Pronouns" error={err["common.pronouns"]}>
+            <input name="pronouns" maxLength={40} defaultValue={common?.pronouns ?? ""} placeholder="e.g. he/him" className={field} />
+          </Field>
+          <Field label="Languages you speak (comma-separated, e.g. English, Spanish)" error={err["common.languages"]}>
+            <input name="languages" defaultValue={common?.languages?.join(", ") ?? ""} className={field} />
+          </Field>
+        </div>
+      </fieldset>
+
+      <fieldset className={box}>
+        <legend className={legend}>Compliance questions</legend>
+        <p className="text-sm text-neutral-600">
+          These are statements you make to an employer, so only your own answer is used; AI never answers them. “Not set”
+          hands the question to you.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Are you a government official?" error={err["common.governmentOfficial"]}>
+            <select name="governmentOfficial" defaultValue={tri(common?.governmentOfficial)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+            <span className="text-neutral-600">Now or in the past 5 years. Also answers “ever” wordings, so leave Not set if you were one longer ago.</span>
+          </Field>
+          <Field label="Is a close relative a government official?" error={err["common.relativeOfGovernmentOfficial"]}>
+            <select name="relativeOfGovernmentOfficial" defaultValue={tri(common?.relativeOfGovernmentOfficial)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+            <span className="text-neutral-600">For example a parent, child, sibling or partner.</span>
+          </Field>
+          <Field label="Any conflict of interest?" error={err["common.conflictOfInterest"]}>
+            <select name="conflictOfInterest" defaultValue={tri(common?.conflictOfInterest)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+            <span className="text-neutral-600">You or a close relative have a role or financial interest in the employer’s competitor, customer or vendor. One answer for every employer.</span>
+          </Field>
+          <Field label="Referred by a senior leader?" error={err["common.referredBySeniorLeader"]}>
+            <select name="referredBySeniorLeader" defaultValue={tri(common?.referredBySeniorLeader)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+            <span className="text-neutral-600">A senior leader or decision-maker referred you. One answer for every employer.</span>
+          </Field>
+          <Field label="How often you use AI tools" error={err["common.aiToolsUsage"]}>
+            <select name="aiToolsUsage" defaultValue={common?.aiToolsUsage ?? ""} className={field}>
+              <option value="">Not set</option><option value="none">I don’t use them</option><option value="occasionally">Occasionally</option>
+              <option value="regularly">Regularly (weekly)</option><option value="daily">Daily</option><option value="builds">I build or automate things with AI</option>
+            </select>
+            <span className="text-neutral-600">Picks the closest choice on multiple-choice questions.</span>
+          </Field>
+        </div>
+      </fieldset>
+
+      <fieldset className={box}>
+        <legend className={legend}>Acknowledgments (you&apos;re agreeing to these)</legend>
+        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+          Off by default: these are left for you. Anything confirmed for you is listed on the review screen. Marketing
+          opt-ins and background check consents are never accepted for you.
+        </p>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" name="autoAcknowledge" defaultChecked={common?.autoAcknowledge ?? false} />
+          Automatically confirm standard notices: privacy notices, “I confirm receipt”, data-processing consent,
+          AI-in-hiring notices, “I certify the information is accurate”.
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" name="autoAcceptArbitration" defaultChecked={common?.autoAcceptArbitration ?? false} />
+          Automatically accept arbitration agreements
+        </label>
+        <p className="text-sm text-amber-700 dark:text-amber-400">
+          Arbitration agreements usually waive your right to sue in court or join a class action.
+        </p>
+        <Field label="Your name, as you sign it" error={err["common.eSignatureName"]}>
+          <input name="eSignatureName" maxLength={120} defaultValue={common?.eSignatureName ?? ""} className={field} />
+        </Field>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" name="autoESign" defaultChecked={common?.autoESign ?? false} />
+          Sign with this name (and today’s date) in typed signature fields
+        </label>
       </fieldset>
 
       <fieldset className={box}>

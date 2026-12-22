@@ -3,7 +3,11 @@
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary, type LiveSummary } from "@/db/application-queries";
+import { getRunReport } from "@/db/run-reports";
+import { requiredLeft } from "@/domain/fill-report";
+import { reportKeyring } from "@/lib/report-keyring";
 import { issueLiveViewToken } from "@/db/live-view-tokens";
+import { enforceCancelFallback, requestRunCancel } from "@/db/run-cancel";
 import { sendRunSignal } from "@/queue/enqueue";
 import { getRedis } from "@/lib/queue-server";
 import { verifySession } from "@/lib/session";
@@ -11,7 +15,12 @@ import { verifySession } from "@/lib/session";
 const id = z.string().uuid();
 const GATEWAY_URL = process.env.GATEWAY_PUBLIC_URL ?? "ws://localhost:8081";
 
-export type LiveStatus = Pick<LiveSummary, "status" | "failureCode" | "humanActionReason">;
+export type LiveStatus = Pick<LiveSummary, "status" | "failureCode" | "humanActionReason" | "humanActionDetail"> & {
+  /** A cancel was asked for and the run has not ended yet. */
+  cancelRequested?: boolean;
+  /** Required fields still open, while waiting for the user. Null when unknown. */
+  requiredLeft?: number | null;
+};
 
 // Every action re-verifies the session and scopes by owner: Server Actions are public endpoints.
 
@@ -19,8 +28,11 @@ export async function getLiveStatusAction(applicationId: string): Promise<LiveSt
   const { userId } = await verifySession();
   const parsed = id.safeParse(applicationId);
   if (!parsed.success) return null;
+  // Also the follow-up for a cancel the worker never acted on; run it before reading so the result is current.
+  const cancelRequested = await enforceCancelFallback(db, getRedis(), userId, parsed.data);
   const s = await getOwnedLiveSummary(db, userId, parsed.data);
-  return s ? { status: s.status, failureCode: s.failureCode, humanActionReason: s.humanActionReason } : null;
+  const report = s?.status === "AWAITING_HUMAN" ? await getRunReport(db, userId, parsed.data, reportKeyring()) : null;
+  return s ? { requiredLeft: report?.readable ? requiredLeft(report.view) : null, status: s.status, failureCode: s.failureCode, humanActionReason: s.humanActionReason, humanActionDetail: s.humanActionDetail, cancelRequested } : null;
 }
 
 export type ViewerTokenResult = { ok: true; url: string; token: string; scope: "VIEW" | "CONTROL" } | { ok: false; error: string };
@@ -49,10 +61,9 @@ export async function sendRunSignalAction(applicationId: string, kind: "RESUME" 
   const app = await getOwnedLiveSummary(db, userId, parsedId.data);
   if (!app) return { ok: false, error: "Not found." };
   // RESUME only answers a human wait; CANCEL may stop a live run. (Cancelling a QUEUED run is a direct transition, see the queue UI.)
-  const allowed = kind === "RESUME" ? app.status === "AWAITING_HUMAN" : app.status === "AWAITING_HUMAN" || app.status === "RUNNING";
-  if (!allowed) {
-    return { ok: false, error: "That action isn't available in the current state." };
-  }
+  const unavailable = { ok: false, error: "That action isn't available in the current state." };
+  if (kind === "CANCEL") return (await requestRunCancel(db, getRedis(), userId, app.id)) ? { ok: true } : unavailable;
+  if (app.status !== "AWAITING_HUMAN") return unavailable;
   await sendRunSignal(getRedis(), app.id, { kind, attempt: app.attemptCount, actor: "USER", userId, at: new Date().toISOString() });
   return { ok: true };
 }

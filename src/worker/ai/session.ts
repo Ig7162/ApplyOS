@@ -1,0 +1,80 @@
+import type { AiContext, ChatMessage, KnownFacts } from "@/domain/ai-answer";
+import { estimateTokens } from "@/domain/ai-pacing";
+import { consumeDailyAiCall } from "@/lib/ai-quota";
+import type { CounterRedis } from "@/lib/generation-quota";
+import { chatCompletion, type ChatErrorCode, type FetchLike } from "./client";
+import { Pacer, type Clock } from "./pacer";
+import { providersFor, type AiTask, type ProviderEnv, type ProviderName } from "./providers";
+
+export type AskResult = { ok: true; text: string; provider: ProviderName } | { ok: false; code: ChatErrorCode; provider: ProviderName | null };
+
+/** What the filler's AI step needs for one run. */
+export interface AiSession {
+  context: AiContext;
+  facts: KnownFacts;
+  ask(task: AiTask, messages: ChatMessage[], maxTokens: number, signal: AbortSignal): Promise<AskResult>;
+  usage(): { calls: number; byProvider: Partial<Record<ProviderName, number>> };
+}
+
+export interface AiEnv extends ProviderEnv {
+  GROQ_TPM: number;
+  GROQ_RPM: number;
+  GEMINI_RPM: number;
+  AI_MAX_CALLS_PER_RUN: number;
+  AI_DAILY_CALL_CAP: number;
+}
+
+export interface AiRuntime {
+  createSession(userId: string, context: AiContext, facts: KnownFacts): AiSession;
+}
+
+/** Null when no provider is configured: the AI step then does not exist. */
+export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: CounterRedis; clock: Clock; timeoutMs?: number }): AiRuntime | null {
+  if (providersFor(env, "FAST").length === 0) return null;
+  const pacers: Partial<Record<ProviderName, Pacer>> = {
+    groq: new Pacer({ requestsPerMinute: env.GROQ_RPM, tokensPerMinute: env.GROQ_TPM }, deps.clock),
+    gemini: new Pacer({ requestsPerMinute: env.GEMINI_RPM }, deps.clock),
+  };
+
+  return {
+    createSession(userId, context, facts) {
+      let calls = 0;
+      const byProvider: Partial<Record<ProviderName, number>> = {};
+
+      return {
+        context,
+        facts,
+        usage: () => ({ calls, byProvider: { ...byProvider } }),
+        async ask(task, messages, maxTokens, signal) {
+          const tokens = estimateTokens(messages.reduce((sum, m) => sum + m.content.length, 0), maxTokens);
+          let last: AskResult = { ok: false, code: "CAP", provider: null };
+          for (const provider of providersFor(env, task)) {
+            const result = await chatCompletion(provider, { messages, maxTokens }, signal, {
+              fetch: deps.fetch,
+              clock: deps.clock,
+              ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
+              beforeRequest: async () => {
+                if (calls >= env.AI_MAX_CALLS_PER_RUN) return false;
+                await pacers[provider.name]?.acquire(tokens, signal);
+                let allowed: boolean;
+                try {
+                  allowed = await consumeDailyAiCall(deps.redis, userId, provider.name, env.AI_DAILY_CALL_CAP, deps.clock.now());
+                } catch {
+                  return false; // fail closed: without the counter the cap cannot be enforced
+                }
+                if (!allowed) return false;
+                calls += 1;
+                byProvider[provider.name] = (byProvider[provider.name] ?? 0) + 1;
+                return true;
+              },
+            });
+            if (result.ok) return { ok: true, text: result.text, provider: provider.name };
+            last = { ok: false, code: result.code, provider: provider.name };
+            if (result.code === "CAP") break;
+          }
+          return last;
+        },
+      };
+    },
+  };
+}

@@ -53,4 +53,8 @@ describe("decideReconcile", () => {
     ]);
     expect(decideReconcile([], [app({ status: "QUEUED", containerId: null, hasJob: true })], now, cfg)).toEqual([]);
   });
+  it("never removes the container of a healthy AWAITING_HUMAN run", () => {
+    const waiting = app({ status: "AWAITING_HUMAN", awaitingHumanSince: minutesAgo(10), updatedAt: minutesAgo(10) });
+    expect(decideReconcile([ctr()], [waiting], now, cfg)).toEqual([]);
+  });
 });

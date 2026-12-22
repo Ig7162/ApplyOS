@@ -3,8 +3,10 @@ import type { Db } from "@/db/application-transitions";
 import { candidateProfiles } from "@/db/schema";
 import {
   applicationPreferencesSchema,
+  commonAnswersSchema,
   resumeDataSchema,
   type ApplicationPreferences,
+  type CommonAnswers,
   EEO_ALL_DECLINE,
   type EeoDefaults,
   type ResumeData,
@@ -17,6 +19,7 @@ export interface EditableProfile {
   id: string;
   resumeData: ResumeData;
   preferences: ApplicationPreferences;
+  commonAnswers: CommonAnswers;
   eeoDefaults: EeoDefaults;
   /** The saved EEO answers could not be read (lost or changed key). They are shown as all DECLINE until re-entered. */
   eeoUnreadable: boolean;
@@ -35,6 +38,7 @@ export async function getDefaultProfile(db: Db, userId: string, options: EeoKeyO
       id: candidateProfiles.id,
       resumeData: candidateProfiles.resumeData,
       preferences: candidateProfiles.preferences,
+      commonAnswers: candidateProfiles.commonAnswers,
       eeoDefaults: candidateProfiles.eeoDefaults,
       baseResumeKey: candidateProfiles.baseResumeKey,
     })
@@ -48,6 +52,7 @@ export async function getDefaultProfile(db: Db, userId: string, options: EeoKeyO
     id: row.id,
     resumeData: resumeDataSchema.parse(row.resumeData),
     preferences: applicationPreferencesSchema.parse(row.preferences),
+    commonAnswers: commonAnswersSchema.parse(row.commonAnswers),
     eeoDefaults: eeo.ok ? eeo.eeo : EEO_ALL_DECLINE,
     eeoUnreadable: !eeo.ok,
     baseResumeKey: row.baseResumeKey,
@@ -65,6 +70,7 @@ export async function saveDefaultProfile(
   const keyring = options.keyring === undefined ? loadEeoKeyring() : options.keyring;
   const resumeData = resumeDataSchema.parse(parsed.resumeData);
   const preferences = applicationPreferencesSchema.parse(parsed.preferences);
+  const commonAnswers = commonAnswersSchema.parse(parsed.commonAnswers);
 
   return db.transaction(async (tx) => {
     const [existing] = await tx
@@ -82,14 +88,14 @@ export async function saveDefaultProfile(
     if (existing) {
       await tx
         .update(candidateProfiles)
-        .set({ resumeData, preferences, eeoDefaults: prepareStoredEeo(eeoAnswers, existing.id, keyring), updatedAt: now })
+        .set({ resumeData, preferences, commonAnswers, eeoDefaults: prepareStoredEeo(eeoAnswers, existing.id, keyring), updatedAt: now })
         .where(and(eq(candidateProfiles.id, existing.id), eq(candidateProfiles.userId, userId)));
       return { id: existing.id };
     }
     const id = crypto.randomUUID(); // chosen here because the ciphertext is bound to the profile id
     const [created] = await tx
       .insert(candidateProfiles)
-      .values({ id, userId, isDefault: true, resumeData, preferences, eeoDefaults: prepareStoredEeo(eeoAnswers, id, keyring) })
+      .values({ id, userId, isDefault: true, resumeData, preferences, commonAnswers, eeoDefaults: prepareStoredEeo(eeoAnswers, id, keyring) })
       .returning({ id: candidateProfiles.id });
     return { id: created.id };
   });

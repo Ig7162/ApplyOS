@@ -1,6 +1,6 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
-import { applications } from "@/db/schema";
+import { applicationEvents, applications } from "@/db/schema";
 
 export interface LiveSummary {
   id: string;
@@ -10,6 +10,8 @@ export interface LiveSummary {
   role: string;
   failureCode: string | null;
   humanActionReason: string | null;
+  /** The worker's note on the current handoff (e.g. which answers the AI wrote); only while waiting for a human. */
+  humanActionDetail: string | null;
 }
 
 /** Owner-scoped, explicit-column read used by the live page and its actions. Null when not found or not yours. */
@@ -27,5 +29,14 @@ export async function getOwnedLiveSummary(db: Db, userId: string, applicationId:
     .from(applications)
     .where(and(eq(applications.id, applicationId), eq(applications.userId, userId)))
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  if (row.status !== "AWAITING_HUMAN") return { ...row, humanActionDetail: null };
+  // Reached only through the owner-scoped row above.
+  const [event] = await db
+    .select({ message: applicationEvents.message })
+    .from(applicationEvents)
+    .where(and(eq(applicationEvents.applicationId, row.id), eq(applicationEvents.toStatus, "AWAITING_HUMAN")))
+    .orderBy(desc(applicationEvents.createdAt))
+    .limit(1);
+  return { ...row, humanActionDetail: event?.message ?? null };
 }

@@ -1,0 +1,72 @@
+import type { PageControl } from "./scan";
+
+/**
+ * The click allowlist of the agent loop. Pure, and the ONLY thing that decides what may be clicked: a model can name a
+ * control, never widen this. Anything not recognised is refused.
+ */
+
+export type ClickKind = "apply" | "tab" | "next" | "add" | "cookie_reject";
+
+/** Never clicked, whatever else the text says: sending the application, accounts, payments, consenting. */
+export const FORBIDDEN_TEXT =
+  /submit|\bsend\b|\bfinish\b|\bcomplete\b.*\bapplication\b|\bconfirm\b|^place\b|\bplace\b.*\border\b|\bpay(ment)?\b|\bsign[ -]?(in|up)\b|\blog[ -]?in\b|\bregister\b|\bcreate\b.{0,20}\baccount\b|\bforgot\b|\bpassword\b|\b(with|using|via) (google|linkedin|facebook|apple|github|indeed|seek|microsoft)\b|\baccept\b|\bagree\b|\ballow\b/i;
+
+const TAIL = "[\\s\\u2192\\u00bb\\u203a>!]*$";
+const APPLY_TEXT = new RegExp(`^(apply|easy apply( on .{0,40})?|(apply (now|for|to|on)|start (your |the )?application|i'm interested)\\b.{0,60}?)${TAIL}`, "i");
+const NEXT_TEXT = new RegExp(
+  `^(next( step)?|next: .{1,40}?|continue( to [a-z ]{1,30}?)?|save (and|&) (continue|next)|proceed( to [a-z ]{1,30}?)?|review( (my |your )?application)?)${TAIL}`,
+  "i",
+);
+const TAB_TEXT = /^(application|apply( now)?)$/i;
+const ADD_TEXT = /^(\+\s*)?add( another| more)?( (education|school|degree|experience|work experience|employment|position|job))?$/i;
+const REJECT_TEXT = /^(reject( all)?( cookies| non.?essential( cookies)?)?|decline( all)?( cookies)?|deny( all)?( cookies)?|(use )?(only )?(strictly )?(necessary|essential)( cookies)?( only)?|continue without accepting|close|dismiss|\u00d7|\u2715|x)$/i;
+
+const EDUCATION_RE = /\b(education|school|degree)\b/i;
+const EXPERIENCE_RE = /\b(experience|employment|work history|position|job)\b/i;
+
+export interface ClickContext {
+  /** The page shows an application form: an "Apply" there is its submit. */
+  hasForm: boolean;
+  /** Entries the profile holds, to know whether another "Add" is warranted. */
+  entries: { education: number; experience: number };
+  /** "Add" clicks already made per section kind. */
+  added: { education: number; experience: number };
+}
+
+const clean = (text: string): string => text.replace(/\u2019/g, "'").replace(/\s+/g, " ").trim();
+
+/** Which section an "Add" control extends; null when it is not an education or experience one. */
+export function addSection(c: Pick<PageControl, "text" | "section">): "education" | "experience" | null {
+  for (const text of [c.text, c.section]) {
+    if (EDUCATION_RE.test(text)) return "education";
+    if (EXPERIENCE_RE.test(text)) return "experience";
+  }
+  return null;
+}
+
+export function classifyClick(c: PageControl, ctx: ClickContext): ClickKind | null {
+  if (c.disabled) return null;
+  const text = clean(c.text);
+  if (c.region === "cookie") {
+    // Only refusing or closing. If the banner offers nothing but Accept, it is left alone.
+    return REJECT_TEXT.test(text) ? "cookie_reject" : null;
+  }
+  if (FORBIDDEN_TEXT.test(text)) return null;
+  if (NEXT_TEXT.test(text)) return c.region === "main" && !/\b(reading|shopping|later)\b/i.test(text) ? "next" : null;
+  // Past here nothing may submit a form that has fields on screen.
+  if (c.type === "submit" && c.inForm) return null;
+  if (c.role === "tab") return TAB_TEXT.test(text) ? "tab" : null;
+  if (!ctx.hasForm && APPLY_TEXT.test(text) && !/\b(with|using|via|filters?)\b/i.test(text)) return "apply";
+  if (ADD_TEXT.test(text) && c.region === "main" && c.href === null) {
+    const section = addSection(c);
+    return section && ctx.added[section] + 1 < ctx.entries[section] ? "add" : null;
+  }
+  return null;
+}
+
+/** A control that would send the application: its presence means the human's turn has come. */
+export function isSubmitControl(c: PageControl): boolean {
+  if (c.region !== "main") return false;
+  const text = clean(c.text);
+  return /submit|send (my )?application|\bfinish\b|complete (my )?application/i.test(text) && !/\bsearch\b/i.test(text);
+}

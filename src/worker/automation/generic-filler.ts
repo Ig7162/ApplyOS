@@ -1,0 +1,911 @@
+import { isBesideSignature } from "@/domain/acknowledgments";
+import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind } from "@/domain/ai-answer";
+import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
+import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, matchLanguageOptions, normalizeLabel, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
+import { chooseSavedOption } from "@/domain/saved-choice";
+import type { ProviderName } from "../ai/providers";
+import { GenericActor } from "./generic/actions";
+import { classifyClick, isSubmitControl, addSection, type ClickKind } from "./generic/clicks";
+import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
+import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
+import { accountSite, isAtsUrl, isForbidden, sameOrigin } from "./generic/urls";
+import { ActionError } from "./greenhouse/actions";
+import { boundedWait } from "./greenhouse/settle";
+import { installNameShim } from "./greenhouse-filler";
+import { readJobDescription } from "./job-description";
+import { gotoWithRetry } from "./navigation";
+import { withValues } from "./recheck";
+import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
+
+/**
+ * The page-agnostic agent ("AI filler v2"), for any job page no dedicated adapter claims. A bounded loop: snapshot the
+ * page, apply the deterministic rules, ask the model about what is left, click only what clicks.ts allows, repeat until
+ * the page to review. HARD RULES (see CLAUDE.md "AI filler v2"): it never submits, never signs in or creates an account,
+ * never touches a CAPTCHA, never accepts terms or cookies, and always ends at a FINAL_REVIEW handoff.
+ */
+
+export interface GenericOptions {
+  /** Dedicated adapters: a URL (page, redirect, link or iframe) one of them claims is handed to it. */
+  adapters?: readonly FormFiller[];
+  formWaitMs?: number;
+  /** Extra wait for a known job-system iframe injected late, before saying no form was found. */
+  lateFrameWaitMs?: number;
+  pollMs?: number;
+  fieldTimeoutMs?: number;
+  /** Grace for a timed-out field action to finish before the actor stops acting. */
+  stuckGraceMs?: number;
+  optionWaitMs?: number;
+  settleLoadMs?: number;
+  settleIdleMs?: number;
+  settlePauseMs?: number;
+  /** Wait after a resume upload, for the site to parse it. */
+  parsePauseMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  maxHandoffs?: number;
+  /** Loop iterations per run. */
+  maxSteps?: number;
+  maxModelCallsPerPage?: number;
+}
+
+export const DESCRIPTION_SELECTORS: readonly string[] = ['[class*="job-description"]', '[class*="jobDescription"]', '[id*="job-description"]', '[class*="description"]', "article", "main"];
+
+const MSG = {
+  noForm: "Couldn't find an application form. Open it yourself, then press I'm done, resume.",
+  external: "The Apply button leads to another site. Open the application form yourself, then press I'm done, resume.",
+  login: "Sign in or create the account yourself, then press I'm done, resume.",
+  captcha: " The page has a CAPTCHA: solve it yourself when you submit.",
+  stepCap: "This application has too many steps to continue automatically. Finish and submit it yourself.",
+  done: "Everything is filled. Review the application and press Submit yourself.",
+  partly: "Some fields may still be empty. Review the application and press Submit yourself.",
+  rejected: "The site did not accept this page. Fix the highlighted fields, then press I'm done, resume.",
+};
+
+const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const labelForLog = (label: string): string => label.replace(/\s+/g, " ").trim().slice(0, 90);
+
+const CONFIRM_TEXT = /thank you for (applying|your application)|thanks for applying|application (has been )?(successfully )?(submitted|received)/i;
+/** Questions about somebody else: the candidate's own contact details must never go there. */
+const THIRD_PARTY = /\b(references?|referrer|referred by|emergency|supervisor|manager|recruiter)\b/;
+const OPEN_QUESTION = /^(why|describe|tell|explain|share|please (describe|tell|explain|share))\b/;
+const FILLED_OUTCOMES: ReadonlySet<string> = new Set(["FILLED", "AI_ANSWERED", "ALREADY_FILLED", "RESUME_UPLOADED"]);
+
+async function scan(page: PageLike, tag: boolean): Promise<PageScan> {
+  await page.evaluate(installNameShim, undefined);
+  const parsed = pageScanSchema.safeParse(await page.evaluate(scanPage, { tag, max: MAX_FIELDS, maxControls: MAX_CONTROLS }));
+  if (!parsed.success) throw new Error("Page scan returned an unexpected shape");
+  return parsed.data;
+}
+
+/** Where something is, without the query or fragment (they can carry tokens or personal data). */
+function bareUrl(url: string, part: "origin" | "host"): string {
+  if (!URL.canParse(url)) return url === "srcdoc" ? url : "other";
+  const u = new URL(url);
+  return `${u[part]}${u.pathname}`;
+}
+
+/** A field's identity across re-scans: a reused DOM node with another question is a new field. */
+const keyOf = (f: GenericField): string => `${f.aid}|${f.label}`;
+const hasForm = (s: PageScan): boolean => s.fields.length >= 2 || s.fields.some((f) => f.kind === "file");
+
+/** Read-only: a confirmation replaced the form. Wording alone is not enough, job pages often say it ahead of time. */
+async function confirmationShown(page: PageLike): Promise<boolean> {
+  if ((await scan(page, false)).fields.length > 0) return false;
+  const path = URL.canParse(page.url()) ? new URL(page.url()).pathname : "";
+  return /\/(confirmation|thank[-_]?you|thanks|submitted)\b/i.test(path) || CONFIRM_TEXT.test(await page.content());
+}
+
+function isResumeField(f: GenericField, all: readonly GenericField[]): boolean {
+  const n = normalizeLabel(`${f.label} ${f.hint ?? ""}`);
+  if (/cover ?letter/.test(n)) return false;
+  if (/(resume|résumé|curriculum|\bcv\b)/.test(n)) return true;
+  // The only upload on the page, taking documents, with a label that names nothing else.
+  const generic = /^((upload|attach|choose|browse|add|drop)( (a|your))?( (file|document|attachment))?( here)?|file|document|attachment)?$/.test(normalizeLabel(f.label));
+  return generic && all.filter((x) => x.kind === "file").length === 1 && /pdf|doc/i.test(f.accept ?? "");
+}
+
+function mapperKind(kind: GenericField["kind"]): FieldKind {
+  if (kind === "yesno") return "radio";
+  return kind === "checkboxes" ? "unknown" : kind;
+}
+
+/** The rules' answer. Files are decided by the caller. */
+function mapGeneric(f: GenericField, ctx: FillerContext, besideSignature: boolean): MappingResult {
+  const n = normalizeLabel(f.label);
+  const unanswered: MappingResult = f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" };
+  const eeo = f.eeoSection === true || isEeoLabel(f.label);
+  if (eeo && !ctx.eeo) return unanswered;
+  if (f.kind === "checkboxes") {
+    const graduation = eeo ? null : mapGraduationConfirmation({ ...f, kind: "checkboxes" }, ctx.profile.answers.educationEnd);
+    if (graduation) return graduation;
+    const acknowledgment = mapAcknowledgment({ ...f, kind: "checkboxes" }, ctx.profile.answers);
+    if (acknowledgment) return acknowledgment;
+    const hits = !eeo && isSpokenLanguageLabel(f.label) ? matchLanguageOptions(f.options ?? [], ctx.profile.answers.languages ?? []) : [];
+    return hits.length > 0 ? { kind: "VALUE", value: hits } : unanswered;
+  }
+  // Essays belong to the AI step or the human, never to a keyword rule ("Why this university?" is not the school name).
+  if (!eeo && (f.kind === "textarea" || (f.kind === "text" && OPEN_QUESTION.test(n)) || THIRD_PARTY.test(n))) return unanswered;
+  const descriptor: FieldDescriptor = {
+    key: f.selector,
+    label: f.label,
+    kind: mapperKind(f.kind),
+    required: f.required,
+    ...(f.options ? { options: f.options } : {}),
+    ...(f.multi ? { multi: true } : {}),
+    ...(f.eeoSection ? { eeoSection: true } : {}),
+    ...(besideSignature ? { besideSignature: true } : {}),
+  };
+  return mapField(descriptor, ctx.profile.answers, ctx.eeo ?? null);
+}
+
+interface Done {
+  field: GenericField;
+  outcome: string;
+  source: "rules" | "ai" | "eeo" | "resume" | "page" | "none";
+  value?: string | readonly string[];
+}
+
+/** What the loop remembers about the page it is on. */
+interface PageMemory {
+  id: number;
+  url: string;
+  keys: Set<string>;
+  /** Fields already uploaded to or put to the model. */
+  attempted: Set<string>;
+  modelCalls: number;
+  askedHuman: boolean;
+  fedErrors: boolean;
+  rejected: boolean;
+}
+
+const newPage = (id: number): PageMemory => ({ id, url: "", keys: new Set(), attempted: new Set(), modelCalls: 0, askedHuman: false, fedErrors: false, rejected: false });
+
+/** Did pressing Next show another page? A rejected page keeps its fields and says what is wrong. */
+function movedOn(before: { url: string; keys: ReadonlySet<string> }, after: PageScan, url: string): boolean {
+  if (url !== before.url) return true;
+  const now = new Set(after.fields.map(keyOf));
+  if (before.keys.size === 0) return now.size > 0;
+  const kept = [...before.keys].filter((k) => now.has(k)).length;
+  return kept === 0 || (kept < before.keys.size && after.errors.length === 0);
+}
+
+export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
+  const adapters = opts.adapters ?? [];
+  const sleep = opts.sleep ?? realSleep;
+  const pollMs = opts.pollMs ?? 500;
+  const formWaitMs = opts.formWaitMs ?? 12_000;
+  const lateFrameWaitMs = opts.lateFrameWaitMs ?? 8_000;
+  const fieldTimeoutMs = opts.fieldTimeoutMs ?? 8_000;
+  const optionWaitMs = opts.optionWaitMs ?? 4_000;
+  const settleLoadMs = opts.settleLoadMs ?? 8_000;
+  const settleIdleMs = opts.settleIdleMs ?? 6_000;
+  const settlePauseMs = opts.settlePauseMs ?? 1_000;
+  const parsePauseMs = opts.parsePauseMs ?? 3_000;
+  const maxHandoffs = opts.maxHandoffs ?? 5;
+  const maxSteps = opts.maxSteps ?? 40;
+  const maxModelCalls = opts.maxModelCallsPerPage ?? 12;
+
+  const adapterFor = (url: string): FormFiller | undefined =>
+    // A job-board list is not an application form.
+    /\/embed\/job_board\b/.test(url) ? undefined : adapters.find((a) => a.matches(url));
+
+  return {
+    matches: () => true,
+    // The run may have handed over to an ATS adapter after navigating, so choose by where the page is now.
+    recheck: async (page, jobUrl) => {
+      const adapter = adapterFor(page.url());
+      if (adapter?.recheck) return adapter.recheck(page, jobUrl);
+      return withValues(page, (await scan(page, false)).fields);
+    },
+
+    async *run(ctx: FillerContext): AsyncGenerator<StepResult> {
+      const { page, jobUrl, signal, profile, ai, report } = ctx;
+      const log: AutomationLog = ctx.log ?? (() => undefined);
+      const actor = new GenericActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("generic.actor_stuck") });
+
+      const settle = async () => {
+        await page.waitForLoadState("domcontentloaded");
+        await boundedWait(() => page.waitForLoadState("load"), settleLoadMs);
+        await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
+        signal.throwIfAborted();
+        await sleep(settlePauseMs);
+      };
+      const open = async (url: string) => {
+        await gotoWithRetry(page, url, { sleep, signal, log });
+        await settle();
+      };
+      const logDispatch = (url: string) => log("generic.dispatch", { host: new URL(url).hostname });
+      const human = (reason: "UNKNOWN_FIELD" | "LOGIN_REQUIRED" | "CAPTCHA", detail: string, isResolved: (p: PageLike) => Promise<boolean>): StepResult => ({
+        kind: "NEEDS_HUMAN",
+        reason,
+        detail,
+        isResolved,
+      });
+      /** Where a link may be followed to. Anything else is the human's. */
+      const followable = (url: string, here: string) => sameOrigin(url, here) || adapterFor(url) !== undefined || accountSite(url) !== null || isAtsUrl(url);
+
+      let posting: string | null = null;
+      const capture = async () => {
+        if (ai && posting === null) posting = await readJobDescription(page, { selectors: DESCRIPTION_SELECTORS, bodyFallback: true }, { ats: "generic", signal, log });
+      };
+
+      const visited = new Set<string>([jobUrl]);
+      const used = new Set<string>();
+      const added = { education: 0, experience: 0 };
+      const entries = { education: ai?.context.candidate.education.length ?? 0, experience: ai?.context.candidate.experience.length ?? 0 };
+      /** Fields an "Add" click revealed: the rules only know the latest entry, so these are the model's. */
+      let addedFields: Set<string> | null = null;
+      const modelOnly = new Set<string>();
+      const reported = new Set<string>();
+      const counts: Record<string, number> = {};
+      const aiLabels: string[] = [];
+      let memory = newPage(0);
+      let n = 0;
+      let handoffs = 0;
+      let loginHandedOff = false;
+      let passwordAsks = 0;
+      let filledAny = false;
+      let sawCaptcha = false;
+      let unfinished = false;
+      let cappedOut = true;
+
+      const step = (pageState: PageState, actions: number, clicked: ClickKind | "none", outcome: string) =>
+        log("agent.step", { n, page_state: pageState, actions, clicked, outcome });
+      const reachHandoff = () => {
+        handoffs += 1;
+        if (handoffs > maxHandoffs) throw new Error("Generic filler could not reach an application form after repeated human handoffs");
+      };
+      // Once something is filled an "Apply" button may well be what sends it, however small the form looks.
+      const classify = (s: PageScan, c: PageControl) => classifyClick(c, { hasForm: hasForm(s) || filledAny || s.fields.some((f) => f.filled), entries, added });
+      const find = (s: PageScan, kind: ClickKind): PageControl | undefined => s.controls.find((c) => classify(s, c) === kind);
+
+      /** Clicks an allowed control and follows what it tried to open in a new tab. False when the click failed. */
+      const press = async (c: PageControl): Promise<boolean> => {
+        const here = page.url();
+        await page.evaluate(captureWindowOpen, undefined);
+        try {
+          await actor.clickControl(c.selector);
+        } catch (e) {
+          signal.throwIfAborted();
+          if (!(e instanceof ActionError)) throw e;
+          log("generic.click_failed", { code: e.code });
+          return false;
+        }
+        await settle();
+        const opened = await page.evaluate(readWindowOpen, undefined);
+        if (typeof opened === "string" && opened !== "" && followable(opened, here)) await open(opened);
+        return true;
+      };
+
+      /** One model call about this page. Null when there is no model, the page's calls are spent, or the reply is unusable. */
+      const askModel = async (s: PageScan, fields: readonly AskableField[], errors: readonly string[]) => {
+        if (!ai || memory.modelCalls >= maxModelCalls) return null;
+        memory.modelCalls += 1;
+        const messages = buildAgentMessages(withPosting(ai.context, posting), buildSnapshot(fields, s.controls, errors));
+        const res = await ai.ask("WRITE", messages, AGENT_MAX_TOKENS, signal);
+        const reply = res.ok ? parseAgentReply(res.text) : null;
+        if (!reply) log("ai.call_failed", { code: res.ok ? "INVALID_REPLY" : res.code, provider: res.provider ?? "none" });
+        return reply ? { ...reply, provider: res.provider } : null;
+      };
+
+      signal.throwIfAborted();
+      await open(jobUrl);
+      await capture();
+
+      while (n < maxSteps) {
+        n += 1;
+        signal.throwIfAborted();
+        const here = page.url();
+        const direct = adapterFor(here);
+        if (direct) {
+          logDispatch(here);
+          yield* direct.run({ ...ctx, jobUrl: here });
+          return;
+        }
+        const site = accountSite(here);
+        // LinkedIn and Indeed forbid automation: nothing is ever filled or clicked there.
+        if (site && (isForbidden(here) || !used.has(`account:${site}`))) {
+          used.add(`account:${site}`);
+          reachHandoff();
+          loginHandedOff = true;
+          log("generic.account_site", { site });
+          step("login_required", 0, "none", "handoff");
+          // Never resolves by itself: the human says when the page is ready.
+          yield human("LOGIN_REQUIRED", `${site} needs your own account. ${MSG.login}`, async () => false);
+          continue;
+        }
+
+        let s = await scan(page, true);
+        const embeds = (x: PageScan) => x.iframes.some((src) => adapterFor(src) !== undefined || sameOrigin(src, here));
+        const ready = (x: PageScan) => hasForm(x) || embeds(x) || x.password || x.controls.some((c) => classify(x, c) !== null && c.region !== "cookie") || x.controls.some(isSubmitControl);
+        for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && !ready(s); i++) {
+          signal.throwIfAborted();
+          await sleep(pollMs);
+          s = await scan(page, true);
+        }
+        sawCaptcha ||= s.captcha;
+        // Many pages load an invisible CAPTCHA: it is a wall only when the page offers nothing else.
+        if (s.captcha && s.fields.length === 0 && !embeds(s) && !s.controls.some((c) => c.region === "main" && classify(s, c) !== null)) {
+          reachHandoff();
+          step("captcha", 0, "none", "handoff");
+          yield human("CAPTCHA", "Solve the CAPTCHA, then press I'm done, resume.", async (p) => {
+            const now = await scan(p, false);
+            return !now.captcha || now.fields.length > 0;
+          });
+          continue;
+        }
+        // After one sign-in handoff, a form that merely asks for a new password is still filled (never the password).
+        if (s.password && !(loginHandedOff && hasForm(s))) {
+          reachHandoff();
+          loginHandedOff = true;
+          step("login_required", 0, "none", "handoff");
+          yield human("LOGIN_REQUIRED", MSG.login, async (p) => !(await scan(p, false)).password);
+          continue;
+        }
+        const atsFrame = s.iframes.find((src) => adapterFor(src) !== undefined);
+        const frameAdapter = atsFrame ? adapterFor(atsFrame) : undefined;
+        if (atsFrame && frameAdapter) {
+          logDispatch(atsFrame);
+          yield* frameAdapter.run({ ...ctx, jobUrl: atsFrame });
+          return;
+        }
+
+        const reject = find(s, "cookie_reject");
+        if (reject && !used.has(`cookie:${here}`)) {
+          used.add(`cookie:${here}`);
+          await press(reject);
+          step("landing", 0, "cookie_reject", "clicked");
+          continue;
+        }
+
+        if (!hasForm(s)) {
+          const frame = s.iframes.find((src) => sameOrigin(src, here) && !visited.has(src));
+          if (frame) {
+            visited.add(frame);
+            await open(frame);
+            step("landing", 0, "none", "iframe");
+            continue;
+          }
+          const entry = find(s, "apply") ?? find(s, "tab");
+          const kind = entry ? classify(s, entry) : null;
+          if (entry && kind && !used.has(`${kind}:${here}`)) {
+            used.add(`${kind}:${here}`);
+            await capture();
+            const { href } = entry;
+            if (href && href !== here) {
+              if (!followable(href, here)) {
+                reachHandoff();
+                step("landing", 0, "none", "external_link");
+                yield human("UNKNOWN_FIELD", MSG.external, async (p) => hasForm(await scan(p, false)));
+                continue;
+              }
+              // Following the link ourselves also covers links that would open a new tab.
+              visited.add(href);
+              step("landing", 0, kind, "followed");
+              const adapter = adapterFor(href);
+              if (adapter) {
+                logDispatch(href);
+                yield* adapter.run({ ...ctx, jobUrl: href });
+                return;
+              }
+              await open(href);
+              continue;
+            }
+            step("landing", 0, kind, (await press(entry)) ? "clicked" : "click_failed");
+            continue;
+          }
+          if (s.fields.length === 0) {
+            if (filledAny) {
+              const next = s.reviewPage || s.controls.some(isSubmitControl) ? undefined : find(s, "next");
+              if (next && !used.has(`next:${here}:${next.aid}`)) {
+                used.add(`next:${here}:${next.aid}`);
+                step("form", 0, "next", (await press(next)) ? "clicked" : "click_failed");
+                continue;
+              }
+              step("final_review", 0, "none", "done");
+              cappedOut = false;
+              break;
+            }
+            // Nothing the code recognises: the model may point at one of the allowed controls.
+            const reply = s.controls.length > 0 ? await askModel(s, [], []) : null;
+            const wanted = reply?.actions.find((a) => a.type === "click");
+            const control = wanted ? s.controls.find((c) => c.aid === wanted.aid) : undefined;
+            const allowed = control ? classify(s, control) : null;
+            if (control && allowed && !control.href && !used.has(`${allowed}:${here}`)) {
+              used.add(`${allowed}:${here}`);
+              step(reply?.pageState ?? "landing", 1, allowed, (await press(control)) ? "clicked" : "click_failed");
+              continue;
+            }
+            if (wanted && !allowed) log("agent.refused", { type: "click" });
+            // Company pages often inject the job system's form late (Stripe's apply page adds its Greenhouse iframe
+            // after its own scripts run): give a known-ATS iframe a few more seconds before asking the human.
+            let lateFrame = false;
+            for (let i = 0; i < Math.ceil(lateFrameWaitMs / pollMs) && !lateFrame; i++) {
+              signal.throwIfAborted();
+              await sleep(pollMs);
+              lateFrame = (await scan(page, true)).iframes.some((src) => adapterFor(src) !== undefined);
+            }
+            if (lateFrame) {
+              log("agent.late_frame", {});
+              continue;
+            }
+            reachHandoff();
+            step(reply?.pageState ?? "landing", 0, "none", "handoff");
+            const seen = await scan(page, false);
+            const frames = page.frames?.().length;
+            log("agent.no_form", {
+              url: bareUrl(page.url(), "origin"),
+              fields: seen.fields.length,
+              controls: seen.controls.length,
+              iframes: seen.iframes.slice(0, 10).map((src) => bareUrl(src, "host")),
+              ...(frames !== undefined ? { frames } : {}),
+              cookieBanner: seen.cookieBanner,
+            });
+            yield human("UNKNOWN_FIELD", MSG.noForm, async (p) => {
+              const now = await scan(p, false);
+              return hasForm(now) || now.iframes.some((src) => adapterFor(src) !== undefined);
+            });
+            continue;
+          }
+        }
+        await capture();
+
+        // ---------- fill this page ----------
+        const keys = s.fields.map(keyOf);
+        if (memory.id === 0 || memory.url !== here || (memory.keys.size > 0 && !keys.some((k) => memory.keys.has(k)))) memory = newPage(memory.id + 1);
+        memory.url = here;
+        const onPage = memory;
+        const done = new Map<string, Done>();
+        const needHuman = new Map<string, GenericField>();
+
+        const record = (field: GenericField, outcome: string, source: Done["source"], value?: string | readonly string[]) => {
+          done.set(keyOf(field), { field, outcome, source, ...(value !== undefined ? { value } : {}) });
+          const ok = FILLED_OUTCOMES.has(outcome);
+          if (ok) filledAny = true;
+          if (ok || !field.required) needHuman.delete(keyOf(field));
+          else needHuman.set(keyOf(field), field);
+        };
+
+        /** The one path every rule fill, model fill and refill takes: GenericActor only. */
+        const apply = async (f: GenericField, result: MappingResult): Promise<void> => {
+          if (result.kind === "EEO_PICKS") {
+            let chosen = 0;
+            for (const p of result.picks) {
+              try {
+                await actor.pickComboboxOption(f.selector, p.candidates[0] ?? "", [], { alt: p.candidates.slice(1), match: "exact", keepSelected: f.multi });
+                chosen += 1;
+                if (!f.multi) break;
+              } catch (e) {
+                signal.throwIfAborted();
+                if (!(e instanceof ActionError) || e.code === "ACTOR_STUCK") throw e;
+              }
+            }
+            if (chosen === 0 && result.declineIfNone) {
+              await actor.pickComboboxOption(f.selector, result.declineIfNone.candidates[0] ?? "", [], { alt: result.declineIfNone.candidates.slice(1), match: "exact" });
+              chosen += 1;
+            }
+            if (chosen === 0) throw new ActionError("NO_OPTION");
+            return;
+          }
+          if (result.kind !== "VALUE") throw new ActionError("REFUSED");
+          const values = Array.isArray(result.value) ? result.value : [result.value];
+          const optionAt = (value: unknown): string => {
+            const selector = f.optionSelectors?.[(f.options ?? []).indexOf(String(value))];
+            if (!selector) throw new ActionError("NO_OPTION");
+            return selector;
+          };
+          if (f.kind === "checkboxes") {
+            for (const value of values) await actor.checkBox(optionAt(value));
+            return;
+          }
+          if (f.kind === "checkbox" && result.value === true) {
+            await actor.checkBox(f.selector);
+            return;
+          }
+          for (const value of values) {
+            if (typeof value !== "string") throw new ActionError("REFUSED");
+            switch (f.kind) {
+              case "text":
+              case "textarea":
+              case "email":
+              case "tel":
+              case "url":
+                if (result.suggest && result.suggest.length > 0) await actor.fillTextWithSuggestion(f.selector, value, result.suggest);
+                else await actor.fillText(f.selector, value, f.kind);
+                break;
+              case "select":
+                await actor.selectNative(f.selector, value);
+                break;
+              case "radio":
+                await actor.checkRadio(optionAt(value));
+                break;
+              case "yesno":
+                await actor.clickToggle(optionAt(value));
+                break;
+              case "combobox": {
+                const { choose } = result;
+                if (choose) await actor.pickComboboxBy(f.selector, value, (texts) => chooseSavedOption(choose, texts, value), f.multi);
+                else await actor.pickComboboxOption(f.selector, value, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi });
+                break;
+              }
+              default:
+                throw new ActionError("REFUSED");
+            }
+          }
+        };
+
+        // ---- resume first: sites that parse it would otherwise overwrite what we typed ----
+        let current = await scan(page, true);
+        const emptyBefore = new Set(current.fields.filter((f) => !f.filled).map(keyOf));
+        let uploaded = false;
+        for (const f of current.fields.filter((x) => x.kind === "file")) {
+          signal.throwIfAborted();
+          if (f.filled) record(f, "ALREADY_FILLED", "page");
+          else if (!isResumeField(f, current.fields)) record(f, "SKIPPED", "none");
+          else if (!profile.resume) record(f, "RESUME_MISSING", "none");
+          else if (uploaded || onPage.attempted.has(keyOf(f))) record(f, "SKIPPED", "none");
+          else {
+            onPage.attempted.add(keyOf(f));
+            try {
+              await actor.uploadFile(f.selector, profile.resume);
+              let stuck = false;
+              for (let i = 0; i < 10 && !stuck; i++) {
+                signal.throwIfAborted();
+                const now = (await scan(page, false)).fields.find((x) => x.aid === f.aid);
+                // Some uploaders replace the input with the file's name.
+                stuck = now?.filled === true || (await page.content()).includes(profile.resume.name);
+                if (!stuck) await sleep(500);
+              }
+              if (!stuck) throw new ActionError("NOT_STUCK");
+              uploaded = true;
+              record(f, "RESUME_UPLOADED", "resume", profile.resume.name);
+            } catch (e) {
+              signal.throwIfAborted();
+              if (!(e instanceof ActionError)) throw e;
+              record(f, `DEGRADED:${e.code}`, "none");
+            }
+          }
+        }
+        if (uploaded) {
+          await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
+          await sleep(parsePauseMs);
+        }
+
+        // ---- rules; a second round picks up fields that answers revealed ----
+        const unanswered = new Map<string, GenericField>();
+        const results = new Map<string, MappingResult>();
+        for (let round = 0; round < 2; round++) {
+          current = await scan(page, true);
+          if (addedFields) {
+            for (const f of current.fields) if (!addedFields.has(keyOf(f))) modelOnly.add(keyOf(f));
+            addedFields = null;
+          }
+          const fresh = current.fields.filter((f) => f.kind !== "file" && !done.has(keyOf(f)));
+          const labels = current.fields.map((f) => f.label);
+          for (const f of fresh) {
+            signal.throwIfAborted();
+            const eeo = f.eeoSection === true || isEeoLabel(f.label);
+            const result: MappingResult = modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f)));
+            // A value that appeared with the upload is the site's guess from the resume: our saved answer beats it.
+            const parsed = uploaded && f.filled && emptyBefore.has(keyOf(f)) && result.kind === "VALUE";
+            if (f.filled && !parsed) {
+              record(f, "ALREADY_FILLED", "page");
+              continue;
+            }
+            if (result.kind === "VALUE" || result.kind === "EEO_PICKS") {
+              const source = eeo ? "eeo" : "rules";
+              try {
+                await apply(f, result);
+                results.set(keyOf(f), result);
+                if (result.kind === "VALUE") for (const category of result.ack ?? []) log("generic.auto_ack", { category });
+                record(f, "FILLED", source, result.kind === "VALUE" && typeof result.value !== "boolean" ? result.value : undefined);
+              } catch (e) {
+                signal.throwIfAborted();
+                if (!(e instanceof ActionError)) throw e;
+                record(f, `DEGRADED:${e.code}`, source);
+                if (e.code === "NO_OPTION" && !eeo) unanswered.set(keyOf(f), f);
+              }
+            } else {
+              record(f, result.kind === "NEEDS_HUMAN" ? "NEEDS_HUMAN_MAPPER" : "SKIPPED", "none");
+              if (!eeo) unanswered.set(keyOf(f), f);
+            }
+          }
+          if (fresh.length === 0) break;
+        }
+
+        // ---- verify and refill once ----
+        if (results.size > 0) {
+          signal.throwIfAborted();
+          const lostNow = async () => {
+            const now = new Map((await scan(page, false)).fields.map((f) => [keyOf(f), f]));
+            // A field that left the page (a conditional one) is not a lost value.
+            return [...results.keys()].filter((k) => now.get(k)?.filled === false);
+          };
+          const lost = await lostNow();
+          log("generic.refill", { count: lost.length });
+          for (const key of lost) {
+            const entry = done.get(key);
+            const result = results.get(key);
+            if (!entry || !result) continue;
+            try {
+              await apply(entry.field, result);
+            } catch (e) {
+              signal.throwIfAborted();
+              if (!(e instanceof ActionError)) throw e;
+            }
+          }
+          if (lost.length > 0) {
+            for (const key of await lostNow()) {
+              const entry = done.get(key);
+              if (entry) record(entry.field, "DEGRADED:NOT_STUCK", entry.source);
+            }
+          }
+        }
+
+        // ---- the model, for what is left ----
+        let pageState: PageState = s.fields.length > 0 ? "form" : "landing";
+        let actions = 0;
+        let modelClick: AgentAction | undefined;
+        if (ai) {
+          const askable = new Map<string, { field: GenericField; ask: AskableField }>();
+          for (const [key, f] of unanswered) {
+            if (onPage.attempted.has(key)) continue;
+            const kind: AiQuestionKind | null = f.kind === "email" || f.kind === "tel" || f.kind === "url" || f.kind === "file" || f.kind === "unknown" ? null : f.kind;
+            if (!kind) continue;
+            const blocked = (q: AiQuestion) =>
+              aiBlockReason(q, ai.facts) !== null ||
+              // Any one option that reads like a consent makes the whole group the human's.
+              (q.options ?? []).some((o) => aiBlockReason({ label: o, kind: "select" }, ai.facts) === "ATTESTATION");
+            const refuse = (outcome: "AI_BLOCKED" | "AI_DECLINED") => {
+              if (f.required) log("ai.field", { label: labelForLog(f.label), kind, outcome, provider: "none" });
+            };
+            const question: AiQuestion = {
+              id: f.aid,
+              label: f.label,
+              kind,
+              required: f.required,
+              multi: f.multi === true,
+              ...(f.options ? { options: f.options } : {}),
+              ...(f.maxLength ? { maxLength: f.maxLength } : {}),
+            };
+            if (blocked(question)) {
+              refuse("AI_BLOCKED");
+              continue;
+            }
+            if (kind === "combobox" && !question.options) {
+              try {
+                question.options = await actor.listComboboxOptions(f.selector);
+              } catch (e) {
+                signal.throwIfAborted();
+                if (!(e instanceof ActionError)) throw e;
+                log("ai.field", { label: labelForLog(f.label), kind, outcome: "AI_ERROR", provider: "none", code: e.code });
+                continue;
+              }
+              // The options themselves can reveal a consent or self-ID question.
+              if (blocked(question)) {
+                refuse("AI_BLOCKED");
+                continue;
+              }
+            }
+            // Nothing to choose from, or a list too long to be a screening question (countries, schools).
+            if (!isTextKind(kind) && (!question.options || question.options.length === 0 || question.options.length > MAX_AI_OPTIONS)) {
+              refuse("AI_DECLINED");
+              continue;
+            }
+            askable.set(f.aid, { field: f, ask: { question, ...(f.section ? { section: f.section } : {}), ...(f.invalid ? { invalid: true } : {}) } });
+          }
+
+          const errors = onPage.fedErrors ? (await scan(page, false)).errors : [];
+          if (askable.size > 0) {
+            for (const { field } of askable.values()) onPage.attempted.add(keyOf(field));
+            const reply = await askModel(current, [...askable.values()].map((a) => a.ask), errors);
+            if (reply) {
+              pageState = reply.pageState;
+              const applied = new Map<string, { field: GenericField; question: AiQuestion; answer: string[]; result: MappingResult }>();
+              for (const action of reply.actions) {
+                signal.throwIfAborted();
+                if (action.type === "click") {
+                  modelClick ??= action;
+                  continue;
+                }
+                const target = askable.get(action.aid);
+                if (!target || applied.has(action.aid)) {
+                  log("agent.refused", { type: action.type });
+                  continue;
+                }
+                const { question } = target.ask;
+                const answer = acceptValue(action, question, ai.context);
+                const provider: ProviderName | "none" = reply.provider ?? "none";
+                if (!answer) {
+                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_ERROR", provider, code: "INVALID_REPLY" });
+                  continue;
+                }
+                const result: MappingResult = { kind: "VALUE", value: question.kind === "checkboxes" || answer.length > 1 ? answer : (answer[0] ?? "") };
+                try {
+                  await apply(target.field, result);
+                  applied.set(action.aid, { field: target.field, question, answer, result });
+                } catch (e) {
+                  signal.throwIfAborted();
+                  if (!(e instanceof ActionError)) throw e;
+                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_ERROR", provider, code: e.code });
+                }
+              }
+              // Read back, refill a lost value once, read again.
+              if (applied.size > 0) {
+                const filledNow = async () => new Set((await scan(page, false)).fields.filter((f) => f.filled).map(keyOf));
+                let now = await filledNow();
+                const lost = [...applied.values()].filter((a) => !now.has(keyOf(a.field)));
+                for (const a of lost) {
+                  signal.throwIfAborted();
+                  try {
+                    await apply(a.field, a.result);
+                  } catch (e) {
+                    signal.throwIfAborted();
+                    if (!(e instanceof ActionError)) throw e;
+                  }
+                }
+                if (lost.length > 0) now = await filledNow();
+                for (const { field, question, answer } of applied.values()) {
+                  const draft = isTextKind(question.kind);
+                  const outcome = now.has(keyOf(field)) ? (draft ? "AI_DRAFT" : "AI_FILLED") : "AI_ERROR";
+                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome, provider: reply.provider ?? "none", ...(outcome === "AI_ERROR" ? { code: "NOT_STUCK" } : {}) });
+                  if (outcome === "AI_ERROR") continue;
+                  actions += 1;
+                  aiLabels.push(labelForLog(question.label));
+                  record(field, "AI_ANSWERED", "ai");
+                  report?.(reportEntry({ label: question.label, kind: question.kind, required: question.required, outcome, source: "ai", value: answer }));
+                }
+              }
+              const usage = ai.usage();
+              log("ai.summary", { calls: usage.calls, filled: actions });
+            }
+          }
+        }
+        yield { kind: "CONTINUE" };
+
+        // ---- diagnostics and review report ----
+        for (const [key, d] of done) {
+          const seen = `${onPage.id}:${key}`;
+          if (reported.has(seen)) continue;
+          reported.add(seen);
+          counts[d.outcome] = (counts[d.outcome] ?? 0) + 1;
+          log("generic.field", { label: labelForLog(d.field.label), kind: d.field.kind, required: d.field.required, filled: FILLED_OUTCOMES.has(d.outcome), outcome: d.outcome, source: d.source });
+          // The model's answers were reported as they stuck.
+          if (report && d.outcome !== "AI_ANSWERED") report(reportEntry({ label: d.field.label, kind: d.field.kind, required: d.field.required, ...reviewOf(d) }));
+        }
+
+        // ---------- move on ----------
+        s = await scan(page, true);
+        onPage.keys = new Set(s.fields.map(keyOf));
+        unfinished = needHuman.size > 0;
+        if (needHuman.size > 0) log("generic.needs_human_fields", { count: needHuman.size });
+
+        // Another entry of the profile to add, or a tab the model asked for.
+        const wanted = modelClick ? s.controls.find((c) => c.aid === modelClick.aid) : undefined;
+        const add = find(s, "add");
+        const other = add ?? (wanted && ["tab", "add"].includes(classify(s, wanted) ?? "") ? wanted : undefined);
+        const otherKind = other ? classify(s, other) : null;
+        if (wanted && classify(s, wanted) === null) log("agent.refused", { type: "click" });
+        if (modelClick && !wanted) log("agent.refused", { type: "click" });
+        if (other && otherKind && !other.href && !(otherKind === "tab" && used.has(`tab:${here}`))) {
+          used.add(`tab:${here}`);
+          const section = otherKind === "add" ? addSection(other) : null;
+          if (section) {
+            added[section] += 1;
+            addedFields = new Set(onPage.keys);
+          }
+          step(pageState, actions, otherKind, (await press(other)) ? "clicked" : "click_failed");
+          continue;
+        }
+
+        if (pageState === "login_required" && !loginHandedOff) {
+          loginHandedOff = true;
+          step(pageState, actions, "none", "handoff");
+          yield human("LOGIN_REQUIRED", MSG.login, async (p) => !movedOn({ url: here, keys: onPage.keys }, await scan(p, false), p.url()));
+          continue;
+        }
+
+        // A password box: its button would open or create an account, so that step is the human's, then the loop goes on.
+        if (s.password && passwordAsks < 2) {
+          passwordAsks += 1;
+          step("login_required", actions, "none", "handoff");
+          yield human("LOGIN_REQUIRED", MSG.login, async (p) => !(await scan(p, false)).password);
+          continue;
+        }
+
+        const next = find(s, "next");
+        // The page to review (or a password box that will not go away): nothing more is clicked.
+        if (!next || s.reviewPage || s.password || pageState === "final_review") {
+          step("final_review", actions, "none", "done");
+          cappedOut = false;
+          break;
+        }
+        if (needHuman.size > 0 && !onPage.askedHuman) {
+          onPage.askedHuman = true;
+          step(pageState, actions, "none", "handoff");
+          const before = { url: here, keys: onPage.keys };
+          // Resolved only once another page shows: a half-typed answer must not make the agent press Next.
+          yield human("UNKNOWN_FIELD", `Fill in the ${needHuman.size} field(s) left empty, then press I'm done, resume.`, async (p) => movedOn(before, await scan(p, false), p.url()));
+          continue;
+        }
+
+        const before = { url: here, keys: onPage.keys };
+        if (next.href && !followable(next.href, here)) {
+          step(pageState, actions, "none", "external_link");
+          cappedOut = false;
+          break;
+        }
+        const pressed = next.href ? (await open(next.href), true) : await press(next);
+        let after = await scan(page, false);
+        for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && pressed && !movedOn(before, after, page.url()) && after.errors.length === 0; i++) {
+          signal.throwIfAborted();
+          await sleep(pollMs);
+          after = await scan(page, false);
+        }
+        if (pressed && movedOn(before, after, page.url())) {
+          step(pageState, actions, "next", "moved");
+          continue;
+        }
+        // The page stayed: tell the model what the site said once, then the human once.
+        if (!onPage.fedErrors && after.errors.length > 0) {
+          onPage.fedErrors = true;
+          for (const f of after.fields) if (f.invalid || !f.filled) onPage.attempted.delete(keyOf(f));
+          step("error", actions, "next", "rejected");
+          continue;
+        }
+        if (!onPage.rejected) {
+          onPage.rejected = true;
+          step("error", actions, "next", "handoff");
+          yield human("UNKNOWN_FIELD", MSG.rejected, async (p) => movedOn(before, await scan(p, false), p.url()));
+          continue;
+        }
+        step("error", actions, "next", "stuck");
+        unfinished = true;
+        cappedOut = false;
+        break;
+      }
+
+      // ---------- the human reviews and submits ----------
+      log("generic.summary", counts);
+      log("agent.summary", { steps: n, ai_answers: aiLabels.length, capped: cappedOut });
+      if (sawCaptcha) log("generic.captcha", { present: true });
+      const last = await scan(page, false);
+      const waiting = last.fields.filter((f) => f.required && !f.filled).map(keyOf);
+      if (waiting.length > 0 && unfinished && !cappedOut) {
+        yield human("UNKNOWN_FIELD", `Fill in the ${waiting.length} field(s) left empty.`, async (p) => {
+          const now = new Map((await scan(p, false)).fields.map((f) => [keyOf(f), f]));
+          return waiting.every((k) => now.get(k)?.filled !== false);
+        });
+      }
+      const detail = [
+        cappedOut ? MSG.stepCap : unfinished ? MSG.partly : MSG.done,
+        aiLabels.length > 0 ? `AI drafted ${aiLabels.length} answer(s): ${aiLabels.join("; ")}.` : "",
+        sawCaptcha ? MSG.captcha.trim() : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .slice(0, 1500);
+      for (let i = 0; i < maxHandoffs; i++) {
+        signal.throwIfAborted();
+        // Only after a human had the page can a confirmation mean the application went in.
+        if (i > 0 && (await confirmationShown(page))) {
+          yield { kind: "SUBMITTED" };
+          return;
+        }
+        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmationShown, detail };
+      }
+      throw new Error("Application was not submitted after repeated final-review handoffs");
+    },
+  };
+}
+
+/** What the review screen says about one field. */
+function reviewOf(d: Done): { outcome: FillOutcome; source: FillSource; value?: string | readonly string[] } {
+  const eeo = d.source === "eeo" || d.field.eeoSection === true || isEeoLabel(d.field.label);
+  const source = (s: FillSource): FillSource => (eeo ? "eeo" : s);
+  if (d.outcome === "ALREADY_FILLED") return { outcome: "FILLED", source: source("page") };
+  if (d.outcome === "FILLED" || d.outcome === "RESUME_UPLOADED") {
+    return { outcome: "FILLED", source: source(d.source === "resume" ? "profile" : ruleSource(d.field.label)), ...(d.value !== undefined && !eeo ? { value: d.value } : {}) };
+  }
+  if (d.outcome.startsWith("DEGRADED:")) return { outcome: "FAILED", source: source("none") };
+  return { outcome: unfilledOutcome(d.field.required), source: source("none") };
+}

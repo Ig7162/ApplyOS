@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import type RFBType from "@novnc/novnc";
 import {
   getLiveStatusAction,
@@ -8,8 +9,9 @@ import {
   sendRunSignalAction,
   type LiveStatus,
 } from "@/app/applications/[id]/live/actions";
+import { canDisconnect, cancelButton, dropConnection, handoffLine } from "@/lib/live-controls";
+import { isLiveStatus, reconnectDelayMs, shouldAutoConnect, type LiveConn } from "@/lib/live-reconnect";
 
-type Conn = "idle" | "connecting" | "connected" | "closed";
 const TERMINAL = new Set(["SUBMITTED", "FAILED"]);
 const btn = "rounded-md border border-zinc-300 px-3 py-1.5 text-sm disabled:opacity-50 dark:border-zinc-700";
 
@@ -20,68 +22,230 @@ const REASONS: Record<string, string> = {
   FINAL_REVIEW: "Review the application and submit it yourself.",
 };
 
+const EXHAUSTED = "Could not reach the live view. Click Reconnect to try again.";
+const UNEXPECTED_CLOSE = "Connection closed by the server (the run may have changed state).";
+
 export function LiveViewer({ applicationId, initial }: { applicationId: string; initial: LiveStatus }) {
+  const router = useRouter();
   const screen = useRef<HTMLDivElement>(null);
   const rfb = useRef<RFBType | null>(null);
   const [status, setStatus] = useState<LiveStatus>(initial);
-  const [conn, setConn] = useState<Conn>("idle");
+  const [conn, setConn] = useState<LiveConn>("idle");
   const [scope, setScope] = useState<"VIEW" | "CONTROL" | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [autoPending, setAutoPending] = useState(false);
+  const [cancelSent, setCancelSent] = useState(false);
 
-  const disconnect = useCallback(() => {
-    rfb.current?.disconnect();
-    rfb.current = null;
+  // Refs mirror state for timers and async callbacks, which must not read stale closures.
+  const mounted = useRef(true);
+  const statusRef = useRef(status.status);
+  const connRef = useRef<LiveConn>("idle");
+  const inFlight = useRef(false);
+  const userDisconnected = useRef(false);
+  const attempts = useRef(0); // automatic retries used in this live episode
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const connectRef = useRef<((want: "VIEW" | "CONTROL", auto: boolean) => Promise<void>) | null>(null);
+  const epoch = useRef(0); // bumped whenever pending work must be abandoned
+
+  const updateConn = useCallback((next: LiveConn) => {
+    connRef.current = next;
+    setConn(next);
   }, []);
+
+  const clearRetry = useCallback(() => {
+    if (retryTimer.current !== null) {
+      clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    }
+  }, []);
+
+  /** Close any open connection and abandon pending connects/retries. Leaves no handler able to touch state. */
+  const disconnect = useCallback(() => {
+    epoch.current += 1;
+    dropConnection({ rfb, retryTimer });
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      disconnect();
+    };
+  }, [disconnect]);
+
+  // A status change starts a new episode: reset the budget and drop stale messages; terminal states close the viewer.
+  const applyStatus = useCallback(
+    (next: LiveStatus) => {
+      const changed = next.status !== statusRef.current;
+      statusRef.current = next.status;
+      setStatus(next);
+      if (!changed) return;
+      router.refresh(); // re-reads the server-rendered review panel; this component keeps its state
+      attempts.current = 0;
+      clearRetry();
+      setMessage(null);
+      setAutoPending(false);
+      if (TERMINAL.has(next.status)) {
+        disconnect();
+        inFlight.current = false;
+        setBusy(false);
+        setScope(null);
+        setCancelSent(false);
+        updateConn("closed");
+      }
+    },
+    [clearRetry, disconnect, updateConn, router],
+  );
+
+  // The review panel is server-rendered: re-read it while the user fills fields (status changes refresh it too).
+  useEffect(() => {
+    if (status.status !== "AWAITING_HUMAN") return;
+    const t = setInterval(() => router.refresh(), 5000);
+    return () => clearInterval(t);
+  }, [status.status, router]);
 
   // Poll status: it decides which buttons make sense and when to stop.
   useEffect(() => {
     if (TERMINAL.has(status.status)) return;
-    const t = setInterval(async () => {
-      const s = await getLiveStatusAction(applicationId);
-      if (s) setStatus(s);
-    }, 3000);
-    return () => clearInterval(t);
-  }, [applicationId, status.status]);
-
-  useEffect(() => disconnect, [disconnect]);
+    let cancelled = false;
+    let t: ReturnType<typeof setTimeout>;
+    // Server Actions run one at a time, so the next poll waits for this one: a slow server must not build a queue that
+    // the user's Cancel click then sits behind.
+    const poll = async () => {
+      try {
+        const s = await getLiveStatusAction(applicationId);
+        if (!cancelled && s) applyStatus(s);
+      } catch (e) {
+        // Transient network/server error: keep the last known status and try again on the next tick.
+        console.warn("status poll failed", e);
+      }
+      if (!cancelled) t = setTimeout(poll, 3000);
+    };
+    t = setTimeout(poll, 3000);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [applicationId, status.status, applyStatus]);
 
   const connect = useCallback(
-    async (want: "VIEW" | "CONTROL") => {
+    async (want: "VIEW" | "CONTROL", auto: boolean) => {
+      if (inFlight.current) return;
+      disconnect();
+      const myEpoch = epoch.current;
+      inFlight.current = true;
+      const stale = () => !mounted.current || epoch.current !== myEpoch;
+      const finish = () => {
+        inFlight.current = false;
+        if (mounted.current) setBusy(false);
+      };
+      /**
+       * This attempt was superseded (e.g. React dev StrictMode remount) while awaiting. Release the busy/connecting
+       * state so the auto-connect effect can start a fresh attempt instead of waiting on one that will never finish.
+       */
+      const abandon = () => {
+        inFlight.current = false;
+        if (!mounted.current) return;
+        setBusy(false);
+        setAutoPending(false);
+        if (connRef.current === "connecting") updateConn("idle");
+      };
+      /** Retry in VIEW scope with backoff while the run is live; otherwise report the problem. */
+      const failed = (text: string, retry: boolean) => {
+        finish();
+        if (retry && isLiveStatus(statusRef.current) && !userDisconnected.current) {
+          scheduleRetry();
+        } else {
+          setAutoPending(false);
+          setMessage(text);
+        }
+      };
+
+      function scheduleRetry() {
+        if (retryTimer.current !== null) return;
+        const delay = reconnectDelayMs(attempts.current);
+        if (delay === null) {
+          setAutoPending(false);
+          setMessage(EXHAUSTED);
+          return;
+        }
+        setAutoPending(true);
+        retryTimer.current = setTimeout(() => {
+          retryTimer.current = null;
+          if (
+            !mounted.current ||
+            !shouldAutoConnect({
+              status: statusRef.current,
+              conn: connRef.current,
+              busy: inFlight.current,
+              userDisconnected: userDisconnected.current,
+              attempts: attempts.current,
+            })
+          ) {
+            setAutoPending(false);
+            return;
+          }
+          attempts.current += 1;
+          void connectRef.current?.("VIEW", true);
+        }, delay);
+      }
+
       setMessage(null);
       setBusy(true);
-      disconnect();
-      const res = await issueViewerTokenAction(applicationId, want);
-      if (!res.ok) {
-        setBusy(false);
-        setMessage(res.error);
-        return;
+      if (auto) setAutoPending(true);
+      updateConn("connecting");
+      try {
+        const res = await issueViewerTokenAction(applicationId, want); // a new single-use token per attempt
+        if (stale()) {
+          abandon();
+          return;
+        }
+        if (!res.ok) {
+          updateConn("closed");
+          failed(res.error, auto);
+          return;
+        }
+        setScope(res.scope);
+        const { default: RFB } = await import("@novnc/novnc");
+        if (stale() || !screen.current) {
+          abandon();
+          return;
+        }
+        // Token goes in the WebSocket subprotocol, never the URL.
+        const r = new RFB(screen.current, res.url, { wsProtocols: ["binary", `applyos.token.${res.token}`] });
+        r.scaleViewport = true;
+        r.background = "#111";
+        // The gateway enforces input rules; viewOnly is only a UI affordance.
+        r.viewOnly = res.scope !== "CONTROL";
+        r.addEventListener("connect", () => {
+          if (rfb.current !== r || !mounted.current) return;
+          inFlight.current = false;
+          attempts.current = 0;
+          updateConn("connected");
+          setBusy(false);
+          setAutoPending(false);
+          setMessage(null);
+        });
+        r.addEventListener("disconnect", () => {
+          // Closes we caused (disconnect(), replaced or unmounted viewer) are no longer current: ignore them.
+          if (rfb.current !== r || !mounted.current) return;
+          rfb.current = null;
+          updateConn("closed");
+          setScope(null);
+          failed(UNEXPECTED_CLOSE, true);
+        });
+        rfb.current = r;
+      } catch {
+        if (stale()) {
+          abandon();
+          return;
+        }
+        updateConn("closed");
+        failed("Could not start the live view.", auto);
       }
-      setConn("connecting");
-      setScope(res.scope);
-      const { default: RFB } = await import("@novnc/novnc");
-      if (!screen.current) return;
-      // Token goes in the WebSocket subprotocol, never the URL.
-      const r = new RFB(screen.current, res.url, { wsProtocols: ["binary", `applyos.token.${res.token}`] });
-      r.scaleViewport = true;
-      r.background = "#111";
-      // The gateway enforces input rules; viewOnly is only a UI affordance.
-      r.viewOnly = res.scope !== "CONTROL";
-      r.addEventListener("connect", () => {
-        setConn("connected");
-        setBusy(false);
-      });
-      r.addEventListener("disconnect", (e) => {
-        const clean = (e as CustomEvent<{ clean: boolean }>).detail.clean;
-        setConn("closed");
-        setBusy(false);
-        setScope(null);
-        setMessage(clean ? "Disconnected." : "Connection closed by the server (the run may have changed state).");
-        if (rfb.current === r) rfb.current = null;
-      });
-      rfb.current = r;
     },
-    [applicationId, disconnect],
+    [applicationId, disconnect, updateConn],
   );
 
   // When the run resumes, the gateway demotes CONTROL to view-only; mirror that in the UI.
@@ -92,43 +256,104 @@ export function LiveViewer({ applicationId, initial }: { applicationId: string; 
     }
   }, [status.status, scope]);
 
-  async function signal(kind: "RESUME" | "CANCEL") {
-    setBusy(true);
-    const r = await sendRunSignalAction(applicationId, kind);
+  useEffect(() => {
+    connectRef.current = connect;
+  }, [connect]);
+
+  // Auto-connect (VIEW only) whenever the run is live and nothing is connected or pending.
+  useEffect(() => {
+    if (retryTimer.current !== null) return;
+    if (shouldAutoConnect({ status: status.status, conn, busy: busy || inFlight.current, userDisconnected: userDisconnected.current, attempts: attempts.current })) {
+      void connect("VIEW", true);
+    }
+  }, [status.status, conn, busy, connect]);
+
+  function userConnect(want: "VIEW" | "CONTROL") {
+    userDisconnected.current = false;
+    attempts.current = 0;
+    clearRetry();
+    setAutoPending(false);
+    void connect(want, false);
+  }
+
+  function userDisconnect() {
+    userDisconnected.current = true;
+    disconnect();
+    inFlight.current = false;
     setBusy(false);
-    setMessage(r.ok ? (kind === "RESUME" ? "Resume sent." : "Cancel sent.") : (r.error ?? "Failed."));
+    setAutoPending(false);
+    setScope(null);
+    updateConn("closed");
+    setMessage("Disconnected.");
+  }
+
+  async function resume() {
+    setBusy(true);
+    const r = await sendRunSignalAction(applicationId, "RESUME");
+    if (!mounted.current) return;
+    setBusy(false);
+    setMessage(r.ok ? "Resume sent." : (r.error ?? "Failed."));
+  }
+
+  // Deliberately independent of `busy`: cancelling must not wait for, or be blocked by, a connect in progress.
+  async function cancelRun() {
+    setCancelSent(true);
+    setMessage(null);
+    let error: string | null;
+    try {
+      const r = await sendRunSignalAction(applicationId, "CANCEL");
+      error = r.ok ? null : (r.error ?? "Failed.");
+    } catch {
+      error = "Could not send the cancel. Try again.";
+    }
+    if (!mounted.current || error === null) return;
+    setCancelSent(false);
+    setMessage(error);
   }
 
   const live = status.status === "RUNNING" || status.status === "AWAITING_HUMAN";
   const awaiting = status.status === "AWAITING_HUMAN";
+  const cancel = cancelButton({ status: status.status, cancelling: cancelSent || status.cancelRequested === true });
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 font-medium dark:bg-zinc-800">{status.status}</span>
-        {awaiting ? <span>{REASONS[status.humanActionReason ?? ""] ?? "Waiting for you."}</span> : null}
+        {awaiting ? (
+          <span>
+            {handoffLine({
+              reason: status.humanActionReason,
+              detail: status.humanActionDetail,
+              fallback: REASONS[status.humanActionReason ?? ""] ?? "Waiting for you.",
+              requiredLeft: status.requiredLeft ?? null,
+            })}
+          </span>
+        ) : null}
         {status.status === "FAILED" ? <span>Failed: {status.failureCode ?? "unknown"}</span> : null}
         {conn === "connected" ? <span className="text-green-700">Live ({scope === "CONTROL" ? "you are in control" : "view only"})</span> : null}
       </div>
 
       <div className="flex flex-wrap gap-2">
-        <button className={btn} disabled={!live || busy || conn === "connecting"} onClick={() => connect("VIEW")}>
+        <button className={btn} disabled={!live || busy || conn === "connecting"} onClick={() => userConnect("VIEW")}>
           {conn === "connected" ? "Reconnect (view)" : "Watch"}
         </button>
-        <button className={btn} disabled={!awaiting || busy || conn === "connecting"} onClick={() => connect("CONTROL")}>
+        <button className={btn} disabled={!awaiting || busy || conn === "connecting"} onClick={() => userConnect("CONTROL")}>
           Take control
         </button>
-        <button className={btn} disabled={!awaiting || busy} onClick={() => signal("RESUME")}>
+        <button className={btn} disabled={!awaiting || busy} onClick={resume}>
           I&apos;m done, resume
         </button>
-        <button className={btn} disabled={!(live) || busy} onClick={() => signal("CANCEL")}>
-          Cancel run
+        <button className={btn} disabled={cancel.disabled} onClick={cancelRun}>
+          {cancel.label}
         </button>
-        {conn === "connected" ? (
-          <button className={btn} onClick={disconnect}>Disconnect</button>
+        {canDisconnect(conn, autoPending) ? (
+          <button className={btn} onClick={userDisconnect}>Disconnect</button>
         ) : null}
       </div>
 
+      {autoPending && !message && conn !== "connected" && live ? (
+        <p role="status" className="text-sm text-zinc-500">Connecting to the live view…</p>
+      ) : null}
       {message ? <p role="status" className="text-sm text-zinc-600 dark:text-zinc-400">{message}</p> : null}
 
       <div

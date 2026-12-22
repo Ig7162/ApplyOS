@@ -1,4 +1,5 @@
-import type { ApplicationPreferences, ResumeData } from "@/db/types";
+import type { ApplicationPreferences, CommonAnswers, ResumeData } from "@/db/types";
+import { normalizeGpa } from "./saved-choice";
 
 /**
  * Flat, read-only view of what a form may be answered with. Built from the resume and the non-EEO preferences only
@@ -23,10 +24,46 @@ export interface CandidateAnswers {
   currentTitle?: string;
   school?: string;
   degree?: string;
+  /** Field of study / discipline of the most recent education entry. */
+  educationField?: string;
+  /** 'YYYY-MM' of the most recent education entry. */
+  educationStart?: string;
+  educationEnd?: string;
+  /** GPA of the most recent education entry, as a plain number such as "3.4" (a saved "/4.0" scale is dropped). */
+  gpa?: string;
+  /** Saved answer; never derived from a birth date (none is stored). */
+  is18OrOlder?: boolean;
+  preferredCodingLanguage?: string;
   /** True/false only when the free-text work authorization says so unambiguously; otherwise undefined. */
   authorizedToWorkInUS?: boolean;
+  /** Sponsorship needed now (a saved common answer wins over the preference). */
   requiresSponsorship?: boolean;
+  /** Sponsorship needed at any point in the future; only from the saved common answers. */
+  requiresSponsorshipFuture?: boolean;
+  /** Full US state / Canadian province name the candidate lives in. */
+  residenceState?: string;
+  /** How the candidate usually heard of jobs, e.g. "LinkedIn", "Job board", "Company website". */
+  referralSource?: string;
+  /** Free text, e.g. "he/him". */
+  pronouns?: string;
+  /** Saved answer to "have you previously worked at the company you're applying to?". */
+  previouslyEmployedAtEmployer?: boolean;
+  /** Spoken languages, most preferred first; absent when none are saved. */
+  languages?: string[];
   willingToRelocate?: boolean;
+  /** Saved willingness to work in the office. */
+  inOfficeOk?: NonNullable<CommonAnswers["inOfficeOk"]>;
+  /** Saved compliance attestations (see commonAnswersSchema). */
+  governmentOfficial?: boolean;
+  relativeOfGovernmentOfficial?: boolean;
+  conflictOfInterest?: boolean;
+  referredBySeniorLeader?: boolean;
+  aiToolsUsage?: NonNullable<CommonAnswers["aiToolsUsage"]>;
+  /** Opt-ins for agreements made on the user's behalf (see commonAnswersSchema); absent = off. */
+  autoAcknowledge?: boolean;
+  autoAcceptArbitration?: boolean;
+  autoESign?: boolean;
+  eSignatureName?: string;
   /** ISO date (YYYY-MM-DD). */
   earliestStartDate?: string;
   salaryMin?: number;
@@ -35,6 +72,11 @@ export interface CandidateAnswers {
 const clean = (v: string | undefined | null): string | undefined => {
   const t = v?.trim();
   return t ? t : undefined;
+};
+
+const validGpa = (v: string | undefined): string | undefined => {
+  const t = clean(v);
+  return t ? (normalizeGpa(t) ?? undefined) : undefined;
 };
 
 function hostOf(url: string): string | null {
@@ -67,7 +109,8 @@ export function parseUsWorkAuthorization(text: string | undefined): boolean | un
   return undefined;
 }
 
-export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPreferences): CandidateAnswers {
+/** `common` (saved common application answers) is optional; a null/missing value never overrides anything. */
+export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPreferences, common?: CommonAnswers): CandidateAnswers {
   const { basics } = resume;
   const parts = basics.fullName.trim().split(/\s+/).filter(Boolean);
   const firstName = parts.length > 0 ? parts[0] : undefined;
@@ -102,9 +145,31 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     currentTitle: clean(job?.title),
     school: clean(edu?.institution),
     degree: clean(edu?.degree),
-    authorizedToWorkInUS: parseUsWorkAuthorization(prefs.workAuthorization),
-    requiresSponsorship: prefs.requiresSponsorship,
+    educationField: clean(edu?.field),
+    educationStart: clean(edu?.startDate),
+    educationEnd: clean(edu?.endDate),
+    gpa: validGpa(edu?.gpa),
+    is18OrOlder: common?.is18OrOlder ?? undefined,
+    preferredCodingLanguage: clean(common?.preferredCodingLanguage),
+    authorizedToWorkInUS: common?.authorizedToWorkUS ?? parseUsWorkAuthorization(prefs.workAuthorization),
+    requiresSponsorship: common?.needsSponsorshipNow ?? prefs.requiresSponsorship,
+    requiresSponsorshipFuture: common?.needsSponsorshipFuture ?? undefined,
+    residenceState: clean(common?.residenceState),
+    referralSource: clean(common?.referralSource),
+    pronouns: clean(common?.pronouns),
+    previouslyEmployedAtEmployer: common?.previouslyEmployedAtEmployer ?? undefined,
+    languages: common && common.languages.length > 0 ? common.languages : undefined,
     willingToRelocate: prefs.willingToRelocate,
+    inOfficeOk: common?.inOfficeOk ?? undefined,
+    governmentOfficial: common?.governmentOfficial ?? undefined,
+    relativeOfGovernmentOfficial: common?.relativeOfGovernmentOfficial ?? undefined,
+    conflictOfInterest: common?.conflictOfInterest ?? undefined,
+    referredBySeniorLeader: common?.referredBySeniorLeader ?? undefined,
+    aiToolsUsage: common?.aiToolsUsage ?? undefined,
+    autoAcknowledge: common?.autoAcknowledge || undefined,
+    autoAcceptArbitration: common?.autoAcceptArbitration || undefined,
+    autoESign: common?.autoESign || undefined,
+    eSignatureName: clean(common?.eSignatureName),
     earliestStartDate: prefs.earliestStartDate,
     salaryMin: prefs.salaryExpectation?.min,
   };

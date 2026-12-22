@@ -14,7 +14,7 @@ printf '%s: 127.0.0.1:5900\n' "$RUNNER_SECRET" > /tmp/vnc-tokens
 umask 022
 
 Xvfb :99 -screen 0 1280x800x24 -nolisten tcp &
-for _ in $(seq 1 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
+for _ in $(seq 1 200); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.025; done
 [ -S /tmp/.X11-unix/X99 ] || { echo "Xvfb did not start" >&2; exit 1; }
 
 # NOT -viewonly: view-only is enforced in the gateway. -localhost + token-gated websockify in front.

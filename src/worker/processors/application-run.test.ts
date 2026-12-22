@@ -3,13 +3,22 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import pino from "pino";
 import { Redis } from "ioredis";
+import { getRunReport } from "@/db/run-reports";
+import { reportEntry } from "@/domain/fill-report";
 import { applicationEvents, applications, candidateProfiles } from "@/db/schema";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
+import { getOwnedLiveSummary } from "@/db/application-queries";
 import { sendRunSignal } from "@/queue/enqueue";
+import { transitionApplication } from "@/db/application-transitions";
+import { encryptEeo, parseEeoKey } from "@/lib/eeo-crypto";
 import { loadWorkerEnv } from "../env";
 import type { DockerClient } from "../docker/client";
 import type { FileUpload, FillerContext, FormFiller, StepResult } from "../automation/types";
-import { processApplicationRun, type RunDeps } from "./application-run";
+import { DelayedError } from "bullmq";
+import { requestRunCancel, enforceCancelFallback, CANCEL_FALLBACK_MS } from "@/db/run-cancel";
+import { closeWithin } from "../shutdown";
+import { abortAllRuns } from "./application-run";
+import { EgressUnavailableError, MAX_AUTO_RETRIES, processApplicationRun, type RunDeps } from "./application-run";
 
 const PORT = 6400 + Math.floor(Math.random() * 400);
 let redisProc: ChildProcess;
@@ -37,16 +46,18 @@ const baseEnv = {
 
 function makeDocker(over: Partial<DockerClient> = {}) {
   const removed: string[] = [];
+  const killed: string[] = [];
   const docker: DockerClient = {
     createAndStart: vi.fn(async () => "cid-1"),
     waitHealthy: vi.fn(async () => {}),
     inspectRunner: vi.fn(async () => ({ status: "running", exitCode: null, oomKilled: false, logTail: "" })),
     runnerAddress: vi.fn(async () => "172.30.0.5"),
     stopAndRemove: vi.fn(async (id: string) => void removed.push(id)),
+    forceRemove: vi.fn(async (id: string) => void killed.push(id)),
     listManaged: vi.fn(async () => []),
     ...over,
   };
-  return { docker, removed };
+  return { docker, removed, killed };
 }
 
 function makeDeps(filler: FormFiller, docker: DockerClient, env: Record<string, string> = {}): RunDeps {
@@ -63,7 +74,9 @@ const scripted = (steps: StepResult[] | (() => AsyncGenerator<StepResult>)): For
   run: typeof steps === "function" ? steps : async function* () { for (const s of steps) yield s; },
 });
 const neverResolved = async () => false;
-const job = (id: string, attempt = 0) => ({ data: { applicationId: id, attempt } }) as never;
+const job = (id: string, attempt = 0, extra: Record<string, unknown> = {}) => ({ data: { applicationId: id, attempt }, ...extra }) as never;
+/** A job whose automatic retries are used up, so a transient failure is final. */
+const lastTryJob = (id: string) => ({ data: { applicationId: id, attempt: 0, autoRetries: MAX_AUTO_RETRIES } }) as never;
 
 async function waitForStatus(id: string, status: string, ms = 10_000) {
   const end = Date.now() + ms;
@@ -187,7 +200,7 @@ describe("processApplicationRun", () => {
   it("container start failure after retries -> CONTAINER_START_FAILED", async () => {
     const { app } = await seedApplication(db);
     const { docker } = makeDocker({ createAndStart: vi.fn(async () => { throw new Error("no daemon"); }) });
-    await processApplicationRun(job(app.id), "t", makeDeps(scripted([]), docker));
+    await processApplicationRun(lastTryJob(app.id), "t", makeDeps(scripted([]), docker));
     expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "CONTAINER_START_FAILED" });
     expect(docker.createAndStart).toHaveBeenCalledTimes(3);
   }, 30_000);
@@ -198,7 +211,7 @@ describe("processApplicationRun", () => {
       waitHealthy: vi.fn(async () => { throw new Error("runner not healthy within 5000ms: TypeError: fetch failed"); }),
       inspectRunner: vi.fn(async () => ({ status: "exited", exitCode: 1, oomKilled: false, logTail: "line one\nChromium crashed" })),
     });
-    await processApplicationRun(job(app.id), "t", makeDeps(scripted([]), docker));
+    await processApplicationRun(lastTryJob(app.id), "t", makeDeps(scripted([]), docker));
     const state = await finalState(app.id);
     expect(state).toMatchObject({ status: "FAILED", failureCode: "CONTAINER_START_FAILED" });
     const reason = state?.failureReason ?? "";
@@ -221,13 +234,68 @@ describe("processApplicationRun", () => {
       waitHealthy,
       inspectRunner: vi.fn(async () => ({ status: "exited", exitCode: 137, oomKilled: true, logTail: "Killed" })),
     });
-    await processApplicationRun(job(app.id), "t", makeDeps(scripted([]), docker, { RUNNER_HEALTH_TIMEOUT_MS: "7000" }));
+    await processApplicationRun(lastTryJob(app.id), "t", makeDeps(scripted([]), docker, { RUNNER_HEALTH_TIMEOUT_MS: "7000" }));
     const state = await finalState(app.id);
     expect(state?.failureReason).toContain("runner container is not running");
     expect(state?.failureReason).toContain("exitCode=137 oom=true");
     expect(waitHealthy).toHaveBeenCalledWith(expect.any(String), 7000, expect.anything(), expect.any(Function));
     expect(removed.length).toBe(3);
   }, 30_000);
+
+  it("re-queues a transient start failure with a delay instead of failing", async () => {
+    const { app } = await seedApplication(db);
+    const { docker } = makeDocker({ createAndStart: vi.fn(async () => { throw new Error("boom"); }) });
+    const updateData = vi.fn(async () => {});
+    const moveToDelayed = vi.fn(async () => {});
+    const j = { data: { applicationId: app.id, attempt: 0 }, updateData, moveToDelayed } as never;
+    await expect(processApplicationRun(j, "tok", makeDeps(scripted([]), docker))).rejects.toBeInstanceOf(DelayedError);
+    expect(await finalState(app.id)).toMatchObject({ status: "QUEUED", attemptCount: 1, failureCode: null });
+    expect(updateData).toHaveBeenCalledWith({ applicationId: app.id, attempt: 1, autoRetries: 1 });
+    expect(moveToDelayed).toHaveBeenCalledWith(expect.any(Number), "tok");
+  }, 30_000);
+
+  it("a transient navigation error after the retries becomes NETWORK_ERROR with a clear message", async () => {
+    const { app } = await seedApplication(db);
+    const { docker } = makeDocker();
+    const filler = scripted(async function* () { throw new Error("page.goto: net::ERR_TUNNEL_CONNECTION_FAILED at https://x.example/secret-token"); });
+    await processApplicationRun(lastTryJob(app.id), "t", makeDeps(filler, docker));
+    const state = await finalState(app.id);
+    expect(state).toMatchObject({ status: "FAILED", failureCode: "NETWORK_ERROR" });
+    expect(state?.failureReason).toMatch(/^Couldn't reach the job site through the egress proxy after 5 tries/);
+    expect(state?.failureReason).toContain("ERR_TUNNEL_CONNECTION_FAILED");
+    expect(state?.failureReason).not.toContain("secret-token");
+  });
+
+  it("does not retry permanent automation errors", async () => {
+    const { app } = await seedApplication(db);
+    const { docker } = makeDocker();
+    const filler = scripted(async function* () { throw new Error("Greenhouse application form not found on the page"); });
+    await processApplicationRun(job(app.id), "t", makeDeps(filler, docker));
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "AUTOMATION_ERROR" });
+  });
+
+  it("preflight failure keeps the application QUEUED and throws a retryable error", async () => {
+    const { app } = await seedApplication(db);
+    const { docker } = makeDocker();
+    const deps = makeDeps(scripted([]), docker, { RUNNER_EGRESS_PROXY: "http://egress-proxy:3128" });
+    deps.preflight = async () => ({ ok: false, reason: "egress proxy could not reach the job site (HTTP 503)" });
+    const j = job(app.id, 0, { attemptsMade: 1, opts: { attempts: 5 } });
+    await expect(processApplicationRun(j, "t", deps)).rejects.toBeInstanceOf(EgressUnavailableError);
+    expect(await finalState(app.id)).toMatchObject({ status: "QUEUED" });
+    expect(docker.createAndStart).not.toHaveBeenCalled();
+  });
+
+  it("preflight failure on the last try fails the application as NETWORK_ERROR", async () => {
+    const { app } = await seedApplication(db);
+    const { docker } = makeDocker();
+    const deps = makeDeps(scripted([]), docker, { RUNNER_EGRESS_PROXY: "http://egress-proxy:3128" });
+    deps.preflight = async () => ({ ok: false, reason: "egress proxy unreachable (ECONNREFUSED)" });
+    await processApplicationRun(job(app.id, 0, { attemptsMade: 4, opts: { attempts: 5 } }), "t", deps);
+    const state = await finalState(app.id);
+    expect(state).toMatchObject({ status: "FAILED", failureCode: "NETWORK_ERROR" });
+    expect(state?.failureReason).toContain("after 5 tries");
+    expect(docker.createAndStart).not.toHaveBeenCalled();
+  });
 
   it("shutdown abort fails the run as WORKER_SHUTDOWN", async () => {
     const { app } = await seedApplication(db);
@@ -321,5 +389,294 @@ describe("filler context wiring", () => {
     expect(seen).toHaveLength(0);
     expect(loadResume).not.toHaveBeenCalled();
     expect(await finalState(mine.app.id)).toMatchObject({ status: "FAILED", failureCode: "AUTOMATION_ERROR" });
+  });
+
+  describe("EEO answers", () => {
+    const keyA = { current: parseEeoKey("a".repeat(64)), previous: [] };
+    const keyB = { current: parseEeoKey("b".repeat(64)), previous: [] };
+    const answers = { gender: "Female", raceEthnicity: ["White"], hispanicLatino: false, veteranStatus: "I am not a protected veteran", disabilityStatus: "DECLINE" } as const;
+    const store = (profileId: string, consentedAt: string | null, ring = keyA) =>
+      db.update(candidateProfiles).set({ eeoDefaults: encryptEeo({ ...answers, raceEthnicity: [...answers.raceEthnicity], consentedAt }, profileId, ring) }).where(eq(candidateProfiles.id, profileId));
+    const lines: string[] = [];
+    const logged = (filler: FormFiller, keyring: () => typeof keyA | null) => {
+      lines.length = 0;
+      const sink = { write: (l: string) => void lines.push(l) };
+      return { ...makeDeps(filler, makeDocker().docker), eeoKeyring: keyring, log: pino({ level: "info" }, sink) };
+    };
+
+    it("decrypts in-process and passes a separate eeo object when the user consented", async () => {
+      const { app, profile } = await seedApplication(db);
+      await store(profile.id, "2026-01-01T00:00:00.000Z");
+      const { seen, filler } = capture();
+      await processApplicationRun(job(app.id), "t", logged(filler, () => keyA));
+      expect(seen[0].eeo).toEqual(answers);
+      expect(JSON.stringify(seen[0].profile)).not.toContain("protected veteran");
+      expect(lines.join("\n")).not.toContain("protected veteran");
+    });
+
+    it("no consent -> eeo is null and nothing is logged about it", async () => {
+      const { app, profile } = await seedApplication(db);
+      await store(profile.id, null);
+      const { seen, filler } = capture();
+      await processApplicationRun(job(app.id), "t", logged(filler, () => keyA));
+      expect(seen[0].eeo).toBeNull();
+      expect(lines.join("\n")).not.toContain("eeo_unavailable");
+    });
+
+    it.each([
+      ["wrong key", () => keyB],
+      ["no key", () => null],
+    ])("%s -> eeo is null and only 'eeo_unavailable' is logged", async (_n, ring) => {
+      const { app, profile } = await seedApplication(db);
+      await store(profile.id, "2026-01-01T00:00:00.000Z");
+      const { seen, filler } = capture();
+      await processApplicationRun(job(app.id), "t", logged(filler, ring));
+      expect(seen[0].eeo).toBeNull();
+      const all = lines.join("\n");
+      expect(all).toContain("eeo_unavailable");
+      expect(all).not.toMatch(/protected veteran|Female|White/);
+      expect((await finalState(app.id)).status).toBe("SUBMITTED");
+    });
+  });
+});
+
+describe("AI step wiring", () => {
+  it("gives the filler a session for the application's owner and stores the review detail", async () => {
+    const { app, user } = await seedApplication(db);
+    const id = app.id;
+    const userId = user.id;
+    const seen: Array<{ userId: string; company: string }> = [];
+    let gotAi = false;
+    const session = { context: {}, facts: {}, ask: vi.fn(), usage: () => ({ calls: 0, byProvider: {} }) } as never;
+    const filler: FormFiller = {
+      matches: () => true,
+      run: async function* (c: FillerContext) {
+        gotAi = c.ai === session;
+        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", detail: "AI drafted 1 answer: Why us?", isResolved: neverResolved };
+        yield { kind: "SUBMITTED" };
+      },
+    };
+    const deps = makeDeps(filler, makeDocker().docker);
+    deps.ai = {
+      createSession: (owner, context) => {
+        seen.push({ userId: owner, company: context.job.company });
+        return session;
+      },
+    };
+    const running = processApplicationRun(job(id), "t", deps);
+    await waitForStatus(id, "AWAITING_HUMAN");
+    expect((await getOwnedLiveSummary(db, userId, id))?.humanActionDetail).toBe("AI drafted 1 answer: Why us?");
+    await sendRunSignal(redis, id, { kind: "RESUME", attempt: 0, actor: "USER", userId, at: new Date().toISOString() });
+    await running;
+    await waitForStatus(id, "SUBMITTED");
+    expect(gotAi).toBe(true);
+    expect(seen).toEqual([{ userId, company: expect.any(String) }]);
+  });
+});
+
+describe("run report", () => {
+  it("is saved when the run pauses for a human and updated when it ends", async () => {
+    const { app, user } = await seedApplication(db);
+    const keyring = { current: parseEeoKey("b".repeat(64)), previous: [] };
+    const entry = (label: string) => reportEntry({ label, kind: "text", required: true, outcome: "FILLED", source: "profile", value: "Sentinel" });
+    const filler: FormFiller = {
+      matches: () => true,
+      run: async function* (c: FillerContext) {
+        c.report?.(entry("first"));
+        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: neverResolved };
+        c.report?.(entry("second"));
+        yield { kind: "SUBMITTED" };
+      },
+    };
+    const running = processApplicationRun(job(app.id), undefined, { ...makeDeps(filler, makeDocker().docker), eeoKeyring: () => keyring });
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    const paused = await getRunReport(db, user.id, app.id, keyring);
+    expect(paused?.readable && paused.view.counts.filled).toBe(1);
+
+    await sendRunSignal(redis, app.id, { kind: "RESUME", attempt: 0, actor: "USER", userId: user.id, at: new Date().toISOString() });
+    await running;
+    const done = await getRunReport(db, user.id, app.id, keyring);
+    expect(done?.readable && done.view.counts.filled).toBe(2);
+  });
+});
+
+describe("hard abort", () => {
+  const cancelSignal = (id: string) => sendRunSignal(redis, id, { kind: "CANCEL", attempt: 0, actor: "USER", at: new Date().toISOString() });
+  const failedEvents = async (id: string) => (await eventPath(id)).filter((e) => e.endsWith(">FAILED"));
+
+  /** A filler stuck in a call that never returns, not even after the browser is gone. */
+  const hung = () => {
+    let entered = () => {};
+    const inStep = new Promise<void>((r) => { entered = r; });
+    const filler = scripted(async function* (): AsyncGenerator<StepResult> {
+      entered();
+      await new Promise(() => {});
+    });
+    return { filler, inStep };
+  };
+  const withBrowser = (filler: FormFiller, docker: DockerClient) => {
+    const close = vi.fn(async () => {});
+    const deps: RunDeps = { ...makeDeps(filler, docker), connectBrowser: async () => ({ page: async () => ({}) as never, close }) };
+    return { deps, close };
+  };
+
+  it("cancel during a hung step closes the browser and removes the container within a second or two", async () => {
+    const { app } = await seedApplication(db);
+    const { docker, killed } = makeDocker();
+    const { filler, inStep } = hung();
+    const { deps, close } = withBrowser(filler, docker);
+    const run = processApplicationRun(job(app.id), "t", deps);
+    await inStep;
+    const started = Date.now();
+    await cancelSignal(app.id);
+    await run;
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(killed).toEqual(["cid-1"]);
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "CANCELLED", containerId: null });
+    expect(await failedEvents(app.id)).toEqual(["RUNNING>FAILED"]);
+  });
+
+  it("a cancel sent while the runner is still starting is not lost, and the late container is removed", async () => {
+    const { app } = await seedApplication(db);
+    let finish: (id: string) => void = () => {};
+    let creating = () => {};
+    const started = new Promise<void>((r) => { creating = r; });
+    const { docker, killed } = makeDocker({
+      createAndStart: vi.fn(() => { creating(); return new Promise<string>((r) => { finish = r; }); }),
+    });
+    const run = processApplicationRun(job(app.id), "t", makeDeps(scripted([]), docker));
+    await started;
+    await cancelSignal(app.id);
+    await run;
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "CANCELLED" });
+    finish("cid-late");
+    await vi.waitFor(() => expect(killed).toEqual(["cid-late"]));
+  });
+
+  it("cancel while awaiting a human with a hung page check ends the run once, as the user", async () => {
+    const { app } = await seedApplication(db);
+    const { docker, killed } = makeDocker();
+    const filler = scripted([{ kind: "NEEDS_HUMAN", reason: "CAPTCHA", isResolved: () => new Promise<boolean>(() => {}) }]);
+    const { deps, close } = withBrowser(filler, docker);
+    const run = processApplicationRun(job(app.id), "t", deps);
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    await cancelSignal(app.id);
+    await run;
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(killed).toEqual(["cid-1"]);
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "CANCELLED" });
+    const events = await db.select().from(applicationEvents).where(eq(applicationEvents.applicationId, app.id));
+    expect(events.filter((e) => e.toStatus === "FAILED").map((e) => e.actor)).toEqual(["USER"]);
+  });
+
+  it("aborts when someone else ends the run", async () => {
+    const { app } = await seedApplication(db);
+    const { docker, killed } = makeDocker();
+    const { filler, inStep } = hung();
+    const run = processApplicationRun(job(app.id), "t", makeDeps(filler, docker));
+    await inStep;
+    await transitionApplication(db, {
+      id: app.id, from: "RUNNING", to: "FAILED", actor: "USER", failureCode: "CANCELLED", failureReason: "Cancelled by user",
+    });
+    await run;
+    expect(killed).toEqual(["cid-1"]);
+    expect(await failedEvents(app.id)).toEqual(["RUNNING>FAILED"]);
+  });
+
+  it("shutdown with a hung run finishes within the cap", async () => {
+    const { app } = await seedApplication(db);
+    const { docker, killed } = makeDocker();
+    const { filler, inStep } = hung();
+    const deps = makeDeps(filler, docker);
+    const run = processApplicationRun(job(app.id), "t", deps);
+    await inStep;
+    abortAllRuns(deps.active);
+    expect(await closeWithin([run], 3000)).toBe(true);
+    expect(killed).toEqual(["cid-1"]);
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "WORKER_SHUTDOWN" });
+    expect(await closeWithin([new Promise(() => {})], 50)).toBe(false);
+  });
+});
+
+describe("server-side cancel fallback", () => {
+  const running = async () => {
+    const seeded = await seedApplication(db);
+    await transitionApplication(db, { id: seeded.app.id, from: "QUEUED", to: "RUNNING", actor: "WORKER" });
+    return seeded;
+  };
+
+  it("leaves a heartbeating worker 20 s, then fails the run itself, once", async () => {
+    const { app } = await running();
+    await redis.set(`applyos:run:${app.id}:heartbeat`, "1", "EX", 60);
+    const t0 = Date.now();
+    expect(await requestRunCancel(db, redis, app.userId, app.id, t0)).toBe(true);
+    expect((await finalState(app.id)).status).toBe("RUNNING");
+    expect(await enforceCancelFallback(db, redis, app.userId, app.id, t0 + CANCEL_FALLBACK_MS - 1)).toBe(true);
+    expect((await finalState(app.id)).status).toBe("RUNNING");
+    // A second click must not push the deadline back.
+    await requestRunCancel(db, redis, app.userId, app.id, t0 + 15_000);
+    await enforceCancelFallback(db, redis, app.userId, app.id, t0 + CANCEL_FALLBACK_MS);
+    await enforceCancelFallback(db, redis, app.userId, app.id, t0 + CANCEL_FALLBACK_MS);
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "CANCELLED" });
+    expect((await eventPath(app.id)).filter((e) => e === "RUNNING>FAILED")).toHaveLength(1);
+  });
+
+  it("fails at once when no worker is heartbeating", async () => {
+    const { app } = await running();
+    await requestRunCancel(db, redis, app.userId, app.id);
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "CANCELLED" });
+  });
+
+  it("does nothing for another user's run", async () => {
+    const { app } = await running();
+    const other = await seedApplication(db);
+    expect(await requestRunCancel(db, redis, other.app.userId, app.id)).toBe(false);
+    expect(await enforceCancelFallback(db, redis, other.app.userId, app.id)).toBe(false);
+    expect((await finalState(app.id)).status).toBe("RUNNING");
+  });
+});
+
+describe("rechecks while the user fills the form", () => {
+  it("updates the report the panel loads, without acting on the page, and keeps it through resume", async () => {
+    const { app, user } = await seedApplication(db);
+    const keyring = { current: parseEeoKey("c".repeat(64)), previous: [] };
+    let typed = false;
+    const run = vi.fn(async function* (c: FillerContext): AsyncGenerator<StepResult> {
+      c.report?.(reportEntry({ label: "Color", kind: "text", required: true, outcome: "NEEDS_YOU", source: "none" }));
+      c.report?.(reportEntry({ label: "Gender", kind: "text", required: true, outcome: "NEEDS_YOU", source: "eeo" }));
+      yield { kind: "NEEDS_HUMAN", reason: "UNKNOWN_FIELD", isResolved: neverResolved };
+      yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: neverResolved };
+    });
+    const recheck = vi.fn(async () => ["Color", "Gender"].map((label) => ({
+      label, kind: "text", required: true, filled: typed, eeo: label === "Gender", ...(typed ? { value: "Sentinel" } : {}),
+    })));
+    // A page on which any call at all would be visible.
+    const touched: string[] = [];
+    const page = new Proxy({}, { get: (_t, prop) => (prop === "then" ? undefined : () => touched.push(String(prop))) });
+    const deps: RunDeps = {
+      ...makeDeps({ matches: () => true, run, recheck }, makeDocker().docker),
+      connectBrowser: async () => ({ page: async () => page as never, close: async () => {} }),
+      eeoKeyring: () => keyring, recheckIntervalMs: 50,
+    };
+    const running = processApplicationRun(job(app.id), "t", deps);
+    const load = async () => {
+      const report = await getRunReport(db, user.id, app.id, keyring);
+      if (!report?.readable) throw new Error("no report");
+      return report.view;
+    };
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    expect((await load()).counts.needsYou).toBe(2);
+
+    typed = true;
+    await vi.waitFor(async () => expect((await load()).counts.needsYou).toBe(0), { timeout: 4000 });
+    expect((await load()).filled.map((e) => [e.label, e.source, e.value])).toEqual([["Color", "you", "Sentinel"], ["Gender", "you", undefined]]);
+
+    await sendRunSignal(redis, app.id, { kind: "RESUME", attempt: 0, actor: "USER", userId: user.id, at: new Date().toISOString() });
+    await vi.waitFor(async () => expect((await finalState(app.id)).humanActionReason).toBe("FINAL_REVIEW"), { timeout: 4000 });
+    expect((await load()).counts.needsYou).toBe(0);
+    expect(touched).toEqual([]);
+    await sendRunSignal(redis, app.id, { kind: "CANCEL", attempt: 0, actor: "USER", userId: user.id, at: new Date().toISOString() });
+    await running;
   });
 });

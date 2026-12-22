@@ -1,4 +1,5 @@
 import { detectCaptcha } from "./detect";
+import { gotoWithRetry } from "./navigation";
 import type { FormFiller, StepResult } from "./types";
 
 /**
@@ -8,8 +9,8 @@ import type { FormFiller, StepResult } from "./types";
 export const stubFiller: FormFiller = {
   matches: () => true,
 
-  async *run({ page, jobUrl, signal, profile }): AsyncGenerator<StepResult> {
-    await page.goto(jobUrl);
+  async *run({ page, jobUrl, signal, profile, log }): AsyncGenerator<StepResult> {
+    await gotoWithRetry(page, jobUrl, { signal, log });
     for (let step = 0; step < 20; step++) {
       signal.throwIfAborted();
       await page.waitForLoadState("domcontentloaded");

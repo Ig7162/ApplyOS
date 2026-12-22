@@ -3,6 +3,8 @@ import { z } from "zod";
 export const applicationRunPayload = z.object({
   applicationId: z.string().uuid(),
   attempt: z.number().int().nonnegative(),
+  /** Times the worker already re-queued this run after a transient failure (bounded; see MAX_AUTO_RETRIES). */
+  autoRetries: z.number().int().nonnegative().default(0),
 });
 export type ApplicationRunPayload = z.infer<typeof applicationRunPayload>;
 

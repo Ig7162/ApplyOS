@@ -1,0 +1,520 @@
+import { FormNotFoundError } from "./form-not-found";
+import {
+  degreeLevelOption,
+  isEeoLabel,
+  isSpokenLanguageLabel,
+  isStartDateLabel,
+  mapAcknowledgment,
+  mapField,
+  mapGraduationConfirmation,
+  matchLanguageOptions,
+  matchOption,
+  normalizeLabel,
+  referralCandidates,
+  visaTypeNoneOption,
+  type FieldDescriptor,
+  type MappingResult,
+} from "@/domain/form-field-mapping";
+import { formatSignatureDate, isBesideSignature, isSignatureDateLabel, type AckCategory } from "@/domain/acknowledgments";
+import { mapCombinedRaceOption, type EeoAnswers } from "@/domain/eeo-mapping";
+import type { CandidateAnswers } from "@/domain/candidate-answers";
+import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
+import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
+import { AshbyActor } from "./ashby/actions";
+import { ashbyConfirmation, ashbyFieldsSchema, enumerateAshbyFields, FIELD_ENTRY_SELECTOR, type AshbyField } from "./ashby/enumerate";
+import { ActionError } from "./greenhouse/actions";
+import { boundedWait } from "./greenhouse/settle";
+import { ASHBY_DESCRIPTION, visitForDescription } from "./job-description";
+import { challengeShowing, installNameShim, loginWall } from "./greenhouse-filler";
+import { gotoWithRetry } from "./navigation";
+import { withValues } from "./recheck";
+import type { AutomationLog, FormFiller, PageLike, StepResult } from "./types";
+
+/**
+ * Ashby hosted job boards (jobs.ashbyhq.com) only.
+ *
+ * HARD RULES (see CLAUDE.md "Form filling"): this adapter never submits. It fills what the profile can answer, hands
+ * unknown required fields and the CAPTCHA to a human, and always ends at a FINAL_REVIEW handoff. The only page actions
+ * are in AshbyActor.
+ */
+
+export function isAshbyUrl(url: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const u = new URL(url);
+  return u.protocol === "https:" && u.hostname.toLowerCase() === "jobs.ashbyhq.com";
+}
+
+/** The form lives at `<job url>/application`; the query string is kept. */
+export function ashbyApplicationUrl(jobUrl: string): string {
+  const u = new URL(jobUrl);
+  const path = u.pathname.replace(/\/+$/, "");
+  u.pathname = path.endsWith("/application") ? path : `${path}/application`;
+  return u.toString();
+}
+
+/** `<job url>/application` -> `<job url>`: the Overview tab, which carries the job description. */
+export function ashbyPostingUrl(jobUrl: string): string {
+  const u = new URL(jobUrl);
+  u.pathname = u.pathname.replace(/\/+$/, "").replace(/\/application$/, "");
+  return u.toString();
+}
+
+export interface AshbyOptions {
+  /** How long to wait for the form to appear (default 15s). */
+  formWaitMs?: number;
+  pollMs?: number;
+  fieldTimeoutMs?: number;
+  /** Grace for a timed-out field action to finish before the actor stops acting. */
+  stuckGraceMs?: number;
+  optionWaitMs?: number;
+  settleLoadMs?: number;
+  settleIdleMs?: number;
+  settlePauseMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  maxHandoffs?: number;
+}
+
+const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export async function readAshbyFields(page: PageLike, tag: boolean): Promise<AshbyField[]> {
+  await page.evaluate(installNameShim, undefined);
+  const parsed = ashbyFieldsSchema.safeParse(await page.evaluate(enumerateAshbyFields, { tag }));
+  if (!parsed.success) throw new Error("Ashby form enumeration returned an unexpected shape");
+  return parsed.data;
+}
+
+/** Read-only: Ashby's success state is on screen. */
+export async function ashbyConfirmationShown(page: PageLike): Promise<boolean> {
+  await page.evaluate(installNameShim, undefined);
+  return (await page.evaluate(ashbyConfirmation, undefined)) === true;
+}
+
+type Plan =
+  | { do: "text"; value: string; ack?: AckCategory[] }
+  | { do: "location"; value: string }
+  | { do: "yesno"; yes: boolean; ack?: AckCategory[] }
+  | { do: "check"; indexes: number[]; ack?: AckCategory[] }
+  | { do: "resume" }
+  | { do: "skip" }
+  | { do: "human" };
+
+const HEARD_RE = /\b(how|where) did you (first )?(hear|find|learn)\b|\bhow you heard\b/;
+
+/** Pure: what to do with one question. */
+export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: EeoAnswers | null, besideSignature = false): Plan {
+  const n = normalizeLabel(f.label);
+  const options = f.options ?? [];
+  const unanswered: Plan = f.required ? { do: "human" } : { do: "skip" };
+  const choose = (option: string | null): Plan => {
+    const i = option === null ? -1 : options.indexOf(option);
+    return i >= 0 ? { do: "check", indexes: [i] } : unanswered;
+  };
+
+  if (f.kind === "date" && !f.eeoSection && isSignatureDateLabel(f.label, besideSignature)) {
+    return answers.autoESign && answers.eSignatureName ? { do: "text", value: formatSignatureDate(undefined, new Date()) } : unanswered;
+  }
+  if (f.kind !== "file" && f.kind !== "unknown" && f.kind !== "date") {
+    const kind = f.kind === "yesno" ? "radio" : f.kind;
+    const agreed = mapAcknowledgment(
+      { label: f.label, kind, required: f.required, besideSignature, ...(f.options ? { options: f.options } : {}), ...(f.eeoSection ? { eeoSection: true } : {}) },
+      answers,
+    );
+    if (agreed) {
+      if (agreed.kind !== "VALUE") return unanswered;
+      const ack = agreed.ack;
+      if (agreed.value === true) return { do: "check", indexes: [0], ack };
+      const value = Array.isArray(agreed.value) ? agreed.value[0] : agreed.value;
+      if (typeof value !== "string") return unanswered;
+      if (f.kind === "yesno") return /^yes\b/i.test(value) ? { do: "yesno", yes: true, ack } : unanswered;
+      if (f.kind === "radio" || f.kind === "checkboxes") {
+        const i = options.indexOf(value);
+        return i >= 0 ? { do: "check", indexes: [i], ack } : unanswered;
+      }
+      return { do: "text", value, ack };
+    }
+  }
+
+  if (!f.eeoSection && (f.kind === "checkbox" || f.kind === "checkboxes")) {
+    const graduation = mapGraduationConfirmation({ ...f, kind: f.kind }, answers.educationEnd);
+    if (graduation?.kind === "SKIP") return { do: "skip" };
+    if (graduation?.kind === "VALUE") {
+      if (graduation.value === true) return { do: "check", indexes: [0] };
+      return choose(Array.isArray(graduation.value) ? (graduation.value[0] ?? null) : null);
+    }
+    if (graduation) return unanswered;
+  }
+
+  // Essays have no rule: the AI step may draft them, otherwise the human writes them.
+  if (f.kind === "textarea") return unanswered;
+
+  if (f.kind === "checkboxes" && isSpokenLanguageLabel(f.label)) {
+    const indexes = matchLanguageOptions(options, answers.languages ?? []).map((o) => options.indexOf(o));
+    return indexes.length > 0 ? { do: "check", indexes } : unanswered;
+  }
+
+  if (f.kind === "checkboxes") {
+    // Otherwise only "how did you hear", with the saved source (never a catch-all "Other").
+    if (!HEARD_RE.test(n) || !answers.referralSource) return unanswered;
+    for (const candidate of referralCandidates(answers.referralSource)) {
+      if (candidate === "Other" && normalizeLabel(answers.referralSource) !== "other") continue;
+      const hit = matchOption(options, [candidate]);
+      if (hit) return choose(hit);
+    }
+    return unanswered;
+  }
+
+  if (f.kind === "date") {
+    const start = isStartDateLabel(n) ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(answers.earliestStartDate ?? "") : null;
+    if (start) return { do: "text", value: `${start[2]}/${start[3]}/${start[1]}` };
+    // The resume stores YYYY-MM; a day is never guessed.
+    const d = /\bgraduat/.test(n) ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(answers.educationEnd ?? "") : null;
+    return d ? { do: "text", value: `${d[2]}/${d[3]}/${d[1]}` } : unanswered;
+  }
+
+  if (f.kind === "radio") {
+    if (/\bdegree\b/.test(n)) return choose(answers.degree ? degreeLevelOption(answers.degree, options) : null);
+    const visa = visaTypeNoneOption(f.label, options, answers);
+    if (visa !== undefined) return choose(visa);
+    const race = eeo ? mapCombinedRaceOption(f.label, eeo, options) : undefined;
+    if (race !== undefined) return choose(race);
+  }
+
+  const descriptor: FieldDescriptor = {
+    key: f.id,
+    label: f.label,
+    kind: f.kind === "yesno" ? "radio" : f.kind,
+    required: f.required,
+    ...(f.options ? { options: f.options } : {}),
+    ...(f.eeoSection ? { eeoSection: true } : {}),
+  };
+  const result: MappingResult = mapField(descriptor, answers, eeo);
+  if (result.kind === "SKIP") return { do: "skip" };
+  if (result.kind === "FILE") return { do: "resume" };
+  if (result.kind !== "VALUE" || typeof result.value !== "string") return unanswered;
+  const value = result.value;
+  if (f.kind === "yesno") {
+    const v = normalizeLabel(value);
+    return v === "yes" || v === "no" ? { do: "yesno", yes: v === "yes" } : unanswered;
+  }
+  if (f.kind === "radio") return choose(value);
+  return f.kind === "combobox" ? { do: "location", value } : { do: "text", value };
+}
+
+interface Outcome {
+  outcome: string;
+  optionsSeen?: number;
+  optionsSample?: string[];
+}
+
+const labelForLog = (label: string): string => label.replace(/\s+/g, " ").trim().slice(0, 90);
+
+export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
+  const formWaitMs = opts.formWaitMs ?? 15_000;
+  const pollMs = opts.pollMs ?? 500;
+  const sleep = opts.sleep ?? realSleep;
+  const maxHandoffs = opts.maxHandoffs ?? 5;
+  const fieldTimeoutMs = opts.fieldTimeoutMs ?? 8_000;
+  const optionWaitMs = opts.optionWaitMs ?? 4_000;
+  const settleLoadMs = opts.settleLoadMs ?? 8_000;
+  const settleIdleMs = opts.settleIdleMs ?? 6_000;
+  const settlePauseMs = opts.settlePauseMs ?? 1_000;
+
+  return {
+    matches: isAshbyUrl,
+    recheck: async (page) => withValues(page, await readAshbyFields(page, false)),
+
+    async *run({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report }): AsyncGenerator<StepResult> {
+      const log: AutomationLog = logIn ?? (() => undefined);
+      const eeo = eeoIn ?? null;
+      const actor = new AshbyActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("ashby.actor_stuck") });
+
+      async function* clearBlockers(): AsyncGenerator<StepResult> {
+        for (let i = 0; i < maxHandoffs; i++) {
+          signal.throwIfAborted();
+          if (await challengeShowing(page)) {
+            yield { kind: "NEEDS_HUMAN", reason: "CAPTCHA", isResolved: async (p) => !(await challengeShowing(p)) };
+            continue;
+          }
+          if (await loginWall(page)) {
+            yield { kind: "NEEDS_HUMAN", reason: "LOGIN_REQUIRED", isResolved: async (p) => !(await loginWall(p)) };
+            continue;
+          }
+          return;
+        }
+        throw new Error("Ashby page still blocked after repeated human handoffs");
+      }
+
+      signal.throwIfAborted();
+      // Only for the AI step: the description is on the Overview tab, before /application.
+      const posting = ai
+        ? await visitForDescription(page, ashbyPostingUrl(jobUrl), { selectors: ASHBY_DESCRIPTION, bodyFallback: true }, { ats: "ashby", signal, log, sleep, settleLoadMs, settleIdleMs })
+        : null;
+      await gotoWithRetry(page, ashbyApplicationUrl(jobUrl), { sleep, signal, log });
+      await page.waitForLoadState("domcontentloaded");
+      yield* clearBlockers();
+
+      const polls = Math.max(1, Math.ceil(formWaitMs / pollMs));
+      for (let i = 0; (await page.locator(FIELD_ENTRY_SELECTOR).count()) === 0; i++) {
+        signal.throwIfAborted();
+        if (i >= polls) throw new FormNotFoundError("Ashby application form not found on the page");
+        await sleep(pollMs);
+      }
+      const loaded = await boundedWait(() => page.waitForLoadState("load"), settleLoadMs);
+      const idle = await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
+      signal.throwIfAborted();
+      await sleep(settlePauseMs);
+      log("ashby.settle", { settled: loaded && idle });
+      yield* clearBlockers();
+
+      const fields = await readAshbyFields(page, true);
+      log("ashby.fields_found", { count: fields.length });
+      if (fields.length === 0) throw new FormNotFoundError("Ashby form has no recognizable fields");
+      yield { kind: "CONTINUE" };
+
+      const needHuman = new Set<string>();
+      const flagHuman = (f: AshbyField) => {
+        if (f.required) needHuman.add(f.id);
+      };
+      const outcomes = new Map<string, Outcome>();
+      const done: Array<{ field: AshbyField; plan: Plan }> = [];
+
+      const degrade = (f: AshbyField, e: ActionError) => {
+        log("ashby.field_degraded", { code: e.code, kind: f.kind, required: f.required });
+        const eeoField = f.eeoSection || isEeoLabel(f.label);
+        outcomes.set(f.id, {
+          outcome: `DEGRADED:${e.code}`,
+          ...(!eeoField && e.optionsSeen !== undefined ? { optionsSeen: e.optionsSeen } : {}),
+          ...(!eeoField && e.optionsSample !== undefined ? { optionsSample: e.optionsSample } : {}),
+        });
+        flagHuman(f);
+      };
+
+      /** The one path every fill (and the single refill) takes: AshbyActor only. */
+      async function apply(f: AshbyField, plan: Plan): Promise<void> {
+        switch (plan.do) {
+          case "text":
+            await actor.fillText(f.selector, plan.value);
+            break;
+          case "location":
+            await actor.pickLocation(f.selector, plan.value);
+            break;
+          case "yesno":
+            await actor.answerYesNo(f.selector, plan.yes);
+            break;
+          case "check":
+            for (const i of plan.indexes) await actor.checkChoice(f.selector, i);
+            break;
+          default:
+            throw new ActionError("REFUSED");
+        }
+      }
+
+      const readNow = async () => new Map((await readAshbyFields(page, false)).map((r) => [r.id, r]));
+
+      // Resume first: if the page reacts to the upload, the fill and verify passes below come after it.
+      const labels = fields.map((f) => f.label);
+      const plans = fields.map((field, i) => ({ field, plan: planAshbyField(field, profile.answers, eeo, isBesideSignature(labels, i)) }));
+      for (const { field: f, plan } of [...plans].sort((a, b) => Number(b.plan.do === "resume") - Number(a.plan.do === "resume"))) {
+        signal.throwIfAborted();
+        if (f.filled) {
+          outcomes.set(f.id, { outcome: "ALREADY_FILLED" });
+          continue; // never overwrite something already there
+        }
+        if (plan.do === "skip") {
+          outcomes.set(f.id, { outcome: "SKIPPED" });
+          continue;
+        }
+        if (plan.do === "human") {
+          outcomes.set(f.id, { outcome: "NEEDS_HUMAN_MAPPER" });
+          flagHuman(f);
+          continue;
+        }
+        try {
+          if (plan.do === "resume") {
+            if (!profile.resume) {
+              outcomes.set(f.id, { outcome: "RESUME_MISSING" });
+              flagHuman(f);
+              continue;
+            }
+            await actor.uploadResume(f.selector, profile.resume);
+            let stuck = false;
+            for (let i = 0; i < 10 && !stuck; i++) {
+              signal.throwIfAborted();
+              stuck = (await readNow()).get(f.id)?.filled === true;
+              if (!stuck) await sleep(500);
+            }
+            if (!stuck) throw new ActionError("NOT_STUCK");
+            outcomes.set(f.id, { outcome: "RESUME_UPLOADED" });
+          } else {
+            await apply(f, plan);
+            outcomes.set(f.id, { outcome: "FILLED" });
+            done.push({ field: f, plan });
+          }
+        } catch (e) {
+          signal.throwIfAborted();
+          if (!(e instanceof ActionError)) throw e;
+          degrade(f, e);
+        }
+      }
+
+      // ---- verify and refill ONCE ----
+      signal.throwIfAborted();
+      let latest = await readNow();
+      const lost = done.filter(({ field }) => latest.get(field.id)?.filled !== true);
+      log("ashby.refill", { count: lost.length });
+      for (const { field, plan } of lost) {
+        signal.throwIfAborted();
+        try {
+          await apply(field, plan);
+        } catch (e) {
+          signal.throwIfAborted();
+          if (!(e instanceof ActionError)) throw e;
+          degrade(field, e);
+        }
+      }
+      if (lost.length > 0) {
+        latest = await readNow();
+        for (const { field } of lost) if (latest.get(field.id)?.filled !== true) degrade(field, new ActionError("NOT_STUCK"));
+      }
+
+      // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
+      let aiDetail: string | undefined;
+      if (ai) {
+        const candidates = fields.flatMap((f): AiCandidate[] => {
+          const outcome = outcomes.get(f.id)?.outcome;
+          if (!needHuman.has(f.id) || (outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION")) return [];
+          if (f.kind !== "text" && f.kind !== "textarea" && f.kind !== "yesno" && f.kind !== "radio" && f.kind !== "checkboxes" && f.kind !== "checkbox") return [];
+          const kind = f.kind;
+          const options = f.options ?? [];
+          return [
+            {
+              question: {
+                id: f.id,
+                label: f.label,
+                kind,
+                required: f.required,
+                multi: kind === "checkboxes",
+                ...(f.options ? { options: f.options } : {}),
+                ...(f.maxLength ? { maxLength: f.maxLength } : {}),
+                ...(f.eeoSection ? { eeoSection: true } : {}),
+              },
+              apply: async (answer) => {
+                const first = answer[0] ?? "";
+                if (kind === "text" || kind === "textarea") return apply(f, { do: "text", value: first });
+                if (kind === "yesno") {
+                  const v = normalizeLabel(first);
+                  if (v !== "yes" && v !== "no") throw new ActionError("NO_OPTION");
+                  return apply(f, { do: "yesno", yes: v === "yes" });
+                }
+                const indexes = answer.map((a) => options.indexOf(a));
+                if (indexes.some((i) => i < 0)) throw new ActionError("NO_OPTION");
+                return apply(f, { do: "check", indexes });
+              },
+            },
+          ];
+        });
+        if (candidates.length > 0) {
+          const result = await runAiStep(ai, candidates, {
+            signal,
+            log,
+            posting,
+            ...(report ? { report } : {}),
+            filled: async (ids) => {
+              latest = await readNow();
+              return new Set(ids.filter((id) => latest.get(id)?.filled === true));
+            },
+          });
+          for (const id of result.answered) {
+            needHuman.delete(id);
+            outcomes.set(id, { outcome: "AI_ANSWERED" });
+          }
+          aiDetail = aiReviewDetail(result.labels);
+          latest = await readNow();
+        }
+      }
+
+      // ---- per-field diagnostics (labels and outcomes only) ----
+      /** What the review screen says about one field. */
+      function reviewOf(f: AshbyField, outcome: string): [FillOutcome, FillSource, string | readonly string[] | undefined] {
+        if (outcome === "ALREADY_FILLED") return ["FILLED", "page", undefined];
+        if (outcome === "RESUME_UPLOADED") return ["FILLED", "profile", profile.resume?.name];
+        if (outcome.startsWith("DEGRADED:")) return ["FAILED", "none", undefined];
+        const plan = done.find((d) => d.field.id === f.id)?.plan;
+        if (outcome !== "FILLED" || !plan) return [unfilledOutcome(f.required), "none", undefined];
+        const value =
+          plan.do === "text" || plan.do === "location"
+            ? plan.value
+            : plan.do === "yesno"
+              ? plan.yes
+                ? "Yes"
+                : "No"
+              : plan.do === "check"
+                ? plan.indexes.map((i) => f.options?.[i] ?? "").filter(Boolean)
+                : undefined;
+        return ["FILLED", ruleSource(f.label), value];
+      }
+
+      const counts: Record<string, number> = {};
+      for (const f of fields) {
+        const o = outcomes.get(f.id) ?? { outcome: "SKIPPED" };
+        counts[o.outcome] = (counts[o.outcome] ?? 0) + 1;
+        const filledPlan = done.find((d) => d.field.id === f.id)?.plan;
+        if (o.outcome === "FILLED" && filledPlan && (filledPlan.do === "text" || filledPlan.do === "yesno" || filledPlan.do === "check")) {
+          for (const category of filledPlan.ack ?? []) log("ashby.auto_ack", { category });
+        }
+        log("ashby.field", {
+          label: labelForLog(f.label),
+          kind: f.kind,
+          required: f.required,
+          filled: latest.get(f.id)?.filled ?? f.filled,
+          outcome: o.outcome,
+          ...(o.optionsSeen !== undefined ? { optionsSeen: o.optionsSeen } : {}),
+          ...(o.optionsSample !== undefined ? { optionsSample: o.optionsSample } : {}),
+        });
+        // AI answers were reported by the AI step itself.
+        if (report && o.outcome !== "AI_ANSWERED") {
+          const [outcome, source, value] = reviewOf(f, o.outcome);
+          report(reportEntry({ label: f.label, kind: f.kind, required: f.required, outcome, source: f.eeoSection || isEeoLabel(f.label) ? "eeo" : source, value }));
+        }
+      }
+      log("ashby.summary", counts);
+      yield { kind: "CONTINUE" };
+
+      // Follow-up questions an answer revealed are not filled; required ones go to the human.
+      const known = new Set(fields.map((f) => f.id));
+      for (const f of latest.values()) {
+        if (known.has(f.id) || !f.required || f.filled) continue;
+        needHuman.add(f.id);
+        report?.(reportEntry({ label: f.label, kind: f.kind, required: true, outcome: "NEEDS_YOU", source: "none" }));
+      }
+
+      if (needHuman.size > 0) {
+        const ids = [...needHuman];
+        log("ashby.needs_human_fields", { count: ids.length });
+        yield {
+          kind: "NEEDS_HUMAN",
+          reason: "UNKNOWN_FIELD",
+          ...(aiDetail ? { detail: aiDetail } : {}),
+          // Read-only: every field we could not answer must now hold a value.
+          isResolved: async (p) => {
+            const now = new Map((await readAshbyFields(p, false)).map((r) => [r.id, r]));
+            return ids.every((id) => now.get(id)?.filled === true);
+          },
+        };
+      }
+
+      // ---- final review: a human presses Submit. We only watch for the success state. ----
+      for (let i = 0; i < maxHandoffs; i++) {
+        signal.throwIfAborted();
+        if (await ashbyConfirmationShown(page)) {
+          yield { kind: "SUBMITTED" };
+          return;
+        }
+        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: ashbyConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}) };
+      }
+      throw new Error("Ashby application was not submitted after repeated final-review handoffs");
+    },
+  };
+}
+
+export const ashbyFiller = createAshbyFiller();

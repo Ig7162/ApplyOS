@@ -1,17 +1,23 @@
+import { Suspense } from "react";
+import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
+import { getRunReport } from "@/db/run-reports";
+import { ReviewPanel } from "@/components/live/review-panel";
+import { reportKeyring } from "@/lib/report-keyring";
 import { LiveViewer } from "@/components/live/live-viewer";
 import { verifySession } from "@/lib/session";
 
-export default async function LivePage({ params }: { params: Promise<{ id: string }> }) {
+async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const { userId } = await verifySession();
   const parsed = z.string().uuid().safeParse((await params).id);
   if (!parsed.success) notFound();
   const app = await getOwnedLiveSummary(db, userId, parsed.data);
   if (!app) notFound();
+  const report = await getRunReport(db, userId, app.id, reportKeyring());
 
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-8">
@@ -21,8 +27,17 @@ export default async function LivePage({ params }: { params: Promise<{ id: strin
       </header>
       <LiveViewer
         applicationId={app.id}
-        initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason }}
+        initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
       />
+      <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} />
     </main>
+  );
+}
+
+export default function LivePage({ params }: { params: Promise<{ id: string }> }) {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <LiveContent params={params} />
+    </Suspense>
   );
 }

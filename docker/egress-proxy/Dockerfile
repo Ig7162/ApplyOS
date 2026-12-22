@@ -6,6 +6,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 COPY squid.conf /etc/squid/squid.conf
+COPY healthcheck.sh /usr/local/bin/egress-healthcheck
+RUN chmod 0755 /usr/local/bin/egress-healthcheck
 
 EXPOSE 3128
 # Squid starts as root only to drop to its own unprivileged user.

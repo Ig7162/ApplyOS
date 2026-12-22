@@ -3,6 +3,12 @@ import { z } from "zod";
 const bool = z.enum(["true", "false"]).default("false").transform((v) => v === "true");
 const boolDefaultTrue = z.enum(["true", "false"]).default("true").transform((v) => v === "true");
 
+/** docker-compose passes unset variables as empty strings: treat them as unset. */
+const blankAsUnset = <T extends z.ZodType>(inner: T) => z.preprocess((v) => (typeof v === "string" && v.trim() === "" ? undefined : v), inner);
+const secret = blankAsUnset(z.string().trim().optional());
+const modelName = (fallback: string) => blankAsUnset(z.string().trim().default(fallback));
+const positive = (fallback: number) => blankAsUnset(z.coerce.number().int().positive().default(fallback));
+
 const schema = z.object({
   DATABASE_URL: z.string().url(),
   REDIS_URL: z.string().url(),
@@ -17,8 +23,10 @@ const schema = z.object({
   HUMAN_WAIT_TIMEOUT_MS: z.coerce.number().int().positive().default(30 * 60_000),
   RUNNER_MAX_LIFETIME_MS: z.coerce.number().int().positive().default(60 * 60_000),
   /** How long a new runner container gets to answer its health check before the start attempt fails. */
-  RUNNER_HEALTH_TIMEOUT_MS: z.coerce.number().int().min(5000).default(60_000),
+  RUNNER_HEALTH_TIMEOUT_MS: z.coerce.number().int().min(5000).default(180_000),
   WORKER_HOST_ID: z.string().default("local"),
+  /** Set by scripts/apply-patch.sh. The logger stamps it on every line ("dev" when unset). */
+  BUILD_ID: blankAsUnset(z.string().trim().optional()),
   /** Proxy that every runner browser must use. Required in production; the runner network has no other way out. */
   RUNNER_EGRESS_PROXY: z.string().url().optional(),
   /** Hosts Chromium may reach directly, `;` separated (dev: the fixture site). Must stay empty in production. */
@@ -45,6 +53,21 @@ const schema = z.object({
   JOB_SYNC_MAX_SOURCES_PER_RUN: z.coerce.number().int().positive().default(300),
   /** An open posting not seen for this many days is closed (Workday lists are never complete; dead sources stop reporting). */
   JOB_POSTING_STALE_DAYS: z.coerce.number().int().min(1).default(21),
+
+  /** AI step (server-only keys; never log them). No key and no OLLAMA_MODEL = the step is off. */
+  GROQ_API_KEY: secret,
+  GEMINI_API_KEY: secret,
+  OPENROUTER_API_KEY: secret,
+  OPENROUTER_MODEL: modelName("openai/gpt-oss-120b:free"),
+  OLLAMA_MODEL: secret,
+  OLLAMA_BASE_URL: blankAsUnset(z.string().url().default("http://host.docker.internal:11434/v1")),
+  AI_FAST_MODEL: modelName("openai/gpt-oss-120b"),
+  AI_WRITE_MODEL: modelName("gemini-3.8-flash"),
+  GROQ_TPM: positive(6000),
+  GROQ_RPM: positive(30),
+  GEMINI_RPM: positive(10),
+  AI_MAX_CALLS_PER_RUN: positive(25),
+  AI_DAILY_CALL_CAP: positive(300),
 });
 
 export type WorkerEnv = z.infer<typeof schema>;

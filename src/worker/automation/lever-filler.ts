@@ -1,0 +1,504 @@
+import { FormNotFoundError } from "./form-not-found";
+import { isBesideSignature, type AckCategory } from "@/domain/acknowledgments";
+import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
+import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, matchLanguageOptions, matchOption, pronounCandidates, type FieldKind } from "@/domain/form-field-mapping";
+import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
+import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
+import { ActionError } from "./greenhouse/actions";
+import { boundedWait } from "./greenhouse/settle";
+import { challengeShowing, installNameShim, loginWall } from "./greenhouse-filler";
+import { LEVER_DESCRIPTION, visitForDescription } from "./job-description";
+import { LeverActor } from "./lever/actions";
+import { enumerateLeverFields, leverFieldsSchema, LEVER_FORM_SELECTOR, type LeverField } from "./lever/enumerate";
+import type { Place } from "./lever/location";
+import { gotoWithRetry } from "./navigation";
+import { withValues } from "./recheck";
+import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
+
+/**
+ * Lever hosted postings (jobs.lever.co, jobs.eu.lever.co). Same hard rules as Greenhouse (CLAUDE.md "Form filling"):
+ * never submits, hands CAPTCHAs / logins / unknown required fields to a human, always ends at FINAL_REVIEW. The only
+ * page actions are in LeverActor.
+ */
+
+const HOSTS = new Set(["jobs.lever.co", "jobs.eu.lever.co"]);
+
+export function isLeverUrl(url: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const u = new URL(url);
+  return u.protocol === "https:" && HOSTS.has(u.hostname.toLowerCase());
+}
+
+/** `<posting>` -> `<posting>/apply` (query kept). */
+export function leverApplyUrl(url: string): string {
+  const u = new URL(url);
+  const path = u.pathname.replace(/\/+$/, "");
+  u.pathname = path.endsWith("/apply") ? path : `${path}/apply`;
+  u.hash = "";
+  return u.toString();
+}
+
+/** `<posting>/apply` -> `<posting>`: the page that carries the job description. */
+export function leverPostingUrl(url: string): string {
+  const u = new URL(url);
+  u.pathname = u.pathname.replace(/\/+$/, "").replace(/\/apply$/, "");
+  u.hash = "";
+  return u.toString();
+}
+
+export interface LeverOptions {
+  formWaitMs?: number;
+  pollMs?: number;
+  fieldTimeoutMs?: number;
+  /** Grace for a timed-out field action to finish before the actor stops acting. */
+  stuckGraceMs?: number;
+  optionWaitMs?: number;
+  settleLoadMs?: number;
+  settleIdleMs?: number;
+  settlePauseMs?: number;
+  /** Pause after the resume upload, so Lever's "auto-read" prefill lands before we write our own values (default 4s). */
+  parsePauseMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  maxHandoffs?: number;
+}
+
+const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const HIDDEN_LOCATION = 'input[name="selectedLocation"]';
+
+export async function readLeverFields(page: PageLike, tag: boolean): Promise<LeverField[]> {
+  await page.evaluate(installNameShim, undefined);
+  const parsed = leverFieldsSchema.safeParse(await page.evaluate(enumerateLeverFields, { tag }));
+  if (!parsed.success) throw new Error("Lever form enumeration returned an unexpected shape");
+  return parsed.data;
+}
+
+/** Read-only: Lever's "thanks" page. Page text only counts once the application form is gone. */
+export async function leverConfirmationShown(page: PageLike): Promise<boolean> {
+  if (URL.canParse(page.url()) && /\/thanks\/?$/.test(new URL(page.url()).pathname)) return true;
+  if ((await page.locator(LEVER_FORM_SELECTOR).count()) > 0) return false;
+  const html = (await page.content()).toLowerCase();
+  return ["application submitted!", "thanks for applying", "thank you for applying", "your application has been submitted"].some((t) => html.includes(t));
+}
+
+type Plan =
+  | { kind: "TEXT"; value: string; ack?: AckCategory[] }
+  | { kind: "SELECT"; value: string; ack?: AckCategory[] }
+  | { kind: "CHECK"; selectors: string[]; ack?: AckCategory[] }
+  | { kind: "LOCATION"; place: Place }
+  | { kind: "HUMAN" }
+  | { kind: "SKIP" };
+
+const FIXED_LABELS: Readonly<Record<string, string>> = {
+  name: "Full name",
+  email: "Email",
+  phone: "Phone",
+  org: "Current company",
+  "urls[LinkedIn]": "LinkedIn URL",
+  "urls[GitHub]": "GitHub URL",
+  "urls[Portfolio]": "Portfolio URL",
+  "eeo[gender]": "Gender",
+  "eeo[race]": "Race",
+  "eeo[veteran]": "Veteran status",
+  "eeo[disability]": "Disability status",
+};
+
+/** Fields the resume "auto-read" may prefill: our saved value replaces whatever is there. */
+const OVERWRITE = /^(name|email|phone|org|location|urls\[.*\])$/;
+
+const isEeoName = (name: string): boolean => /^(eeo|surveysResponses)\[/.test(name);
+
+function planEeoField(f: LeverField, eeo: EeoAnswers | null): Plan {
+  const leave: Plan = f.required ? { kind: "HUMAN" } : { kind: "SKIP" };
+  const label = FIXED_LABELS[f.name];
+  // Only the four standard selects; signatures, dates and survey questions are never filled.
+  if (!eeo || !label || f.kind !== "select") return leave;
+  const options = f.options ?? [];
+  const value = (f.name === "eeo[race]" ? chooseCombinedRace(eeo, options) : null) ?? mapEeoOptions(label, eeo, options)?.[0];
+  return value === undefined ? leave : { kind: "SELECT", value };
+}
+
+/** The plan for an agreement or signature field; null when it is neither. */
+function planAcknowledgment(f: LeverField, answers: FillerContext["profile"]["answers"], besideSignature: boolean): Plan | null {
+  if (f.kind === "file" || f.kind === "unknown") return null;
+  const result = mapAcknowledgment({ label: f.label, kind: f.kind, required: f.required, besideSignature, ...(f.options ? { options: f.options } : {}) }, answers);
+  if (!result) return null;
+  const leave: Plan = f.required ? { kind: "HUMAN" } : { kind: "SKIP" };
+  if (result.kind !== "VALUE") return leave;
+  const ack = result.ack;
+  if (result.value === true) return { kind: "CHECK", selectors: [f.selector], ack };
+  const value = Array.isArray(result.value) ? result.value[0] : result.value;
+  if (typeof value !== "string") return leave;
+  if (f.kind === "select") return { kind: "SELECT", value, ack };
+  if (f.kind === "radio" || f.kind === "checkboxes") {
+    const selector = f.optionSelectors?.[(f.options ?? []).indexOf(value)];
+    return selector ? { kind: "CHECK", selectors: [selector], ack } : leave;
+  }
+  return { kind: "TEXT", value, ack };
+}
+
+export function planLeverField(f: LeverField, profile: FillerContext["profile"], eeo: EeoAnswers | null, besideSignature = false): Plan {
+  const { answers } = profile;
+  const leave: Plan = f.required ? { kind: "HUMAN" } : { kind: "SKIP" };
+  if (isEeoName(f.name)) return planEeoField(f, eeo);
+  if (f.name === "location") return answers.city ? { kind: "LOCATION", place: { city: answers.city, region: answers.region } } : leave;
+  const acknowledgment = planAcknowledgment(f, answers, besideSignature);
+  if (acknowledgment) return acknowledgment;
+  // No rule answers essays or clearance questions (the AI step may draft essays, never clearance).
+  if ((f.kind === "textarea" && !isSpokenLanguageLabel(f.label)) || /\bclearance\b/i.test(f.label)) return leave;
+  if (f.kind === "checkbox" || f.kind === "checkboxes") {
+    const graduation = mapGraduationConfirmation({ ...f, kind: f.kind }, answers.educationEnd);
+    if (graduation?.kind === "VALUE") {
+      if (graduation.value === true) return { kind: "CHECK", selectors: [f.selector] };
+      const hit = Array.isArray(graduation.value) ? graduation.value[0] : undefined;
+      const selector = hit === undefined ? undefined : f.optionSelectors?.[(f.options ?? []).indexOf(hit)];
+      return selector ? { kind: "CHECK", selectors: [selector] } : leave;
+    }
+    if (graduation) return leave;
+  }
+  if (f.kind === "checkboxes" && isSpokenLanguageLabel(f.label)) {
+    const hits = matchLanguageOptions(f.options ?? [], answers.languages ?? []);
+    const selectors = hits.flatMap((o) => f.optionSelectors?.[(f.options ?? []).indexOf(o)] ?? []);
+    return selectors.length > 0 && selectors.length === hits.length ? { kind: "CHECK", selectors } : leave;
+  }
+  if (f.kind === "checkboxes") {
+    // Never guessed: only a saved answer (pronouns, languages) ticks a box.
+    if (!/pronoun/i.test(f.label) || !answers.pronouns) return leave;
+    const hit = matchOption(f.options ?? [], pronounCandidates(answers.pronouns));
+    const selector = hit === null ? undefined : f.optionSelectors?.[(f.options ?? []).indexOf(hit)];
+    return selector ? { kind: "CHECK", selectors: [selector] } : leave;
+  }
+  const kind: FieldKind = f.kind;
+  const result = mapField(
+    { key: f.selector, label: FIXED_LABELS[f.name] ?? f.label, kind, required: f.required, ...(f.options ? { options: f.options } : {}) },
+    answers,
+    eeo,
+  );
+  if (result.kind === "NEEDS_HUMAN") return { kind: "HUMAN" };
+  if (result.kind !== "VALUE" || typeof result.value !== "string") return leave;
+  if (f.kind === "select") return { kind: "SELECT", value: result.value };
+  if (f.kind === "radio") {
+    const selector = f.optionSelectors?.[(f.options ?? []).indexOf(result.value)];
+    return selector ? { kind: "CHECK", selectors: [selector] } : leave;
+  }
+  return { kind: "TEXT", value: result.value };
+}
+
+const labelForLog = (label: string): string => label.replace(/\s+/g, " ").trim().slice(0, 90);
+
+interface Outcome {
+  outcome: string;
+  optionsSeen?: number;
+  optionsSample?: string[];
+}
+
+export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
+  const formWaitMs = opts.formWaitMs ?? 15_000;
+  const pollMs = opts.pollMs ?? 500;
+  const sleep = opts.sleep ?? realSleep;
+  const maxHandoffs = opts.maxHandoffs ?? 5;
+  const fieldTimeoutMs = opts.fieldTimeoutMs ?? 8_000;
+  const optionWaitMs = opts.optionWaitMs ?? 6_000;
+  const settleLoadMs = opts.settleLoadMs ?? 8_000;
+  const settleIdleMs = opts.settleIdleMs ?? 6_000;
+  const settlePauseMs = opts.settlePauseMs ?? 1_000;
+  const parsePauseMs = opts.parsePauseMs ?? 4_000;
+
+  return {
+    matches: isLeverUrl,
+    recheck: async (page) =>
+      withValues(page, (await readLeverFields(page, false)).map((f) => ({
+        ...f, label: FIXED_LABELS[f.name] ?? f.label, eeoSection: isEeoName(f.name),
+      }))),
+
+    async *run({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report }): AsyncGenerator<StepResult> {
+      const log: AutomationLog = logIn ?? (() => undefined);
+      const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
+
+      async function* clearBlockers(): AsyncGenerator<StepResult> {
+        for (let i = 0; i < maxHandoffs; i++) {
+          signal.throwIfAborted();
+          if (await challengeShowing(page)) {
+            yield { kind: "NEEDS_HUMAN", reason: "CAPTCHA", isResolved: async (p) => !(await challengeShowing(p)) };
+            continue;
+          }
+          if (await loginWall(page)) {
+            yield { kind: "NEEDS_HUMAN", reason: "LOGIN_REQUIRED", isResolved: async (p) => !(await loginWall(p)) };
+            continue;
+          }
+          return;
+        }
+        throw new Error("Lever page still blocked after repeated human handoffs");
+      }
+
+      signal.throwIfAborted();
+      // Only for the AI step: the description lives on the posting page, before /apply.
+      const posting = ai
+        ? await visitForDescription(page, leverPostingUrl(jobUrl), { selectors: LEVER_DESCRIPTION, bodyFallback: true }, { ats: "lever", signal, log, sleep, settleLoadMs, settleIdleMs })
+        : null;
+      await gotoWithRetry(page, leverApplyUrl(jobUrl), { sleep, signal, log });
+      await page.waitForLoadState("domcontentloaded");
+      yield* clearBlockers();
+
+      const polls = Math.max(1, Math.ceil(formWaitMs / pollMs));
+      for (let i = 0; (await page.locator(LEVER_FORM_SELECTOR).count()) === 0; i++) {
+        signal.throwIfAborted();
+        if (i >= polls) throw new FormNotFoundError("Lever application form not found on the page");
+        await sleep(pollMs);
+      }
+      const loaded = await boundedWait(() => page.waitForLoadState("load"), settleLoadMs);
+      const idle = await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
+      signal.throwIfAborted();
+      await sleep(settlePauseMs);
+      log("lever.settle", { settled: loaded && idle });
+      yield* clearBlockers();
+
+      let fields = await readLeverFields(page, true);
+      log("lever.fields_found", { count: fields.length });
+      if (fields.length === 0) throw new FormNotFoundError("Lever form has no recognizable fields");
+      yield { kind: "CONTINUE" };
+
+      const needHuman = new Set<string>();
+      const outcomes = new Map<string, Outcome>();
+      const degrade = (f: LeverField, e: ActionError, flag: boolean) => {
+        log("lever.field_degraded", { code: e.code, kind: f.kind, required: f.required });
+        outcomes.set(f.selector, {
+          outcome: `DEGRADED:${e.code}`,
+          // Never option texts for demographic questions.
+          ...(!isEeoName(f.name) && e.optionsSeen !== undefined ? { optionsSeen: e.optionsSeen, optionsSample: e.optionsSample } : {}),
+        });
+        if (flag) needHuman.add(f.selector);
+      };
+
+      // ---- resume FIRST: Lever reads it and prefills name/email/..., which the fill stage then overwrites ----
+      const isResume = (f: LeverField) => f.kind === "file" && (f.name === "resume" || /\b(resume|cv)\b/i.test(f.label));
+      let uploaded = false;
+      for (const f of fields.filter(isResume)) {
+        signal.throwIfAborted();
+        if (!profile.resume) {
+          outcomes.set(f.selector, { outcome: "RESUME_MISSING" });
+          if (f.required) needHuman.add(f.selector);
+          continue;
+        }
+        try {
+          await actor.uploadResume(f.selector, profile.resume);
+          let stuck = false;
+          for (let i = 0; i < 10 && !stuck; i++) {
+            signal.throwIfAborted();
+            stuck = (await readLeverFields(page, false)).some((r) => r.selector === f.selector && r.filled);
+            if (!stuck) await sleep(500);
+          }
+          if (!stuck) throw new ActionError("NOT_STUCK");
+          outcomes.set(f.selector, { outcome: "RESUME_UPLOADED" });
+          uploaded = true;
+        } catch (e) {
+          signal.throwIfAborted();
+          if (!(e instanceof ActionError)) throw e;
+          degrade(f, e, f.required);
+        }
+      }
+      if (uploaded) {
+        await sleep(parsePauseMs);
+        fields = await readLeverFields(page, true);
+      }
+      yield { kind: "CONTINUE" };
+
+      // ---- fill ----
+      async function apply(f: LeverField, plan: Plan): Promise<void> {
+        switch (plan.kind) {
+          case "TEXT":
+            await actor.fillText(f.selector, plan.value); // checked by the verify pass below
+            return;
+          case "SELECT":
+            await actor.selectOption(f.selector, plan.value);
+            return;
+          case "CHECK":
+            for (const s of plan.selectors) await actor.check(s);
+            return;
+          case "LOCATION":
+            await actor.pickLocation(f.selector, plan.place, HIDDEN_LOCATION);
+            return;
+          default:
+            throw new ActionError("REFUSED");
+        }
+      }
+
+      /** Does the field still hold what we put there? Text values are compared (phones by digits), the rest by state. */
+      async function holds(f: LeverField, plan: Plan, latest?: Map<string, LeverField>): Promise<boolean> {
+        if (plan.kind !== "TEXT") return latest?.get(f.selector)?.filled === true;
+        const got = (await actor.readValue(f.selector)).trim();
+        const want = plan.value.trim();
+        if (f.kind === "tel" || f.name === "phone") return got.replace(/\D/g, "").endsWith(want.replace(/\D/g, ""));
+        return got.toLowerCase() === want.toLowerCase();
+      }
+
+      const filledNow: { field: LeverField; plan: Plan }[] = [];
+      for (const f of fields) {
+        signal.throwIfAborted();
+        if (isResume(f)) continue;
+        if (f.filled && !OVERWRITE.test(f.name)) {
+          outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
+          continue;
+        }
+        const plan: Plan = f.kind === "file" ? (f.required ? { kind: "HUMAN" } : { kind: "SKIP" }) : planLeverField(f, profile, eeo ?? null, isBesideSignature(fields.map((x) => x.label), fields.indexOf(f)));
+        if (plan.kind === "HUMAN" || plan.kind === "SKIP") {
+          outcomes.set(f.selector, { outcome: f.filled ? "ALREADY_FILLED" : plan.kind === "HUMAN" ? "NEEDS_HUMAN_MAPPER" : "SKIPPED" });
+          if (plan.kind === "HUMAN" && !f.filled) needHuman.add(f.selector);
+          continue;
+        }
+        try {
+          await apply(f, plan);
+          outcomes.set(f.selector, { outcome: "FILLED" });
+          filledNow.push({ field: f, plan });
+        } catch (e) {
+          signal.throwIfAborted();
+          if (!(e instanceof ActionError)) throw e;
+          // A location that could not be chosen is always shown to the human: typed text alone is not an answer.
+          degrade(f, e, f.required || plan.kind === "LOCATION");
+        }
+      }
+
+      // ---- verify once, refill once (late resume parsing or hydration can overwrite) ----
+      const snapshot = async () => new Map((await readLeverFields(page, false)).map((r) => [r.selector, r]));
+      let latest = await snapshot();
+      let refills = 0;
+      for (const { field, plan } of filledNow) {
+        signal.throwIfAborted();
+        try {
+          if (await holds(field, plan, latest)) continue;
+          refills += 1;
+          await apply(field, plan);
+          latest = await snapshot();
+          if (!(await holds(field, plan, latest))) throw new ActionError("NOT_STUCK");
+        } catch (e) {
+          signal.throwIfAborted();
+          if (!(e instanceof ActionError)) throw e;
+          degrade(field, e, field.required);
+        }
+      }
+      log("lever.refill", { count: refills });
+      latest = await snapshot();
+
+      // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
+      let aiDetail: string | undefined;
+      if (ai) {
+        const candidates = fields.flatMap((f): AiCandidate[] => {
+          if (!needHuman.has(f.selector) || outcomes.get(f.selector)?.outcome !== "NEEDS_HUMAN_MAPPER" || isEeoName(f.name)) return [];
+          if (f.kind !== "text" && f.kind !== "textarea" && f.kind !== "select" && f.kind !== "radio" && f.kind !== "checkboxes" && f.kind !== "checkbox") return [];
+          const kind = f.kind;
+          const selectorFor = (option: string): string => {
+            const s = f.optionSelectors?.[(f.options ?? []).indexOf(option)];
+            if (!s) throw new ActionError("NO_OPTION");
+            return s;
+          };
+          return [
+            {
+              question: {
+                id: f.selector,
+                label: f.label,
+                kind,
+                required: f.required,
+                multi: kind === "checkboxes",
+                ...(f.options ? { options: f.options } : {}),
+                ...(f.maxLength ? { maxLength: f.maxLength } : {}),
+              },
+              apply: async (answer) => {
+                const first = answer[0] ?? "";
+                if (kind === "text" || kind === "textarea") return apply(f, { kind: "TEXT", value: first });
+                if (kind === "select") return apply(f, { kind: "SELECT", value: first });
+                return apply(f, { kind: "CHECK", selectors: answer.map(selectorFor) });
+              },
+            },
+          ];
+        });
+        if (candidates.length > 0) {
+          const result = await runAiStep(ai, candidates, {
+            signal,
+            log,
+            posting,
+            ...(report ? { report } : {}),
+            filled: async (ids) => {
+              latest = await snapshot();
+              return new Set(ids.filter((id) => latest.get(id)?.filled === true));
+            },
+          });
+          for (const id of result.answered) {
+            needHuman.delete(id);
+            outcomes.set(id, { outcome: "AI_ANSWERED" });
+          }
+          aiDetail = aiReviewDetail(result.labels);
+        }
+      }
+
+      /** What the review screen says about one field. */
+      function reviewOf(f: LeverField, outcome: string): [FillOutcome, FillSource, string | readonly string[] | undefined] {
+        if (outcome === "ALREADY_FILLED") return ["FILLED", "page", undefined];
+        if (outcome === "RESUME_UPLOADED") return ["FILLED", "profile", profile.resume?.name];
+        if (outcome.startsWith("DEGRADED:")) return ["FAILED", "none", undefined];
+        const plan = filledNow.find((done) => done.field.selector === f.selector)?.plan;
+        if (outcome !== "FILLED" || !plan) return [unfilledOutcome(f.required), "none", undefined];
+        const value =
+          plan.kind === "TEXT" || plan.kind === "SELECT"
+            ? plan.value
+            : plan.kind === "LOCATION"
+              ? [plan.place.city, plan.place.region].filter(Boolean).join(", ")
+              : plan.kind === "CHECK"
+                ? plan.selectors.map((s) => f.options?.[(f.optionSelectors ?? []).indexOf(s)] ?? "").filter(Boolean)
+                : undefined;
+        return ["FILLED", ruleSource(f.label), value];
+      }
+
+      const counts: Record<string, number> = {};
+      for (const f of fields) {
+        const o = outcomes.get(f.selector) ?? { outcome: "SKIPPED" };
+        counts[o.outcome] = (counts[o.outcome] ?? 0) + 1;
+        const done = filledNow.find((d) => d.field.selector === f.selector)?.plan;
+        if (o.outcome === "FILLED" && done && (done.kind === "TEXT" || done.kind === "SELECT" || done.kind === "CHECK")) {
+          for (const category of done.ack ?? []) log("lever.auto_ack", { category });
+        }
+        log("lever.field", {
+          label: labelForLog(f.label),
+          kind: f.kind,
+          required: f.required,
+          filled: latest.get(f.selector)?.filled ?? f.filled,
+          outcome: o.outcome,
+          ...(o.optionsSeen !== undefined ? { optionsSeen: o.optionsSeen } : {}),
+          ...(o.optionsSample !== undefined ? { optionsSample: o.optionsSample } : {}),
+        });
+        // AI answers were reported by the AI step itself.
+        if (report && o.outcome !== "AI_ANSWERED") {
+          const [outcome, source, value] = reviewOf(f, o.outcome);
+          report(reportEntry({ label: FIXED_LABELS[f.name] ?? f.label, kind: f.kind, required: f.required, outcome, source: isEeoName(f.name) ? "eeo" : source, value }));
+        }
+      }
+      log("lever.summary", counts);
+      yield { kind: "CONTINUE" };
+
+      if (needHuman.size > 0) {
+        const selectors = [...needHuman];
+        log("lever.needs_human_fields", { count: selectors.length });
+        yield {
+          kind: "NEEDS_HUMAN",
+          reason: "UNKNOWN_FIELD",
+          ...(aiDetail ? { detail: aiDetail } : {}),
+          isResolved: async (p) => {
+            const now = new Map((await readLeverFields(p, false)).map((r) => [r.selector, r]));
+            return selectors.every((s) => now.get(s)?.filled === true);
+          },
+        };
+      }
+
+      // ---- final review: a human presses Submit (and solves hCaptcha). We only watch for the thanks page. ----
+      for (let i = 0; i < maxHandoffs; i++) {
+        signal.throwIfAborted();
+        if (await leverConfirmationShown(page)) {
+          yield { kind: "SUBMITTED" };
+          return;
+        }
+        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: leverConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}) };
+      }
+      throw new Error("Lever application was not submitted after repeated final-review handoffs");
+    },
+  };
+}
+
+export const leverFiller = createLeverFiller();

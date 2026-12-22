@@ -4,6 +4,8 @@ import type { LocatorLike, PageLike, StepResult } from "./types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 
 const unused = {
+  press: async () => undefined,
+  pressSequentially: async () => undefined,
   inputValue: async () => "",
   isChecked: async () => false,
   selectOption: async () => undefined,
@@ -11,6 +13,8 @@ const unused = {
   setInputFiles: async () => undefined,
   nth: (): LocatorLike => ({ ...unused, count: async () => 0, fill: async () => undefined, click: async () => undefined, nth: unused.nth }),
   allTextContents: async () => [],
+  getAttribute: async () => null,
+  locator: (): LocatorLike => ({ ...unused, count: async () => 0, fill: async () => undefined, click: async () => undefined }),
 };
 
 /** A scripted fake site: url -> which markers exist. */

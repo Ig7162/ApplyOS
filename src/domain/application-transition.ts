@@ -10,6 +10,7 @@ export const FAILURE_CODES = [
   "WORKER_SHUTDOWN",
   "RUNNER_LOST",
   "AUTOMATION_ERROR",
+  "NETWORK_ERROR",
 ] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 

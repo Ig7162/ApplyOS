@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { DraftCard } from "@/components/outreach/draft-card";
@@ -9,7 +11,7 @@ import { listOwnedOutreachDrafts } from "@/db/outreach-queries";
 import { env } from "@/lib/env";
 import { verifySession } from "@/lib/session";
 
-export default async function OutreachPage() {
+async function OutreachContent() {
   const { userId } = await verifySession();
   const [drafts, applications] = await Promise.all([listOwnedOutreachDrafts(db, userId), listApplications(db, userId)]);
   const sendDelaySeconds = Math.round(env.OUTREACH_SEND_DELAY_MS / 1000);
@@ -63,5 +65,13 @@ export default async function OutreachPage() {
         </ul>
       )}
     </main>
+  );
+}
+
+export default function OutreachPage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <OutreachContent />
+    </Suspense>
   );
 }

@@ -1,4 +1,8 @@
 import type { CandidateAnswers } from "@/domain/candidate-answers";
+import type { EeoAnswers } from "@/domain/eeo-mapping";
+import type { RecheckField } from "@/domain/fill-recheck";
+import type { FillReportEntry } from "@/domain/fill-report";
+import type { AiSession } from "../ai/session";
 
 /** A file held in memory, handed to the browser as a payload (no path needs to exist inside the runner). */
 export interface FileUpload {
@@ -12,6 +16,8 @@ export interface LocatorLike {
   count(): Promise<number>;
   fill(value: string): Promise<void>;
   click(): Promise<void>;
+  press(key: string): Promise<void>;
+  pressSequentially(text: string, options?: { delay?: number }): Promise<void>;
   inputValue(): Promise<string>;
   isChecked(): Promise<boolean>;
   selectOption(value: string): Promise<unknown>;
@@ -19,9 +25,14 @@ export interface LocatorLike {
   setInputFiles(files: FileUpload): Promise<void>;
   nth(index: number): LocatorLike;
   allTextContents(): Promise<string[]>;
+  getAttribute(name: string): Promise<string | null>;
+  /** Sub-locator scoped to this locator's element(s) (CSS or `xpath=`). */
+  locator(selector: string): LocatorLike;
 }
 export interface PageLike {
   url(): string;
+  /** The page's frames, main one included. Optional: only counted for diagnostics. */
+  frames?(): readonly unknown[];
   goto(url: string): Promise<unknown>;
   content(): Promise<string>;
   locator(selector: string): LocatorLike;
@@ -36,10 +47,13 @@ export type StepResult =
   | { kind: "CONTINUE" }
   | { kind: "SUBMITTED" }
   /** Automation stops all input. `isResolved` is polled READ-ONLY while the human acts. */
-  | { kind: "NEEDS_HUMAN"; reason: HumanReason; isResolved: (page: PageLike) => Promise<boolean> };
+  | { kind: "NEEDS_HUMAN"; reason: HumanReason; isResolved: (page: PageLike) => Promise<boolean>; detail?: string };
 
-/** Structured, PII-free event sink: codes and counts only, never field labels or values. */
-export type AutomationLog = (event: string, data?: Record<string, string | number | boolean>) => void;
+/**
+ * Structured, PII-free event sink: codes, counts, and page content (field labels, option texts) only; never values
+ * typed or selected, and never profile data.
+ */
+export type AutomationLog = (event: string, data?: Record<string, string | number | boolean | readonly string[]>) => void;
 
 export interface FillerContext {
   page: PageLike;
@@ -52,10 +66,21 @@ export interface FillerContext {
     answers: CandidateAnswers;
     resume: FileUpload | null;
   };
+  /**
+   * Decrypted voluntary self-ID answers, present ONLY when the user consented and the answers could be read. Sensitive:
+   * never log it or anything derived from it, and never put it in an error message. Null/absent = leave EEO fields blank.
+   */
+  eeo?: EeoAnswers | null;
   log?: AutomationLog;
+  /** Records one field for the review screen. Build entries with `reportEntry` (it sanitizes values). Never log them. */
+  report?: (entry: FillReportEntry) => void;
+  /** The AI step for fields the rules cannot answer. Absent = no AI (no provider configured). */
+  ai?: AiSession;
 }
 
 export interface FormFiller {
   matches(url: string): boolean;
   run(ctx: FillerContext): AsyncGenerator<StepResult>;
+  /** READ-ONLY look at the form while a human works on it: enumerate, never tag or act. Absent = no rechecks. */
+  recheck?(page: PageLike, jobUrl: string): Promise<RecheckField[]>;
 }

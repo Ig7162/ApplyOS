@@ -1,10 +1,14 @@
 import { z } from "zod";
+import { findRegion } from "./regions";
+import { normalizeGpa } from "./saved-choice";
 import {
   applicationPreferencesSchema,
+  commonAnswersSchema,
   eeoDefaultsSchema,
   resumeDataSchema,
   EEO_ALL_DECLINE,
   type ApplicationPreferences,
+  type CommonAnswers,
   type EeoDefaults,
   type ResumeData,
 } from "@/db/types";
@@ -14,6 +18,7 @@ import {
 export interface ParsedProfile {
   resumeData: ResumeData;
   preferences: ApplicationPreferences;
+  commonAnswers: CommonAnswers;
   /** What the user chose for EEO, before the server stamps consent time. */
   eeo: { consent: boolean; values: Omit<EeoDefaults, "consentedAt"> };
 }
@@ -52,6 +57,15 @@ const lines = (v: string): string[] =>
   v.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 50);
 const csv = (v: string): string[] => v.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 50);
 
+/** Comma-separated, trimmed, de-duplicated ignoring case. Too many or too long is left for the schema to reject. */
+function parseLanguages(v: string): string[] {
+  const seen = new Map<string, string>();
+  for (const item of v.split(",").map((s) => s.trim()).filter(Boolean)) {
+    if (!seen.has(item.toLowerCase())) seen.set(item.toLowerCase(), item);
+  }
+  return [...seen.values()];
+}
+
 /** "Languages: TypeScript, Go" -> { name, keywords }. A line without a colon is a single skill. */
 export function parseSkills(text: string): { name: string; keywords: string[] }[] {
   return lines(text).map((line) => {
@@ -63,6 +77,11 @@ export function parseSkills(text: string): { name: string; keywords: string[] }[
 
 function tri(v: string): boolean | undefined {
   return v === "yes" ? true : v === "no" ? false : undefined;
+}
+
+/** Select value -> boolean | null ("" = not set). Anything else is left for the schema to reject. */
+function triOrNull(v: string): boolean | null | string {
+  return v === "yes" ? true : v === "no" ? false : v === "" ? null : v;
 }
 
 export function parseProfileForm(fd: FormData): ProfileParseResult {
@@ -81,7 +100,8 @@ export function parseProfileForm(fd: FormData): ProfileParseResult {
     field: opt(e.field ?? ""),
     startDate: opt(e.startDate ?? ""),
     endDate: opt(e.endDate ?? ""),
-    gpa: opt(e.gpa ?? ""),
+    // An unreadable value is kept as typed so the check below can report it.
+    gpa: opt(normalizeGpa(e.gpa ?? "") ?? e.gpa ?? ""),
   }));
 
   const resume = resumeDataSchema.safeParse({
@@ -117,6 +137,31 @@ export function parseProfileForm(fd: FormData): ProfileParseResult {
     earliestStartDate: opt(str(fd, "earliestStartDate")),
   });
 
+  const stateInput = str(fd, "residenceState");
+  const region = stateInput === "" ? null : findRegion(stateInput);
+  const common = commonAnswersSchema.safeParse({
+    authorizedToWorkUS: triOrNull(str(fd, "authorizedToWorkUS")),
+    needsSponsorshipNow: triOrNull(str(fd, "needsSponsorshipNow")),
+    needsSponsorshipFuture: triOrNull(str(fd, "needsSponsorshipFuture")),
+    residenceState: region ? region.name : null,
+    referralSource: opt(str(fd, "referralSource")) ?? null,
+    pronouns: opt(str(fd, "pronouns")) ?? null,
+    previouslyEmployedAtEmployer: triOrNull(str(fd, "previouslyEmployedAtEmployer")),
+    inOfficeOk: opt(str(fd, "inOfficeOk")) ?? null,
+    languages: parseLanguages(str(fd, "languages")),
+    is18OrOlder: triOrNull(str(fd, "is18OrOlder")),
+    preferredCodingLanguage: opt(str(fd, "preferredCodingLanguage")) ?? null,
+    governmentOfficial: triOrNull(str(fd, "governmentOfficial")),
+    relativeOfGovernmentOfficial: triOrNull(str(fd, "relativeOfGovernmentOfficial")),
+    conflictOfInterest: triOrNull(str(fd, "conflictOfInterest")),
+    referredBySeniorLeader: triOrNull(str(fd, "referredBySeniorLeader")),
+    aiToolsUsage: opt(str(fd, "aiToolsUsage")) ?? null,
+    autoAcknowledge: fd.get("autoAcknowledge") === "on",
+    autoAcceptArbitration: fd.get("autoAcceptArbitration") === "on",
+    eSignatureName: opt(str(fd, "eSignatureName")) ?? null,
+    autoESign: fd.get("autoESign") === "on",
+  });
+
   const consent = fd.get("eeoConsent") === "on";
   const eeoValues = eeoDefaultsSchema.omit({ consentedAt: true }).safeParse({
     gender: consent ? str(fd, "eeoGender") || "DECLINE" : "DECLINE",
@@ -135,10 +180,22 @@ export function parseProfileForm(fd: FormData): ProfileParseResult {
   if (!prefs.success) {
     for (const issue of prefs.error.issues) fieldErrors[`pref.${issue.path.join(".")}`] = issue.message;
   }
+  if (!common.success) {
+    for (const issue of common.error.issues) fieldErrors[`common.${issue.path.join(".")}`] = issue.message;
+    if (common.error.issues.some((issue) => issue.path[0] === "languages")) {
+      fieldErrors["common.languages"] = "Enter at most 10 languages, each 40 characters or fewer";
+    }
+  }
+  if (stateInput !== "" && !region) fieldErrors["common.residenceState"] = "Enter a US state or Canadian province (name or two-letter code)";
+  education.forEach((e, i) => {
+    if (e.gpa !== undefined && normalizeGpa(e.gpa) === null) fieldErrors[`education.${i}.gpa`] = "Enter a number like 3.4 (4.0 or 5.0 scale), or leave it blank";
+  });
   if (!eeoValues.success) fieldErrors["eeo"] = "Invalid EEO selection";
-  if (!resume.success || !prefs.success || !eeoValues.success) return { ok: false, fieldErrors };
+  if (!resume.success || !prefs.success || !common.success || !eeoValues.success || Object.keys(fieldErrors).length > 0) {
+    return { ok: false, fieldErrors };
+  }
 
-  return { ok: true, value: { resumeData: resume.data, preferences: prefs.data, eeo: { consent, values: eeoValues.data } } };
+  return { ok: true, value: { resumeData: resume.data, preferences: prefs.data, commonAnswers: common.data, eeo: { consent, values: eeoValues.data } } };
 }
 
 /**

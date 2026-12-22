@@ -86,4 +86,22 @@ describe("cdp-guard", () => {
       badChrome.close();
     }
   });
+
+  it("answers 503 within the timeout when Chrome accepts the request but never responds", async () => {
+    const hung = http.createServer(() => {});
+    await new Promise<void>((r) => hung.listen(0, "127.0.0.1", r));
+    const g = createCdpGuard({ secret: SECRET, chromeHost: "127.0.0.1", chromePort: (hung.address() as AddressInfo).port, chromeTimeoutMs: 200 });
+    await new Promise<void>((r) => g.listen(0, "127.0.0.1", r));
+    const port = (g.address() as AddressInfo).port;
+    try {
+      const started = Date.now();
+      const status = await new Promise<number>((r) => http.get({ port, path: "/healthz" }, (res) => r(res.statusCode ?? 0)));
+      expect(status).toBe(503);
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      g.close();
+      hung.closeAllConnections();
+      hung.close();
+    }
+  });
 });

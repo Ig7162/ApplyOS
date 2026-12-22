@@ -70,8 +70,10 @@ describe("docker client through DOCKER_HOST", () => {
     const client = createDockerClient(new Docker());
     const spec = testSpec();
 
-    const id = await client.createAndStart(spec);
+    const onCreated = vi.fn();
+    const id = await client.createAndStart(spec, onCreated);
     expect(id).toBe("abc123");
+    expect(onCreated).toHaveBeenCalledTimes(1);
     await client.listManaged("h1");
     await client.stopAndRemove(id);
 

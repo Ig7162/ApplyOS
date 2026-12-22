@@ -1,0 +1,1 @@
+ALTER TABLE "candidate_profiles" ADD COLUMN "common_answers" jsonb DEFAULT '{}'::jsonb NOT NULL;

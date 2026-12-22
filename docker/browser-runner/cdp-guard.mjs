@@ -5,7 +5,7 @@ import net from "node:net";
 import { timingSafeEqual } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
-export function createCdpGuard({ secret, chromeHost = "127.0.0.1", chromePort = 9222 }) {
+export function createCdpGuard({ secret, chromeHost = "127.0.0.1", chromePort = 9222, chromeTimeoutMs = 3000 }) {
   const expected = Buffer.from(`Bearer ${secret}`);
 
   const authorized = (header) => {
@@ -16,7 +16,7 @@ export function createCdpGuard({ secret, chromeHost = "127.0.0.1", chromePort = 
 
   const chromeJson = (path) =>
     new Promise((resolve, reject) => {
-      http
+      const req = http
         .get({ host: chromeHost, port: chromePort, path, headers: { Host: `127.0.0.1:${chromePort}` } }, (res) => {
           let body = "";
           res.on("data", (c) => (body += c));
@@ -32,6 +32,8 @@ export function createCdpGuard({ secret, chromeHost = "127.0.0.1", chromePort = 
           });
         })
         .on("error", reject);
+      // Covers connect and response: a wedged Chrome must not hang /healthz or a CDP upgrade.
+      req.setTimeout(chromeTimeoutMs, () => req.destroy(new Error(`chrome timeout after ${chromeTimeoutMs}ms`)));
     });
 
   const server = http.createServer(async (req, res) => {

@@ -38,6 +38,15 @@ describe("buildCandidateAnswers", () => {
     expect(a).toMatchObject({ currentCompany: "Now", currentTitle: "Intern", school: "UNCW", degree: "BS" });
   });
 
+  it("takes school, field and dates from the most recent education entry", () => {
+    const a = buildCandidateAnswers(
+      resume({}, { education: [{ institution: "Old", field: "Art", startDate: "2015-08", endDate: "2019-05" }, { institution: "UNCW", degree: "BS", field: "Computer Science", startDate: "2023-08", endDate: "2026-12" }] }),
+      {},
+    );
+    expect(a).toMatchObject({ school: "UNCW", educationField: "Computer Science", educationStart: "2023-08", educationEnd: "2026-12" });
+    expect(buildCandidateAnswers(resume(), {})).toMatchObject({ educationField: undefined, educationEnd: undefined });
+  });
+
   it("carries preferences through and derives US work authorization only when unambiguous", () => {
     const a = buildCandidateAnswers(resume(), {
       workAuthorization: "US citizen", requiresSponsorship: false, willingToRelocate: true, earliestStartDate: "2027-01-04", salaryExpectation: { min: 70000, currency: "USD" },
@@ -52,5 +61,16 @@ describe("buildCandidateAnswers", () => {
     expect(parseUsWorkAuthorization("Not authorized, needs visa")).toBe(false);
     expect(parseUsWorkAuthorization("F-1 OPT")).toBeUndefined();
     expect(parseUsWorkAuthorization(undefined)).toBeUndefined();
+  });
+});
+
+describe("buildCandidateAnswers with common answers", () => {
+  const resume = { schemaVersion: 1 as const, basics: { fullName: "Ada L", email: "a@x.test", location: { country: "US" }, links: [] }, work: [], education: [], skills: [], certifications: [], projects: [] };
+  it("saved answers win over preferences; null leaves them alone", () => {
+    const a = buildCandidateAnswers(resume, { requiresSponsorship: true, workAuthorization: "US citizen" }, {
+      authorizedToWorkUS: null, needsSponsorshipNow: false, needsSponsorshipFuture: true, residenceState: "Ohio", referralSource: null, pronouns: "she/her", previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+    });
+    expect(a).toMatchObject({ requiresSponsorship: false, requiresSponsorshipFuture: true, authorizedToWorkInUS: true, residenceState: "Ohio", pronouns: "she/her" });
+    expect(a.referralSource).toBeUndefined();
   });
 });

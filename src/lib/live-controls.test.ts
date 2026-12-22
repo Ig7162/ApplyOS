@@ -1,0 +1,58 @@
+import { describe, expect, it, vi } from "vitest";
+import { canDisconnect, cancelButton, dropConnection, handoffLine, type DisconnectRefs } from "./live-controls";
+import { shouldAutoConnect } from "./live-reconnect";
+
+describe("disconnect", () => {
+  it("is offered while connected, connecting or waiting to retry", () => {
+    expect(canDisconnect("connected", false)).toBe(true);
+    expect(canDisconnect("connecting", false)).toBe(true);
+    expect(canDisconnect("closed", true)).toBe(true);
+    expect(canDisconnect("closed", false)).toBe(false);
+    expect(canDisconnect("idle", false)).toBe(false);
+  });
+
+  it("closes synchronously, clears the retry and detaches before the disconnect event can fire", () => {
+    vi.useFakeTimers();
+    const retry = vi.fn();
+    const refs: DisconnectRefs = { rfb: { current: null }, retryTimer: { current: setTimeout(() => retry(), 1000) } };
+    let attachedDuringClose: boolean | undefined;
+    const disconnect = vi.fn(() => { attachedDuringClose = refs.rfb.current !== null; });
+    refs.rfb.current = { disconnect };
+
+    dropConnection(refs);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(attachedDuringClose).toBe(false);
+    vi.advanceTimersByTime(5000);
+    expect(retry).not.toHaveBeenCalled();
+
+    dropConnection(refs); // idempotent
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it("is not followed by an automatic reconnect", () => {
+    expect(shouldAutoConnect({ status: "RUNNING", conn: "closed", busy: false, userDisconnected: true, attempts: 0 })).toBe(false);
+  });
+});
+
+describe("cancel button", () => {
+  it("shows Cancelling… and is disabled until the run is terminal", () => {
+    expect(cancelButton({ status: "RUNNING", cancelling: false })).toEqual({ label: "Cancel run", disabled: false });
+    expect(cancelButton({ status: "AWAITING_HUMAN", cancelling: false })).toEqual({ label: "Cancel run", disabled: false });
+    expect(cancelButton({ status: "RUNNING", cancelling: true })).toEqual({ label: "Cancelling…", disabled: true });
+    expect(cancelButton({ status: "FAILED", cancelling: true })).toEqual({ label: "Cancel run", disabled: true });
+  });
+});
+
+describe("handoff line", () => {
+  const base = { reason: "UNKNOWN_FIELD", detail: null, fallback: "The form asked something." };
+  it("follows the number of required fields left", () => {
+    expect(handoffLine({ ...base, requiredLeft: 2 })).toBe("2 required fields still need you.");
+    expect(handoffLine({ ...base, requiredLeft: 1 })).toBe("1 required field still needs you.");
+    expect(handoffLine({ ...base, requiredLeft: 0 })).toContain("press Submit yourself");
+  });
+  it("keeps the reason for a CAPTCHA or without a report", () => {
+    expect(handoffLine({ ...base, reason: "CAPTCHA", requiredLeft: 0 })).toBe(base.fallback);
+    expect(handoffLine({ ...base, requiredLeft: null })).toBe(base.fallback);
+  });
+});

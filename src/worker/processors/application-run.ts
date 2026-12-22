@@ -4,15 +4,25 @@ import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { applications, candidateProfiles } from "@/db/schema";
 import { TransitionConflictError, transitionApplication, updateLiveRunnerFields, type Db } from "@/db/application-transitions";
-import type { FailureCode } from "@/domain/application-transition";
-import { applicationPreferencesSchema, resumeDataSchema, type ResumeData } from "@/db/types";
+import { FAILURE_CODES, type FailureCode } from "@/domain/application-transition";
+import { isLive } from "@/domain/application-status";
+import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, type ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
+import { buildAiContext, knownFacts } from "@/domain/ai-answer";
+import type { AiRuntime } from "../ai/session";
+import { eeoForFill } from "./eeo-for-fill";
+import { createReportBuffer } from "./report-buffer";
+import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { applicationRunPayload } from "@/queue/payloads";
-import { APP_STATUS_CHANNEL, signalsStreamKey } from "@/lib/redis";
+import { classifyRunFailure, networkFailureMessage } from "@/domain/run-failure";
+import { APP_STATUS_CHANNEL, cancelRequestKey, heartbeatKey, signalsStreamKey } from "@/lib/redis";
+import { untilAborted, withTimeout } from "../abort";
 import { deriveRunnerSecret, runnerHostName, RUNNER_WEBSOCKIFY_PORT } from "@/lib/runner-secret";
 import type { WorkerEnv } from "../env";
 import type { DockerClient } from "../docker/client";
 import { formatRunnerDiagnostics, isContainerGone, toSingleLineReason } from "../docker/diagnostics";
+import { createStartStopwatch } from "../docker/start-timing";
+import { needsEgressPreflight, preflightEgress, type PreflightResult } from "../docker/egress-preflight";
 import { buildRunnerContainerSpec, runnerCdpUrl, runnerHealthUrl } from "../docker/spec";
 import type { AutomationLog, FileUpload, FormFiller, PageLike } from "../automation/types";
 import { parseSignalEntries, waitForHuman } from "../wait-for-human";
@@ -32,12 +42,21 @@ export interface RunDeps {
   env: WorkerEnv;
   seccompProfileJson: string;
   filler: FormFiller;
+  /** Null/absent = no AI provider configured: fields the rules cannot answer go to the human. */
+  ai?: AiRuntime | null;
   /** Loads the stored resume for upload. Null when there is none or it cannot be read; never fails the run. */
   loadResume(key: string): Promise<FileUpload | null>;
   connectBrowser(cdpUrl: string, secret: string): Promise<BrowserHandle>;
   log: Logger;
+  /** Checks the egress proxy can tunnel to `host` before a runner is created. Defaults to a real TCP/CONNECT probe. */
+  preflight?: (host: string) => Promise<PreflightResult>;
+  /** The EEO key ring (default: EEO_ENCRYPTION_KEY from the environment). Tests inject their own. */
+  eeoKeyring?: () => EeoKeyring | null;
   /** Aborted on SIGTERM so in-flight runs fail as WORKER_SHUTDOWN. */
   active: Map<string, AbortController>;
+  recheckIntervalMs?: number;
+  /** Aborted once shutdown starts, to catch a run claimed after abortAllRuns() already ran. */
+  shutdown?: AbortSignal;
 }
 
 class RunAbort extends Error {
@@ -46,8 +65,28 @@ class RunAbort extends Error {
   }
 }
 
+/** Transient failures re-queue the run this many times (so 5 tries in all), with exponential backoff from 15 s. */
+export const MAX_AUTO_RETRIES = 4;
+export const RETRY_BASE_DELAY_MS = 15_000;
+export const retryDelayMs = (autoRetries: number) => RETRY_BASE_DELAY_MS * 2 ** autoRetries;
+
+/** Thrown before a runner exists when the egress path is down: BullMQ retries the job with backoff, status stays QUEUED. */
+export class EgressUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EgressUnavailableError";
+  }
+}
+
 const HEARTBEAT_TTL_S = 30;
-export const heartbeatKey = (id: string) => `applyos:run:${id}:heartbeat`;
+export { heartbeatKey };
+/** Cap on each teardown call, so a dead browser or Docker API cannot keep a run alive. */
+const TEARDOWN_TIMEOUT_MS = 5000;
+/** How often the watcher looks for CANCEL (blocking read) and for a status change made elsewhere. */
+const WATCH_INTERVAL_MS = 1000;
+/** How often the form is re-read while a human works on it, and the longest one read may take. */
+const RECHECK_INTERVAL_MS = 5000;
+const RECHECK_TIMEOUT_MS = 2000;
 
 /** RUN_TIMEOUT budget that only ticks while RUNNING (paused while a human is acting). */
 class RunClock {
@@ -83,13 +122,14 @@ async function resolveRunnerHost(docker: DockerClient, cid: string, network: str
 
 export async function processApplicationRun(job: Job, token: string | undefined, d: RunDeps): Promise<void> {
   const payload = applicationRunPayload.parse(job.data);
-  const { applicationId: id, attempt } = payload;
+  const { applicationId: id, attempt, autoRetries } = payload;
   const log = d.log.child({ applicationId: id, attempt });
 
   const [app] = await d.db
     .select({
       status: applications.status, attemptCount: applications.attemptCount, jobUrl: applications.jobUrl,
       candidateProfileId: applications.candidateProfileId,
+      userId: applications.userId, company: applications.company, role: applications.role,
     })
     .from(applications)
     .where(eq(applications.id, id));
@@ -107,6 +147,32 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
   const publish = (a: { id: string; status: string; attemptCount: number }) =>
     void d.redis.publish(APP_STATUS_CHANNEL, JSON.stringify({ id: a.id, status: a.status, attempt: a.attemptCount }));
+
+  // Preflight: no runner is created (and the application is NOT failed) while the egress path is down. The job is
+  // retried by BullMQ with exponential backoff; only when those tries run out is the application marked failed.
+  const probeHost = needsEgressPreflight(app.jobUrl, d.env.RUNNER_EGRESS_PROXY, d.env.RUNNER_PROXY_BYPASS);
+  if (probeHost && d.env.RUNNER_EGRESS_PROXY) {
+    const proxyUrl = d.env.RUNNER_EGRESS_PROXY;
+    const probe = await (d.preflight ?? ((host: string) => preflightEgress({ proxyUrl, host, timeoutMs: 5000 })))(probeHost);
+    if (!probe.ok) {
+      const maxTries = job.opts?.attempts ?? 1;
+      const tries = (job.attemptsMade ?? 0) + 1;
+      if (tries < maxTries) {
+        log.warn({ tries, maxTries, reason: probe.reason }, "egress preflight failed; run stays queued and will be retried");
+        throw new EgressUnavailableError(probe.reason);
+      }
+      log.warn({ tries, reason: probe.reason }, "egress preflight failed on the last try");
+      try {
+        await transitionApplication(d.db, {
+          id, from: "QUEUED", to: "FAILED", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
+          failureCode: "NETWORK_ERROR", failureReason: `${networkFailureMessage(tries)} Last error: ${probe.reason}.`,
+        });
+      } catch (e) {
+        if (!(e instanceof TransitionConflictError)) throw e; // cancelled meanwhile: nothing to do
+      }
+      return;
+    }
+  }
   const beat = () => d.redis.set(heartbeatKey(id), "1", "EX", HEARTBEAT_TTL_S);
   await beat();
   const heartbeat = setInterval(() => void beat().catch(() => {}), 10_000);
@@ -125,15 +191,50 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     throw e;
   }
 
+  // Written before each status change the user sees, so the review panel is there when it refreshes.
+  const report = createReportBuffer({
+    db: d.db, userId: app.userId, applicationId: id, attempt, log, ...(d.eeoKeyring ? { keyring: d.eeoKeyring } : {}),
+  });
   const ac = new AbortController();
   d.active.set(id, ac);
   const abortWith = (code: FailureCode, msg: string) => ac.abort(new RunAbort(code, msg));
   const clock = new RunClock(d.env.RUN_TIMEOUT_MS, () => abortWith("RUN_TIMEOUT", "Run exceeded its time budget"));
   const blocking = d.createBlockingRedis();
+  // The watcher blocks on its own connection so it never queues behind the human-wait reads.
+  const watchConn = d.createBlockingRedis();
   const key = signalsStreamKey(id);
 
-  const readSignals = async (lastId: string, blockMs: number) => {
-    const res = (await blocking.xread("BLOCK", blockMs, "STREAMS", key, lastId)) as Array<[string, Array<[string, string[]]>]> | null;
+  let containerId: string | undefined;
+  let browser: BrowserHandle | undefined;
+
+  // Teardown primitives. Both are safe to call twice: the close promise is shared and a second removal is a no-op.
+  let browserClosed: Promise<void> | undefined;
+  const closeBrowser = (): Promise<void> => {
+    if (!browser) return Promise.resolve();
+    browserClosed ??= withTimeout(browser.close(), TEARDOWN_TIMEOUT_MS, "browser close").catch((e: unknown) => {
+      log.warn({ err: e }, "could not close the browser connection");
+    });
+    return browserClosed;
+  };
+  const forceRemove = (cid: string): Promise<void> =>
+    withTimeout(d.docker.forceRemove(cid), TEARDOWN_TIMEOUT_MS, "container removal").catch((e: unknown) => {
+      log.error({ err: e }, "could not force-remove the runner");
+    });
+  // On abort, pull the browser and container out from under the filler: every in-flight Playwright call rejects at once.
+  let hardAborted: Promise<unknown> = Promise.resolve();
+  ac.signal.addEventListener(
+    "abort",
+    () => {
+      const code = ac.signal.reason instanceof RunAbort ? ac.signal.reason.code : "AUTOMATION_ERROR";
+      log.warn({ code }, "run.hard_abort");
+      hardAborted = Promise.all([closeBrowser(), containerId ? forceRemove(containerId) : undefined]);
+    },
+    { once: true },
+  );
+  if (d.shutdown?.aborted) abortWith("WORKER_SHUTDOWN", "Worker is shutting down");
+
+  const readSignals = async (conn: Redis, lastId: string, blockMs: number) => {
+    const res = (await conn.xread("BLOCK", blockMs, "STREAMS", key, lastId)) as Array<[string, Array<[string, string[]]>]> | null;
     if (!res) return { signals: [], lastId };
     const parsed = parseSignalEntries(res[0][1]);
     return { signals: parsed.signals, lastId: parsed.lastId ?? lastId };
@@ -143,33 +244,76 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     return last[0]?.[0] ?? "0-0";
   };
 
-  // Background CANCEL watcher, active only while RUNNING.
-  let watcherStop: (() => void) | undefined;
-  const startCancelWatcher = async () => {
-    let stopped = false;
-    let cursor = await streamTip();
-    watcherStop = () => { stopped = true; };
-    void (async () => {
-      while (!stopped && !ac.signal.aborted) {
-        try {
-          const r = await readSignals(cursor, 2000);
-          cursor = r.lastId;
-          if (r.signals.some((s) => s.kind === "CANCEL" && s.attempt === attempt)) {
-            abortWith("CANCELLED", "Cancelled by user");
-          }
-        } catch {
-          if (stopped) return;
-          await new Promise((res) => setTimeout(res, 1000));
-        }
-      }
-    })();
+  /** Read-only rechecks during a human wait. One at a time: a tick is skipped while a read is still out. */
+  const startRechecks = (page: PageLike) => {
+    let reading: Promise<unknown> | undefined;
+    let last: Promise<void> = Promise.resolve();
+    const run = (): Promise<void> => {
+      const look = d.filler.recheck?.bind(d.filler);
+      if (!look || reading) return last;
+      const read = look(page, app.jobUrl);
+      // Stays set until the page call itself settles, even if we stop waiting for it.
+      reading = read;
+      const done = () => { reading = undefined; };
+      void read.then(done, done);
+      last = withTimeout(read, RECHECK_TIMEOUT_MS, "form recheck")
+        .then(async (fields) => {
+          if (!ac.signal.aborted && report.recheck(fields)) await report.flush();
+        })
+        .catch((e: unknown) => log.debug({ errName: e instanceof Error ? e.name : "unknown" }, "form recheck skipped"));
+      return last;
+    };
+    const timer = setInterval(() => void run(), d.recheckIntervalMs ?? RECHECK_INTERVAL_MS);
+    return {
+      stop: () => clearInterval(timer),
+      /** Waits out a read in progress, then reads once more. */
+      now: async () => {
+        await last;
+        await run();
+      },
+    };
   };
-  const stopCancelWatcher = () => watcherStop?.();
+
+  // Watches the whole run (start-up, automation and the human wait) for CANCEL and for a status change made elsewhere.
+  // It reads the stream from the beginning: signals carry the attempt, so one sent during a slow start is not lost.
+  let watching = true;
+  const watch = async () => {
+    let cursor = "0-0";
+    while (watching && !ac.signal.aborted) {
+      try {
+        const r = await readSignals(watchConn, cursor, WATCH_INTERVAL_MS);
+        cursor = r.lastId;
+        if (!watching) return;
+        if (r.signals.some((s) => s.kind === "CANCEL" && s.attempt === attempt)) {
+          abortWith("CANCELLED", "Cancelled by user");
+          return;
+        }
+        const [row] = await d.db
+          .select({ status: applications.status, attemptCount: applications.attemptCount, failureCode: applications.failureCode })
+          .from(applications)
+          .where(and(eq(applications.id, id), eq(applications.userId, app.userId)));
+        if (!watching) return;
+        if (!row || row.attemptCount !== attempt || !isLive(row.status)) {
+          abortWith(FAILURE_CODES.find((c) => c === row?.failureCode) ?? "CANCELLED", "The run was ended outside this worker");
+        }
+      } catch (e) {
+        if (!watching) return;
+        log.warn({ err: e }, "cancel watcher read failed; retrying");
+        await new Promise((res) => setTimeout(res, WATCH_INTERVAL_MS));
+      }
+    }
+  };
+  const stopWatcher = () => {
+    watching = false;
+    watchConn.disconnect();
+  };
+  void watch();
 
   let current: "RUNNING" | "AWAITING_HUMAN" = "RUNNING";
-  let containerId: string | undefined;
+  let everAwaited = false;
+  let delayRun = false;
   let runnerHost = runnerHostName(id);
-  let browser: BrowserHandle | undefined;
+  let steps: ReturnType<FormFiller["run"]> | undefined;
   let outcome: { to: "SUBMITTED" } | { to: "FAILED"; code: FailureCode; reason: string } = {
     to: "FAILED", code: "AUTOMATION_ERROR", reason: "Automation ended without a result",
   };
@@ -188,13 +332,26 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
     // Container start is the only thing we retry automatically (never the form submission).
     let lastErr: unknown;
+    let startWatch: ReturnType<typeof createStartStopwatch> | undefined;
     for (let i = 1; i <= 3 && !containerId; i++) {
+      const watch = createStartStopwatch();
       try {
-        const cid = await d.docker.createAndStart(spec);
+        const cid = await untilAborted(
+          d.docker.createAndStart(spec, () => watch.mark("create")),
+          ac.signal,
+          (late) => void forceRemove(late),
+        );
+        watch.mark("start");
         containerId = cid;
         const isAlive = async () => !isContainerGone((await d.docker.inspectRunner(cid)).status);
         runnerHost = await resolveRunnerHost(d.docker, cid, d.env.RUNNER_NETWORK, runnerHostName(id), ac.signal);
-        await d.docker.waitHealthy(runnerHealthUrl(runnerHost), d.env.RUNNER_HEALTH_TIMEOUT_MS, ac.signal, isAlive);
+        watch.mark("ip");
+        await untilAborted(
+          d.docker.waitHealthy(runnerHealthUrl(runnerHost), d.env.RUNNER_HEALTH_TIMEOUT_MS, ac.signal, isAlive),
+          ac.signal,
+        );
+        watch.mark("health");
+        startWatch = watch;
       } catch (e) {
         lastErr = e;
         if (containerId) {
@@ -216,14 +373,23 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       containerId, runnerHost: runnerHostName(id), vncWsPort: RUNNER_WEBSOCKIFY_PORT,
     });
 
-    browser = await d.connectBrowser(runnerCdpUrl(runnerHost), secret);
-    const page = await browser.page();
+    browser = await untilAborted(d.connectBrowser(runnerCdpUrl(runnerHost), secret), ac.signal, (late) => {
+      void late.close().catch((e: unknown) => log.warn({ err: e }, "could not close a late browser connection"));
+    });
+    const page = await untilAborted(browser.page(), ac.signal);
+    if (startWatch) {
+      startWatch.mark("cdp");
+      log.info({ ...startWatch.snapshot() }, "run.start_timing");
+    }
 
     // Scoped by the application's owner: the profile must belong to the same user as the application.
     const [prof] = await d.db
       .select({
+        profileId: candidateProfiles.id,
+        eeoDefaults: candidateProfiles.eeoDefaults,
         resumeData: candidateProfiles.resumeData,
         preferences: candidateProfiles.preferences,
+        commonAnswers: candidateProfiles.commonAnswers,
         baseResumeKey: candidateProfiles.baseResumeKey,
       })
       .from(applications)
@@ -241,7 +407,13 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     if (!fullResume.success) log.warn("stored resume failed full validation; answering from basics only");
     const prefsParsed = applicationPreferencesSchema.safeParse(prof.preferences);
     if (!prefsParsed.success) log.warn("stored preferences failed validation; ignoring them");
-    const answers = buildCandidateAnswers(resume, prefsParsed.success ? prefsParsed.data : {});
+    const commonParsed = commonAnswersSchema.safeParse(prof.commonAnswers);
+    if (!commonParsed.success) log.warn("stored common answers failed validation; ignoring them");
+    const answers = buildCandidateAnswers(resume, prefsParsed.success ? prefsParsed.data : {}, commonParsed.success ? commonParsed.data : undefined);
+
+    // Decrypted here, in this process, and handed to the filler as its own object: never in a job payload, a log or an error.
+    const eeoRead = eeoForFill(prof.eeoDefaults, prof.profileId, d.eeoKeyring);
+    if (eeoRead.unavailable) log.warn("eeo_unavailable");
 
     let resumeFile: FileUpload | null = null;
     if (prof.baseResumeKey) {
@@ -253,14 +425,31 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     }
     const autoLog: AutomationLog = (event, data) => log.info({ event, ...data }, "automation");
 
-    clock.start();
-    await startCancelWatcher();
+    // The app stores no job posting text for an application, so only the company and title are sent.
+    const ai = d.ai?.createSession(
+      app.userId,
+      buildAiContext({
+        resume, answers, ...(commonParsed.success ? { common: commonParsed.data } : {}),
+        job: { company: app.company, title: app.role },
+      }),
+      knownFacts(answers),
+    );
 
-    for await (const step of d.filler.run({
-      page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
+    ac.signal.throwIfAborted();
+    clock.start();
+
+    steps = d.filler.run({
+      page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog, report: report.add,
       profile: { fullName: basics.fullName, email: basics.email, answers, resume: resumeFile },
-    })) {
+      eeo: eeoRead.eeo,
+      ...(ai ? { ai } : {}),
+    });
+    for (;;) {
+      // Raced against the abort: a filler stuck outside Playwright (or on a hung page) must not keep the run open.
+      const next = await untilAborted(steps.next(), ac.signal);
       ac.signal.throwIfAborted();
+      if (next.done) break;
+      const step = next.value;
       if (step.kind === "CONTINUE") continue;
       if (step.kind === "SUBMITTED") {
         outcome = { to: "SUBMITTED" };
@@ -268,21 +457,30 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
 
       // NEEDS_HUMAN: stop all input, only observe.
-      stopCancelWatcher();
       clock.pause();
       const startId = await streamTip();
+      await report.flush();
       await transitionApplication(d.db, {
         id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: step.reason, expectedAttempt: attempt, onCommitted: publish,
+        ...(step.detail ? { message: step.detail } : {}),
       });
       current = "AWAITING_HUMAN";
+      everAwaited = true;
 
-      const res = await waitForHuman({
-        readSignals, isResolved: step.isResolved, page, attempt, timeoutMs: d.env.HUMAN_WAIT_TIMEOUT_MS,
-        signal: ac.signal, startId,
-      });
-      if (res === "CANCEL") throw new RunAbort("CANCELLED", "Cancelled by user");
+      const rechecks = startRechecks(page);
+      const res = await untilAborted(
+        waitForHuman({
+          readSignals: (lastId, blockMs) => readSignals(blocking, lastId, blockMs),
+          isResolved: step.isResolved, page, attempt, timeoutMs: d.env.HUMAN_WAIT_TIMEOUT_MS, signal: ac.signal, startId,
+        }),
+        ac.signal,
+      ).finally(rechecks.stop);
+      if (res === "CANCEL") abortWith("CANCELLED", "Cancelled by user");
+      ac.signal.throwIfAborted();
       if (res === "TIMEOUT") throw new RunAbort("HUMAN_TIMEOUT", "Timed out waiting for a human");
       if (res === "ABORTED") ac.signal.throwIfAborted();
+      // "I'm done, resume" (or the page resolving) gets one fresh look before automation carries on.
+      await untilAborted(rechecks.now(), ac.signal);
 
       await transitionApplication(d.db, {
         id, from: "AWAITING_HUMAN", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
@@ -290,7 +488,6 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       });
       current = "RUNNING";
       clock.start();
-      await startCancelWatcher();
     }
   } catch (e) {
     const reason = ac.signal.aborted ? ac.signal.reason : e;
@@ -298,8 +495,32 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     else outcome = { to: "FAILED", code: "AUTOMATION_ERROR", reason: reason instanceof Error ? reason.message : String(reason) };
     log.warn({ code: (outcome as { code?: string }).code }, "run failed");
   } finally {
-    stopCancelWatcher();
+    stopWatcher();
     clock.pause();
+    // Not awaited: a generator stuck inside a step would never answer.
+    if (steps) void steps.return(undefined).catch((e: unknown) => log.debug({ err: e }, "filler did not close cleanly"));
+
+    // Transient failures (network, runner start) are re-queued automatically, but never once a human has been involved
+    // in this attempt. The filler never submits before a human does, so a re-run cannot double-submit.
+    let retryNote: string | undefined;
+    if (outcome.to === "FAILED") {
+      const cls = classifyRunFailure(outcome.code, outcome.reason);
+      const tries = autoRetries + 1;
+      const canRetry = cls.transient && !everAwaited && autoRetries < MAX_AUTO_RETRIES && !ac.signal.aborted;
+      // A cancel the watcher has not seen yet must not be undone by an automatic re-queue.
+      if (canRetry && (await d.redis.exists(cancelRequestKey(id, attempt))) === 1) {
+        outcome = { to: "FAILED", code: "CANCELLED", reason: "Cancelled by user" };
+      } else if (canRetry) {
+        retryNote = `Transient ${cls.code}; retrying automatically (try ${tries} of ${MAX_AUTO_RETRIES + 1})`;
+        outcome = { to: "FAILED", code: cls.code, reason: toSingleLineReason(`${retryNote}: ${outcome.reason}`) };
+      } else if (cls.code === "NETWORK_ERROR") {
+        const netCode = /net::(ERR_[A-Z_]+)/.exec(outcome.reason)?.[1];
+        outcome = { to: "FAILED", code: "NETWORK_ERROR", reason: `${networkFailureMessage(tries)}${netCode ? ` Last error: ${netCode}.` : ""}` };
+      } else if (cls.code === "CONTAINER_START_FAILED") {
+        outcome = { to: "FAILED", code: cls.code, reason: outcome.reason };
+      }
+    }
+    await report.flush();
     try {
       if (outcome.to === "SUBMITTED") {
         await transitionApplication(d.db, { id, from: current, to: "SUBMITTED", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish });
@@ -310,15 +531,39 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         });
       }
     } catch (e) {
-      log.error({ err: e }, "could not record final status; reconciler will clean up");
+      retryNote = undefined;
+      // Already moved on (cancelled by the web app, failed by the reaper): that record stands.
+      if (e instanceof TransitionConflictError) log.info({ to: outcome.to }, "final status was already recorded elsewhere");
+      else log.error({ err: e }, "could not record final status; reconciler will clean up");
     }
-    await browser?.close().catch(() => {});
-    if (containerId) await d.docker.stopAndRemove(containerId).catch((e) => log.error({ err: e }, "container teardown failed"));
+    await hardAborted;
+    await closeBrowser();
+    if (containerId) {
+      await withTimeout(d.docker.stopAndRemove(containerId), 2 * TEARDOWN_TIMEOUT_MS, "container teardown")
+        .catch((e: unknown) => log.error({ err: e }, "container teardown failed"));
+    }
     clearInterval(heartbeat);
-    await d.redis.del(heartbeatKey(id)).catch(() => {});
+    await d.redis.del(heartbeatKey(id)).catch((e: unknown) => log.warn({ err: e }, "could not clear the heartbeat"));
     blocking.disconnect();
     d.active.delete(id);
+
+    // Re-queue only after teardown, so the next try never meets the old container (the name is fixed per application).
+    if (retryNote) {
+      try {
+        const requeued = await transitionApplication(d.db, {
+          id, from: "FAILED", to: "QUEUED", actor: "SYSTEM", message: retryNote,
+          metadata: { autoRetry: autoRetries + 1 }, onCommitted: publish,
+        });
+        await job.updateData({ ...payload, attempt: requeued.attemptCount, autoRetries: autoRetries + 1 });
+        await job.moveToDelayed(Date.now() + retryDelayMs(autoRetries), token);
+        delayRun = true;
+        log.warn({ next: autoRetries + 1, delayMs: retryDelayMs(autoRetries) }, "transient failure; run re-queued");
+      } catch (e) {
+        log.error({ err: e }, "could not finish re-queueing after a transient failure; the reaper or the user retry will pick it up");
+      }
+    }
   }
+  if (delayRun) throw new DelayedError();
 }
 
 /** Called on SIGTERM/SIGINT: abort every active run so it fails as WORKER_SHUTDOWN and tears down. */

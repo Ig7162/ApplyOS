@@ -1,8 +1,10 @@
+import { Suspense } from "react";
+import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { verifySession } from "@/lib/session";
 import { signOutAction } from "../actions-auth";
 
-export default async function DashboardPage() {
+async function DashboardContent() {
   const session = await verifySession();
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 p-8">
@@ -20,5 +22,13 @@ export default async function DashboardPage() {
       </nav>
       <p className="text-sm text-zinc-600 dark:text-zinc-400">Queue job postings under Applications; the live view opens when a run needs you.</p>
     </main>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <DashboardContent />
+    </Suspense>
   );
 }

@@ -16,12 +16,15 @@ import {
 import {
   EEO_ALL_DECLINE,
   type ApplicationPreferences,
+  type CommonAnswers,
   type EeoDefaults,
   type EeoEnvelope,
   type EventMetadata,
   type JobCriteria,
   type ResumeData,
 } from "./types";
+import type { ReportCounts } from "@/domain/fill-report";
+import type { StoredReportEntries } from "@/lib/report-crypto";
 
 /* -------------------------------------------------------------------------- */
 /* Enums                                                                      */
@@ -190,6 +193,9 @@ export const candidateProfiles = pgTable(
     /** Non-EEO screening answers (work authorization, salary, notice period...). */
     preferences: jsonb("preferences").$type<ApplicationPreferences>().notNull().default(sql`'{}'::jsonb`),
 
+    /** Common screening answers (sponsorship, state, referral source, pronouns). Validate with commonAnswersSchema. */
+    commonAnswers: jsonb("common_answers").$type<CommonAnswers>().notNull().default(sql`'{}'::jsonb`),
+
     /** Object-storage key of the uploaded base resume (never a public URL). */
     baseResumeKey: text("base_resume_key"),
 
@@ -305,6 +311,34 @@ export const applicationEvents = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("application_events_app_created_idx").on(t.applicationId, t.createdAt)],
+);
+
+/* -------------------------------------------------------------------------- */
+/* run_reports                                                                */
+/* -------------------------------------------------------------------------- */
+
+/** What one run attempt filled, for the review screen. `entries` holds personal data: see src/db/run-reports.ts. */
+export const runReports = pgTable(
+  "run_reports",
+  {
+    id: id(),
+    applicationId: uuid("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    attempt: integer("attempt").notNull(),
+    /** AES-256-GCM envelope of the entries, or (no key) a plain array with every value removed. */
+    entries: jsonb("entries").$type<StoredReportEntries>().notNull(),
+    /** Counts only (no personal data), so lists need no decryption. */
+    counts: jsonb("counts").$type<ReportCounts>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("run_reports_app_attempt_uq").on(t.applicationId, t.attempt),
+    index("run_reports_created_idx").on(t.createdAt),
+  ],
 );
 
 /* -------------------------------------------------------------------------- */

@@ -36,6 +36,20 @@
       "when": 1797802689002,
       "tag": "0004_real_wraith",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797814194001,
+      "tag": "0005_great_zaladane",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797888407619,
+      "tag": "0006_run_reports",
+      "breakpoints": true
     }
   ]
 }

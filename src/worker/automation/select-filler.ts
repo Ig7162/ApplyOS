@@ -9,5 +9,6 @@ export function createSelectFiller(specific: FormFiller[], fallback: FormFiller)
   return {
     matches: () => true,
     run: (ctx: FillerContext): AsyncGenerator<StepResult> => pick(ctx.jobUrl).run(ctx),
+    recheck: async (page, jobUrl) => (await pick(jobUrl).recheck?.(page, jobUrl)) ?? [],
   };
 }

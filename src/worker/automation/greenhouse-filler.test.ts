@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
-import { createFakeGreenhousePage, type FakeFieldSpec } from "./fake-greenhouse-page";
+import { z } from "zod";
+import { GuardedActor, MENU_OPTION_SELECTORS, resolveOwnMenu } from "./greenhouse/actions";
+import { createFakeGreenhousePage, HIDDEN_COUNTRY_OPTIONS, isOptionClickSelector, type FakeFieldSpec } from "./fake-greenhouse-page";
 import { confirmationShown, createGreenhouseFiller, isGreenhouseUrl } from "./greenhouse-filler";
-import type { FileUpload, FillerContext, StepResult } from "./types";
+import type { FileUpload, FillerContext, LocatorLike, StepResult } from "./types";
 
 type Human = Extract<StepResult, { kind: "NEEDS_HUMAN" }>;
 
@@ -29,10 +31,17 @@ const fields = (): FakeFieldSpec[] => [
   { selector: "#question_4", label: "Gender", kind: "select", required: false, options: ["Male", "Female", "Decline"], eeoSection: true },
 ];
 
-const fast = { formWaitMs: 20, pollMs: 5, sleep: async () => undefined, fieldTimeoutMs: 60, optionWaitMs: 10 };
+/** What a person does: click the input (opens the menu), then type. */
+const typeInto = async (l: LocatorLike, text: string): Promise<void> => {
+  await l.click();
+  await l.pressSequentially(text);
+};
 
-function setup(specs: FakeFieldSpec[] = fields(), over: Partial<FillerContext["profile"]> = {}, ac = new AbortController()) {
-  const fake = createFakeGreenhousePage(specs);
+const OPT_CLICK = /^\[data-applyos-opt="\d+"\]$/;
+const fast = { formWaitMs: 20, pollMs: 5, sleep: async () => undefined, fieldTimeoutMs: 60, optionWaitMs: 10, stuckGraceMs: 20 };
+
+function setup(specs: FakeFieldSpec[] = fields(), over: Partial<FillerContext["profile"]> = {}, ac = new AbortController(), init: { hydrationReset?: boolean; phoneListVisible?: boolean } = {}) {
+  const fake = createFakeGreenhousePage(specs, init);
   const events: string[] = [];
   const ctx: FillerContext = {
     page: fake.page, jobUrl: "https://job-boards.greenhouse.io/acme/jobs/1", signal: ac.signal,
@@ -64,7 +73,11 @@ describe("matches()", () => {
     ["https://evil-greenhouse.io/x", false],
     ["https://job-boards.greenhouse.io.evil.com/x", false],
     ["https://greenhouse.io/x", false],
-    ["https://acme.com/careers?gh_jid=123", false],
+    ["https://acme.com/careers?gh_jid=123", true],
+    ["https://acme.com/careers?gh_jid=abc", false],
+    ["http://acme.com/careers?gh_jid=123", false],
+    ["https://job-boards.greenhouse.io/embed/job_app?for=acme&token=1", true],
+    ["https://boards.greenhouse.io/embed/job_app?for=acme&token=1", true],
     ["http://boards.greenhouse.io/acme/jobs/1", false],
     ["not a url", false],
   ])("%s -> %s", (url, expected) => {
@@ -88,7 +101,7 @@ describe("happy path", () => {
     expect(fake.values.get("#phone")).toBe("910-555-0188");
     expect(fake.values.get("#question_1")).toBe("https://linkedin.com/in/zq");
     expect(fake.values.get("#question_3")).toBe("No");
-    expect(fake.actions).toContainEqual({ type: "click", selector: '[role="option"]', detail: "Yes" });
+    expect(fake.actions).toContainEqual({ type: "click", selector: expect.stringMatching(OPT_CLICK), detail: "Yes" });
     expect(fake.files.get("#resume")?.name).toBe("resume.pdf");
     expect(fake.files.has("#cover_letter")).toBe(false);
   });
@@ -145,16 +158,19 @@ describe("safety: never submits", () => {
     });
 
     for (const a of fake.actions) {
-      expect(["fill", "selectOption", "check", "setInputFiles", "click"]).toContain(a.type);
+      expect(["fill", "selectOption", "check", "setInputFiles", "click", "open", "type", "press"]).toContain(a.type);
+      if (a.type === "press") expect(["ControlOrMeta+a", "Backspace"]).toContain(a.detail);
       expect(a.selector).not.toMatch(/submit/i);
       expect(a.detail ?? "").not.toMatch(/submit/i);
-      if (a.type === "click") expect(a.selector).toBe('[role="option"]');
+      if (a.type === "click") expect(isOptionClickSelector(a.selector)).toBe(true);
+      expect(`${a.selector} ${a.detail ?? ""}`).not.toMatch(/autofill my application|add another|locate me/i);
     }
-    expect(fake.actions.some((a) => a.type === "press")).toBe(false);
+    expect(fake.actions.some((a) => a.type === "press" && !["ControlOrMeta+a", "Backspace"].includes(a.detail ?? ""))).toBe(false);
+    expect(fake.actions.some((a) => a.detail === "Enter" || a.detail === "Tab")).toBe(false); // (d) Enter/Tab are never pressed
     expect(fake.actions.some((a) => a.selector === "#submit_app")).toBe(false);
     // The hostile required field degraded to a human handoff instead of being touched.
     expect(kinds(steps)).toContain("UNKNOWN_FIELD");
-    expect(fake.actions).toContainEqual({ type: "click", selector: '[role="option"]', detail: "Yes" });
+    expect(fake.actions).toContainEqual({ type: "click", selector: expect.stringMatching(OPT_CLICK), detail: "Yes" });
   });
 
   it("the only other click allowed is the page's own Apply control, and only before the form exists", async () => {
@@ -167,7 +183,7 @@ describe("safety: never submits", () => {
     });
     const clicks = fake.actions.filter((a) => a.type === "click").map((a) => a.selector);
     expect(clicks).toContain('[data-applyos-apply="1"]');
-    expect(clicks.filter((c) => c !== '[role="option"]' && c !== '[data-applyos-apply="1"]')).toEqual([]);
+    expect(clicks.filter((c) => !isOptionClickSelector(c) && c !== '[data-applyos-apply="1"]')).toEqual([]);
   });
 });
 
@@ -256,6 +272,18 @@ describe("degrading per field", () => {
     expect(events.some((e) => e.includes("NOT_STUCK"))).toBe(true);
   });
 
+  it("hands every later field to the human once a field action never settles", async () => {
+    const specs = fields().map((s) => (s.selector === "#email" ? { ...s, hang: true } : s));
+    const events: Array<[string, Record<string, unknown> | undefined]> = [];
+    const { fake, ctx } = setup(specs);
+    const gen = createGreenhouseFiller(fast).run({ ...ctx, log: (event, data) => void events.push([event, data]) });
+    for (let r = await gen.next(); !r.done && r.value.kind === "CONTINUE"; r = await gen.next());
+    expect(events.filter(([e]) => e === "greenhouse.actor_stuck")).toHaveLength(1);
+    expect(events.some(([, d]) => d?.code === "ACTOR_STUCK")).toBe(true);
+    const emailAt = fake.actions.findIndex((a) => a.selector === "#email");
+    expect(fake.actions.slice(emailAt + 1)).toEqual([]);
+  });
+
   it("a field that hangs hits its timeout and degrades instead of stalling the run", async () => {
     const specs = fields().map((s) => (s.selector === "#email" ? { ...s, hang: true } : s));
     const { fake, ctx } = setup(specs);
@@ -292,6 +320,112 @@ describe("degrading per field", () => {
   });
 });
 
+describe("per-field diagnostics", () => {
+  type Payload = Record<string, unknown>;
+  const eventsOf = (events: string[], name: string): Payload[] =>
+    events.map((e) => JSON.parse(e) as Payload).filter((e) => e.event === name);
+  const byLabel = (rows: Payload[], label: string): Payload => {
+    const row = rows.find((r) => r.label === label);
+    if (!row) throw new Error(`no greenhouse.field event for label ${label}`);
+    return row;
+  };
+  const finish = (fake: ReturnType<typeof setup>["fake"]) => (h: Human) => {
+    if (h.reason === "FINAL_REVIEW") fake.setUrl("/confirmation");
+  };
+
+  it("emits exactly one greenhouse.field per enumerated (non-EEO) field with the right outcome, plus a summary", async () => {
+    const specs = fields();
+    specs.push({ selector: "#already", label: "  Preferred   name\n ", kind: "text", required: false, initialValue: "pre" });
+    const { fake, ctx, events } = setup(specs);
+    await drive(createGreenhouseFiller(fast).run(ctx), finish(fake));
+
+    const rows = eventsOf(events, "greenhouse.field");
+    expect(rows).toHaveLength(specs.filter((s) => !s.eeoSection).length);
+    expect(rows.some((r) => r.label === "Gender")).toBe(false);
+    expect(byLabel(rows, "First Name *")).toMatchObject({ kind: "text", required: true, filled: true, outcome: "FILLED" });
+    expect(byLabel(rows, "Resume/CV")).toMatchObject({ kind: "file", outcome: "RESUME_UPLOADED" });
+    expect(byLabel(rows, "Cover Letter").outcome).toBe("SKIPPED");
+    expect(byLabel(rows, "Are you legally authorized to work in the United States?").outcome).toBe("FILLED");
+    expect(byLabel(rows, "Preferred name")).toMatchObject({ filled: true, outcome: "ALREADY_FILLED" });
+
+    const summary = eventsOf(events, "greenhouse.summary");
+    expect(summary).toHaveLength(1);
+    const counts: Payload = { ...summary[0] };
+    delete counts.event;
+    expect(Object.values(counts).reduce((a, b) => Number(a) + Number(b), 0)).toBe(rows.length);
+    expect(counts.FILLED).toBeGreaterThan(0);
+  });
+
+  it("labels are whitespace-collapsed and capped at 90 chars", async () => {
+    const long = `Question ${"word   ".repeat(40)}`;
+    const specs = fields();
+    specs.push({ selector: "#long", label: long, kind: "textarea", required: false });
+    const { fake, ctx, events } = setup(specs);
+    await drive(createGreenhouseFiller(fast).run(ctx), finish(fake));
+    const labels = eventsOf(events, "greenhouse.field").map((r) => String(r.label));
+    expect(labels.every((l) => l.length <= 90 && !/\s{2}/.test(l))).toBe(true);
+    expect(labels.some((l) => l.startsWith("Question word word") && l.length === 90)).toBe(true);
+  });
+
+  it("NO_OPTION carries optionsSeen/optionsSample (capped, never the wanted value)", async () => {
+    const menu = ["Maybe", `Option ${"x".repeat(60)}`, "C", "D", "E", "F"];
+    const specs = fields().map((s) => (s.selector === "#question_2" ? { ...s, menu } : s));
+    const { fake, ctx, events } = setup(specs);
+    await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
+      if (h.reason === "UNKNOWN_FIELD") fake.humanFills("#question_2");
+      finish(fake)(h);
+    });
+    const row = byLabel(eventsOf(events, "greenhouse.field"), "Are you legally authorized to work in the United States?");
+    expect(row.outcome).toBe("DEGRADED:NO_OPTION");
+    expect(row.optionsSeen).toBe(6);
+    const sample = row.optionsSample as string[];
+    expect(sample).toHaveLength(4);
+    expect(sample[0]).toBe("Maybe");
+    expect(sample.every((t) => t.length <= 40)).toBe(true);
+    // Non-combobox failures carry no option info.
+    expect(eventsOf(events, "greenhouse.field").filter((r) => r.outcome !== "DEGRADED:NO_OPTION").every((r) => !("optionsSeen" in r))).toBe(true);
+  });
+
+  it("covers NEEDS_HUMAN_MAPPER, RESUME_MISSING and DEGRADED:NOT_STUCK outcomes", async () => {
+    const specs = fields().map((s) => (s.selector === "#last_name" ? { ...s, refuseInput: true } : s));
+    specs.push({ selector: "#question_7", label: "Why do you want to work here?", kind: "textarea", required: true });
+    const { fake, ctx, events } = setup(specs, { resume: null });
+    await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
+      if (h.reason === "UNKNOWN_FIELD") {
+        fake.humanFills("#last_name", "h");
+        fake.humanFills("#question_7", "h");
+        fake.humanFills("#resume");
+      }
+      finish(fake)(h);
+    });
+    const rows = eventsOf(events, "greenhouse.field");
+    expect(byLabel(rows, "Why do you want to work here?").outcome).toBe("NEEDS_HUMAN_MAPPER");
+    expect(byLabel(rows, "Resume/CV").outcome).toBe("RESUME_MISSING");
+    expect(byLabel(rows, "Last Name *").outcome).toBe("DEGRADED:NOT_STUCK");
+  });
+
+  it("no logged payload contains the candidate's name, email, phone or LinkedIn URL", async () => {
+    const specs = fields().map((s) => (s.selector === "#question_2" ? { ...s, menu: ["Maybe"] } : s));
+    const { fake, ctx, events } = setup(specs);
+    await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
+      if (h.reason === "UNKNOWN_FIELD") fake.humanFills("#question_2");
+      finish(fake)(h);
+    });
+    const { basics } = resumeData;
+    const candidateValues = [
+      ...basics.fullName.split(" "),
+      basics.fullName,
+      basics.email,
+      basics.phone,
+      ...basics.links.map((l) => l.url),
+      ...basics.links.map((l) => l.url.replace(/^https?:\/\//, "")),
+    ];
+    const logged = events.join("\n");
+    expect(eventsOf(events, "greenhouse.field").length).toBeGreaterThan(0);
+    for (const v of candidateValues) expect(logged).not.toContain(v);
+  });
+});
+
 describe("failure and abort", () => {
   it("throws a clear, content-free error when the form never appears", async () => {
     const { fake, ctx } = setup();
@@ -322,5 +456,550 @@ describe("failure and abort", () => {
     mid.ac.abort();
     await expect(gen.next()).rejects.toThrow();
     expect(mid.fake.actions).toEqual([]);
+  });
+});
+
+const eventsNamed = (events: string[], name: string): Record<string, unknown>[] =>
+  events.map((e) => JSON.parse(e) as Record<string, unknown>).filter((e) => e.event === name);
+const finishAt = (fake: ReturnType<typeof setup>["fake"]) => (h: Human) => {
+  if (h.reason === "FINAL_REVIEW") fake.setUrl("/confirmation");
+};
+
+describe("settle before filling", () => {
+  it("waits for load, then networkidle, pauses via the injected sleep, and logs settled", async () => {
+    const { fake, ctx, events } = setup();
+    const states: string[] = [];
+    const sleeps: number[] = [];
+    fake.page.waitForLoadState = async (st) => void states.push(st ?? "");
+    await drive(createGreenhouseFiller({ ...fast, settlePauseMs: 123, sleep: async (ms) => void sleeps.push(ms) }).run(ctx), finishAt(fake));
+    expect(states).toEqual(["domcontentloaded", "load", "networkidle"]);
+    expect(sleeps).toContain(123);
+    expect(eventsNamed(events, "greenhouse.settle")).toEqual([{ event: "greenhouse.settle", settled: true }]);
+  });
+
+  it("a networkidle that never arrives is bounded: the run continues and logs settled=false", async () => {
+    const { fake, ctx, events } = setup();
+    fake.page.waitForLoadState = (st) => (st === "networkidle" ? new Promise<void>(() => undefined) : Promise.resolve());
+    const steps = await drive(createGreenhouseFiller({ ...fast, settleIdleMs: 15 }).run(ctx), finishAt(fake));
+    expect(kinds(steps)).toContain("SUBMITTED");
+    expect(eventsNamed(events, "greenhouse.settle")).toEqual([{ event: "greenhouse.settle", settled: false }]);
+  });
+
+  it("a rejected wait (Playwright timeout) also counts as not settled, not as a failure", async () => {
+    const { fake, ctx, events } = setup();
+    fake.page.waitForLoadState = (st) => (st === "load" ? Promise.reject(new Error("timeout")) : Promise.resolve());
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    expect(eventsNamed(events, "greenhouse.settle")[0]?.settled).toBe(false);
+  });
+});
+
+describe("verify and refill", () => {
+  const outcomeOf = (events: string[], label: string) => eventsNamed(events, "greenhouse.field").find((r) => r.label === label)?.outcome;
+
+  it("values wiped by a hydration reset are refilled once and end as FILLED", async () => {
+    const { fake, ctx, events } = setup(fields(), {}, new AbortController(), { hydrationReset: true });
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    expect(fake.values.get("#first_name")).toBe("Zelda");
+    expect(fake.values.get("#email")).toBe("zelda.q@example.test");
+    expect(fake.values.get("#question_3")).toBe("No");
+    expect(outcomeOf(events, "First Name *")).toBe("FILLED");
+    expect(outcomeOf(events, "Are you legally authorized to work in the United States?")).toBe("FILLED");
+    const refill = eventsNamed(events, "greenhouse.refill");
+    expect(refill).toHaveLength(1);
+    expect(refill[0]?.count).toBeGreaterThanOrEqual(4);
+    expect(fake.actions.filter((a) => a.type === "fill" && a.selector === "#first_name")).toHaveLength(2); // once + one refill
+  });
+
+  it("no loss -> refill count 0 and no second fill", async () => {
+    const { fake, ctx, events } = setup();
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    expect(eventsNamed(events, "greenhouse.refill")).toEqual([{ event: "greenhouse.refill", count: 0 }]);
+    expect(fake.actions.filter((a) => a.type === "fill" && a.selector === "#first_name")).toHaveLength(1);
+  });
+
+  it("a field that stays lost after the single refill -> DEGRADED:NOT_STUCK and an UNKNOWN_FIELD handoff", async () => {
+    const specs = fields().map((s) => (s.selector === "#email" ? { ...s, alwaysLost: true } : s));
+    const { fake, ctx, events } = setup(specs);
+    const steps = await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
+      if (h.reason === "UNKNOWN_FIELD") fake.humanFills("#email", "h@example.test");
+      finishAt(fake)(h);
+    });
+    expect(kinds(steps)).toContain("UNKNOWN_FIELD");
+    expect(outcomeOf(events, "Email *")).toBe("DEGRADED:NOT_STUCK");
+    expect(fake.actions.filter((a) => a.type === "fill" && a.selector === "#email")).toHaveLength(2); // exactly one refill
+    expect(eventsNamed(events, "greenhouse.refill")[0]?.count).toBe(1);
+  });
+});
+
+describe("education, country and location fields", () => {
+  const eduResume: ResumeData = {
+    ...resumeData,
+    basics: { ...resumeData.basics, location: { city: "Wilmington", region: "NC", country: "USA" } },
+    education: [{ institution: "University of North Carolina Wilmington", degree: "B.S.", field: "Computer Science", startDate: "2023-08", endDate: "2026-12" }],
+  };
+  const eduAnswers = buildCandidateAnswers(eduResume, {});
+  const form = (): FakeFieldSpec[] => [
+    { selector: "#country", label: "Country *", kind: "combobox", required: true, menu: ["Canada +1", "United States +1", "United States Minor Outlying Islands +1"] },
+    { selector: "#loc", label: "Location (City)*", kind: "text", required: true, menu: ["Wilmington, North Carolina, USA"] },
+    { selector: "#school", label: "School *", kind: "combobox", required: true, menu: ["University of North Carolina at Charlotte", "University of North Carolina at Wilmington"] },
+    { selector: "#degree", label: "Degree *", kind: "combobox", required: true, menu: ["Associate's Degree", "Bachelor's Degree", "Master's Degree"] },
+    { selector: "#disc", label: "Discipline *", kind: "combobox", required: true, menu: ["Biology", "Computer Science"] },
+    { selector: "#sm", label: "Start date month *", kind: "combobox", required: true, menu: ["August", "September"] },
+    { selector: "#sy", label: "Start date year *", kind: "text", required: true },
+    { selector: "#em", label: "End date month *", kind: "combobox", required: true, menu: ["December"] },
+    { selector: "#ey", label: "End date year *", kind: "text", required: true },
+  ];
+
+  it("fills country, school, degree, discipline, dates and the city suggestion; never touches Locate me / Add another", async () => {
+    const { fake, ctx } = setup(form(), { answers: eduAnswers });
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    const picked = fake.actions.filter((a) => a.type === "click").map((a) => a.detail);
+    expect(picked).toEqual(
+      expect.arrayContaining(["United States +1", "Wilmington, North Carolina, USA", "University of North Carolina at Wilmington", "Bachelor's Degree", "Computer Science", "August", "December"]),
+    );
+    expect(fake.values.get("#sy")).toBe("2023");
+    expect(fake.values.get("#ey")).toBe("2026");
+    expect(fake.values.get("#loc")).toBe("Wilmington, NC");
+    for (const a of fake.actions) expect(`${a.selector} ${a.detail ?? ""}`).not.toMatch(/locate me|add another|autofill/i);
+  });
+
+  it("School/Degree pick from their own visible menu even though a hidden phone-country option list exists", async () => {
+    const { fake, ctx } = setup(form(), { answers: eduAnswers });
+    // Sanity: the unfiltered query would see the country list (the real-world bug); resolveOwnMenu must not.
+    const unfiltered = await fake.page.locator('[role="option"]').allTextContents();
+    expect(unfiltered).toEqual(expect.arrayContaining([...HIDDEN_COUNTRY_OPTIONS]));
+
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    const picked = fake.actions.filter((a) => a.type === "click").map((a) => a.detail ?? "");
+    expect(picked).toEqual(expect.arrayContaining(["University of North Carolina at Wilmington", "Bachelor's Degree"]));
+    expect(picked.filter((d) => HIDDEN_COUNTRY_OPTIONS.includes(d))).toEqual([]);
+    expect(fake.actions.filter((a) => a.type === "click").every((a) => a.selector !== '[role="option"]')).toBe(true);
+  });
+
+  it("with zero visible options a combobox degrades to NO_OPTION with optionsSeen 0", async () => {
+    const specs = form().map((s) => (s.selector === "#school" ? { ...s, menu: [] } : s));
+    const { fake, ctx, events } = setup(specs, { answers: eduAnswers });
+    await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
+      if (h.reason === "UNKNOWN_FIELD") fake.humanFills("#school");
+      finishAt(fake)(h);
+    });
+    const row = eventsNamed(events, "greenhouse.field").find((r) => r.label === "School *");
+    expect(row?.outcome).toBe("DEGRADED:NO_OPTION");
+    expect(row).toMatchObject({ optionsSeen: 0 });
+  });
+
+  it("a required city input with no suggestions keeps the typed text and goes to the human", async () => {
+    const specs = form().map((s) => (s.selector === "#loc" ? { ...s, menu: undefined } : s));
+    const { fake, ctx, events } = setup(specs, { answers: eduAnswers });
+    const steps = await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
+      if (h.reason === "UNKNOWN_FIELD") fake.humanFills("#loc", "Wilmington, NC");
+      finishAt(fake)(h);
+    });
+    expect(kinds(steps)).toContain("UNKNOWN_FIELD");
+    expect(fake.values.get("#loc")).toBe("Wilmington, NC");
+    expect(eventsNamed(events, "greenhouse.field").find((r) => r.label === "Location (City)*")?.outcome).toBe("DEGRADED:NO_OPTION");
+  });
+});
+
+describe("option lookup is scoped to the combobox being filled", () => {
+  const eduResume: ResumeData = {
+    ...resumeData,
+    education: [{ institution: "University of North Carolina Wilmington", degree: "B.S.", field: "Computer Science", startDate: "2023-08", endDate: "2026-12" }],
+  };
+  const eduAnswers = buildCandidateAnswers(eduResume, {});
+  const degree: FakeFieldSpec = { selector: "#degree", label: "Degree *", kind: "combobox", required: true, menu: ["Associate's Degree", "Bachelor's Degree", "Master's Degree"] };
+  const disc: FakeFieldSpec = { selector: "#disc", label: "Discipline *", kind: "combobox", required: true, menu: ["Biology", "Computer Science"] };
+  const school: FakeFieldSpec = { selector: "#school", label: "School *", kind: "combobox", required: true, menu: ["University of North Carolina at Wilmington"] };
+  const clicked = (fake: { actions: { type: string; detail?: string }[] }) => fake.actions.filter((a) => a.type === "click").map((a) => a.detail ?? "");
+
+  it("Discipline picks from its own menu while the Degree menu is still visible", async () => {
+    const { fake, ctx } = setup([degree, disc], { answers: eduAnswers });
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    expect(clicked(fake)).toEqual(["Bachelor's Degree", "Computer Science"]);
+    expect(await fake.page.locator('[role="option"]').allTextContents()).toContain("Associate's Degree"); // the stale menu was really on screen
+  });
+
+  it("School never clicks a phone-country option even when that list is visible", async () => {
+    const { fake, ctx } = setup([school, degree], { answers: eduAnswers }, new AbortController(), { phoneListVisible: true });
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    expect(clicked(fake)).toEqual(["University of North Carolina at Wilmington", "Bachelor's Degree"]);
+    expect(clicked(fake).filter((d) => HIDDEN_COUNTRY_OPTIONS.includes(d))).toEqual([]);
+  });
+
+  it("falls back to the input's react-select container when aria-controls is absent", async () => {
+    const specs = [degree, disc].map((s) => ({ ...s, noAriaControls: true }));
+    const { fake, ctx } = setup(specs, { answers: eduAnswers }, new AbortController(), { phoneListVisible: true });
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    expect(clicked(fake)).toEqual(["Bachelor's Degree", "Computer Science"]);
+  });
+
+  it("never falls back to page-global options: no aria-controls and no container -> NO_OPTION, optionsSeen 0", async () => {
+    const specs = [degree, { ...disc, noAriaControls: true, noContainer: true }];
+    const { fake, ctx, events } = setup(specs, { answers: eduAnswers }, new AbortController(), { phoneListVisible: true });
+    await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
+      if (h.reason === "UNKNOWN_FIELD") fake.humanFills("#disc");
+      finishAt(fake)(h);
+    });
+    expect(clicked(fake)).toEqual(["Bachelor's Degree"]);
+    const row = eventsNamed(events, "greenhouse.field").find((r) => r.label === "Discipline *");
+    expect(row).toMatchObject({ outcome: "DEGRADED:NO_OPTION", optionsSeen: 0 });
+  });
+
+  it("zero own options while another menu is visible -> NO_OPTION with optionsSeen 0", async () => {
+    const { fake, ctx, events } = setup([degree, { ...disc, menu: [] }], { answers: eduAnswers });
+    await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
+      if (h.reason === "UNKNOWN_FIELD") fake.humanFills("#disc");
+      finishAt(fake)(h);
+    });
+    expect(clicked(fake)).toEqual(["Bachelor's Degree"]);
+    expect(eventsNamed(events, "greenhouse.field").find((r) => r.label === "Discipline *")).toMatchObject({ outcome: "DEGRADED:NO_OPTION", optionsSeen: 0 });
+  });
+
+  describe("resolveOwnMenu ownership", () => {
+    const probeOf = async (spec: FakeFieldSpec, others: FakeFieldSpec[] = [degree]) => {
+      const fake = createFakeGreenhousePage([...others, spec], { phoneListVisible: true });
+      for (const o of others) await typeInto(fake.page.locator(o.selector), "x"); // their menus stay open (stale)
+      await typeInto(fake.page.locator(spec.selector), "x");
+      const raw = await fake.page.evaluate(resolveOwnMenu, { inputSelector: spec.selector, optionSelectors: MENU_OPTION_SELECTORS });
+      return { fake, probe: menuProbeShape.parse(raw) };
+    };
+    const menuProbeShape = z.object({ texts: z.array(z.string()), via: z.string(), diag: z.object({ expanded: z.string().nullable(), hasControls: z.boolean(), hasActiveDesc: z.boolean(), inputId: z.string(), ancestorClasses: z.array(z.string()) }) });
+
+    it("aria-controls path returns only its own options", async () => {
+      const { probe } = await probeOf(disc);
+      expect(probe).toMatchObject({ via: "controls", texts: ["Biology", "Computer Science"] });
+      expect(probe.diag.hasControls).toBe(true);
+    });
+    it("activedescendant path", async () => {
+      const { probe } = await probeOf({ ...disc, noAriaControls: true, activeDescendant: true });
+      expect(probe).toMatchObject({ via: "activedescendant", texts: ["Biology", "Computer Science"] });
+    });
+    it("ancestor path", async () => {
+      const { probe } = await probeOf({ ...disc, noAriaControls: true });
+      expect(probe).toMatchObject({ via: "ancestor", texts: ["Biology", "Computer Science"] });
+      expect(probe.diag.hasControls).toBe(false);
+    });
+    it("react-select instance path", async () => {
+      const { probe } = await probeOf({ ...disc, noAriaControls: true, noContainer: true, reactSelectInstance: true });
+      expect(probe).toMatchObject({ via: "instance", texts: ["Biology", "Computer Science"] });
+      expect(probe.diag.inputId).toMatch(/^react-select-\d+-input$/);
+    });
+    it("unresolvable -> none with no options (never page-global)", async () => {
+      const { probe } = await probeOf({ ...disc, noAriaControls: true, noContainer: true });
+      expect(probe).toMatchObject({ via: "none", texts: [] });
+      expect(probe.diag.inputId).toBe("other");
+    });
+  });
+
+  it("an async menu that changes once is only accepted after it stabilizes", async () => {
+    const fake = createFakeGreenhousePage([{ ...degree, asyncMenu: { emptyPolls: 2, transient: ["Bachelor's Degree"] } }]);
+    const actor = new GuardedActor(fake.page, { fieldTimeoutMs: 2000, optionWaitMs: 1000, sleep: async () => undefined });
+    await actor.pickComboboxOption("#degree", "Bachelor's Degree", []);
+    // The transient one-item menu would have made this index 0; the settled menu has it at index 1.
+    expect(fake.actions.filter((a) => a.type === "click")).toEqual([{ type: "click", selector: '[data-applyos-opt="1"]', detail: "Bachelor's Degree" }]);
+  });
+
+  it("NO_OPTION emits menu_probe with structure only (no option texts, no values)", async () => {
+    const { fake, ctx, events } = setup([degree, { ...disc, noAriaControls: true, noContainer: true }], { answers: eduAnswers });
+    await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
+      if (h.reason === "UNKNOWN_FIELD") fake.humanFills("#disc");
+      finishAt(fake)(h);
+    });
+    const probes = eventsNamed(events, "greenhouse.menu_probe");
+    expect(probes).toHaveLength(1);
+    expect(probes[0]).toMatchObject({ label: "Discipline *", via: "none", hasControls: false, hasActiveDesc: false, inputId: "other" });
+    expect(Array.isArray(probes[0]?.ancestorClasses)).toBe(true);
+    const line = JSON.stringify(probes[0]);
+    expect(line).not.toMatch(/Computer Science|Biology|Bachelor|Zelda|Quimby/);
+  });
+
+  it("an option whose text looks like a submit control is never clicked", async () => {
+    const fake = createFakeGreenhousePage([{ selector: "#x", label: "X", kind: "combobox", required: true, menu: ["Submit application"] }]);
+    const actor = new GuardedActor(fake.page, { fieldTimeoutMs: 2000, optionWaitMs: 100, sleep: async () => undefined });
+    await expect(actor.pickComboboxOption("#x", "Submit application", [])).rejects.toMatchObject({ code: "NO_OPTION" });
+    expect(fake.actions.filter((a) => a.type === "click")).toEqual([]);
+  });
+
+  it("a click that leaves the field without a value is NOT_STUCK", async () => {
+    const fake = createFakeGreenhousePage([{ ...degree, clickDoesNotStick: true }]);
+    const actor = new GuardedActor(fake.page, { fieldTimeoutMs: 2000, optionWaitMs: 100, sleep: async () => undefined });
+    await expect(actor.pickComboboxOption("#degree", "Bachelor's Degree", [])).rejects.toMatchObject({ code: "NOT_STUCK" });
+  });
+
+  it("a combobox with 3 alt candidates does not TIMEOUT when each candidate waits the full optionWaitMs", async () => {
+    // Real clock: the first 3 candidates each poll an empty menu for the whole optionWaitMs; the 4th finds its option.
+    // The old flat budget (fieldTimeoutMs 100 < 3 x 120) would have timed out.
+    const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+    const fake = createFakeGreenhousePage([{ ...degree, emptyFills: 3 }]);
+    const actor = new GuardedActor(fake.page, { fieldTimeoutMs: 100, optionWaitMs: 120, sleep: realSleep });
+    await actor.pickComboboxOption("#degree", "Nope", [], { alt: ["Nada", "Zilch", "Bachelor's Degree"] });
+    expect(clicked(fake)).toEqual(["Bachelor's Degree"]);
+  });
+});
+
+describe("common application answers", () => {
+  const sponsorship = (): FakeFieldSpec[] => [
+    ...fields().filter((x) => x.selector !== "#question_3"),
+    { selector: "#question_5", label: "Do you require immigration sponsorship to work for Acme in the United States? *", kind: "combobox", required: true, menu: ["Yes", "No"] },
+    { selector: "#question_6", label: "Which U.S. State or Canadian Province do you reside in? *", kind: "combobox", required: true, menu: ["North Carolina", "Ohio"] },
+  ];
+  const saved = buildCandidateAnswers(resumeData, { workAuthorization: "US citizen" }, {
+    authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: false,
+    residenceState: "North Carolina", referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+  });
+
+  it("fills required sponsorship and state comboboxes when saved", async () => {
+    const { fake, ctx } = setup(sponsorship(), { answers: saved });
+    const steps = await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
+      if (h.reason === "FINAL_REVIEW") fake.setUrl("https://job-boards.greenhouse.io/acme/jobs/1/confirmation");
+    });
+    expect(kinds(steps)).not.toContain("UNKNOWN_FIELD");
+    expect(fake.actions).toContainEqual({ type: "click", selector: expect.stringMatching(OPT_CLICK), detail: "No" });
+    expect(fake.actions).toContainEqual({ type: "click", selector: expect.stringMatching(OPT_CLICK), detail: "North Carolina" });
+  });
+
+  it("hands the same required questions to the human when nothing is saved", async () => {
+    const unsaved = buildCandidateAnswers(resumeData, { workAuthorization: "US citizen" });
+    const { fake, ctx } = setup(sponsorship(), { answers: unsaved });
+    let handedOver = false;
+    const steps = await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
+      if (h.reason === "UNKNOWN_FIELD") {
+        handedOver = true;
+        fake.humanFills("#question_5");
+        fake.humanFills("#question_6");
+      }
+      if (h.reason === "FINAL_REVIEW") fake.setUrl("https://job-boards.greenhouse.io/acme/jobs/1/confirmation");
+    });
+    expect(handedOver).toBe(true);
+    expect(kinds(steps)).toContain("UNKNOWN_FIELD");
+    expect(fake.actions.filter((a) => a.type === "click" && a.detail === "North Carolina")).toEqual([]);
+  });
+});
+
+describe("real Greenhouse (Affirm) option lists: react-select substring filtering", () => {
+  const DEGREES = ["Associate's Degree", "Bachelor's Degree", "Master's Degree", "Master of Business Administration (M.B.A.)", "Doctor of Medicine (M.D.)", "Doctor of Philosophy (Ph.D.)", "Juris Doctor (J.D.)", "High School", "Other"];
+  const DISCIPLINES = ["Accounting", "Biology", "Computer Engineering", "Computer Science", "Engineering", "Information Systems", "Mathematics"];
+  const SCHOOLS = ["University of North Carolina - Charlotte", "University of North Carolina - Wilmington", "Wilmington College", "Wilmington University", "Duke University"];
+  const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const COUNTRIES = ["Afghanistan +93", "Canada +1", "United States +1", "United States Minor Outlying Islands +1"];
+  const PRONOUNS = ["He/him/his", "She/her/hers", "They/them/theirs", "My pronouns are not listed", "I prefer not to say", "I prefer to self describe"];
+  const STATES = ["Alabama", "North Carolina", "South Carolina"];
+  const SOURCES = ["Affirm blog", "Glassdoor", "Indeed", "LinkedIn", "The Muse", "Other"];
+  const CITIES = ["Wilmington, Delaware, United States", "Wilmington, North Carolina, United States"];
+
+  const real = { ...fast, fieldTimeoutMs: 3000, optionWaitMs: 1500 };
+  const combo = (fieldId: string, label: string, allOptions: string[], extra: Partial<FakeFieldSpec> = {}): FakeFieldSpec => ({
+    selector: `#${fieldId}`, fieldId, label, kind: "combobox", required: true, allOptions, ...extra,
+  });
+  const clicked = (fake: { actions: { type: string; detail?: string }[] }) => fake.actions.filter((a) => a.type === "click").map((a) => a.detail ?? "");
+  const actorFor = (fake: ReturnType<typeof createFakeGreenhousePage>) => new GuardedActor(fake.page, { fieldTimeoutMs: 3000, optionWaitMs: 1500, sleep: async () => undefined });
+
+  const resumeEdu: ResumeData = {
+    ...resumeData,
+    education: [{ institution: "University of North Carolina Wilmington", degree: "Bachelor of Science", field: "Computer Science (Digital Arts concentration)", startDate: "2023-08", endDate: "2026-12" }],
+  };
+  const saved = buildCandidateAnswers(resumeEdu, { workAuthorization: "US citizen" }, {
+    authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: false,
+    residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+  });
+  const form = (): FakeFieldSpec[] => [
+    combo("country", "Country *", COUNTRIES),
+    combo("candidate-location", "Location (City) *", CITIES),
+    combo("school--0", "School *", SCHOOLS, { asyncMenu: { emptyPolls: 2, transient: [] } }),
+    combo("degree--0", "Degree *", DEGREES),
+    combo("discipline--0", "Discipline *", DISCIPLINES),
+    combo("start-month--0", "Start date month *", MONTH_NAMES),
+    combo("end-month--0", "End date month *", MONTH_NAMES),
+    combo("pronouns", "Pronouns", PRONOUNS, { required: false }),
+    combo("question_1", "Which U.S. State or Canadian Province do you reside in? *", STATES),
+    combo("question_2", "How did you first learn about Affirm? *", SOURCES),
+    combo("question_3", "Will you now or in the future require sponsorship? *", ["Yes", "No"]),
+  ];
+
+  it("fills a whole Affirm-style form from the real option texts, in their own menus only", async () => {
+    const { fake, ctx } = setup(form(), { answers: saved }, new AbortController(), { phoneListVisible: true });
+    const steps = await drive(createGreenhouseFiller(real).run(ctx), finishAt(fake));
+    expect(kinds(steps)).not.toContain("UNKNOWN_FIELD");
+    expect(clicked(fake)).toEqual([
+      "United States +1", "Wilmington, North Carolina, United States", "University of North Carolina - Wilmington", "Bachelor's Degree",
+      "Computer Science", "August", "December", "He/him/his", "North Carolina", "LinkedIn", "No",
+    ]);
+    expect(clicked(fake).filter((d) => HIDDEN_COUNTRY_OPTIONS.includes(d))).toEqual([]);
+  });
+
+  it("School: the full profile name matches nothing ('No options'), so the 'Wilmington' fallback query is used", async () => {
+    const fake = createFakeGreenhousePage([combo("school--0", "School", SCHOOLS, { asyncMenu: { emptyPolls: 2, transient: [] } })]);
+    await actorFor(fake).pickComboboxOption("#school--0", "University of North Carolina Wilmington", []);
+    expect(clicked(fake)).toEqual(["University of North Carolina - Wilmington"]);
+    expect(fake.lastTyped()).toBe("Wilmington");
+  });
+
+  it.each([["Bachelor of Science"], ["Bachelors"], ["Bachelor"]])("Degree %s -> Bachelor's Degree", async (wanted) => {
+    const fake = createFakeGreenhousePage([combo("degree--0", "Degree", DEGREES)]);
+    await actorFor(fake).pickComboboxOption("#degree--0", wanted, [], { match: "contains" });
+    expect(clicked(fake)).toEqual(["Bachelor's Degree"]);
+  });
+
+  it("pronouns 'he/him' -> 'He/him/his', never 'She/her/hers'", async () => {
+    const fake = createFakeGreenhousePage([combo("pronouns", "Pronouns", PRONOUNS)]);
+    await actorFor(fake).pickComboboxOption("#pronouns", "he/him", [], { alt: ["He/Him/His", "He"], match: "contains" });
+    expect(clicked(fake)).toEqual(["He/him/his"]);
+  });
+
+  it("a wanted text that occurs nowhere ends in NO_OPTION (optionsSeen 0) and clicks nothing", async () => {
+    const fake = createFakeGreenhousePage([combo("pronouns", "Pronouns", PRONOUNS)]);
+    await actorFor(fake).pickComboboxOption("#pronouns", "she/her", [], { alt: ["She/Her/Hers"], match: "contains" });
+    expect(clicked(fake)).toEqual(["She/her/hers"]);
+    const none = createFakeGreenhousePage([combo("pronouns", "Pronouns", PRONOUNS)]);
+    await expect(actorFor(none).pickComboboxOption("#pronouns", "Zebra", [])).rejects.toMatchObject({ code: "NO_OPTION", optionsSeen: 0 });
+    expect(clicked(none)).toEqual([]);
+  });
+
+  it("Discipline never reads a stale Degree menu (its own menu is empty -> NO_OPTION, not a Degree option)", async () => {
+    const fake = createFakeGreenhousePage([combo("degree--0", "Degree", DEGREES), combo("discipline--0", "Discipline", DISCIPLINES)], { phoneListVisible: true });
+    await actorFor(fake).pickComboboxOption("#degree--0", "Bachelor's Degree", []);
+    await expect(actorFor(fake).pickComboboxOption("#discipline--0", "Bachelor's Degree", [])).rejects.toMatchObject({ code: "NO_OPTION" });
+    expect(clicked(fake)).toEqual(["Bachelor's Degree"]);
+  });
+
+  it("Location: 'City, State' first; a city-only menu entry is not accepted for the wrong state", async () => {
+    const fake = createFakeGreenhousePage([combo("candidate-location", "Location (City)", CITIES)]);
+    await actorFor(fake).pickComboboxOption("#candidate-location", "Wilmington, North Carolina", []);
+    expect(clicked(fake)).toEqual(["Wilmington, North Carolina, United States"]);
+    const only = createFakeGreenhousePage([combo("candidate-location", "Location (City)", ["Wilmington, Delaware, United States"])]);
+    await expect(actorFor(only).pickComboboxOption("#candidate-location", "Wilmington, North Carolina", [])).rejects.toMatchObject({ code: "NO_OPTION" });
+  });
+
+  it("resolveOwnMenu resolves through the field id when aria-controls is absent (instance strategy)", async () => {
+    const spec = combo("degree--0", "Degree", DEGREES, { noAriaControls: true, noContainer: true });
+    const fake = createFakeGreenhousePage([spec], { phoneListVisible: true });
+    await typeInto(fake.page.locator(spec.selector), "Bachelor");
+    const raw = z.object({ texts: z.array(z.string()), via: z.string(), noOptions: z.boolean() }).parse(await fake.page.evaluate(resolveOwnMenu, { inputSelector: spec.selector, optionSelectors: MENU_OPTION_SELECTORS }));
+    expect(raw).toEqual({ texts: ["Bachelor's Degree"], via: "instance", noOptions: false });
+  });
+});
+
+describe("react-select typing (fill() does not open the menu)", () => {
+  const actorFor = (fake: ReturnType<typeof createFakeGreenhousePage>) => new GuardedActor(fake.page, { fieldTimeoutMs: 3000, optionWaitMs: 1500, sleep: async () => undefined });
+  const yesNo = (): FakeFieldSpec => ({ selector: "#yn", label: "Do you require sponsorship?", kind: "combobox", required: true, allOptions: ["Yes", "No"] });
+
+  it("(a) fill alone yields no options and a closed menu (regression guard)", async () => {
+    const spec = yesNo();
+    const fake = createFakeGreenhousePage([spec]);
+    await fake.page.locator(spec.selector).fill("No");
+    const raw = z.object({ texts: z.array(z.string()), diag: z.object({ expanded: z.string().nullable() }) }).parse(await fake.page.evaluate(resolveOwnMenu, { inputSelector: spec.selector, optionSelectors: MENU_OPTION_SELECTORS }));
+    expect(raw.texts).toEqual([]);
+    expect(raw.diag.expanded).toBe("false");
+  });
+
+  it("(b) a Yes/No question picks No by clicking, clearing and typing", async () => {
+    const fake = createFakeGreenhousePage([yesNo()]);
+    await actorFor(fake).pickComboboxOption("#yn", "No", []);
+    expect(fake.actions.filter((a) => a.type === "click")).toEqual([{ type: "click", selector: expect.stringMatching(OPT_CLICK), detail: "No" }]);
+    expect(fake.actions.map((a) => a.type).slice(0, 4)).toEqual(["open", "press", "press", "type"]);
+    expect(fake.actions.some((a) => a.type === "fill")).toBe(false);
+  });
+
+  it("(c) press() refuses every key except select-all and Backspace", async () => {
+    const fake = createFakeGreenhousePage([yesNo()]);
+    const actor = actorFor(fake);
+    for (const key of ["Enter", "Tab", "Escape", "ArrowDown", "a", "Control+a", "Shift+Backspace"]) {
+      await expect(actor.pressKey("#yn", key)).rejects.toMatchObject({ code: "REFUSED" });
+    }
+    expect(fake.actions.some((a) => a.type === "press")).toBe(false);
+    await actor.pressKey("#yn", "Backspace");
+    await actor.pressKey("#yn", "ControlOrMeta+a");
+    expect(fake.actions.filter((a) => a.type === "press").map((a) => a.detail)).toEqual(["Backspace", "ControlOrMeta+a"]);
+  });
+
+  it("(d) Enter and Tab are never pressed on a failed search either, and the search is cleared", async () => {
+    const fake = createFakeGreenhousePage([yesNo()]);
+    await expect(actorFor(fake).pickComboboxOption("#yn", "Maybe", [])).rejects.toMatchObject({ code: "NO_OPTION" });
+    expect(fake.actions.some((a) => a.type === "press" && a.detail !== "ControlOrMeta+a" && a.detail !== "Backspace")).toBe(false);
+    expect(fake.lastTyped()).toBe("");
+  });
+});
+
+describe("company page embedding Greenhouse (gh_jid)", () => {
+  const COMPANY = "https://careers.example.com/jobs/8072244?gh_jid=8072244";
+  const EMBED = "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=8072244";
+  const IFRAME = 'iframe[src*="greenhouse.io/embed/job_app"]';
+
+  function company() {
+    const { fake, ctx } = setup();
+    const visited: string[] = [];
+    const goto = fake.page.goto.bind(fake.page);
+    fake.page.goto = async (u) => {
+      visited.push(u);
+      return goto(u);
+    };
+    return { fake, visited, ctx: { ...ctx, jobUrl: COMPANY } };
+  }
+  const finish = (fake: ReturnType<typeof company>["fake"]) => (h: Human) => {
+    if (h.reason === "FINAL_REVIEW") fake.setUrl("https://job-boards.greenhouse.io/embed/job_app/confirmation");
+  };
+
+  it("reads the board from the document without clicking, then fills the embed form", async () => {
+    const { fake, ctx, visited } = company();
+    fake.state.html = '<script src="https://boards.greenhouse.io/embed/job_board/js?for=acme"></script>';
+    const steps = await drive(createGreenhouseFiller(fast).run(ctx), finish(fake));
+    expect(visited).toEqual([COMPANY, EMBED]);
+    expect(kinds(steps)).toContain("FINAL_REVIEW");
+    expect(fake.values.get("#first_name")).toBe("Zelda");
+    expect(fake.actions.filter((a) => a.type === "click").every((a) => isOptionClickSelector(a.selector))).toBe(true);
+  });
+
+  it("clicks the page's Apply once and reads the injected iframe", async () => {
+    const { fake, ctx, visited } = company();
+    fake.state.applyControl = true;
+    let injected = false;
+    const locate = fake.page.locator.bind(fake.page);
+    fake.page.locator = (sel) => {
+      if (sel !== IFRAME) {
+        const l = locate(sel);
+        if (sel !== '[data-applyos-apply="1"]') return l;
+        return { ...l, click: async () => { injected = true; await l.click(); } };
+      }
+      const frame = { ...locate(sel), count: async () => (injected ? 1 : 0), getAttribute: async () => "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=999" };
+      return { ...frame, nth: () => frame };
+    };
+    await drive(createGreenhouseFiller(fast).run(ctx), finish(fake));
+    expect(visited).toEqual([COMPANY, EMBED]); // the token is the page's gh_jid
+    expect(fake.actions.filter((a) => a.selector === '[data-applyos-apply="1"]')).toHaveLength(1);
+  });
+
+  it("fails with a clear message when there is no Greenhouse form to find", async () => {
+    const { fake, ctx, visited } = company();
+    await expect(drive(createGreenhouseFiller({ ...fast, embedWaitMs: 10 }).run(ctx))).rejects.toThrow("Couldn't find the Greenhouse form on this company page");
+    expect(visited).toEqual([COMPANY]);
+    expect(fake.actions).toEqual([]);
+  });
+});
+
+describe("acknowledgments", () => {
+  const specs = (): FakeFieldSpec[] => [
+    { selector: "#first_name", label: "First Name *", kind: "text", required: true },
+    { selector: "#privacy", label: "Please review and acknowledge the Job Applicant Privacy Notice*", kind: "checkbox", required: true },
+    { selector: "#arbitration", label: "Applicant Arbitration Agreement Acknowledgement*", kind: "combobox", required: true, menu: ["I acknowledge"] },
+    { selector: "#alerts", label: "Send me job alerts", kind: "checkbox", required: false },
+  ];
+
+  it("ticks and picks only what the user switched on, and never marketing", async () => {
+    const { fake, ctx, events } = setup(specs(), { answers: { ...answers, autoAcknowledge: true, autoAcceptArbitration: true } });
+    const reported: string[] = [];
+    await drive(createGreenhouseFiller(fast).run({ ...ctx, report: (e) => void (e.outcome === "AUTO_ACK" && reported.push(e.value ?? "")) }), () => {
+      throw new Error("stop");
+    }).catch(() => undefined);
+    expect(fake.actions.filter((a) => a.type === "check").map((a) => a.selector)).toEqual(["#privacy"]);
+    expect(reported).toEqual(["Acknowledged automatically: Privacy notice", "Acknowledged automatically: Arbitration agreement"]);
+    expect(events.filter((e) => e.includes("greenhouse.auto_ack"))).toHaveLength(2);
+  });
+
+  it("leaves them to the human when off", async () => {
+    const { fake, ctx } = setup(specs());
+    await drive(createGreenhouseFiller(fast).run(ctx), () => {
+      throw new Error("stop");
+    }).catch(() => undefined);
+    expect(fake.actions.filter((a) => a.type === "check")).toEqual([]);
   });
 });

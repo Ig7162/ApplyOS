@@ -1,0 +1,404 @@
+import { z } from "zod";
+
+/**
+ * The page snapshot: ONE in-page evaluate reads the fields, the buttons / links / tabs, validation errors, iframes,
+ * password and CAPTCHA markers. It changes nothing but `data-applyos-*` marker attributes. The result is page content, so it is
+ * Zod-validated in the worker like any other untrusted input.
+ */
+
+export const MAX_FIELDS = 250;
+export const MAX_CONTROLS = 120;
+
+export const genericKindSchema = z.enum(["text", "textarea", "email", "tel", "url", "select", "radio", "yesno", "checkbox", "checkboxes", "combobox", "file", "unknown"]);
+export type GenericKind = z.infer<typeof genericKindSchema>;
+
+const fieldSchema = z.object({
+  /** data-applyos-aid; "" on a read-only scan of an element that was never tagged. */
+  aid: z.string().max(20),
+  /** The nearest heading above it. */
+  section: z.string().max(200).optional(),
+  invalid: z.boolean().optional(),
+  selector: z.string().max(100),
+  kind: genericKindSchema,
+  label: z.string().max(400),
+  required: z.boolean(),
+  filled: z.boolean(),
+  options: z.array(z.string().max(400)).max(1000).optional(),
+  optionSelectors: z.array(z.string().max(100)).max(500).optional(),
+  multi: z.boolean().optional(),
+  maxLength: z.number().int().positive().optional(),
+  eeoSection: z.boolean().optional(),
+  /** File inputs: the accept attribute, and name + id. */
+  accept: z.string().max(300).optional(),
+  hint: z.string().max(200).optional(),
+});
+export type GenericField = z.infer<typeof fieldSchema>;
+
+const controlSchema = z.object({
+  aid: z.string().max(20),
+  selector: z.string().max(100),
+  role: z.enum(["button", "link", "tab"]),
+  text: z.string().max(200),
+  /** "submit" only for a control that would submit a form it belongs to. */
+  type: z.enum(["submit", "button"]),
+  /** An http(s) link that leaves this document; null otherwise. */
+  href: z.string().max(4000).nullable(),
+  region: z.enum(["main", "chrome", "cookie"]),
+  section: z.string().max(200),
+  /** The form it belongs to has fields on screen: a submit control there is that form's submit. */
+  inForm: z.boolean(),
+  disabled: z.boolean(),
+});
+export type PageControl = z.infer<typeof controlSchema>;
+
+export const pageScanSchema = z.object({
+  fields: z.array(fieldSchema).max(MAX_FIELDS),
+  controls: z.array(controlSchema).max(MAX_CONTROLS),
+  /** Visible validation messages. Page text, may quote what was typed: never log. */
+  errors: z.array(z.string().max(200)).max(10),
+  cookieBanner: z.boolean(),
+  /** A heading says this is the page to check before sending. */
+  reviewPage: z.boolean(),
+  iframes: z.array(z.string().max(4000)).max(30),
+  password: z.boolean(),
+  captcha: z.boolean(),
+});
+export type PageScan = z.infer<typeof pageScanSchema>;
+
+/** Self-contained: it runs inside the page. */
+export function scanPage(arg: { tag: boolean; max: number; maxControls: number }): unknown {
+  const CONTROLS = 'input, select, textarea, [contenteditable=""], [contenteditable="true"], [role="combobox"], [role="listbox"], [role="radiogroup"], [role="checkbox"], button[aria-pressed]';
+  const NATIVE = "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]), select, textarea";
+  const all = (sel: string, root: ParentNode = document): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>(sel));
+  const clean = (s: string | null | undefined): string => (s || "").replace(/\s+/g, " ").trim();
+  const attr = (el: Element, n: string): string => el.getAttribute(n) || "";
+
+  /** Text of a node without the text of controls, menus and scripts inside it. */
+  const textOf = (node: Node | null): string => {
+    if (!node) return "";
+    const parts: string[] = [];
+    const walk = (n: Node, depth: number) => {
+      if (n.nodeType === 3) parts.push(n.textContent || "");
+      if (n.nodeType !== 1 || depth > 12) return;
+      const e = n as Element;
+      if (/^(SELECT|INPUT|TEXTAREA|BUTTON|SCRIPT|STYLE|NOSCRIPT|SVG)$/i.test(e.tagName) || e.getAttribute("role") === "listbox") return;
+      for (const c of Array.from(e.childNodes)) walk(c, depth + 1);
+    };
+    walk(node, 0);
+    return clean(parts.join(" "));
+  };
+  const byIds = (ids: string): string => clean(ids.split(/\s+/).filter(Boolean).map((id) => clean(document.getElementById(id)?.textContent)).join(" "));
+
+  const shown = (el: Element): boolean => {
+    for (let e: Element | null = el; e; e = e.parentElement) {
+      const st = window.getComputedStyle(e);
+      if (st.display === "none" || st.visibility === "hidden" || e.hasAttribute("hidden")) return false;
+    }
+    return el.getClientRects().length > 0;
+  };
+  const offScreen = (el: Element): boolean => {
+    const r = el.getBoundingClientRect();
+    return r.right + window.scrollX <= 0 || r.bottom + window.scrollY <= 0;
+  };
+  const transparent = (el: Element): boolean => {
+    for (let e: Element | null = el; e; e = e.parentElement) if (window.getComputedStyle(e).opacity === "0") return true;
+    return false;
+  };
+  const inCookieBanner = (el: Element): boolean => {
+    for (let e: Element | null = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+      if (/cookie|onetrust|cc-window|cc-banner|cky-|truste|cookiebot/i.test(`${e.id} ${attr(e, "class")} ${attr(e, "aria-label")}`)) return true;
+      if (/dialog/.test(attr(e, "role")) && /\bcookies?\b/i.test(e.textContent || "") && !e.querySelector("input[type=file], textarea")) return true;
+    }
+    return false;
+  };
+  const inChrome = (el: Element): boolean => el.closest('nav, header, footer, [role="search"], [role="navigation"]') !== null;
+  const isCombo = (el: Element): boolean =>
+    el.tagName === "INPUT" && (attr(el, "role") === "combobox" || /^(list|both)$/.test(attr(el, "aria-autocomplete")) || attr(el, "aria-haspopup") === "listbox");
+
+  const labelElements = (el: Element): Element[] => Array.from((el as HTMLInputElement).labels || []);
+  const directLabel = (el: Element): string =>
+    clean(labelElements(el).map(textOf).join(" ")) || clean(attr(el, "aria-label")) || byIds(attr(el, "aria-labelledby"));
+
+  /** Legend, heading or text just before the element; never climbs into a container that holds other fields. */
+  const nearbyText = (start: Element, own: Element[]): string => {
+    let el: Element | null = start;
+    for (let depth = 0; el && el !== document.body && depth < 4; depth += 1) {
+      for (let s: Element | null = el.previousElementSibling; s; s = s.previousElementSibling) {
+        if (s.matches(CONTROLS) || s.querySelector(CONTROLS)) break;
+        const t = textOf(s);
+        if (t && t.length <= 300) return t;
+      }
+      const parent: Element | null = el.parentElement;
+      if (!parent) break;
+      if (all(NATIVE, parent).some((c) => !own.includes(c))) break;
+      if (parent.tagName === "FIELDSET") {
+        const legend = textOf(parent.querySelector("legend"));
+        if (legend) return legend;
+      }
+      el = parent;
+    }
+    return "";
+  };
+  const commonAncestor = (els: Element[]): Element => {
+    let a: Element = els[0]?.parentElement || document.body;
+    while (a !== document.body && !els.every((e) => a.contains(e))) a = a.parentElement || document.body;
+    return a;
+  };
+  const groupQuestion = (els: HTMLElement[]): string => {
+    const box = commonAncestor(els);
+    const holder = box.closest('fieldset, [role="group"], [role="radiogroup"]');
+    if (holder && all(NATIVE, holder).every((c) => els.includes(c))) {
+      const t = textOf(holder.querySelector("legend")) || byIds(attr(holder, "aria-labelledby")) || clean(attr(holder, "aria-label"));
+      if (t) return t;
+    }
+    return nearbyText(box, els);
+  };
+
+  const headings = all("h1, h2, h3, h4, h5, h6, legend");
+  const sectionOf = (el: Element): string => {
+    const before = headings.filter((h) => h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return textOf(before[before.length - 1] || null).slice(0, 200);
+  };
+  const inEeoSection = (el: Element): boolean => {
+    const re = /voluntary self|self.?identif|equal (employment )?opportunity|\beeoc?\b|demographic/i;
+    const fieldset = el.closest("fieldset");
+    if (fieldset && re.test(textOf(fieldset.querySelector("legend")))) return true;
+    const before = headings.filter((h) => h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return re.test(textOf(before[before.length - 1] || null));
+  };
+
+  let counter = all("[data-applyos-aid]").reduce((m, e) => Math.max(m, Number(attr(e, "data-applyos-aid").slice(1)) || 0), 0);
+  const aidOf = (el: Element): string => {
+    let g = attr(el, "data-applyos-aid");
+    if (!g && arg.tag) {
+      counter += 1;
+      g = "g" + counter;
+      el.setAttribute("data-applyos-aid", g);
+    }
+    return g;
+  };
+  const selectorOf = (aid: string): string => `[data-applyos-aid="${aid}"]`;
+  const starred = (label: string, el: Element): boolean =>
+    /\*|\u2731|\(required\)/i.test(label) || labelElements(el).some((l) => /(^|[\s_-])required([\s_-]|$)/i.test(attr(l, "class")));
+  const isRequired = (label: string, el: Element): boolean =>
+    el.hasAttribute("required") || attr(el, "aria-required") === "true" || el.closest('[aria-required="true"]') !== null || starred(label, el);
+
+  const fields: Record<string, unknown>[] = [];
+  const done = new Set<Element>();
+  const push = (el: Element, field: Record<string, unknown>) => {
+    const aid = aidOf(el);
+    const label = clean(String(field.label || "")).slice(0, 400);
+    fields.push({ ...field, label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}) });
+  };
+
+  for (const el of all(CONTROLS)) {
+    if (fields.length >= arg.max) break;
+    if (done.has(el)) continue;
+    const tag = el.tagName;
+    const type = tag === "INPUT" ? (attr(el, "type") || "text").toLowerCase() : "";
+    if (["hidden", "submit", "button", "reset", "image", "password", "search"].includes(type)) continue;
+    if ((el as HTMLInputElement).disabled || attr(el, "aria-disabled") === "true" || el.closest("fieldset[disabled]")) continue;
+    if (el.closest('[aria-hidden="true"]') || inCookieBanner(el) || inChrome(el)) continue;
+
+    const choiceInput = type === "radio" || type === "checkbox";
+    const labelShown = labelElements(el).some((l) => shown(l) && !offScreen(l));
+    if (type === "file") {
+      // Uploaders usually hide the real input behind a styled control: its surroundings must be on screen.
+      const host = el.parentElement;
+      if (!labelShown && !(host && shown(host) && !offScreen(host))) continue;
+    } else if (choiceInput) {
+      if (!labelShown && !(shown(el) && !offScreen(el))) continue;
+    } else {
+      if (!shown(el) || offScreen(el)) continue;
+      const box = el.getBoundingClientRect();
+      if (!isCombo(el) && (box.width < 3 || box.height < 3 || transparent(el))) continue;
+    }
+    if (attr(el, "tabindex") === "-1" && !directLabel(el)) continue; // honeypot
+    if (!isCombo(el) && (el as HTMLInputElement).readOnly) continue;
+
+    if (tag === "BUTTON") {
+      if (!el.hasAttribute("aria-pressed")) continue;
+      const parent = el.parentElement;
+      if (!parent) continue;
+      const buttons = Array.from(parent.children).filter((c) => c.matches("button[aria-pressed]")) as HTMLElement[];
+      buttons.forEach((b) => done.add(b));
+      if (buttons.length < 2 || buttons.length > 6 || buttons.some((b) => (b as HTMLButtonElement).type !== "button")) continue;
+      const label = groupQuestion(buttons);
+      push(el, {
+        kind: "yesno",
+        label,
+        required: isRequired(label, el) || isRequired(label, parent),
+        filled: buttons.some((b) => attr(b, "aria-pressed") === "true"),
+        options: buttons.map((b) => clean(b.textContent)),
+        optionSelectors: buttons.map((b) => selectorOf(aidOf(b))),
+      });
+    } else if (choiceInput) {
+      const name = attr(el, "name");
+      const scope: ParentNode = el.closest("form") || document;
+      const fieldset = el.closest("fieldset");
+      let group = name
+        ? all(`input[type="${type}"]`, scope).filter((r) => attr(r, "name") === name)
+        : fieldset && fieldset.querySelector("legend")
+          ? all(`input[type="${type}"]`, fieldset)
+          : [el];
+      // Differently named checkboxes under one legend are one "check all that apply" question.
+      if (type === "checkbox" && group.length === 1 && fieldset && fieldset.querySelector("legend") && !fieldset.querySelector('input:not([type="checkbox"]), select, textarea')) {
+        group = all('input[type="checkbox"]', fieldset);
+      }
+      group.forEach((g) => done.add(g));
+      const optionLabel = (r: Element): string => directLabel(r) || clean(r.nextElementSibling?.textContent) || clean(attr(r, "value"));
+      if (type === "checkbox" && group.length === 1) {
+        const label = directLabel(el) || nearbyText(el, [el]) || name;
+        push(el, { kind: "checkbox", label, required: isRequired(label, el), filled: (el as HTMLInputElement).checked });
+      } else {
+        const label = groupQuestion(group) || name;
+        push(el, {
+          kind: type === "radio" ? "radio" : "checkboxes",
+          label,
+          required: group.some((r) => isRequired(label, r)),
+          filled: group.some((r) => (r as HTMLInputElement).checked),
+          options: group.map(optionLabel),
+          optionSelectors: group.map((r) => selectorOf(aidOf(r))),
+          ...(type === "checkbox" ? { multi: true } : {}),
+        });
+      }
+    } else {
+      done.add(el);
+      const role = attr(el, "role");
+      // A listbox or menu that belongs to another control is not a field of its own.
+      if (role === "listbox" && el.id && document.querySelector(`[aria-controls="${CSS.escape(el.id)}"], [aria-owns="${CSS.escape(el.id)}"]`)) continue;
+      if (role === "radiogroup" && el.querySelector("input, button[aria-pressed]")) continue; // listed through its inputs
+      if (role === "checkbox" && tag === "INPUT") continue;
+      const label =
+        directLabel(el) || (role === "radiogroup" ? textOf(el.querySelector("legend")) : "") || nearbyText(el, [el]) ||
+        clean(attr(el, "placeholder")) || clean(attr(el, "title")) || clean(attr(el, "name").replace(/[_\-[\].]+/g, " "));
+      const required = isRequired(label, el);
+      const value = clean((el as HTMLInputElement).value);
+      const limit = Number(attr(el, "maxlength"));
+      const base = { label, required, ...(Number.isInteger(limit) && limit > 0 ? { maxLength: limit } : {}) };
+      if (isCombo(el)) {
+        let single = false;
+        for (let up = el.parentElement, i = 0; up && i < 6; up = up.parentElement, i += 1) {
+          if (all(NATIVE, up).filter((c) => c !== el && shown(c) && !c.closest('[aria-hidden="true"]')).length > 0) break;
+          if (all('[class*="single-value"], [class*="singleValue"], [class*="multi-value"], [class*="multiValue"]', up).some(shown)) single = true;
+        }
+        const multi = el.closest('[class*="is-multi"], [class*="--is-multi"]') !== null || attr(el, "aria-multiselectable") === "true";
+        push(el, { ...base, kind: "combobox", filled: value !== "" || single, ...(multi ? { multi: true } : {}) });
+      } else if (tag === "SELECT") {
+        const select = el as HTMLSelectElement;
+        const placeholder = (o: HTMLOptionElement) => o.value === "" || /^(select\b|choose\b|please\b|--|\u2014)/i.test(clean(o.textContent));
+        const chosen = select.options[select.selectedIndex];
+        push(el, {
+          ...base,
+          kind: select.multiple ? "unknown" : "select",
+          filled: chosen !== undefined && !placeholder(chosen),
+          options: Array.from(select.options).filter((o) => !placeholder(o) && !o.disabled).map((o) => clean(o.textContent)).slice(0, 1000),
+        });
+      } else if (type === "file") {
+        push(el, {
+          ...base,
+          kind: "file",
+          filled: ((el as HTMLInputElement).files?.length || 0) > 0,
+          accept: attr(el, "accept").slice(0, 300),
+          hint: clean(`${attr(el, "name")} ${el.id}`).slice(0, 200),
+        });
+      } else if (tag === "TEXTAREA" || el.isContentEditable) {
+        push(el, { ...base, kind: "textarea", filled: tag === "TEXTAREA" ? value !== "" : clean(el.textContent) !== "" });
+      } else if (tag === "INPUT") {
+        const kind = type === "email" || type === "tel" || type === "url" ? type : type === "text" || type === "number" ? "text" : "unknown";
+        push(el, { ...base, kind, filled: value !== "" });
+      } else {
+        // Custom widgets (div comboboxes, ARIA radios and checkboxes) are never driven: the human's.
+        push(el, { ...base, kind: "unknown", filled: el.querySelector('[aria-checked="true"], [aria-selected="true"]') !== null || attr(el, "aria-checked") === "true" });
+      }
+    }
+  }
+
+  // ---- the page's own controls (what may be clicked is decided outside the page, by clicks.ts) ----
+  const controlText = (el: Element): string =>
+    clean(el.tagName === "INPUT" ? (el as HTMLInputElement).value : (el as HTMLElement).innerText || attr(el, "aria-label") || attr(el, "title")).slice(0, 200);
+  const controls: Record<string, unknown>[] = [];
+  const clickables = all('a, button, [role="button"], [role="tab"], input[type="button"], input[type="submit"]')
+    .filter((el) => !done.has(el) && !el.hasAttribute("aria-pressed") && shown(el) && !offScreen(el));
+  const regionOf = (el: Element): string => (inCookieBanner(el) ? "cookie" : inChrome(el) ? "chrome" : "main");
+  // Page content first, so a long menu never crowds it out.
+  const ordered = [...clickables.filter((el) => regionOf(el) !== "chrome"), ...clickables.filter((el) => regionOf(el) === "chrome")];
+  for (const el of ordered) {
+    if (controls.length >= arg.maxControls) break;
+    const text = controlText(el);
+    if (!text) continue;
+    const form = (el as HTMLButtonElement).form || el.closest("form");
+    const anchor = el.tagName === "A" ? (el as HTMLAnchorElement) : null;
+    const leaves = anchor !== null && /^https?:/i.test(anchor.href) && !(attr(el, "href") || "#").startsWith("#");
+    const aid = aidOf(el);
+    controls.push({
+      aid,
+      selector: selectorOf(aid),
+      role: attr(el, "role") === "tab" ? "tab" : anchor ? "link" : "button",
+      text,
+      type: form && (el as HTMLButtonElement).type === "submit" ? "submit" : "button",
+      href: anchor && leaves ? anchor.href.slice(0, 4000) : null,
+      region: regionOf(el),
+      section: sectionOf(el),
+      inForm: form !== null && all(NATIVE, form).some(shown),
+      disabled: (el as HTMLButtonElement).disabled === true || attr(el, "aria-disabled") === "true",
+    });
+  }
+
+  const errors = all('[role="alert"], [class*="error" i], [id*="error" i]')
+    .filter((el) => shown(el) && !offScreen(el) && !inCookieBanner(el) && !el.querySelector("input, select, textarea, button"))
+    .map((el) => clean(el.textContent))
+    .filter((t) => t.length > 2 && t.length <= 200);
+  const reviewPage = headings
+    .filter(shown)
+    .some((h) => /review (and submit|your (application|information|answers|details))|application review|^review( application)?$/i.test(textOf(h)));
+
+  const captchaSelector = 'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile, [data-applyos-captcha]';
+  // Known job-system iframes count even while tiny or not yet sized (Stripe's Greenhouse embed starts collapsed and
+  // resizes after load); other iframes only when they are a real visible panel.
+  const ATS_FRAME_RE = /(greenhouse\.io\/embed\/job_app|jobs\.lever\.co|jobs\.ashbyhq\.com|myworkdayjobs\.com|icims\.com|smartrecruiters\.com|workable\.com)/i;
+  // A lazy frame keeps its address in data-src; an inline one (srcdoc) has none and is listed as "srcdoc".
+  const frameSrc = (f: Element): string => {
+    const own = attr(f, "src");
+    if (own && own !== "about:blank") return (f as HTMLIFrameElement).src;
+    if (f.hasAttribute("srcdoc")) return "srcdoc";
+    const lazy = f.getAttribute("data-src");
+    return lazy && URL.canParse(lazy, document.baseURI) ? new URL(lazy, document.baseURI).href : "";
+  };
+  const iframes = all("iframe")
+    .filter((f) => {
+      const src = frameSrc(f);
+      // An inline frame is only ever reported, never opened, so its size does not matter.
+      if (src === "srcdoc" || ATS_FRAME_RE.test(src)) return !inCookieBanner(f);
+      return shown(f) && !inCookieBanner(f) && f.getBoundingClientRect().height > 100;
+    })
+    .map(frameSrc)
+    .filter((s) => s === "srcdoc" || (/^https?:/i.test(s) && !/recaptcha|hcaptcha|turnstile|challenges\.cloudflare/i.test(s)))
+    .map((s) => s.slice(0, 4000));
+
+  return {
+    fields,
+    controls,
+    errors: Array.from(new Set(errors)).slice(0, 10),
+    cookieBanner: all('[id*="cookie" i], [class*="cookie" i], #onetrust-banner-sdk').some(shown),
+    reviewPage,
+    iframes: iframes.slice(0, 30),
+    // A sign-in box in the site header is not a wall.
+    password: all('input[type="password"]').some((p) => shown(p) && !offScreen(p) && !inChrome(p)),
+    captcha: document.querySelector(captchaSelector) !== null,
+  };
+}
+
+/** Records what a click would have opened in a new tab (the automation drives one tab only). Self-contained. */
+export function captureWindowOpen(): void {
+  const w = window as Window & { __applyosOpened?: string };
+  w.__applyosOpened = "";
+  window.open = (url?: string | URL) => {
+    w.__applyosOpened = url ? new URL(String(url), location.href).href : "";
+    return null;
+  };
+}
+
+export function readWindowOpen(): string {
+  return (window as Window & { __applyosOpened?: string }).__applyosOpened || "";
+}

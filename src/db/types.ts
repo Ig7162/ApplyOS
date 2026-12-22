@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AI_USAGE_LEVELS } from "@/domain/compliance-answers";
 
 /**
  * Zod schemas for every jsonb column. Drizzle's `$type<>()` is compile-time only,
@@ -93,6 +94,54 @@ export const applicationPreferencesSchema = z.object({
   earliestStartDate: z.string().date().optional(),
 });
 export type ApplicationPreferences = z.infer<typeof applicationPreferencesSchema>;
+
+// ---------- Common application answers ----------
+
+const optionalText = (max: number) =>
+  z.string().trim().min(1).max(max).nullable().default(null);
+
+/**
+ * Saved answers to screening questions nearly every application asks. `null` means "not set": the form filler then
+ * hands the question to the human instead of guessing. Not EEO data. `previouslyEmployedAtEmployer`
+ * is one answer for every employer: a user who has worked at one company they apply to should leave it "Not set" and
+ * answer that question themselves.
+ */
+export const commonAnswersSchema = z.object({
+  authorizedToWorkUS: z.boolean().nullable().default(null),
+  needsSponsorshipNow: z.boolean().nullable().default(null),
+  needsSponsorshipFuture: z.boolean().nullable().default(null),
+  /** Full US state or Canadian province name (see src/domain/regions.ts). */
+  residenceState: optionalText(60),
+  /** e.g. "LinkedIn", "Job board", "Company website". */
+  referralSource: optionalText(80),
+  /** Free text, e.g. "he/him". */
+  pronouns: optionalText(40),
+  /** "Have you previously worked at the company you're applying to?" Null = not set (a human answers). */
+  previouslyEmployedAtEmployer: z.boolean().nullable().default(null),
+  /** "Willing to work in the office?" Answers office-attendance questions, never relocation ones. */
+  inOfficeOk: z.enum(["remote_only", "hybrid_ok", "onsite_ok"]).nullable().default(null),
+  /** Languages the user speaks, e.g. ["English", "Spanish"]; the first is the one single-choice questions get. */
+  languages: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
+  /** "Are you 18 or older?" A yes/no only: no birth date is ever stored. */
+  is18OrOlder: z.boolean().nullable().default(null),
+  /** e.g. "Python"; answers "preferred coding language" questions. */
+  preferredCodingLanguage: optionalText(40),
+  // Compliance attestations: set only by the user, never inferred, never answered by the model.
+  /** A government official now or in the past 5 years. */
+  governmentOfficial: z.boolean().nullable().default(null),
+  relativeOfGovernmentOfficial: z.boolean().nullable().default(null),
+  /** The user or a close relative has a role or financial interest in a competitor, customer or vendor. */
+  conflictOfInterest: z.boolean().nullable().default(null),
+  referredBySeniorLeader: z.boolean().nullable().default(null),
+  aiToolsUsage: z.enum(AI_USAGE_LEVELS).nullable().default(null),
+  // Agreements the user has opted to have made for them; all off until they say so.
+  autoAcknowledge: z.boolean().default(false),
+  autoAcceptArbitration: z.boolean().default(false),
+  eSignatureName: optionalText(120),
+  autoESign: z.boolean().default(false),
+});
+export type CommonAnswers = z.infer<typeof commonAnswersSchema>;
+export const EMPTY_COMMON_ANSWERS: CommonAnswers = commonAnswersSchema.parse({});
 
 // ---------- Audit log metadata ----------
 

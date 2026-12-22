@@ -127,3 +127,35 @@ describe("resolveEeo", () => {
     expect(r).toMatchObject({ consentedAt: null, gender: "DECLINE", raceEthnicity: "DECLINE" });
   });
 });
+
+describe("parseProfileForm: common application answers", () => {
+  it("defaults every common answer to null (not set)", () => {
+    const r = parseProfileForm(form(base));
+    expect(r.ok && r.value.commonAnswers).toEqual({
+      authorizedToWorkUS: null, needsSponsorshipNow: null, needsSponsorshipFuture: null,
+      residenceState: null, referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+    });
+  });
+
+  it("parses selects and normalizes the state to its full name", () => {
+    const r = parseProfileForm(form({
+      ...base, authorizedToWorkUS: "yes", needsSponsorshipNow: "no", needsSponsorshipFuture: "yes",
+      residenceState: " nc ", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: "no",
+    }));
+    expect(r.ok && r.value.commonAnswers).toEqual({
+      authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: true,
+      residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: false, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+    });
+  });
+
+  it("rejects an unknown state, a bad select value and over-long pronouns", () => {
+    const state = parseProfileForm(form({ ...base, residenceState: "Atlantis" }));
+    expect(!state.ok && state.fieldErrors["common.residenceState"]).toBeTruthy();
+    const prev = parseProfileForm(form({ ...base, previouslyEmployedAtEmployer: "maybe" }));
+    expect(!prev.ok && prev.fieldErrors["common.previouslyEmployedAtEmployer"]).toBeTruthy();
+    const bad = parseProfileForm(form({ ...base, needsSponsorshipNow: "maybe" }));
+    expect(!bad.ok && bad.fieldErrors["common.needsSponsorshipNow"]).toBeTruthy();
+    const long = parseProfileForm(form({ ...base, pronouns: "x".repeat(41) }));
+    expect(!long.ok && long.fieldErrors["common.pronouns"]).toBeTruthy();
+  });
+});

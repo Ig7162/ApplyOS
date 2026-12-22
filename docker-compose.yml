@@ -1,5 +1,6 @@
 services:
   postgres:
+    restart: unless-stopped
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: applyos
@@ -16,6 +17,7 @@ services:
       retries: 10
 
   redis:
+    restart: unless-stopped
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     ports:
@@ -30,6 +32,7 @@ services:
 
   # Dev SMTP sink: the worker sends outreach here. Read mail at http://localhost:8025.
   mailpit:
+    restart: unless-stopped
     image: axllent/mailpit:latest
     ports:
       - "127.0.0.1:1025:1025"
@@ -43,6 +46,7 @@ services:
   # what a compromised worker can do but does not make the socket safe.
   docker-proxy:
     profiles: ["runtime"]
+    restart: unless-stopped
     image: tecnativa/docker-socket-proxy:latest
     environment:
       CONTAINERS: 1
@@ -54,19 +58,26 @@ services:
   # The only way out for runner browsers. Refuses private networks, cloud metadata and non-web ports.
   egress-proxy:
     profiles: ["runtime"]
+    restart: unless-stopped
     build: ./docker/egress-proxy
     networks: [runners, egress]
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/3128'"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      # Proves squid answers AND can resolve and connect out (CONNECT to a public host through itself).
+      test: ["CMD", "/usr/local/bin/egress-healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+      start_interval: 3s
 
   worker:
     profiles: ["runtime"]
+    restart: unless-stopped
     image: node:22-bookworm-slim
     working_dir: /app
-    command: sh -c "corepack enable && pnpm install --frozen-lockfile && pnpm worker:docker"
+    # exec: node must receive SIGTERM itself; under `sh -c` (or `pnpm run`) it never saw it and restarts waited for SIGKILL.
+    command: sh -c "corepack enable && pnpm install --frozen-lockfile && exec node --import tsx src/worker/index.ts"
+    init: true
     environment:
       DATABASE_URL: postgres://applyos:applyos@postgres:5432/applyos
       REDIS_URL: redis://redis:6379
@@ -74,13 +85,36 @@ services:
       RUNNER_IMAGE: applyos-runner:dev
       RUNNER_NETWORK: applyos_runners
       RUNNER_CHROMIUM_NO_SANDBOX: ${RUNNER_CHROMIUM_NO_SANDBOX:-false}
+      RUNNER_HEALTH_TIMEOUT_MS: ${RUNNER_HEALTH_TIMEOUT_MS:-180000}
+      MAX_RUNNERS: ${MAX_RUNNERS:-2}
       WORKER_HOST_ID: compose
+      BUILD_ID: ${BUILD_ID:-}
       DOCKER_HOST: tcp://docker-proxy:2375
       RUNNER_EGRESS_PROXY: http://egress-proxy:3128
       # Dev only: the fixture site lives on the runner network and is reached directly.
       RUNNER_PROXY_BYPASS: fixtures
       MAIL_SMTP_URL: smtp://mailpit:1025
       MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-outreach@applyos.local}
+      # Same key the web app uses: the worker decrypts saved EEO answers in-process at fill time. Empty = EEO fields stay blank.
+      EEO_ENCRYPTION_KEY: ${EEO_ENCRYPTION_KEY:-}
+      EEO_ENCRYPTION_KEY_PREVIOUS: ${EEO_ENCRYPTION_KEY_PREVIOUS:-}
+      # AI step (optional). No key and no OLLAMA_MODEL = off. Empty values fall back to the defaults in src/worker/env.ts.
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      AI_FAST_MODEL: ${AI_FAST_MODEL:-}
+      AI_WRITE_MODEL: ${AI_WRITE_MODEL:-}
+      GROQ_TPM: ${GROQ_TPM:-}
+      GROQ_RPM: ${GROQ_RPM:-}
+      GEMINI_RPM: ${GEMINI_RPM:-}
+      AI_MAX_CALLS_PER_RUN: ${AI_MAX_CALLS_PER_RUN:-}
+      AI_DAILY_CALL_CAP: ${AI_DAILY_CALL_CAP:-}
+    # So an Ollama server on the host is reachable on Linux too (Docker Desktop has this name already).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - .:/app
       - worker_node_modules:/app/node_modules
@@ -89,11 +123,12 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       docker-proxy: { condition: service_started }
-      egress-proxy: { condition: service_healthy }
-    stop_grace_period: 45s
+      egress-proxy: { condition: service_started }
+    stop_grace_period: 20s
 
   gateway:
     profiles: ["runtime"]
+    restart: unless-stopped
     image: node:22-bookworm-slim
     working_dir: /app
     command: sh -c "corepack enable && pnpm install --frozen-lockfile && pnpm gateway:docker"

@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { db } from "@/db";
 import { EeoKeyMissingError } from "@/db/eeo-storage";
@@ -8,7 +10,7 @@ import { verifySession } from "@/lib/session";
 import { signStorageKey } from "@/lib/storage";
 import { storageSigningSecret } from "@/lib/storage-server";
 
-export default async function ProfilePage() {
+async function ProfileContent() {
   const session = await verifySession();
   let profile: EditableProfile | null;
   try {
@@ -44,5 +46,13 @@ export default async function ProfilePage() {
       />
       <ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />
     </main>
+  );
+}
+
+export default function ProfilePage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <ProfileContent />
+    </Suspense>
   );
 }

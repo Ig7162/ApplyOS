@@ -1,0 +1,146 @@
+import { z } from "zod";
+import { normalizeOptionText } from "@/domain/form-field-mapping";
+import { abortablePage, ActionError, ActionQueue, type ActorConfig } from "../greenhouse/actions";
+import type { FileUpload, LocatorLike, PageLike } from "../types";
+import { resolveLocationOptions } from "./enumerate";
+
+/**
+ * The ONLY code that touches controls on an Ashby page. Every method is an allowlist on the element's `type` attribute,
+ * checked right before acting: nothing with type="submit" (Ashby's "Submit Application", and also its "Upload File"
+ * button) can be clicked, checked or typed into. The only clicks are a Yes/No button of the question being answered,
+ * the location input, and one of that input's own role=option suggestions. The only keys are select-all and Backspace
+ * (never Enter/Tab). There is no generic click.
+ */
+
+export type AshbyActorConfig = ActorConfig;
+
+const TYPE_DELAY_MS = 25;
+const POLL_MS = 150;
+const TEXT_TYPES: ReadonlyArray<string | null> = [null, "text", "email", "tel", "url", "number", "search"];
+const optionTextsSchema = z.array(z.string().max(500)).max(200);
+
+export class AshbyActor {
+  private readonly queue: ActionQueue;
+
+  constructor(
+    private readonly page: PageLike,
+    private readonly cfg: AshbyActorConfig,
+  ) {
+    this.queue = new ActionQueue(cfg.stuckGraceMs, cfg.onStuck);
+  }
+
+  private timed(work: (page: PageLike) => Promise<void>, budgetMs: number = this.cfg.fieldTimeoutMs): Promise<void> {
+    return this.queue.run((signal) => work(abortablePage(this.page, signal)), budgetMs);
+  }
+
+  /** The one way to get a control: it must exist once and have one of the `allowed` type attributes (never submit). */
+  private async control(page: PageLike, selector: string, allowed: ReadonlyArray<string | null>): Promise<LocatorLike> {
+    const l = page.locator(selector);
+    if ((await l.count()) !== 1) throw new ActionError("FAILED");
+    const type = (await l.getAttribute("type"))?.toLowerCase() ?? null;
+    if (type === "submit" || type === "image" || !allowed.includes(type)) throw new ActionError("REFUSED");
+    return l;
+  }
+
+  fillText(entry: string, value: string): Promise<void> {
+    return this.timed(async (page) => {
+      const l = await this.control(page, `${entry} [data-applyos-control]`, TEXT_TYPES);
+      await l.fill(value);
+      const got = (await l.inputValue()).trim();
+      const isTel = (await l.getAttribute("type")) === "tel"; // phone inputs may reformat
+      if (isTel ? got === "" : got.toLowerCase() !== value.trim().toLowerCase()) throw new ActionError("NOT_STUCK");
+    });
+  }
+
+  /** Clicks exactly the Yes or No button of this question's yes/no group, then waits for aria-pressed="true". */
+  answerYesNo(entry: string, yes: boolean): Promise<void> {
+    return this.timed(async (page) => {
+      const option = yes ? "yes" : "no";
+      // type="button" is required: a <button> without a type attribute would submit a form.
+      const l = await this.control(page, `${entry} div[role="group"].ashby-application-form-input-yesno button[data-option="${option}"]`, ["button"]);
+      if ((await l.getAttribute("aria-pressed")) === "true") return;
+      await l.click();
+      for (let i = 0; i < 5; i++) {
+        if ((await l.getAttribute("aria-pressed")) === "true") return;
+        await this.cfg.sleep(POLL_MS);
+      }
+      throw new ActionError("NOT_STUCK");
+    });
+  }
+
+  /** Ticks the radio/checkbox at `index` of this question. */
+  checkChoice(entry: string, index: number): Promise<void> {
+    return this.timed(async (page) => {
+      const l = await this.control(page, `${entry} [data-applyos-choice="${index}"]`, ["radio", "checkbox"]);
+      await l.check();
+      if (!(await l.isChecked())) throw new ActionError("NOT_STUCK");
+    });
+  }
+
+  /** setInputFiles on the file input only; the visible "Upload File" button is never touched. */
+  uploadResume(entry: string, file: FileUpload): Promise<void> {
+    return this.timed(async (page) => {
+      const l = await this.control(page, `${entry} input[type="file"]`, ["file"]);
+      await l.setInputFiles(file);
+    });
+  }
+
+  private async clearSearch(input: LocatorLike): Promise<void> {
+    await input.press("ControlOrMeta+a");
+    await input.press("Backspace");
+  }
+
+  private async options(page: PageLike, inputSelector: string): Promise<string[]> {
+    const parsed = optionTextsSchema.safeParse(await page.evaluate(resolveLocationOptions, { inputSelector }));
+    if (!parsed.success) throw new ActionError("FAILED");
+    return parsed.data;
+  }
+
+  /** Polls until two consecutive reads show the same non-empty suggestions (bounded by optionWaitMs). */
+  private async stableOptions(page: PageLike, inputSelector: string): Promise<{ texts: string[]; stable: boolean }> {
+    const polls = Math.max(2, Math.ceil(this.cfg.optionWaitMs / POLL_MS));
+    let prev = await this.options(page, inputSelector);
+    for (let i = 1; i < polls; i++) {
+      await this.cfg.sleep(POLL_MS);
+      const texts = await this.options(page, inputSelector);
+      if (texts.length > 0 && texts.join("\n") === prev.join("\n")) return { texts, stable: true };
+      prev = texts;
+    }
+    return { texts: prev, stable: false };
+  }
+
+  /**
+   * Types "City, State" with real keystrokes and clicks the ONE suggestion that starts with it. With no single match the
+   * box is cleared and NO_OPTION is thrown.
+   */
+  pickLocation(entry: string, query: string): Promise<void> {
+    const selector = `${entry} [data-applyos-control]`;
+    return this.timed(
+      async (page) => {
+        const input = await this.control(page, selector, TEXT_TYPES);
+        await input.click();
+        await this.clearSearch(input);
+        await input.pressSequentially(query, { delay: TYPE_DELAY_MS });
+        const { texts, stable } = await this.stableOptions(page, selector);
+        const wanted = normalizeOptionText(query);
+        const hits = texts.flatMap((t, i) => (`${normalizeOptionText(t)} `.startsWith(`${wanted} `) ? [i] : []));
+        if (!stable || hits.length !== 1) {
+          await this.clearSearch(input);
+          throw new ActionError("NO_OPTION", { optionsSeen: texts.length, optionsSample: texts.slice(0, 4).map((t) => t.slice(0, 40)) });
+        }
+        const option = await this.control(page, `[data-applyos-opt="${hits[0]}"]`, [null, "button"]);
+        if ((await option.getAttribute("role")) !== "option") throw new ActionError("REFUSED");
+        await option.click();
+        // React commits the picked value and closes the list asynchronously: poll briefly before judging.
+        let settled = false;
+        for (let i = 0; i < 15 && !settled; i++) {
+          const chosen = `${normalizeOptionText(await input.inputValue())} `.startsWith(`${wanted} `);
+          settled = chosen && (await input.getAttribute("aria-expanded")) !== "true";
+          if (!settled) await this.cfg.sleep(POLL_MS);
+        }
+        if (!settled) throw new ActionError("NOT_STUCK");
+      },
+      this.cfg.fieldTimeoutMs + this.cfg.optionWaitMs + TYPE_DELAY_MS * query.length + POLL_MS * 15,
+    );
+  }
+}

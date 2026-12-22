@@ -82,6 +82,66 @@ describe("enumerateFormFields (fake DOM)", () => {
   });
 });
 
+describe("enumerateFormFields: Greenhouse file-upload group (fake DOM mirroring Affirm)", () => {
+  /**
+   * <div role=group aria-labelledby="upload-label-resume" aria-required=true class="file-upload">
+   *   <div id="upload-label-resume" class="label upload-label">Resume/CV<span class="required">*</span></div>
+   *   <button>Attach</button><label class="visually-hidden" for="resume">Attach</label><input id="resume" type=file>
+   */
+  function fileDoc(headingText: string, id: string, opts: { required: boolean; uploaded?: string }) {
+    const input = el("input", { id, type: "file", accept: ".pdf,.doc,.docx,.txt,.rtf" });
+    const heading = el("div", { id: `upload-label-${id}`, class: "label upload-label" }, { textContent: headingText });
+    const attach = el("label", { for: id, class: "visually-hidden" }, { textContent: "Attach" });
+    const name = el("p", { class: "body body__secondary" }, { textContent: opts.uploaded ?? "" });
+    const groupAttrs: Record<string, string> = { class: "file-upload", role: "group", "aria-labelledby": `upload-label-${id}` };
+    if (opts.required) groupAttrs["aria-required"] = "true";
+    const group = el("div", groupAttrs, {
+      textContent: headingText,
+      querySelectorAll: () => [heading, attach],
+      querySelector: (sel: string) => (sel.includes("body__secondary") && opts.uploaded ? name : sel.includes("input[type") && !opts.uploaded ? input : null),
+    } as Partial<FakeEl>);
+    input.closest = (sel: string) => (sel === ".file-upload" ? group : null);
+    const form = el("form", { id: "application-form" }, {
+      querySelectorAll: (sel: string) => (sel.includes("file-upload") ? [group] : opts.uploaded ? [] : [input]),
+    } as Partial<FakeEl>);
+    const doc = {
+      querySelector: (sel: string) => (sel.includes("application-form") ? form : sel === `label[for="${id}"]` ? attach : null),
+      querySelectorAll: () => [input],
+      getElementById: (i: string) => (i === heading.id ? heading : null),
+    };
+    return { doc, input };
+  }
+
+  it("labels the input from the group's aria-labelledby heading; required from the group's aria-required", () => {
+    const { doc } = fileDoc("Resume/CV*", "resume", { required: true });
+    const [f] = rawFieldsSchema.parse(run(enumerateFormFields, doc, [{ tag: false }]));
+    expect(f).toMatchObject({
+      selector: "#resume", label: "Resume/CV*", kind: "file", required: true, filled: false, group: '.file-upload[aria-labelledby="upload-label-resume"]',
+    });
+  });
+
+  it("an optional cover letter group is not required", () => {
+    const { doc } = fileDoc("Cover Letter", "cover_letter", { required: false });
+    const [f] = rawFieldsSchema.parse(run(enumerateFormFields, doc, [{ tag: false }]));
+    expect(f).toMatchObject({ selector: "#cover_letter", label: "Cover Letter", kind: "file", required: false });
+  });
+
+  it("after an upload the input is gone: the group shows the file name and is listed as a FILLED required file field", () => {
+    const { doc } = fileDoc("Resume/CV*", "resume", { required: true, uploaded: "test-resume.pdf" });
+    const out = rawFieldsSchema.parse(run(enumerateFormFields, doc, [{ tag: false }]));
+    expect(out).toEqual([
+      { selector: '.file-upload[aria-labelledby="upload-label-resume"]', label: "Resume/CV*", kind: "file", required: true, filled: true, eeoSection: false },
+    ]);
+  });
+
+  it("an input that still holds a file counts as filled", () => {
+    const { doc, input } = fileDoc("Resume/CV*", "resume", { required: true });
+    input.files = { length: 1 };
+    const [f] = rawFieldsSchema.parse(run(enumerateFormFields, doc, [{ tag: false }]));
+    expect(f?.filled).toBe(true);
+  });
+});
+
 describe("tagApplyControl / visibleChallenge (fake DOM)", () => {
   it("tags only an exact 'Apply' control outside the form and never a submit button", () => {
     const submit = el("button", { type: "submit" }, { textContent: "Submit application" });
@@ -100,5 +160,30 @@ describe("tagApplyControl / visibleChallenge (fake DOM)", () => {
     const challenge = el("iframe", { src: "https://www.google.com/recaptcha/enterprise/bframe?x=1" });
     expect(run(visibleChallenge, { querySelectorAll: () => [anchor] }, [])).toBe(false);
     expect(run(visibleChallenge, { querySelectorAll: () => [anchor, challenge] }, [])).toBe(true);
+  });
+});
+
+describe("enumerateFormFields checkbox groups (fake DOM)", () => {
+  it("reads boxes sharing a name under one fieldset legend as a single question", () => {
+    const legend = el("legend", {}, { textContent: "Language Skills*" });
+    const fieldset = el("fieldset", {}, { querySelector: (s: string) => (s === "legend" ? legend : null) });
+    const box = (id: string) => el("input", { id, type: "checkbox", name: "q[]" }, { closest: (s: string) => (s === "fieldset" ? fieldset : null) });
+    const inputs = [box("a"), box("b")];
+    const texts: Record<string, string> = { a: "English", b: "Spanish" };
+    const form = el("form", {}, { querySelectorAll: () => inputs } as Partial<FakeEl>);
+    const doc = {
+      querySelector: (s: string) => {
+        if (s.includes("application-form")) return form;
+        const id = /^label\[for="(\w+)"\]$/.exec(s)?.[1];
+        return id ? el("label", {}, { textContent: texts[id] ?? "" }) : null;
+      },
+      querySelectorAll: (s: string) => (s === "#a" || s === "#b" ? [1] : []),
+      getElementById: () => null,
+    };
+
+    const fields = rawFieldsSchema.parse(run(enumerateFormFields, doc, [{ tag: true }]));
+    expect(fields).toEqual([
+      expect.objectContaining({ kind: "checkboxes", label: "Language Skills*", required: true, filled: false, options: ["English", "Spanish"], optionSelectors: ["#a", "#b"] }),
+    ]);
   });
 });

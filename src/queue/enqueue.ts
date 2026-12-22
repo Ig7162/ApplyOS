@@ -14,13 +14,19 @@ export function createRunQueue(connection: Redis) {
 
 /**
  * jobId = application id so a job can never be enqueued twice concurrently.
- * attempts: 1 -- never auto-retry a run (could double-submit). Jobs are removed on finish so a user retry can re-enqueue.
+ * attempts: 5 with exponential backoff (15 s base) is ONLY for the worker's pre-claim egress preflight: the application is
+ * still QUEUED when that throws. After the claim the processor never throws (it records the outcome itself) and re-queues
+ * transient failures on its own, so a started run is never replayed by BullMQ. Jobs are removed on finish so a user retry
+ * can re-enqueue.
  */
+export const RUN_JOB_ATTEMPTS = 5;
+export const RUN_JOB_BACKOFF_MS = 15_000;
 export async function enqueueApplicationRun(queue: Queue, db: Db, applicationId: string, attempt: number) {
   const payload = applicationRunPayload.parse({ applicationId, attempt });
   const job = await queue.add("run", payload, {
     jobId: applicationId,
-    attempts: 1,
+    attempts: RUN_JOB_ATTEMPTS,
+    backoff: { type: "exponential", delay: RUN_JOB_BACKOFF_MS },
     removeOnComplete: true,
     removeOnFail: true,
   });

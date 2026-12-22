@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { db } from "@/db";
 import { getJobCriteria, listJobMatches, summarizeSources } from "@/db/jobs";
@@ -16,7 +18,7 @@ function ago(d: Date | null): string {
   return `${Math.round(mins / 1440)} days ago`;
 }
 
-export default async function JobsPage() {
+async function JobsContent() {
   const { userId } = await verifySession();
   const [criteria, summary, matches] = await Promise.all([
     getJobCriteria(db, userId),
@@ -102,5 +104,13 @@ export default async function JobsPage() {
         )}
       </form>
     </main>
+  );
+}
+
+export default function JobsPage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <JobsContent />
+    </Suspense>
   );
 }
