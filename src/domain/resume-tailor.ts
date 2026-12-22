@@ -94,8 +94,8 @@ const entryFields = { id: z.string(), bullets: z.array(bulletSchema) };
 export const tailoredResumeSchema = z.object({
   summary: z.string().max(600).optional(),
   summaryModel: z.string().max(600).optional(),
-  experience: z.array(z.object({ ...entryFields, company: z.string(), title: z.string(), dates: z.string() })),
-  projects: z.array(z.object({ ...entryFields, name: z.string() })),
+  experience: z.array(z.object({ ...entryFields, company: z.string(), title: z.string(), dates: z.string(), location: z.string().optional() })),
+  projects: z.array(z.object({ ...entryFields, name: z.string(), technologies: z.array(z.string()).optional() })),
   skills: z.array(z.object({ name: z.string(), keywords: z.array(z.string()) })),
   education: z.array(z.object({ institution: z.string(), degree: z.string().optional(), field: z.string().optional(), startDate: z.string().optional(), endDate: z.string().optional(), gpa: z.string().optional() })),
 });
@@ -156,8 +156,8 @@ export function assembleTailored(source: SourceResume, reply: TailorReply): Tail
   const summary = reply.summary ? clean(reply.summary) : source.basics.summary;
   return tailoredResumeSchema.parse({
     ...(summary ? { summary, summaryModel: summary } : {}),
-    experience: source.experience.map((e) => ({ id: e.id, company: e.company, title: e.title, dates: e.dates, bullets: assembleBullets(e, reply.experience) })),
-    projects: source.projects.map((p) => ({ id: p.id, name: p.name, bullets: assembleBullets(p, reply.projects) })),
+    experience: source.experience.map((e) => ({ id: e.id, company: e.company, title: e.title, dates: e.dates, location: e.location, bullets: assembleBullets(e, reply.experience) })),
+    projects: source.projects.map((p) => ({ id: p.id, name: p.name, technologies: p.technologies, bullets: assembleBullets(p, reply.projects) })),
     skills: supportedSkills(source, reply.skills),
     education: source.education,
   });

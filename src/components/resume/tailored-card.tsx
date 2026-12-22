@@ -1,9 +1,11 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useContext, useState } from "react";
 import { reviewTailoredAction, tailorResumeAction, type TailorActionState } from "@/app/resume-tailor/actions";
 import type { LintIssue, LintReport } from "@/domain/resume-lint";
+import { approveBlockedReason } from "@/domain/approve-gate";
 import type { TailoredBullet, TailoredResume } from "@/domain/resume-tailor";
+import { PreviewedContext } from "./pdf-preview";
 
 const button = "rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium disabled:opacity-50 dark:border-zinc-700";
 const field = "w-full rounded-md border border-zinc-300 bg-transparent p-2 text-sm dark:border-zinc-700";
@@ -41,9 +43,12 @@ export function TailorButton({ applicationId, again, pending }: { applicationId:
   );
 }
 
-export function TailoredReview({ applicationId, rowId, content, lint }: { applicationId: string; rowId: string; content: TailoredResume; lint: LintReport }) {
+export function TailoredReview({ applicationId, rowId, status, content, lint }: { applicationId: string; rowId: string; status: "DRAFT" | "APPROVED" | "REJECTED"; content: TailoredResume; lint: LintReport }) {
   const [state, action, busy] = useActionState(reviewTailoredAction.bind(null, applicationId, rowId), {});
   const at = (key: string) => lint.issues.filter((i) => i.at === key);
+  const previewed = useContext(PreviewedContext);
+  const [unsaved, setUnsaved] = useState(false);
+  const blocked = approveBlockedReason({ status, previewed, unsaved });
   const general = lint.issues.filter((i) => i.at === undefined || i.at === "skills");
 
   const bullet = (entryId: string, b: TailoredBullet) => {
@@ -60,7 +65,7 @@ export function TailoredReview({ applicationId, rowId, content, lint }: { applic
   };
 
   return (
-    <form action={action} className="flex flex-col gap-4">
+    <form action={action} onChange={() => setUnsaved(true)} className="flex flex-col gap-4">
       <div className="hidden grid-cols-2 gap-2 text-xs font-semibold md:grid">
         <span>Original</span>
         <span>Tailored (edit freely; empty a box to drop the bullet)</span>
@@ -101,10 +106,11 @@ export function TailoredReview({ applicationId, rowId, content, lint }: { applic
       <Flags issues={general} />
       <p className={muted}>{lint.wordCount} words</p>
       <div className="flex flex-wrap gap-2">
-        <button type="submit" name="intent" value="approve" className={button} disabled={busy}>Approve</button>
+        <button type="submit" name="intent" value="approve" className={button} disabled={busy || blocked !== null} aria-describedby={blocked ? `approve-hint-${rowId}` : undefined}>Approve</button>
         <button type="submit" name="intent" value="save" className={button} disabled={busy}>Save and re-check</button>
         <button type="submit" name="intent" value="original" className={button} disabled={busy}>Use original</button>
       </div>
+      {blocked ? <p id={`approve-hint-${rowId}`} className={muted}>{blocked}</p> : null}
       <Status state={state} />
     </form>
   );

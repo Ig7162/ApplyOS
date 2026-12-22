@@ -182,3 +182,31 @@ export async function updateTailored(
 export async function rejectTailored(db: Db, userId: string, applicationId: string): Promise<void> {
   await db.update(tailoredResumes).set({ status: "REJECTED", updatedAt: new Date() }).where(owned(userId, applicationId));
 }
+
+/** One tailored resume by its own id; null when it does not exist or is not this user's. */
+export async function getTailoredById(db: Db, userId: string, id: string): Promise<(TailoredRow & { applicationId: string }) | null> {
+  const [row] = await db
+    .select({ ...columns, applicationId: tailoredResumes.applicationId })
+    .from(tailoredResumes)
+    .where(and(eq(tailoredResumes.id, id), eq(tailoredResumes.userId, userId)))
+    .limit(1);
+  return row ? { ...parseRow(row), applicationId: row.applicationId } : null;
+}
+
+/** Drafts and approved versions across applications, newest first, for the profile page. No resume content. */
+export async function listTailored(db: Db, userId: string, limit = 20) {
+  return db
+    .select({
+      id: tailoredResumes.id,
+      applicationId: tailoredResumes.applicationId,
+      status: tailoredResumes.status,
+      updatedAt: tailoredResumes.updatedAt,
+      company: applications.company,
+      role: applications.role,
+    })
+    .from(tailoredResumes)
+    .innerJoin(applications, and(eq(applications.id, tailoredResumes.applicationId), eq(applications.userId, userId)))
+    .where(and(eq(tailoredResumes.userId, userId), inArray(tailoredResumes.status, ["DRAFT", "APPROVED"])))
+    .orderBy(desc(tailoredResumes.updatedAt))
+    .limit(limit);
+}

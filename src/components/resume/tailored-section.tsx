@@ -2,6 +2,7 @@ import { db } from "@/db";
 import { getLatestTailored, getTailoringState } from "@/db/tailored-resumes";
 import { signStorageKey } from "@/lib/storage";
 import { storageSigningSecret } from "@/lib/storage-server";
+import { PdfPreview } from "./pdf-preview";
 import { TailorButton, TailoredReview } from "./tailored-card";
 
 const FAILURES: Record<string, string> = {
@@ -39,7 +40,9 @@ export async function TailoredResumeCard({ userId, applicationId }: { userId: st
             {STATUS[row.status]} · <a className="underline" href={url}>Download PDF</a>
           </p>
           <p className="text-xs text-zinc-500">Built only from your profile data: anything that is only in your uploaded file is not in it.</p>
-          <TailoredReview key={`${row.id}-${row.updatedAt.getTime()}`} applicationId={applicationId} rowId={row.id} content={row.content} lint={row.lint} />
+          <PdfPreview key={row.id} rowId={row.id} version={row.updatedAt.getTime()}>
+            <TailoredReview key={`${row.id}-${row.updatedAt.getTime()}`} applicationId={applicationId} rowId={row.id} status={row.status} content={row.content} lint={row.lint} />
+          </PdfPreview>
         </>
       ) : null}
       <TailorButton applicationId={applicationId} again={row !== null} pending={generation === "QUEUED"} />

@@ -43,6 +43,7 @@ export interface SourceJob extends SourceEntry {
   company: string;
   title: string;
   dates: string;
+  location?: string;
 }
 export interface SourceProject extends SourceEntry {
   name: string;
@@ -72,6 +73,7 @@ export function buildSourceResume(resume: ResumeData, facts: ResumeFacts): Sourc
         id: `w${i}`,
         company: w.company,
         title: w.title,
+        ...(w.location ? { location: w.location } : {}),
         dates: `${formatMonth(w.startDate)} - ${w.endDate ? formatMonth(w.endDate) : "Present"}`,
         technologies: f?.technologies ?? [],
         bullets: w.highlights.map((text) => ({ text, impact: f?.impacts.find((x) => x.bullet === text)?.impact ?? "" })),

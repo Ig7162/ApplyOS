@@ -321,7 +321,8 @@ How it works:
 - Tables (migration 0008): `resume_facts` (technologies, impacts, projects; separate from `resume_data` so saving the profile form never drops them), `tailored_resumes` (DRAFT/APPROVED/REJECTED, content, lint, file key), `application_tailoring` (captured posting text, pending/failed code, which resume the last run used), `user_settings.tailor_resume` (default off).
 - Queue `resume-tailor` (`processors/resume-tailor.ts`): WRITE provider through the AI session and its daily cap; posting text from the run, a paste, or Jina Reader (`JOB_POSTING_FETCH`). Sent: name, summary, roles, projects, skills, education. Never email, phone, links, address, GPA or EEO. Never log prompts, replies or content.
 - A run captures the description (`FillerContext.onDescription`, every filler must call it) and queues a draft; it never waits for it. `processors/application-run.ts` uploads the APPROVED PDF if there is one, else the original, and records which.
-- PDF only (`src/lib/resume-pdf.ts`, pdf-lib, single column, WinAnsi), stored like other resumes. UI: card on `/applications/<id>/live` and a section on `/profile`.
+- PDF only (`src/lib/resume-pdf.ts`, pdf-lib, WinAnsi Times), stored like other resumes. The layout follows the user's Overleaf "SWE Resume Template": Education, Experience, Projects, Technical Skills; no summary section; one page at 10pt (9.5pt if that avoids a second page). UI: card on `/applications/<id>/live` and a section on `/profile`.
+- Preview: `GET /api/tailored-resumes/<id>/preview` (owner-scoped, inline, `no-store`) renders a draft from what is saved, stores nothing, and returns the stored file once APPROVED. Approve stays disabled until the preview was opened, and while edits are unsaved (`domain/approve-gate.ts`, client side only).
 
 ## Self-healing ops
 
