@@ -4,7 +4,8 @@ import type { CommonAnswers, ResumeData } from "@/db/types";
 import type { CandidateAnswers } from "./candidate-answers";
 import { isComplianceTopic } from "./compliance-answers";
 import { DECLINE_RE } from "./eeo-mapping";
-import { isEeoLabel, isOfficeAttendanceLabel, isStartDateLabel, normalizeLabel } from "./form-field-mapping";
+import { offerDeadlineText } from "./saved-answers";
+import { isEeoLabel, isOfficeAttendanceLabel, isRankedPreferenceLabel, isStartDateLabel, normalizeLabel } from "./form-field-mapping";
 
 /**
  * Pure rules of the AI step: what may be asked, what is sent, and what of the reply is believed. No I/O, no logging.
@@ -93,6 +94,8 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (AUTHORIZATION_RE.test(n) && !facts.workAuthorization) return "LEGAL_STATUS";
   if (/\brelocat/.test(n) && !facts.relocation) return "NOT_ESTABLISHED";
   if (PREVIOUS_EMPLOYER_RE.test(n) && !facts.previouslyEmployed) return "NOT_ESTABLISHED";
+  // Ranked choices must not repeat each other: the saved ranking (through the rules) or the human.
+  if (!isTextKind(q.kind) && isRankedPreferenceLabel(q.label)) return "NOT_ESTABLISHED";
   // Office attendance is a commitment: only the saved answer (through the rules) speaks for the candidate.
   if (!isTextKind(q.kind) && isOfficeAttendanceLabel(n)) return "NOT_ESTABLISHED";
   return null;
@@ -136,7 +139,7 @@ export function buildAiContext(input: {
   const t = (v: string, max?: number) => scrubContact(v, max);
   const commonAnswers: Record<string, string | boolean> = {};
   const put = (k: string, v: string | boolean | undefined) => {
-    if (v !== undefined) commonAnswers[k] = typeof v === "string" ? t(v, 100) : v;
+    if (v !== undefined) commonAnswers[k] = typeof v === "string" ? t(v, 300) : v;
   };
   put("authorizedToWorkInUS", answers.authorizedToWorkInUS);
   put("needsSponsorshipNow", answers.requiresSponsorship);
@@ -148,6 +151,10 @@ export function buildAiContext(input: {
   put("previouslyEmployedAtThisCompany", answers.previouslyEmployedAtEmployer);
   put("willingToRelocate", answers.willingToRelocate);
   put("earliestStartDate", answers.earliestStartDate);
+  put("offerOrRecruitingDeadline", answers.offerDeadline ? offerDeadlineText(answers.offerDeadline) : undefined);
+  put("officeLocationPreferencesInOrder", answers.locationPreferences?.join(", "));
+  put("openToAnyOfficeLocation", answers.openToAnyLocation);
+  put("engineeringInterestsInOrder", answers.engineeringInterests?.join(", "));
 
   return {
     candidate: {

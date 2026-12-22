@@ -134,6 +134,7 @@ describe("parseProfileForm: common application answers", () => {
     expect(r.ok && r.value.commonAnswers).toEqual({
       authorizedToWorkUS: null, needsSponsorshipNow: null, needsSponsorshipFuture: null,
       residenceState: null, referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+      offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [],
     });
   });
 
@@ -145,6 +146,7 @@ describe("parseProfileForm: common application answers", () => {
     expect(r.ok && r.value.commonAnswers).toEqual({
       authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: true,
       residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: false, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+      offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [],
     });
   });
 
@@ -157,5 +159,24 @@ describe("parseProfileForm: common application answers", () => {
     expect(!bad.ok && bad.fieldErrors["common.needsSponsorshipNow"]).toBeTruthy();
     const long = parseProfileForm(form({ ...base, pronouns: "x".repeat(41) }));
     expect(!long.ok && long.fieldErrors["common.pronouns"]).toBeTruthy();
+  });
+});
+
+describe("parseProfileForm: ranked preferences and offer deadline", () => {
+  it("keeps the order and builds the deadline", () => {
+    const r = parseProfileForm(form({
+      ...base, locationPreferences: "New York, Seattle, Remote", openToAnyLocation: "on", engineeringInterests: "Full-stack, Backend",
+      offerDeadline: "yes", offerDeadlineDate: "2027-02-01", offerDeadlineNote: "One offer",
+    }));
+    expect(r.ok && r.value.commonAnswers).toMatchObject({
+      locationPreferences: ["New York", "Seattle", "Remote"], openToAnyLocation: true, engineeringInterests: ["Full-stack", "Backend"],
+      offerDeadline: { hasDeadline: true, date: "2027-02-01", note: "One offer" },
+    });
+  });
+  it("drops the date and note when there is no deadline, and rejects too many locations", () => {
+    const no = parseProfileForm(form({ ...base, offerDeadline: "no", offerDeadlineDate: "2027-02-01" }));
+    expect(no.ok && no.value.commonAnswers.offerDeadline).toEqual({ hasDeadline: false });
+    const many = parseProfileForm(form({ ...base, locationPreferences: "a, b, c, d, e, f" }));
+    expect(!many.ok && many.fieldErrors["common.locationPreferences"]).toBeTruthy();
   });
 });

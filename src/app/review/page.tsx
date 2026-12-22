@@ -1,0 +1,41 @@
+import Link from "next/link";
+import { Suspense } from "react";
+import { AutoRefresh } from "@/components/outreach/auto-refresh";
+import { PageSkeleton } from "@/components/page-skeleton";
+import { ReviewLists } from "@/components/review/review-lists";
+import { ReviewNotifier } from "@/components/review/review-notifier";
+import { db } from "@/db";
+import { getReviewQueue } from "@/db/review-queue";
+import { verifySession } from "@/lib/session";
+
+const small = "text-sm underline";
+
+async function ReviewContent() {
+  const { userId } = await verifySession();
+  const queue = await getReviewQueue(db, userId);
+  const notify = queue.awaiting.map((a) => ({ key: `${a.id}:${a.waitingSince?.getTime() ?? 0}`, title: `${a.role} at ${a.company}` }));
+
+  return (
+    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
+      <header className="flex items-center justify-between">
+        <h1 className="text-2xl font-semibold">Review ({queue.awaiting.length})</h1>
+        <nav className="flex gap-4">
+          <Link href="/jobs" className={small}>Jobs</Link>
+          <Link href="/applications" className={small}>Applications</Link>
+          <Link href="/dashboard" className={small}>Dashboard</Link>
+        </nav>
+      </header>
+      <AutoRefresh active intervalMs={10_000} />
+      <ReviewNotifier items={notify} />
+      <ReviewLists queue={queue} now={new Date()} />
+    </main>
+  );
+}
+
+export default function ReviewPage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <ReviewContent />
+    </Suspense>
+  );
+}

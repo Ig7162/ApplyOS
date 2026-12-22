@@ -1,4 +1,4 @@
-import { fieldShowsValue, resolveOwnMenu, type ResolveMenuArg } from "./greenhouse/actions";
+import { blurCombobox, fieldShowsValue, resolveOwnMenu, type ResolveMenuArg } from "./greenhouse/actions";
 import { APPLICATION_FORM_SELECTOR, APPLY_SELECTOR, enumerateFormFields, tagApplyControl, visibleChallenge, type RawField } from "./greenhouse/enumerate";
 import type { FileUpload, LocatorLike, PageLike } from "./types";
 
@@ -41,6 +41,10 @@ export interface FakeFieldSpec extends Omit<RawField, "filled" | "eeoSection"> {
   clickDoesNotStick?: boolean;
   /** The first N non-empty fills open an empty menu (an async search that has not answered yet); later fills show `menu`. */
   emptyFills?: number;
+  /** Another field's open menu sits on top of this input: a click never lands while one is open. */
+  coveredByOpenMenu?: boolean;
+  /** The menu stays rendered even after its input loses focus (a stale menu). */
+  ignoresBlur?: boolean;
   /** Real clock: the menu opens at once but lists nothing (still loading) for this long. */
   menuDelayMs?: number;
 }
@@ -84,6 +88,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
   let lastTyped: string | null = null;
   // react-select menus: a field's menu opens when it is typed into and stays rendered (stale) until its own input is cleared.
   const openMenus = new Map<string, string[]>();
+  let focused: string | null = null;
   const emptyFillCount = new Map<string, number>();
   const openedAt = new Map<string, number>();
   const searches = new Map<string, string>();
@@ -130,6 +135,8 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
       if (!isSearchField(s)) return void actions.push({ type: "click", selector });
       actions.push({ type: "open", selector });
       await guardedField(s, "");
+      if (s.coveredByOpenMenu && [...openMenus.keys()].some((k) => k !== s.selector)) await new Promise<never>(() => undefined);
+      focused = s.selector;
       if (!openMenus.has(s.selector)) {
         if (!openedAt.has(s.selector)) openedAt.set(s.selector, Date.now());
         pollCounts.delete(s.selector);
@@ -304,6 +311,11 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
           ...(s.fileGroup ? { group: s.fileGroup } : {}),
           ...(s.options ? { options: s.options } : {}), ...(s.optionSelectors ? { optionSelectors: s.optionSelectors } : {}),
         }]));
+      }
+      if (fn === blurCombobox) {
+        if (focused !== null && !bySelector(focused)?.ignoresBlur) openMenus.delete(focused);
+        focused = null;
+        return undefined;
       }
       if (fn === resolveOwnMenu) return resolveFake(arg as ResolveMenuArg);
       if (fn === fieldShowsValue) {

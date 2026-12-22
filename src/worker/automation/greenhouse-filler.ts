@@ -1,9 +1,10 @@
 import { FormNotFoundError } from "./form-not-found";
 import { gotoWithRetry } from "./navigation";
 import { isBesideSignature } from "@/domain/acknowledgments";
-import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, matchLanguageOptions, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
+import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, matchLanguageOptions, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
 import type { EeoPick } from "@/domain/eeo-mapping";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
+import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { detectCaptcha } from "./detect";
@@ -127,6 +128,8 @@ function mapCheckboxGroup(f: RawField, answers: FillerContext["profile"]["answer
   if (graduation) return graduation;
   const acknowledgment = mapAcknowledgment({ ...f, kind: "checkboxes" }, answers);
   if (acknowledgment) return acknowledgment;
+  const ranked = f.eeoSection ? null : mapRankedCheckboxes(f, answers);
+  if (ranked) return ranked;
   const hits = !f.eeoSection && isSpokenLanguageLabel(f.label) && !isEeoLabel(f.label) ? matchLanguageOptions(f.options ?? [], languages) : [];
   if (hits.length > 0) return { kind: "VALUE", value: hits };
   return f.required ? { kind: "NEEDS_HUMAN", reason: "UNSUPPORTED_FIELD" } : { kind: "SKIP" };
@@ -221,7 +224,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     matches: isGreenhouseUrl,
     recheck: async (page) => withValues(page, await readFormFields(page, false)),
 
-    async *run({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report }): AsyncGenerator<StepResult> {
+    async *run({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription }): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new GuardedActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") });
 
@@ -258,6 +261,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           await boundedWait(() => page.waitForLoadState("load"), settleLoadMs);
           await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
           posting = await readJobDescription(page, { selectors: GREENHOUSE_DESCRIPTION, bodyFallback: true }, { ats: "greenhouse", signal, log });
+          if (posting) onDescription?.(posting);
         }
         const embedUrl = await resolveEmbedUrl(page, actor, jobId, signal, log);
         await gotoWithRetry(page, embedUrl, { sleep, signal, log });
@@ -297,6 +301,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       // A hosted board shows the description above the form. The bare embed page has none, so no whole-page fallback.
       if (ai && jobId === null) {
         posting = await readJobDescription(page, { selectors: GREENHOUSE_DESCRIPTION, bodyFallback: false }, { ats: "greenhouse", signal, log });
+        if (posting) onDescription?.(posting);
       }
 
       // ---- discovery ----
@@ -416,8 +421,16 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             break;
           }
           case "combobox": {
-            const { choose } = result;
-            if (choose) await actor.pickComboboxBy(f.selector, v, (texts) => chooseSavedOption(choose, texts, v), f.multi);
+            const { choose, pick } = result;
+            if (pick) {
+              const choosePick = (texts: string[]) => {
+                const i = pickSavedAnswer(pick, texts);
+                // The review shows what was actually picked.
+                if (i !== null) result.value = texts[i] ?? v;
+                return i;
+              };
+              await actor.pickComboboxBy(f.selector, v, choosePick, f.multi, false);
+            } else if (choose) await actor.pickComboboxBy(f.selector, v, (texts) => chooseSavedOption(choose, texts, v), f.multi);
             else await actor.pickComboboxOption(f.selector, v, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi });
             break;
           }

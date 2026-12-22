@@ -1,7 +1,8 @@
 import { isBesideSignature } from "@/domain/acknowledgments";
 import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind } from "@/domain/ai-answer";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
-import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, matchLanguageOptions, normalizeLabel, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
+import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, matchLanguageOptions, normalizeLabel, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
+import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
 import { GenericActor } from "./generic/actions";
@@ -119,11 +120,13 @@ function mapGeneric(f: GenericField, ctx: FillerContext, besideSignature: boolea
     if (graduation) return graduation;
     const acknowledgment = mapAcknowledgment({ ...f, kind: "checkboxes" }, ctx.profile.answers);
     if (acknowledgment) return acknowledgment;
+    const ranked = eeo ? null : mapRankedCheckboxes(f, ctx.profile.answers);
+    if (ranked) return ranked;
     const hits = !eeo && isSpokenLanguageLabel(f.label) ? matchLanguageOptions(f.options ?? [], ctx.profile.answers.languages ?? []) : [];
     return hits.length > 0 ? { kind: "VALUE", value: hits } : unanswered;
   }
   // Essays belong to the AI step or the human, never to a keyword rule ("Why this university?" is not the school name).
-  if (!eeo && (f.kind === "textarea" || (f.kind === "text" && OPEN_QUESTION.test(n)) || THIRD_PARTY.test(n))) return unanswered;
+  if (!eeo && !isDeadlineQuestion(f.label) && (f.kind === "textarea" || (f.kind === "text" && OPEN_QUESTION.test(n)) || THIRD_PARTY.test(n))) return unanswered;
   const descriptor: FieldDescriptor = {
     key: f.selector,
     label: f.label,
@@ -226,6 +229,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let posting: string | null = null;
       const capture = async () => {
         if (ai && posting === null) posting = await readJobDescription(page, { selectors: DESCRIPTION_SELECTORS, bodyFallback: true }, { ats: "generic", signal, log });
+        if (posting) ctx.onDescription?.(posting);
       };
 
       const visited = new Set<string>([jobUrl]);
@@ -522,8 +526,16 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 await actor.clickToggle(optionAt(value));
                 break;
               case "combobox": {
-                const { choose } = result;
-                if (choose) await actor.pickComboboxBy(f.selector, value, (texts) => chooseSavedOption(choose, texts, value), f.multi);
+                const { choose, pick } = result;
+                if (pick) {
+                  const choosePick = (texts: string[]) => {
+                    const i = pickSavedAnswer(pick, texts);
+                    // The review shows what was actually picked.
+                    if (i !== null) result.value = texts[i] ?? value;
+                    return i;
+                  };
+                  await actor.pickComboboxBy(f.selector, value, choosePick, f.multi, false);
+                } else if (choose) await actor.pickComboboxBy(f.selector, value, (texts) => chooseSavedOption(choose, texts, value), f.multi);
                 else await actor.pickComboboxOption(f.selector, value, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi });
                 break;
               }

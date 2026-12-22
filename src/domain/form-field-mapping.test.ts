@@ -88,7 +88,7 @@ describe("mapField: screening questions", () => {
   it("relocation, start date and salary are answered only when the matching preference is set", () => {
     expect(value(mapField(f("Are you willing to relocate?", yn), answers))).toBe("Yes");
     expect(mapField(f("Are you willing to relocate?", yn), bare).kind).toBe("NEEDS_HUMAN");
-    expect(value(mapField(f("Earliest start date"), answers))).toBe("2027-01-04");
+    expect(value(mapField(f("Earliest start date"), answers))).toBe("January 4, 2027");
     expect(mapField(f("Earliest start date"), bare).kind).toBe("NEEDS_HUMAN");
     expect(value(mapField(f("Salary expectations"), answers))).toBe("80000");
     expect(mapField(f("Desired salary"), bare).kind).toBe("NEEDS_HUMAN");
@@ -186,7 +186,7 @@ describe("country, education and city rules", () => {
     expect(mapField(f("End date year*"), { ...edu, educationEnd: undefined })).toEqual({ kind: "NEEDS_HUMAN", reason: "NO_ANSWER" });
     expect(mapField(combo("School*"), edu)).toMatchObject({ value: "University of North Carolina Wilmington" });
     // the availability question is still the availability question
-    expect(mapField(f("Earliest start date"), edu)).toMatchObject({ value: "2027-01-04" });
+    expect(mapField(f("Earliest start date"), edu)).toMatchObject({ value: "January 4, 2027" });
   });
 
   it.each([

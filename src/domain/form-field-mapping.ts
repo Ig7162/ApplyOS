@@ -10,6 +10,16 @@ import {
 import type { CandidateAnswers } from "./candidate-answers";
 import { classifyComplianceQuestion, type ComplianceTopic } from "./compliance-answers";
 import { findRegion } from "./regions";
+import {
+  allInterestOptions,
+  classifyRanked,
+  formatLongDate,
+  isOfferDeadlineLabel,
+  offerDeadlineText,
+  pickSavedAnswer,
+  rankLocationOptions,
+  type PickSpec,
+} from "./saved-answers";
 import { chooseSavedOption, type SavedChoiceKind } from "./saved-choice";
 import { mapEeoOptions, planEeo, type EeoAnswers, type EeoPick } from "./eeo-mapping";
 
@@ -64,6 +74,8 @@ export type MappingResult =
       choose?: SavedChoiceKind;
       /** Text input with suggestions: after typing, click the suggestion containing all these words (never invented). */
       suggest?: string[];
+      /** Combobox whose option is picked from its listed texts by a saved ranked preference or start date. */
+      pick?: PickSpec;
       /** An agreement made for the user because they opted in. */
       ack?: AckCategory[];
     }
@@ -412,11 +424,14 @@ export function mapGraduationConfirmation(
 
 // ---------- rules ----------
 
-type RuleAnswer = { text: string; alt?: string[]; hints?: string[]; match?: ComboboxMatch; suggest?: string[]; choose?: SavedChoiceKind } | { yesNo: boolean } | undefined;
+type RuleAnswer =
+  | { text: string; alt?: string[]; hints?: string[]; match?: ComboboxMatch; suggest?: string[]; choose?: SavedChoiceKind; pick?: PickSpec; several?: string[] }
+  | { yesNo: boolean }
+  | undefined;
 interface Rule {
   name: string;
   test: (n: string, f: FieldDescriptor) => boolean;
-  answer: (n: string, f: FieldDescriptor, a: CandidateAnswers) => RuleAnswer;
+  answer: (n: string, f: FieldDescriptor, a: CandidateAnswers, now: Date) => RuleAnswer;
 }
 
 const TEXT_KINDS: ReadonlySet<FieldKind> = new Set(["text", "textarea", "email", "tel", "url"]);
@@ -435,8 +450,52 @@ const US_RE = /\b(united states|u s a|u s|usa|us)\b/;
 
 /** "When can you start?" in its usual wordings; takes a normalized label. */
 export function isStartDateLabel(normalized: string): boolean {
-  return /\b(earliest )?start date\b|\bavailable to start\b|\bwhen can you start\b|\bavailability\b|\bwhen (are|would|could) you (be )?(able|available) to (start|begin)\b|\bdate (you are )?available\b/.test(normalized)
+  return /\bearliest start\b|\bstart date\b|\bavailab\w* to (start|begin)\b|\bwhen can you start\b|\bavailability\b|\bwhen (can|are|would|could|will) you (be )?((able|available) to )?(start|begin)\b|\bwhen (can|are) you (be )?available\b|\bdate (you are )?available\b/.test(normalized)
     && !/^(education )?start date (month|year)$/.test(normalized);
+}
+
+const isoDay = (d: Date): string => d.toISOString().slice(0, 10);
+
+/** The Nth saved office or engineering interest; multi-selects without an ordinal take every match. */
+function rankedAnswer(n: string, f: FieldDescriptor, a: CandidateAnswers): RuleAnswer {
+  const q = classifyRanked(n);
+  if (!q) return undefined;
+  const saved = (q.topic === "location" ? a.locationPreferences : a.engineeringInterests) ?? [];
+  const openToAny = q.topic === "location" && a.openToAnyLocation === true;
+  const first = saved[0];
+  if (TEXT_KINDS.has(f.kind)) {
+    const value = q.ordinal === null ? saved.join(", ") : saved[q.ordinal - 1];
+    return value ? { text: value } : undefined;
+  }
+  if (first === undefined && !openToAny) return undefined;
+  if (f.multi && q.ordinal === null) return saved.length > 0 ? { text: saved.join(", "), several: saved } : undefined;
+  const ordinal = q.ordinal ?? 1;
+  const pick: PickSpec = q.topic === "location" ? { kind: "location", ordinal, saved, openToAny } : { kind: "engineering", ordinal, saved };
+  return { text: saved[ordinal - 1] ?? first ?? "Any location", pick };
+}
+
+/** A checkbox group of offices or engineering interests: every matching box. Null when the label is neither. */
+export function mapRankedCheckboxes(f: { label: string; required: boolean; options?: string[] }, a: CandidateAnswers): MappingResult | null {
+  const q = classifyRanked(normalizeLabel(f.label));
+  if (!q) return null;
+  const options = f.options ?? [];
+  const hits =
+    q.topic === "engineering"
+      ? allInterestOptions(options, a.engineeringInterests ?? [])
+      : rankLocationOptions(options, a.locationPreferences ?? [], false).flatMap((i) => options[i] ?? []);
+  if (hits.length > 0) return { kind: "VALUE", value: hits };
+  return f.required ? { kind: "NEEDS_HUMAN", reason: "NO_MATCHING_OPTION" } : { kind: "SKIP" };
+}
+
+/** True for a "first/second/third preference" question: only the saved ranking answers it. */
+export function isRankedPreferenceLabel(label: string): boolean {
+  const q = classifyRanked(normalizeLabel(label));
+  return q !== null && q.ordinal !== null;
+}
+
+/** True when the label asks about an offer or recruiting-process deadline. */
+export function isDeadlineQuestion(label: string): boolean {
+  return isOfferDeadlineLabel(normalizeLabel(label));
 }
 
 const text = (v: string | undefined): RuleAnswer => (v ? { text: v } : undefined);
@@ -557,6 +616,21 @@ const RULES: Rule[] = [
       const v = attestation(topic, a);
       return v === undefined ? undefined : { text: v ? "Yes" : "No", choose: "attestation" };
     },
+  },
+  {
+    name: "offerDeadline",
+    test: (n) => isOfferDeadlineLabel(n),
+    answer: (_n, f, a, now) => {
+      const d = a.offerDeadline;
+      // A saved deadline that has passed is stale: the human answers.
+      if (!d || (d.hasDeadline && d.date !== undefined && d.date < isoDay(now))) return undefined;
+      return TEXT_KINDS.has(f.kind) ? { text: offerDeadlineText(d) } : { yesNo: d.hasDeadline };
+    },
+  },
+  {
+    name: "rankedPreference",
+    test: (n, f) => f.kind !== "textarea" && classifyRanked(n) !== null,
+    answer: (n, f, a) => rankedAnswer(n, f, a),
   },
   {
     name: "ageEighteen",
@@ -715,7 +789,12 @@ const RULES: Rule[] = [
   {
     name: "startDate",
     test: (n) => isStartDateLabel(n),
-    answer: (_n, f, a) => (TEXT_KINDS.has(f.kind) ? text(a.earliestStartDate) : undefined),
+    answer: (_n, f, a, now) => {
+      const start = a.earliestStartDate;
+      if (!start) return undefined;
+      if (TEXT_KINDS.has(f.kind)) return { text: formatLongDate(start) };
+      return { text: formatLongDate(start), pick: { kind: "startDate", start, today: isoDay(now), ...(a.educationEnd ? { graduation: a.educationEnd } : {}) } };
+    },
   },
   {
     name: "salary",
@@ -792,6 +871,12 @@ function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): Mappin
     return unanswered(f, "UNSUPPORTED_FIELD");
   }
 
+  if (ans.several && f.kind === "combobox") return { kind: "VALUE", value: ans.several, match: "contains" };
+  if (choiceKind && ans.pick) {
+    const i = pickSavedAnswer(ans.pick, f.options ?? []);
+    const o = i === null ? undefined : f.options?.[i];
+    return o === undefined ? unanswered(f, "NO_MATCHING_OPTION") : { kind: "VALUE", value: o };
+  }
   if (choiceKind && ans.choose) {
     const i = chooseSavedOption(ans.choose, f.options ?? [], ans.text);
     const o = i === null ? undefined : f.options?.[i];
@@ -810,6 +895,7 @@ function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): Mappin
       ...(f.kind === "combobox" && ans.alt && ans.alt.length > 0 ? { alt: ans.alt } : {}),
       ...(f.kind === "combobox" && ans.match ? { match: ans.match } : {}),
       ...(f.kind === "combobox" && ans.choose ? { choose: ans.choose } : {}),
+      ...(f.kind === "combobox" && ans.pick ? { pick: ans.pick } : {}),
       ...(ans.suggest && ans.suggest.length > 0 && f.kind !== "combobox" ? { suggest: ans.suggest } : {}),
     };
   }
@@ -883,7 +969,7 @@ export function mapField(field: FieldDescriptor, answers: CandidateAnswers, eeo?
 
   const rule = RULES.find((r) => r.test(n, field));
   if (!rule) return unanswered(field, "UNKNOWN_QUESTION");
-  const ans = rule.answer(n, field, answers);
+  const ans = rule.answer(n, field, answers, now ?? new Date());
   if (!ans) return unanswered(field, "NO_ANSWER");
   return resolveAnswer(field, ans);
 }

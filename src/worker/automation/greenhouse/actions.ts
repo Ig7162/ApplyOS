@@ -200,6 +200,12 @@ export function fieldShowsValue(arg: { inputSelector: string }): boolean {
   return false;
 }
 
+/** Takes focus off a combobox so its open menu closes and stops covering the next field. Self-contained; no key, no click. */
+export function blurCombobox(): void {
+  const el = document.activeElement;
+  if (el instanceof HTMLInputElement && (el.getAttribute("role") === "combobox" || el.hasAttribute("aria-autocomplete"))) el.blur();
+}
+
 /** The step a running action is in, so a timeout can name it. */
 interface Progress {
   step: ActionStep;
@@ -511,6 +517,7 @@ export class GuardedActor {
     const at: Progress = { step: "open" };
     return this.timed(async (page) => {
       const input = this.loc(page, selector);
+      await page.evaluate(blurCombobox, undefined);
       let last: MenuProbe | null = null;
       for (const query of queries) {
         const { probe, stable } = await this.typeQuery(page, input, selector, query, extra.keepSelected, at);
@@ -534,15 +541,17 @@ export class GuardedActor {
    * Picks by the caller's rule over the menu's own texts (ranges, names a typed filter would hide): first from the list
    * as it opens, then after typing `value` for menus that only list on a search.
    */
-  pickComboboxBy(selector: string, value: string, choose: (texts: string[]) => number | null, keepSelected = false): Promise<void> {
+  pickComboboxBy(selector: string, value: string, choose: (texts: string[]) => number | null, keepSelected = false, search = true): Promise<void> {
     const at: Progress = { step: "open" };
     return this.timed(async (page) => {
       const input = this.loc(page, selector);
+      await page.evaluate(blurCombobox, undefined);
       await input.click();
       await this.clearSearch(input, keepSelected);
       let { probe, stable } = await this.settledMenu(page, input, selector, at);
       let idx = stable ? choose(probe.texts) : null;
-      if (idx === null) {
+      // A ranked rule needs the whole list: a filtered one would change which option is "second".
+      if (idx === null && search) {
         ({ probe, stable } = await this.typeQuery(page, input, selector, value, keepSelected, at));
         idx = stable ? choose(probe.texts) : null;
       }
@@ -555,18 +564,35 @@ export class GuardedActor {
     }, this.comboboxBudget(2), at);
   }
 
-  /** Opens a react-select and reads its own menu without choosing anything. Empty when it only lists after typing. */
+  /**
+   * Opens a react-select, reads its own menu without choosing anything, and closes it again. Empty when it only lists
+   * after typing. A timeout is retried once (the abandoned attempt has settled by then).
+   */
   async listComboboxOptions(selector: string): Promise<string[]> {
-    let texts: string[] = [];
+    try {
+      return await this.listOnce(selector);
+    } catch (e) {
+      if (!(e instanceof ActionError) || e.code !== "TIMEOUT") throw e;
+      try {
+        return await this.listOnce(selector);
+      } catch (again) {
+        // A stuck actor refuses the retry: the timeout is what happened to this field.
+        throw again instanceof ActionError && again.code === "ACTOR_STUCK" ? e : again;
+      }
+    }
+  }
+
+  private listOnce(selector: string): Promise<string[]> {
     const at: Progress = { step: "open" };
-    await this.timed(async (page) => {
+    return this.timed(async (page) => {
       const input = this.loc(page, selector);
+      await page.evaluate(blurCombobox, undefined);
       await input.click();
       await this.clearSearch(input);
       const { probe, stable } = await this.settledMenu(page, input, selector, at);
-      texts = stable ? probe.texts : [];
+      await page.evaluate(blurCombobox, undefined);
+      return stable ? probe.texts : [];
     }, this.comboboxBudget(1), at);
-    return texts;
   }
 
   /**
@@ -577,6 +603,7 @@ export class GuardedActor {
   fillTextWithSuggestion(selector: string, value: string, suggest: string[]): Promise<void> {
     return this.timed(async (page) => {
       const input = this.loc(page, selector);
+      await page.evaluate(blurCombobox, undefined);
       const { probe, stable } = await this.typeQuery(page, input, selector, value);
       const words = suggest.map((w) => w.toLowerCase()).filter(Boolean);
       const idx = probe.texts.findIndex((t) => words.every((w) => t.toLowerCase().includes(w)) && !SUBMIT_LIKE.test(t));

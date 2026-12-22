@@ -613,7 +613,7 @@ describe("option lookup is scoped to the combobox being filled", () => {
   const clicked = (fake: { actions: { type: string; detail?: string }[] }) => fake.actions.filter((a) => a.type === "click").map((a) => a.detail ?? "");
 
   it("Discipline picks from its own menu while the Degree menu is still visible", async () => {
-    const { fake, ctx } = setup([degree, disc], { answers: eduAnswers });
+    const { fake, ctx } = setup([{ ...degree, ignoresBlur: true }, disc], { answers: eduAnswers });
     await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
     expect(clicked(fake)).toEqual(["Bachelor's Degree", "Computer Science"]);
     expect(await fake.page.locator('[role="option"]').allTextContents()).toContain("Associate's Degree"); // the stale menu was really on screen
@@ -745,7 +745,7 @@ describe("common application answers", () => {
   ];
   const saved = buildCandidateAnswers(resumeData, { workAuthorization: "US citizen" }, {
     authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: false,
-    residenceState: "North Carolina", referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+    residenceState: "North Carolina", referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
   });
 
   it("fills required sponsorship and state comboboxes when saved", async () => {
@@ -800,7 +800,7 @@ describe("real Greenhouse (Affirm) option lists: react-select substring filterin
   };
   const saved = buildCandidateAnswers(resumeEdu, { workAuthorization: "US citizen" }, {
     authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: false,
-    residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+    residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
   });
   const form = (): FakeFieldSpec[] => [
     combo("country", "Country *", COUNTRIES),
@@ -1001,5 +1001,17 @@ describe("acknowledgments", () => {
       throw new Error("stop");
     }).catch(() => undefined);
     expect(fake.actions.filter((a) => a.type === "check")).toEqual([]);
+  });
+});
+
+describe("greenhouse: saved ranked preferences", () => {
+  it("picks distinct offices for the three location dropdowns", async () => {
+    const offices = ["Chicago", "New York", "Seattle", "Remote in the US"];
+    const labels = ["What is your first location preference?", "Second location preference", "Third location preference"];
+    const specs = labels.map((label, i): FakeFieldSpec => ({ selector: `#l${i}`, label, kind: "combobox", required: true, menu: offices }));
+    const { ctx, fake } = setup(specs, { answers: { ...answers, locationPreferences: ["Seattle", "NYC", "Remote"] } });
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    expect(fake.actions.filter((a) => a.type === "click" && OPT_CLICK.test(a.selector)).map((a) => a.detail)).toEqual(["Seattle", "New York", "Remote in the US"]);
+    expect(fake.actions.filter((a) => a.type === "type")).toEqual([]);
   });
 });

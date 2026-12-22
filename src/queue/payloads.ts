@@ -18,3 +18,6 @@ export type OutreachSendPayload = z.infer<typeof outreachSendPayload>;
 /** `force` relaxes the per-source age check to a short floor (the "Refresh now" button). */
 export const jobSyncPayload = z.object({ force: z.boolean().default(false) });
 export type JobSyncPayload = z.infer<typeof jobSyncPayload>;
+
+export const resumeTailorPayload = z.object({ userId: z.string().uuid(), applicationId: z.string().uuid() });
+export type ResumeTailorPayload = z.infer<typeof resumeTailorPayload>;

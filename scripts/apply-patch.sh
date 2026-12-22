@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: scripts/apply-patch.sh <path-to.tar.gz>
-# Extracts a patch into the repo, installs/migrates if needed, rebuilds the worker and gateway, and proves the new
-# worker is running. Everything is inside main() so a patch that replaces this file cannot change it mid-run.
+# Extracts a patch into the repo, installs/migrates if needed, lets the running services hot-reload (recreating them only
+# when docker-compose.yml or package.json changed), and proves the new worker is running. Everything is inside main() so a patch that replaces this file cannot change it mid-run.
 set -euo pipefail
 
 die() {
@@ -42,30 +42,42 @@ main() {
     die "refusing the archive: it has symbolic or hard links"
   fi
 
+  # The supervisors in the containers do not reload while this file exists: files, packages and database change first.
+  touch .reload-hold
+  trap 'rm -f "$root/.reload-hold"' EXIT
+
   tar -xzf "$archive" -C "$root" || die "extracting failed"
   local build
   build="$(date -u +%Y%m%dT%H%M%SZ)"
   echo "$build" >.build-id
 
   if grep -qE '^(\./)?(package\.json|pnpm-lock\.yaml)$' <<<"$list"; then
-    pnpm install --frozen-lockfile || die "pnpm install failed; the worker was not restarted"
+    pnpm install --frozen-lockfile || die "pnpm install failed; fix it, then: docker compose --profile runtime up -d --force-recreate"
   fi
   if grep -qE '^(\./)?drizzle/.*[^/]$' <<<"$list"; then
-    pnpm db:migrate || die "database migration failed; the worker was not restarted"
+    pnpm db:migrate || die "database migration failed"
+  fi
+  rm -f .reload-hold
+
+  # Hot reload covers src/. Containers are only recreated when what they are built from changed.
+  local up=(docker compose --profile runtime up -d)
+  if grep -qE '^(\./)?docker/(egress-proxy|ops)/' <<<"$list"; then
+    up+=(--build)
+  fi
+  "${up[@]}" || die_with_logs "docker compose up failed"
+  # Only a changed compose file, dependency list or the supervisor itself needs new containers.
+  if grep -qE '^(\./)?(docker-compose\.yml|package\.json|pnpm-lock\.yaml|src/ops/supervisor\.ts)$' <<<"$list"; then
+    docker compose --profile runtime up -d --force-recreate worker gateway ops || die_with_logs "recreating the services failed"
   fi
 
-  BUILD_ID="$(cat .build-id)"
-  export BUILD_ID
-  docker compose --profile runtime up -d --build --force-recreate worker gateway || die_with_logs "docker compose up failed"
-
   echo "Waiting for the worker (build $build)..."
-  local logs deadline=$((SECONDS + 60))
+  local logs deadline=$((SECONDS + 180))
   while :; do
-    logs="$(docker compose logs --since 2m worker 2>&1)" || logs=""
+    logs="$(docker compose logs --since 4m worker 2>&1)" || logs=""
     if grep -F "\"build\":\"$build\"" <<<"$logs" | grep -F '"worker started"' >/dev/null; then
       break
     fi
-    [ "$SECONDS" -lt "$deadline" ] || die_with_logs "the worker did not start build $build within 60 s"
+    [ "$SECONDS" -lt "$deadline" ] || die_with_logs "the worker did not start build $build within 180 s"
     sleep 2
   done
 

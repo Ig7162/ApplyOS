@@ -3,7 +3,7 @@ import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { applicationEvents, applications, type ApplicationStatus } from "@/db/schema";
 import { TransitionConflictError, transitionApplication, type Db } from "@/db/application-transitions";
-import { APP_STATUS_CHANNEL } from "@/lib/redis";
+import { APP_STATUS_CHANNEL, heartbeatKey } from "@/lib/redis";
 import type { DockerClient, ManagedContainer } from "../docker/client";
 
 export interface RecoverApp {
@@ -48,7 +48,7 @@ export interface RecoverDeps {
 }
 
 /** Runs once before the worker starts consuming. Idempotent: every step is a compare-and-swap on status and attempt. */
-export async function recoverLostRuns(d: RecoverDeps): Promise<RecoverAction[]> {
+export async function recoverLostRuns(d: RecoverDeps, only?: (app: RecoverApp & { updatedAt: Date }) => Promise<boolean>): Promise<RecoverAction[]> {
   let containers: ManagedContainer[];
   try {
     containers = await d.docker.listManaged(d.workerHostId);
@@ -57,10 +57,12 @@ export async function recoverLostRuns(d: RecoverDeps): Promise<RecoverAction[]> 
     d.log.error({ err: e }, "startup recovery skipped: cannot list runner containers");
     return [];
   }
-  const apps = await d.db
-    .select({ id: applications.id, status: applications.status, attemptCount: applications.attemptCount })
+  const rows = await d.db
+    .select({ id: applications.id, status: applications.status, attemptCount: applications.attemptCount, updatedAt: applications.updatedAt })
     .from(applications)
     .where(inArray(applications.status, ["RUNNING", "AWAITING_HUMAN"]));
+  const wanted = only ? await Promise.all(rows.map(only)) : null;
+  const apps = wanted ? rows.filter((_, i) => wanted[i]) : rows;
   if (apps.length === 0) return [];
 
   const events = await d.db
@@ -93,4 +95,16 @@ export async function recoverLostRuns(d: RecoverDeps): Promise<RecoverAction[]> 
     }
   }
   return actions;
+}
+
+/**
+ * For the ops service while workers are running: only RUNNING applications that have not changed for `idleMs` and that no
+ * live worker is heartbeating (and, as at startup, whose container is gone). Returns how many were recovered.
+ */
+export async function recoverStuckRuns(d: RecoverDeps, idleMs: number, now = new Date()): Promise<number> {
+  const actions = await recoverLostRuns(
+    d,
+    async (a) => a.status === "RUNNING" && now.getTime() - a.updatedAt.getTime() > idleMs && (await d.redis.exists(heartbeatKey(a.id))) === 0,
+  );
+  return actions.length;
 }

@@ -6,6 +6,7 @@ import { EeoKeyMissingError } from "@/db/eeo-storage";
 import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
 import { ProfileForm } from "@/components/profile/profile-form";
 import { ResumeUpload } from "@/components/profile/resume-upload";
+import { ProfileTailoring } from "@/components/resume/profile-tailoring";
 import { verifySession } from "@/lib/session";
 import { signStorageKey } from "@/lib/storage";
 import { storageSigningSecret } from "@/lib/storage-server";
@@ -45,6 +46,7 @@ async function ProfileContent() {
         }}
       />
       <ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />
+      <ProfileTailoring userId={session.userId} />
     </main>
   );
 }

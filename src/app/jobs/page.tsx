@@ -1,12 +1,22 @@
 import { Suspense } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
+import { z } from "zod";
 import { db } from "@/db";
-import { getJobCriteria, listJobMatches, summarizeSources } from "@/db/jobs";
+import { getFitProfile, getJobCriteria, listJobMatches, summarizeSources } from "@/db/jobs";
+import { ensureWatchlistSeeded } from "@/db/watchlist";
+import { getDailyRunCap, getRunsUsedToday } from "@/db/run-quota";
+import { POOR_FIT_BELOW, scoreFit } from "@/domain/job-match";
+import { jobSignalsSchema } from "@/domain/job-signals";
 import { buildSearchLinks } from "@/domain/job-search-links";
+import { freshnessOf, FRESH_WINDOW_MS, postedLabel, STALE_AFTER_MS } from "@/domain/freshness";
+import { MarkSeen } from "@/components/jobs/mark-seen";
 import { AddCompanyForm, CriteriaForm } from "@/components/jobs/jobs-forms";
+import { MatchList, type MatchItem } from "@/components/jobs/match-list";
+import { RunCapForm } from "@/components/jobs/run-cap-form";
+import { ReviewNavLink } from "@/components/review/review-nav-link";
 import { verifySession } from "@/lib/session";
-import { jobMatchesAction, refreshJobsAction } from "./actions";
+import { refreshJobsAction } from "./actions";
 
 const small = "text-sm underline";
 
@@ -18,13 +28,69 @@ function ago(d: Date | null): string {
   return `${Math.round(mins / 1440)} days ago`;
 }
 
-async function JobsContent() {
+const viewParams = z.object({
+  tab: z.enum(["fresh", "all"]).catch("fresh"),
+  stale: z.literal("1").optional().catch(undefined),
+  sort: z.enum(["fit", "newest"]).catch("fit"),
+  hide: z.literal("1").optional().catch(undefined),
+});
+
+const jobsHref = (sort: "fit" | "newest", hide: boolean, stale: boolean) => `/jobs?tab=all&sort=${sort}${hide ? "&hide=1" : ""}${stale ? "&stale=1" : ""}` as const;
+
+/** How many matches are scored; the best or newest of them are shown. */
+const SCORED_LIMIT = 500;
+const SHOWN_LIMIT = 200;
+
+async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">["searchParams"] }) {
   const { userId } = await verifySession();
-  const [criteria, summary, matches] = await Promise.all([
+  const view = viewParams.parse(await searchParams);
+  const sort = view.sort;
+  const hide = view.hide === "1";
+  const fresh = view.tab === "fresh";
+  const showStale = view.stale === "1";
+  const now = new Date();
+  await ensureWatchlistSeeded(db, userId, now);
+  const [criteria, summary, matches, profile, cap, used] = await Promise.all([
     getJobCriteria(db, userId),
     summarizeSources(db),
-    listJobMatches(db, userId),
+    fresh
+      ? listJobMatches(db, userId, ["NEW", "SAVED", "QUEUED"], SCORED_LIMIT, { freshSince: new Date(now.getTime() - FRESH_WINDOW_MS), newestFirst: true })
+      : listJobMatches(db, userId, undefined, SCORED_LIMIT, showStale ? {} : { freshSince: new Date(now.getTime() - STALE_AFTER_MS) }),
+    getFitProfile(db, userId, now),
+    getDailyRunCap(db, userId),
+    getRunsUsedToday(db, userId, now),
   ]);
+  const scored = matches.map((m) => {
+    const signals = jobSignalsSchema.safeParse(m.signals);
+    return { match: m, fit: scoreFit({ ...m, signals: signals.success ? signals.data : null }, criteria, profile) };
+  });
+  const visible = hide ? scored.filter((x) => x.fit.score >= POOR_FIT_BELOW) : scored;
+  const hidden = scored.length - visible.length;
+  const posted = (m: (typeof matches)[number]) => freshnessOf(m, now).at.getTime();
+  const items: MatchItem[] = [...(fresh ? scored : visible)]
+    .sort((a, b) =>
+      fresh || sort === "newest"
+        ? posted(b.match) - posted(a.match)
+        : b.fit.score - a.fit.score || posted(b.match) - posted(a.match),
+    )
+    .slice(0, SHOWN_LIMIT)
+    .map(({ match: m, fit }) => ({
+      id: m.matchId,
+      title: m.title,
+      company: m.company,
+      location: m.location,
+      url: m.url,
+      score: fit.score,
+      reasons: fit.reasons,
+      isNew: m.seenAt === null && m.status === "NEW",
+      autoQueued: m.autoQueuedAt !== null,
+      queued: m.status === "QUEUED",
+      meta: [
+        m.status === "SAVED" ? "Saved" : "",
+        m.minYears === null ? (m.ats === "WORKDAY" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`,
+        postedLabel(freshnessOf(m, now), now),
+      ].filter(Boolean).join(" · "),
+    }));
   const links = buildSearchLinks(criteria);
 
   return (
@@ -32,6 +98,8 @@ async function JobsContent() {
       <header className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold">Jobs</h1>
         <nav className="flex gap-4">
+          <ReviewNavLink />
+          <Link href="/jobs/watchlist" className={small}>Watchlist &amp; alerts</Link>
           <Link href="/applications" className={small}>Applications</Link>
           <Link href="/dashboard" className={small}>Dashboard</Link>
         </nav>
@@ -68,49 +136,37 @@ async function JobsContent() {
         </ul>
       </section>
 
-      <form action={jobMatchesAction} className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-medium">Matches ({matches.length})</h2>
-          {matches.length > 0 ? (
-            <div className="flex items-center gap-3">
-              <button type="submit" name="intent" value="queue" className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white dark:bg-zinc-50 dark:text-black">Queue selected</button>
-              <button type="submit" name="intent" value="save" className={small}>Save</button>
-              <button type="submit" name="intent" value="dismiss" className={`${small} text-red-600`}>Dismiss</button>
-            </div>
-          ) : null}
+      <RunCapForm cap={cap} used={used} />
+
+      <section className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-4 text-sm">
+          <Link href="/jobs?tab=fresh" className={fresh ? "font-semibold" : "underline"}>Fresh (last 24h)</Link>
+          <Link href="/jobs?tab=all" className={fresh ? "underline" : "font-semibold"}>All matches</Link>
         </div>
-        {matches.length === 0 ? (
-          <p className="text-sm text-zinc-600 dark:text-zinc-400">
-            No matches yet. The worker reads the company lists on a schedule; press “Refresh now” to run it right away, or loosen your search.
-          </p>
-        ) : (
-          <ul className="flex flex-col divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
-            {matches.map((m) => (
-              <li key={m.matchId} className="flex items-start gap-3 p-4">
-                <input type="checkbox" name="ids" value={m.matchId} aria-label={`Select ${m.title} at ${m.company}`} className="mt-1" />
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <a href={m.url} target="_blank" rel="noopener noreferrer" className="font-medium underline">{m.title}</a>
-                  <span className="text-sm text-zinc-600 dark:text-zinc-400">{m.company}{m.location ? ` · ${m.location}` : ""}</span>
-                  <span className="text-xs text-zinc-500">
-                    {m.status === "SAVED" ? "Saved · " : ""}
-                    {m.minYears === null ? (m.ats === "WORKDAY" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`}
-                    {m.postedAt ? ` · posted ${ago(m.postedAt)}` : ""}
-                  </span>
-                </div>
-                <span className="ml-auto rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-medium dark:bg-zinc-800">{m.score}</span>
-              </li>
-            ))}
-          </ul>
+        {fresh ? null : (
+          <div className="flex flex-wrap items-center gap-4 text-sm">
+            <span>Sort:</span>
+            <Link href={jobsHref("fit", hide, showStale)} className={sort === "fit" ? "font-semibold" : "underline"}>Best fit</Link>
+            <Link href={jobsHref("newest", hide, showStale)} className={sort === "newest" ? "font-semibold" : "underline"}>Newest</Link>
+            <Link href={jobsHref(sort, !hide, showStale)} className="underline">
+              {hide ? `Show poor fits (${hidden} hidden)` : `Hide poor fits (<${POOR_FIT_BELOW})`}
+            </Link>
+            <Link href={jobsHref(sort, hide, !showStale)} className="underline">
+              {showStale ? "Hide jobs older than 30 days" : "Show jobs older than 30 days"}
+            </Link>
+          </div>
         )}
-      </form>
+        <MarkSeen ids={items.filter((i) => i.isNew).map((i) => i.id)} />
+        <MatchList items={items} />
+      </section>
     </main>
   );
 }
 
-export default function JobsPage() {
+export default function JobsPage({ searchParams }: PageProps<"/jobs">) {
   return (
     <Suspense fallback={<PageSkeleton />}>
-      <JobsContent />
+      <JobsContent searchParams={searchParams} />
     </Suspense>
   );
 }

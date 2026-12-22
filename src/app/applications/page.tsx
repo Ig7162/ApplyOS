@@ -4,6 +4,8 @@ import Link from "next/link";
 import { db } from "@/db";
 import { listApplications } from "@/db/applications";
 import { listReportCounts } from "@/db/run-reports";
+import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
+import { ReviewNavLink } from "@/components/review/review-nav-link";
 import { formatReportCounts } from "@/domain/fill-report";
 import { AddApplicationForm } from "@/components/applications/add-application-form";
 import { verifySession } from "@/lib/session";
@@ -20,16 +22,22 @@ function IdForm({ id, action, children, danger }: { id: string; action: (f: Form
   );
 }
 
-async function ApplicationsContent() {
+async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"/applications">["searchParams"] }) {
   const { userId } = await verifySession();
+  const capHit = (await searchParams).limit !== undefined;
+  const cap = capHit ? await getDailyRunCap(db, userId) : 0;
   const rows = await listApplications(db, userId);
   const reports = await listReportCounts(db, userId, rows.map((r) => r.id));
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
       <header className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold">Applications</h1>
-        <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
+        <nav className="flex gap-4">
+          <ReviewNavLink />
+          <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
+        </nav>
       </header>
+      {capHit ? <p role="alert" className="text-sm text-red-600">{dailyCapMessage(cap)}</p> : null}
       <AddApplicationForm />
       {rows.length === 0 ? (
         <p className="text-sm text-zinc-600 dark:text-zinc-400">Nothing queued yet.</p>
@@ -68,10 +76,10 @@ async function ApplicationsContent() {
   );
 }
 
-export default function ApplicationsPage() {
+export default function ApplicationsPage({ searchParams }: PageProps<"/applications">) {
   return (
     <Suspense fallback={<PageSkeleton />}>
-      <ApplicationsContent />
+      <ApplicationsContent searchParams={searchParams} />
     </Suspense>
   );
 }

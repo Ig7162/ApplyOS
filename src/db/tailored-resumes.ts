@@ -1,0 +1,184 @@
+/** All tailored-resume storage. Every query is scoped by userId. Content holds personal data: never log it. */
+import { and, desc, eq, inArray } from "drizzle-orm";
+import type { Db } from "@/db/application-transitions";
+import { applications, applicationTailoring, candidateProfiles, resumeFacts, tailoredResumes, userSettings } from "@/db/schema";
+import { resumeDataSchema } from "@/db/types";
+import { buildSourceResume, EMPTY_RESUME_FACTS, resumeFactsSchema, type ResumeFacts, type SourceResume } from "@/domain/resume-facts";
+import { lintReportSchema, type LintReport } from "@/domain/resume-lint";
+import { tailoredResumeSchema, type TailoredResume } from "@/domain/resume-tailor";
+
+export async function isTailoringEnabled(db: Db, userId: string): Promise<boolean> {
+  const [row] = await db.select({ on: userSettings.tailorResume }).from(userSettings).where(eq(userSettings.userId, userId)).limit(1);
+  return row?.on ?? false;
+}
+
+export async function setTailoringEnabled(db: Db, userId: string, on: boolean): Promise<void> {
+  await db
+    .insert(userSettings)
+    .values({ userId, tailorResume: on })
+    .onConflictDoUpdate({ target: userSettings.userId, set: { tailorResume: on, updatedAt: new Date() } });
+}
+
+/** The default profile's resume and facts, for the profile page. */
+export async function getProfileFacts(db: Db, userId: string): Promise<{ profileId: string; facts: ResumeFacts; source: SourceResume; work: ReturnType<typeof resumeDataSchema.parse>["work"] } | null> {
+  const [row] = await db
+    .select({ id: candidateProfiles.id, resumeData: candidateProfiles.resumeData, facts: resumeFacts.data })
+    .from(candidateProfiles)
+    .leftJoin(resumeFacts, and(eq(resumeFacts.candidateProfileId, candidateProfiles.id), eq(resumeFacts.userId, userId)))
+    .where(and(eq(candidateProfiles.userId, userId), eq(candidateProfiles.isDefault, true)))
+    .limit(1);
+  if (!row) return null;
+  const resume = resumeDataSchema.parse(row.resumeData);
+  const facts = resumeFactsSchema.parse(row.facts ?? EMPTY_RESUME_FACTS);
+  return { profileId: row.id, facts, source: buildSourceResume(resume, facts), work: resume.work };
+}
+
+export async function saveResumeFacts(db: Db, userId: string, facts: ResumeFacts): Promise<boolean> {
+  const data = resumeFactsSchema.parse(facts);
+  const [profile] = await db
+    .select({ id: candidateProfiles.id })
+    .from(candidateProfiles)
+    .where(and(eq(candidateProfiles.userId, userId), eq(candidateProfiles.isDefault, true)))
+    .limit(1);
+  if (!profile) return false;
+  await db
+    .insert(resumeFacts)
+    .values({ candidateProfileId: profile.id, userId, data })
+    .onConflictDoUpdate({ target: resumeFacts.candidateProfileId, set: { data, updatedAt: new Date() }, setWhere: eq(resumeFacts.userId, userId) });
+  return true;
+}
+
+export interface TailorSubject {
+  source: SourceResume;
+  company: string;
+  role: string;
+  jobUrl: string;
+}
+
+/** The application and the resume of the profile it uses, both owned by `userId`. */
+export async function getTailorSubject(db: Db, userId: string, applicationId: string): Promise<TailorSubject | null> {
+  const [row] = await db
+    .select({ company: applications.company, role: applications.role, jobUrl: applications.jobUrl, resumeData: candidateProfiles.resumeData, facts: resumeFacts.data })
+    .from(applications)
+    .innerJoin(candidateProfiles, and(eq(candidateProfiles.id, applications.candidateProfileId), eq(candidateProfiles.userId, userId)))
+    .leftJoin(resumeFacts, and(eq(resumeFacts.candidateProfileId, candidateProfiles.id), eq(resumeFacts.userId, userId)))
+    .where(and(eq(applications.id, applicationId), eq(applications.userId, userId)))
+    .limit(1);
+  if (!row) return null;
+  const resume = resumeDataSchema.safeParse(row.resumeData);
+  if (!resume.success) return null;
+  const facts = resumeFactsSchema.safeParse(row.facts ?? EMPTY_RESUME_FACTS);
+  return { source: buildSourceResume(resume.data, facts.success ? facts.data : EMPTY_RESUME_FACTS), company: row.company, role: row.role, jobUrl: row.jobUrl };
+}
+
+export interface TailoringState {
+  postingText: string | null;
+  generation: string | null;
+  resumeUsed: string | null;
+}
+
+export async function getTailoringState(db: Db, userId: string, applicationId: string): Promise<TailoringState | null> {
+  const [row] = await db
+    .select({ postingText: applicationTailoring.postingText, generation: applicationTailoring.generation, resumeUsed: applicationTailoring.resumeUsed })
+    .from(applicationTailoring)
+    .where(and(eq(applicationTailoring.applicationId, applicationId), eq(applicationTailoring.userId, userId)))
+    .limit(1);
+  return row ?? null;
+}
+
+/** False when the application is not this user's. */
+export async function setTailoringState(db: Db, userId: string, applicationId: string, patch: Partial<TailoringState>): Promise<boolean> {
+  const [owned] = await db
+    .select({ id: applications.id })
+    .from(applications)
+    .where(and(eq(applications.id, applicationId), eq(applications.userId, userId)))
+    .limit(1);
+  if (!owned) return false;
+  await db
+    .insert(applicationTailoring)
+    .values({ applicationId, userId, ...patch })
+    .onConflictDoUpdate({
+      target: applicationTailoring.applicationId,
+      set: { ...patch, updatedAt: new Date() },
+      setWhere: eq(applicationTailoring.userId, userId),
+    });
+  return true;
+}
+
+export interface TailoredRow {
+  id: string;
+  status: "DRAFT" | "APPROVED" | "REJECTED";
+  content: TailoredResume;
+  lint: LintReport;
+  fileKey: string;
+  updatedAt: Date;
+}
+
+const columns = {
+  id: tailoredResumes.id,
+  status: tailoredResumes.status,
+  content: tailoredResumes.content,
+  lint: tailoredResumes.lint,
+  fileKey: tailoredResumes.fileKey,
+  updatedAt: tailoredResumes.updatedAt,
+};
+const parseRow = (row: TailoredRow): TailoredRow => ({ ...row, content: tailoredResumeSchema.parse(row.content), lint: lintReportSchema.parse(row.lint) });
+const owned = (userId: string, applicationId: string) => and(eq(tailoredResumes.userId, userId), eq(tailoredResumes.applicationId, applicationId));
+
+export async function getLatestTailored(db: Db, userId: string, applicationId: string): Promise<TailoredRow | null> {
+  const [row] = await db.select(columns).from(tailoredResumes).where(owned(userId, applicationId)).orderBy(desc(tailoredResumes.createdAt)).limit(1);
+  return row ? parseRow(row) : null;
+}
+
+export async function getApprovedFileKey(db: Db, userId: string, applicationId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ fileKey: tailoredResumes.fileKey })
+    .from(tailoredResumes)
+    .where(and(owned(userId, applicationId), eq(tailoredResumes.status, "APPROVED")))
+    .limit(1);
+  return row?.fileKey ?? null;
+}
+
+/** A new draft replaces earlier drafts and rejections (an approved one stays in use). Returns their file keys. */
+export async function insertDraft(
+  db: Db,
+  input: { userId: string; applicationId: string; content: TailoredResume; lint: LintReport; fileKey: string },
+): Promise<{ staleKeys: string[] }> {
+  const content = tailoredResumeSchema.parse(input.content);
+  const lint = lintReportSchema.parse(input.lint);
+  return db.transaction(async (tx) => {
+    const stale = await tx
+      .delete(tailoredResumes)
+      .where(and(owned(input.userId, input.applicationId), inArray(tailoredResumes.status, ["DRAFT", "REJECTED"])))
+      .returning({ fileKey: tailoredResumes.fileKey });
+    await tx.insert(tailoredResumes).values({ userId: input.userId, applicationId: input.applicationId, content, lint, fileKey: input.fileKey });
+    return { staleKeys: stale.map((s) => s.fileKey) };
+  });
+}
+
+/** Saves edited content as DRAFT or APPROVED; approving retires any other approved version. */
+export async function updateTailored(
+  db: Db,
+  input: { userId: string; applicationId: string; id: string; content: TailoredResume; lint: LintReport; fileKey: string; status: "DRAFT" | "APPROVED" },
+): Promise<boolean> {
+  const content = tailoredResumeSchema.parse(input.content);
+  const lint = lintReportSchema.parse(input.lint);
+  return db.transaction(async (tx) => {
+    const mine = and(owned(input.userId, input.applicationId), eq(tailoredResumes.id, input.id));
+    const [row] = await tx.select({ id: tailoredResumes.id }).from(tailoredResumes).where(mine).for("update");
+    if (!row) return false;
+    if (input.status === "APPROVED") {
+      await tx
+        .update(tailoredResumes)
+        .set({ status: "REJECTED", updatedAt: new Date() })
+        .where(and(owned(input.userId, input.applicationId), eq(tailoredResumes.status, "APPROVED")));
+    }
+    await tx.update(tailoredResumes).set({ content, lint, fileKey: input.fileKey, status: input.status, updatedAt: new Date() }).where(mine);
+    return true;
+  });
+}
+
+/** "Use original": nothing tailored will be uploaded for this application. */
+export async function rejectTailored(db: Db, userId: string, applicationId: string): Promise<void> {
+  await db.update(tailoredResumes).set({ status: "REJECTED", updatedAt: new Date() }).where(owned(userId, applicationId));
+}

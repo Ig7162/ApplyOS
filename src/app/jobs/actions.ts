@@ -10,6 +10,8 @@ import {
   saveJobCriteria,
   setMatchStatus,
 } from "@/db/jobs";
+import { markMatchesSeen } from "@/db/feed";
+import { dailyCapMessage, dailyRunCapSchema, getDailyRunCap, setDailyRunCap } from "@/db/run-quota";
 import { logger } from "@/lib/logger";
 import { getJobSyncQueue, getRunQueue } from "@/lib/queue-server";
 import { verifySession } from "@/lib/session";
@@ -72,13 +74,15 @@ export async function refreshJobsAction(): Promise<void> {
   revalidatePath("/jobs");
 }
 
-/** The two buttons under the list: intent "queue" or "dismiss" or "save". */
-export async function jobMatchesAction(formData: FormData): Promise<void> {
+/** The buttons over the list: intent "queue", "dismiss" or "save". */
+export async function jobMatchesAction(_prev: JobsFormState, formData: FormData): Promise<JobsFormState> {
   const { userId } = await verifySession();
   const parsed = ids.safeParse(formData.getAll("ids").filter((v): v is string => typeof v === "string"));
-  if (!parsed.success || parsed.data.length === 0) return;
+  if (!parsed.success) return { error: "Select at most 200 roles at a time." };
+  if (parsed.data.length === 0) return { error: "Select at least one role." };
   const intent = formData.get("intent");
 
+  let state: JobsFormState = {};
   if (intent === "dismiss") await setMatchStatus(db, userId, parsed.data, "DISMISSED");
   else if (intent === "save") await setMatchStatus(db, userId, parsed.data, "SAVED");
   else if (intent === "queue") {
@@ -90,7 +94,29 @@ export async function jobMatchesAction(formData: FormData): Promise<void> {
         logger.warn({ err, applicationId: q.applicationId }, "enqueue failed; reaper will retry");
       }
     }
+    if (result.noProfile) return { error: "Save your profile first (Profile & resume), then queue applications." };
+    const parts = [`Queued ${result.queued.length}.`];
+    if (result.skipped > 0) parts.push(`${result.skipped} skipped (already queued or not automatable).`);
+    const limit = result.capped > 0 ? `${result.capped} not queued. ${dailyCapMessage(await getDailyRunCap(db, userId))}` : undefined;
+    state = { ok: true, message: parts.join(" "), error: limit };
   }
   revalidatePath("/jobs");
   revalidatePath("/applications");
+  return state;
+}
+
+export async function saveRunCapAction(_prev: JobsFormState, formData: FormData): Promise<JobsFormState> {
+  const { userId } = await verifySession();
+  const parsed = dailyRunCapSchema.safeParse(formData.get("dailyRunCap"));
+  if (!parsed.success) return { error: "Enter a number from 1 to 100." };
+  await setDailyRunCap(db, userId, parsed.data);
+  revalidatePath("/jobs");
+  return { ok: true, message: "Saved." };
+}
+
+/** Clears the NEW badge for matches that were just shown. No revalidate, so the badge stays on this view. */
+export async function markMatchesSeenAction(matchIds: string[]): Promise<void> {
+  const { userId } = await verifySession();
+  const parsed = ids.safeParse(matchIds);
+  if (parsed.success) await markMatchesSeen(db, userId, parsed.data);
 }

@@ -10,6 +10,7 @@ import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, ty
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
 import type { AiRuntime } from "../ai/session";
+import type { RunTailoring } from "./resume-tailor";
 import { eeoForFill } from "./eeo-for-fill";
 import { createReportBuffer } from "./report-buffer";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
@@ -48,6 +49,8 @@ export interface RunDeps {
   loadResume(key: string): Promise<FileUpload | null>;
   connectBrowser(cdpUrl: string, secret: string): Promise<BrowserHandle>;
   log: Logger;
+  /** Resume tailoring. Absent = always the stored resume. A failure here never fails the run. */
+  tailoring?: RunTailoring;
   /** Checks the egress proxy can tunnel to `host` before a runner is created. Defaults to a real TCP/CONNECT probe. */
   preflight?: (host: string) => Promise<PreflightResult>;
   /** The EEO key ring (default: EEO_ENCRYPTION_KEY from the environment). Tests inject their own. */
@@ -415,8 +418,15 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     const eeoRead = eeoForFill(prof.eeoDefaults, prof.profileId, d.eeoKeyring);
     if (eeoRead.unavailable) log.warn("eeo_unavailable");
 
+    const tailorFailed = (e: unknown) => log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "resume tailoring step failed");
     let resumeFile: FileUpload | null = null;
-    if (prof.baseResumeKey) {
+    if (d.tailoring) {
+      resumeFile = await d.tailoring.approvedResume(app.userId, id).catch((e: unknown) => {
+        tailorFailed(e);
+        return null;
+      });
+    }
+    if (!resumeFile && prof.baseResumeKey) {
       try {
         resumeFile = await d.loadResume(prof.baseResumeKey);
       } catch (e) {
@@ -443,6 +453,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       profile: { fullName: basics.fullName, email: basics.email, answers, resume: resumeFile },
       eeo: eeoRead.eeo,
       ...(ai ? { ai } : {}),
+      onDescription: (text) => void d.tailoring?.captured(app.userId, id, text).catch(tailorFailed),
     });
     for (;;) {
       // Raced against the abort: a filler stuck outside Playwright (or on a hung page) must not keep the run open.

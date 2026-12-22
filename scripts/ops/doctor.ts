@@ -7,7 +7,7 @@ import { diagnoseNetwork, parseComposePs, serviceStatus } from "../../src/lib/do
 
 const run = promisify(execFile);
 const SITE = "job-boards.greenhouse.io";
-const SERVICES = ["postgres", "redis", "docker-proxy", "egress-proxy", "worker", "gateway"] as const;
+const SERVICES = ["postgres", "redis", "docker-proxy", "egress-proxy", "worker", "gateway", "ops-docker-proxy", "ops"] as const;
 const COMPOSE = ["compose", "--profile", "runtime"];
 
 let failures = 0;

@@ -1,10 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
 import { TransitionConflictError } from "@/db/application-transitions";
 import { cancelQueuedApplication, createApplication, newApplicationInput, retryApplication } from "@/db/applications";
+import { dailyCapMessage, withRunSlot } from "@/db/run-quota";
 import { logger } from "@/lib/logger";
 import { getRunQueue } from "@/lib/queue-server";
 import { verifySession } from "@/lib/session";
@@ -39,7 +41,9 @@ export async function addApplicationAction(_prev: QueueFormState, formData: Form
   });
   if (!parsed.success) return { fieldErrors: z.flattenError(parsed.error).fieldErrors };
 
-  const result = await createApplication(db, userId, parsed.data);
+  const slot = await withRunSlot(db, userId, new Date(), () => createApplication(db, userId, parsed.data), (r) => r.kind === "created");
+  if (!slot.allowed) return { error: dailyCapMessage(slot.cap) };
+  const result = slot.value;
   switch (result.kind) {
     case "invalid":
       return { fieldErrors: { jobUrl: [result.error] } };
@@ -73,8 +77,9 @@ export async function retryApplicationAction(formData: FormData): Promise<void> 
   const parsed = id.safeParse(formData.get("id"));
   if (!parsed.success) return;
   try {
-    const app = await retryApplication(db, userId, parsed.data);
-    if (app) await enqueue(app.id, app.attemptCount);
+    const slot = await withRunSlot(db, userId, new Date(), () => retryApplication(db, userId, parsed.data), (app) => app !== null);
+    if (!slot.allowed) redirect("/applications?limit=1");
+    if (slot.value) await enqueue(slot.value.id, slot.value.attemptCount);
   } catch (err) {
     if (!(err instanceof TransitionConflictError)) throw err;
   }

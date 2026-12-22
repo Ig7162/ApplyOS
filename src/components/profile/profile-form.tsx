@@ -246,6 +246,29 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
           <Field label="Pronouns" error={err["common.pronouns"]}>
             <input name="pronouns" maxLength={40} defaultValue={common?.pronouns ?? ""} placeholder="e.g. he/him" className={field} />
           </Field>
+          <Field label="Office locations, best first (up to 5, comma-separated city names or Remote)" error={err["common.locationPreferences"]}>
+            <input name="locationPreferences" defaultValue={common?.locationPreferences?.join(", ") ?? ""} placeholder="New York, Seattle, Remote, Raleigh" className={field} />
+          </Field>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="openToAnyLocation" defaultChecked={common?.openToAnyLocation ?? false} />
+            Open to any location (fill remaining location choices)
+          </label>
+          <Field label="Engineering interests, best first (up to 6, comma-separated)" error={err["common.engineeringInterests"]}>
+            <input name="engineeringInterests" defaultValue={common?.engineeringInterests?.join(", ") ?? ""} placeholder="Full-stack, Backend, Frontend, Infrastructure" className={field} />
+          </Field>
+          <Field label="Do you have an offer or recruiting deadline?" error={err["common.offerDeadline"]}>
+            <select name="offerDeadline" defaultValue={tri(common?.offerDeadline?.hasDeadline)} className={field}>
+              <option value="">Not set</option>
+              <option value="no">No</option>
+              <option value="yes">Yes</option>
+            </select>
+          </Field>
+          <Field label="Deadline date (if yes)">
+            <input name="offerDeadlineDate" type="date" defaultValue={common?.offerDeadline?.date ?? ""} className={field} />
+          </Field>
+          <Field label="Deadline context (if yes, up to 200 characters)">
+            <input name="offerDeadlineNote" maxLength={200} defaultValue={common?.offerDeadline?.note ?? ""} className={field} />
+          </Field>
           <Field label="Languages you speak (comma-separated, e.g. English, Spanish)" error={err["common.languages"]}>
             <input name="languages" defaultValue={common?.languages?.join(", ") ?? ""} className={field} />
           </Field>

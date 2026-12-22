@@ -6,7 +6,7 @@ import {
   isStartDateLabel,
   mapAcknowledgment,
   mapField,
-  mapGraduationConfirmation,
+  mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion,
   matchLanguageOptions,
   matchOption,
   normalizeLabel,
@@ -145,11 +145,17 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
   }
 
   // Essays have no rule: the AI step may draft them, otherwise the human writes them.
-  if (f.kind === "textarea") return unanswered;
+  if (f.kind === "textarea" && !isDeadlineQuestion(f.label)) return unanswered;
 
   if (f.kind === "checkboxes" && isSpokenLanguageLabel(f.label)) {
     const indexes = matchLanguageOptions(options, answers.languages ?? []).map((o) => options.indexOf(o));
     return indexes.length > 0 ? { do: "check", indexes } : unanswered;
+  }
+
+  if (f.kind === "checkboxes" && !f.eeoSection) {
+    const ranked = mapRankedCheckboxes(f, answers);
+    if (ranked?.kind === "VALUE" && Array.isArray(ranked.value)) return { do: "check", indexes: ranked.value.map((o) => options.indexOf(o)) };
+    if (ranked) return unanswered;
   }
 
   if (f.kind === "checkboxes") {
@@ -223,7 +229,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     matches: isAshbyUrl,
     recheck: async (page) => withValues(page, await readAshbyFields(page, false)),
 
-    async *run({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report }): AsyncGenerator<StepResult> {
+    async *run({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription }): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
       const actor = new AshbyActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("ashby.actor_stuck") });
@@ -249,6 +255,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       const posting = ai
         ? await visitForDescription(page, ashbyPostingUrl(jobUrl), { selectors: ASHBY_DESCRIPTION, bodyFallback: true }, { ats: "ashby", signal, log, sleep, settleLoadMs, settleIdleMs })
         : null;
+      if (posting) onDescription?.(posting);
       await gotoWithRetry(page, ashbyApplicationUrl(jobUrl), { sleep, signal, log });
       await page.waitForLoadState("domcontentloaded");
       yield* clearBlockers();

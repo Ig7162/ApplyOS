@@ -7,11 +7,14 @@ import { deleteOldRunReports } from "@/db/run-reports";
 import { realClock } from "./ai/pacer";
 import { createAiRuntime } from "./ai/session";
 import { logger } from "@/lib/logger";
+import { startHeartbeat, touchFile, WORKER_HEARTBEAT_FILE } from "@/lib/heartbeat";
+import { WORKER_BEAT_MS, WORKER_STATUS_KEY, type WorkerStatus } from "@/lib/ops-protocol";
 import { createRedis } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND } from "@/queue/names";
-import { createJobSyncQueue, createOutreachQueue, createRunQueue } from "@/queue/enqueue";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_RESUME_TAILOR } from "@/queue/names";
+import { createJobFeedQueue, createJobSyncQueue, createOutreachQueue, createResumeTailorQueue, createRunQueue } from "@/queue/enqueue";
 import { jobSyncPayload } from "@/queue/payloads";
 import { FORCED_SYNC_MIN_AGE_MS, runJobSync } from "./processors/job-sync";
+import { runFeedDiscovery, runJobFeed } from "./processors/job-feed";
 import { stubFiller } from "./automation/stub-filler";
 import { greenhouseFiller } from "./automation/greenhouse-filler";
 import { ashbyFiller } from "./automation/ashby-filler";
@@ -22,6 +25,8 @@ import { isFixtureUrl } from "./automation/generic/urls";
 import { createSelectFiller } from "./automation/select-filler";
 import { loadResumeFile } from "./automation/resume-loader";
 import type { PageLike } from "./automation/types";
+import { createJinaFetcher } from "@/lib/job-posting-fetcher";
+import { createRunTailoring, processResumeTailor } from "./processors/resume-tailor";
 import { LocalDiskStorage } from "@/lib/storage";
 import { createDockerClient } from "./docker/client";
 import { loadWorkerEnv } from "./env";
@@ -79,12 +84,27 @@ async function main() {
   const ai = createAiRuntime(env, { fetch: (url, init) => fetch(url, init), redis, clock: realClock });
   if (!ai) logger.info("no AI provider configured; the AI step is off");
 
+  // Tailoring writes a whole resume, so it gets a longer model timeout than a form answer.
+  const tailorAi = createAiRuntime(env, { fetch: (url, init) => fetch(url, init), redis, clock: realClock, timeoutMs: 90_000 });
+  const tailorQueue = createResumeTailorQueue(createRedis(env.REDIS_URL, { blocking: true }));
+  const tailoring = createRunTailoring({ db, storage, queue: tailorQueue });
+  const tailorWorker = new Worker(
+    QUEUE_RESUME_TAILOR,
+    (job) =>
+      processResumeTailor(job, {
+        db, storage, ai: tailorAi, log: logger, signal: stopSignal.signal,
+        fetcher: env.JOB_POSTING_FETCH ? createJinaFetcher({ apiKey: env.JINA_API_KEY }) : null,
+      }),
+    { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 1, lockDuration: 5 * 60_000, maxStalledCount: 0 },
+  );
+  tailorWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, errName: err.name }, "resume tailor job failed"));
+
   const runWorker = new Worker(
     QUEUE_APPLICATION_RUN,
     (job, token) =>
       processApplicationRun(job, token, {
         db, redis, createBlockingRedis: () => createRedis(env.REDIS_URL, { blocking: true }), docker, env, seccompProfileJson,
-        filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal,
+        filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring,
       }),
     { connection: bullConn, concurrency: env.MAX_RUNNERS, lockDuration: 60_000, maxStalledCount: 0 },
   );
@@ -148,8 +168,54 @@ async function main() {
   }
   jobSyncWorker?.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job sync failed"));
 
+  // Real-time feed: watchlist boards every few minutes, plus a weekly look for new companies.
+  const feedQueue = env.JOB_FEED_ENABLED ? createJobFeedQueue(createRedis(env.REDIS_URL, { blocking: true })) : null;
+  const feedIntervalMs = env.JOB_FEED_INTERVAL_MIN * 60_000;
+  const feedWorker = feedQueue
+    ? new Worker(
+        QUEUE_JOB_FEED,
+        async (job) => {
+          if (job.name === "discover") {
+            await runFeedDiscovery({ db, log: logger, fetch: (url, init) => fetch(url, init) });
+            return;
+          }
+          const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+          await runJobFeed({
+            db, log: logger, now: () => new Date(), sleep, random: Math.random,
+            fetcher: { fetch: (url, init) => fetch(url, init), now: () => new Date() },
+            intervalMs: feedIntervalMs, jitterMs: 1500, requestBudget: env.FEED_REQUEST_BUDGET,
+            alertScore: env.FEED_ALERT_SCORE, autoQueueScore: env.AUTO_QUEUE_SCORE,
+            enqueueRun: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
+            mailer, mailFrom: env.MAIL_FROM_ADDRESS,
+          });
+        },
+        { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 1, lockDuration: 10 * 60_000, maxStalledCount: 0 },
+      )
+    : null;
+  if (feedQueue) {
+    await feedQueue.upsertJobScheduler("job-feed", { every: feedIntervalMs }, { name: "poll", opts: { removeOnComplete: true, removeOnFail: true } });
+    if (env.FEED_DISCOVERY_ENABLED) {
+      await feedQueue.upsertJobScheduler("job-feed-discovery", { every: 7 * 24 * 60 * 60_000 }, { name: "discover", opts: { removeOnComplete: true, removeOnFail: true } });
+    } else {
+      await feedQueue.removeJobScheduler("job-feed-discovery");
+    }
+  }
+  feedWorker?.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job feed failed"));
+
   runWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job failed"));
   logger.info({ maxRunners: env.MAX_RUNNERS, host: env.WORKER_HOST_ID }, "worker started");
+
+  // Read by the container healthcheck (file) and by the ops service (Redis). Which keys exist, never the keys.
+  const providers = { groq: Boolean(env.GROQ_API_KEY), gemini: Boolean(env.GEMINI_API_KEY), openrouter: Boolean(env.OPENROUTER_API_KEY), ollama: Boolean(env.OLLAMA_MODEL) };
+  startHeartbeat(
+    async () => {
+      touchFile(WORKER_HEARTBEAT_FILE);
+      const status: WorkerStatus = { at: Date.now(), build: env.BUILD_ID ?? "dev", providers };
+      await redis.set(WORKER_STATUS_KEY, JSON.stringify(status), "EX", 3600);
+    },
+    WORKER_BEAT_MS,
+    (e) => logger.warn({ errName: e instanceof Error ? e.name : "unknown" }, "heartbeat failed"),
+  );
 
   let stopping = false;
   const shutdown = async (sig: string) => {
@@ -158,7 +224,7 @@ async function main() {
     logger.info({ sig }, "shutting down");
     stopSignal.abort();
     abortAllRuns(active); // runs fail as WORKER_SHUTDOWN and their browsers and containers are removed at once
-    const clean = await closeWithin([runWorker.close(), maintWorker.close(), outreachWorker?.close(), jobSyncWorker?.close()]);
+    const clean = await closeWithin([runWorker.close(), maintWorker.close(), outreachWorker?.close(), jobSyncWorker?.close(), feedWorker?.close(), tailorWorker.close()]);
     if (!clean) logger.warn("shutdown cap reached; exiting with work still in flight");
     process.exit(0);
   };

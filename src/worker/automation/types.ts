@@ -72,6 +72,8 @@ export interface FillerContext {
    */
   eeo?: EeoAnswers | null;
   log?: AutomationLog;
+  /** Called with the job description once it has been read (used to tailor the resume). */
+  onDescription?: (text: string) => void;
   /** Records one field for the review screen. Build entries with `reportEntry` (it sanitizes values). Never log them. */
   report?: (entry: FillReportEntry) => void;
   /** The AI step for fields the rules cannot answer. Absent = no AI (no provider configured). */

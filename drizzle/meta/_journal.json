@@ -50,6 +50,34 @@
       "when": 1797888407619,
       "tag": "0006_run_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797961993630,
+      "tag": "0007_fit_signals_run_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797962169852,
+      "tag": "0008_tailored_resumes",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797962726041,
+      "tag": "0009_ops_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797963694222,
+      "tag": "0010_minor_the_fury",
+      "breakpoints": true
     }
   ]
 }

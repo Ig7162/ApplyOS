@@ -57,7 +57,7 @@ const lines = (v: string): string[] =>
   v.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 50);
 const csv = (v: string): string[] => v.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 50);
 
-/** Comma-separated, trimmed, de-duplicated ignoring case. Too many or too long is left for the schema to reject. */
+/** Comma-separated list (languages, offices, interests), trimmed, de-duplicated ignoring case. Too many or too long is left for the schema to reject. */
 function parseLanguages(v: string): string[] {
   const seen = new Map<string, string>();
   for (const item of v.split(",").map((s) => s.trim()).filter(Boolean)) {
@@ -73,6 +73,15 @@ export function parseSkills(text: string): { name: string; keywords: string[] }[
     if (i === -1) return { name: line, keywords: [] };
     return { name: line.slice(0, i).trim(), keywords: csv(line.slice(i + 1)) };
   });
+}
+
+/** "yes"/"no"/"" plus the date and note -> the saved deadline; anything else is left for the schema to reject. */
+function parseOfferDeadline(fd: FormData): { hasDeadline: boolean; date?: string; note?: string } | null | string {
+  const has = str(fd, "offerDeadline");
+  if (has === "") return null;
+  if (has === "no") return { hasDeadline: false };
+  if (has !== "yes") return has;
+  return { hasDeadline: true, date: opt(str(fd, "offerDeadlineDate")), note: opt(str(fd, "offerDeadlineNote").replace(/\s+/g, " ")) };
 }
 
 function tri(v: string): boolean | undefined {
@@ -151,6 +160,10 @@ export function parseProfileForm(fd: FormData): ProfileParseResult {
     languages: parseLanguages(str(fd, "languages")),
     is18OrOlder: triOrNull(str(fd, "is18OrOlder")),
     preferredCodingLanguage: opt(str(fd, "preferredCodingLanguage")) ?? null,
+    offerDeadline: parseOfferDeadline(fd),
+    locationPreferences: parseLanguages(str(fd, "locationPreferences")),
+    openToAnyLocation: fd.get("openToAnyLocation") === "on",
+    engineeringInterests: parseLanguages(str(fd, "engineeringInterests")),
     governmentOfficial: triOrNull(str(fd, "governmentOfficial")),
     relativeOfGovernmentOfficial: triOrNull(str(fd, "relativeOfGovernmentOfficial")),
     conflictOfInterest: triOrNull(str(fd, "conflictOfInterest")),
@@ -186,6 +199,12 @@ export function parseProfileForm(fd: FormData): ProfileParseResult {
       fieldErrors["common.languages"] = "Enter at most 10 languages, each 40 characters or fewer";
     }
   }
+  const fieldIssue = (name: string, message: string) => {
+    if (!common.success && common.error.issues.some((issue) => issue.path[0] === name)) fieldErrors[`common.${name}`] = message;
+  };
+  fieldIssue("locationPreferences", "Enter at most 5 locations, each 60 characters or fewer");
+  fieldIssue("engineeringInterests", "Enter at most 6 interests, each 40 characters or fewer");
+  fieldIssue("offerDeadline", "Enter a valid date and a note of 200 characters or fewer");
   if (stateInput !== "" && !region) fieldErrors["common.residenceState"] = "Enter a US state or Canadian province (name or two-letter code)";
   education.forEach((e, i) => {
     if (e.gpa !== undefined && normalizeGpa(e.gpa) === null) fieldErrors[`education.${i}.gpa`] = "Enter a number like 3.4 (4.0 or 5.0 scale), or leave it blank";

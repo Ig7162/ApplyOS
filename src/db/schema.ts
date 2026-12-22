@@ -3,11 +3,13 @@ import { relations, sql } from "drizzle-orm";
 import {
   boolean,
   check,
+  date,
   index,
   integer,
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -24,6 +26,10 @@ import {
   type ResumeData,
 } from "./types";
 import type { ReportCounts } from "@/domain/fill-report";
+import type { JobSignals } from "@/domain/job-signals";
+import type { ResumeFacts } from "@/domain/resume-facts";
+import type { LintReport } from "@/domain/resume-lint";
+import type { TailoredResume } from "@/domain/resume-tailor";
 import type { StoredReportEntries } from "@/lib/report-crypto";
 
 /* -------------------------------------------------------------------------- */
@@ -541,6 +547,12 @@ export const jobSources = pgTable(
     lastErrorCode: text("last_error_code"),
     consecutiveFailures: integer("consecutive_failures").notNull().default(0),
     openJobCount: integer("open_job_count").notNull().default(0),
+    /** Real-time feed state (separate from the slow sync above): HTTP validators, last poll and backoff. */
+    feedEtag: text("feed_etag"),
+    feedLastModified: text("feed_last_modified"),
+    feedCheckedAt: tstz("feed_checked_at"),
+    feedBackoffUntil: tstz("feed_backoff_until"),
+    feedFailures: integer("feed_failures").notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -568,7 +580,11 @@ export const jobPostings = pgTable(
     urlNormalized: text("url_normalized").notNull(),
     /** Highest "N years of experience" the posting text asks for; null when it asks for none or text was not available. */
     minYears: integer("min_years"),
+    /** Facts read from the posting text for the fit score (never the text itself). Validate with jobSignalsSchema. */
+    signals: jsonb("signals").$type<JobSignals>(),
     postedAt: tstz("posted_at"),
+    /** The job board's own "last updated" time, when it has one (Greenhouse). */
+    atsUpdatedAt: tstz("ats_updated_at"),
     firstSeenAt: tstz("first_seen_at").notNull().defaultNow(),
     lastSeenAt: tstz("last_seen_at").notNull().defaultNow(),
     closedAt: tstz("closed_at"),
@@ -610,6 +626,11 @@ export const jobMatches = pgTable(
     score: integer("score").notNull(),
     status: jobMatchStatus("status").notNull().default("NEW"),
     applicationId: uuid("application_id").references(() => applications.id, { onDelete: "set null" }),
+    /** scoreFit at feed ingest; null for matches the feed has not looked at. */
+    fitScore: integer("fit_score"),
+    /** When the user first had this match on screen; null shows a NEW badge. */
+    seenAt: tstz("seen_at"),
+    autoQueuedAt: tstz("auto_queued_at"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -622,3 +643,164 @@ export const jobMatches = pgTable(
 
 export type JobSourceAts = (typeof jobSourceAts.enumValues)[number];
 export type JobMatchStatus = (typeof jobMatchStatus.enumValues)[number];
+
+/* -------------------------------------------------------------------------- */
+/* Real-time job feed                                                         */
+/* -------------------------------------------------------------------------- */
+
+export const watchAddedVia = pgEnum("watch_added_via", ["manual", "seed", "discovered"]);
+
+/** Companies a user wants polled every few minutes. */
+export const jobWatchCompanies = pgTable(
+  "job_watch_companies",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    ats: jobSourceAts("ats").notNull(),
+    token: text("token").notNull(),
+    name: text("name").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    addedVia: watchAddedVia("added_via").notNull().default("manual"),
+    /** A discovered company the user has not accepted yet (never polled). */
+    suggested: boolean("suggested").notNull().default(false),
+    /** Kept after "remove" so seeding and discovery never bring it back. */
+    removedAt: tstz("removed_at"),
+    lastCheckedAt: tstz("last_checked_at"),
+    /** "OK" or a short error code. */
+    lastStatus: text("last_status"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex("job_watch_companies_user_ats_token_uq").on(t.userId, t.ats, t.token), index("job_watch_companies_ats_token_idx").on(t.ats, t.token)],
+);
+
+/** In-app alerts. One per user and posting, which is what stops a posting alerting twice. */
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    postingId: uuid("posting_id")
+      .notNull()
+      .references(() => jobPostings.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    company: text("company").notNull(),
+    url: text("url").notNull(),
+    score: integer("score").notNull(),
+    readAt: tstz("read_at"),
+    emailedAt: tstz("emailed_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("notifications_user_posting_uq").on(t.userId, t.postingId), index("notifications_user_read_idx").on(t.userId, t.readAt, t.createdAt.desc())],
+);
+
+/* -------------------------------------------------------------------------- */
+/* Run limits                                                                 */
+/* -------------------------------------------------------------------------- */
+
+/** Per-user settings that are not part of a candidate profile. No row = defaults. */
+export const userSettings = pgTable(
+  "user_settings",
+  {
+    userId: uuid("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    dailyRunCap: integer("daily_run_cap").notNull().default(25),
+    tailorResume: boolean("tailor_resume").notNull().default(false),
+    /** Real-time feed opt-ins: both off until the user turns them on. */
+    feedEmailAlerts: boolean("feed_email_alerts").notNull().default(false),
+    autoQueue: boolean("auto_queue").notNull().default(false),
+    feedDigestAt: tstz("feed_digest_at"),
+    watchlistSeededAt: tstz("watchlist_seeded_at"),
+    updatedAt: updatedAt(),
+  },
+  (t) => [check("user_settings_daily_run_cap_range", sql`${t.dailyRunCap} between 1 and 100`)],
+);
+
+/** Runs the user started per UTC day, so the daily cap can be reserved atomically. */
+export const runUsage = pgTable(
+  "run_usage",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    used: integer("used").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.day] }), check("run_usage_used_nonneg", sql`${t.used} >= 0`)],
+);
+
+/* -------------------------------------------------------------------------- */
+/* Tailored resumes                                                           */
+/* -------------------------------------------------------------------------- */
+
+export const tailoredResumeStatus = pgEnum("tailored_resume_status", ["DRAFT", "APPROVED", "REJECTED"]);
+
+/** Facts the user adds for tailoring (impact, technologies, projects). Validate with resumeFactsSchema. */
+export const resumeFacts = pgTable("resume_facts", {
+  candidateProfileId: uuid("candidate_profile_id")
+    .primaryKey()
+    .references(() => candidateProfiles.id, { onDelete: "cascade" }),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  data: jsonb("data").$type<ResumeFacts>().notNull(),
+  updatedAt: updatedAt(),
+});
+
+/** One resume written for one application. Only an APPROVED one is ever uploaded. Holds personal data: never log it. */
+export const tailoredResumes = pgTable(
+  "tailored_resumes",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    applicationId: uuid("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    status: tailoredResumeStatus("status").notNull().default("DRAFT"),
+    content: jsonb("content").$type<TailoredResume>().notNull(),
+    lint: jsonb("lint").$type<LintReport>().notNull(),
+    fileKey: text("file_key").notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("tailored_resumes_app_idx").on(t.userId, t.applicationId, t.createdAt.desc()),
+    uniqueIndex("tailored_resumes_one_approved_uq").on(t.applicationId).where(sql`${t.status} = 'APPROVED'`),
+  ],
+);
+
+/** Per application: the captured posting text (public page text) and where tailoring stands. */
+export const applicationTailoring = pgTable("application_tailoring", {
+  applicationId: uuid("application_id")
+    .primaryKey()
+    .references(() => applications.id, { onDelete: "cascade" }),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  postingText: text("posting_text"),
+  /** QUEUED while a job is pending; a short code (never text from the model or page) after a failure; else null. */
+  generation: text("generation"),
+  /** Which resume the last run uploaded, when tailoring was on or a tailored one existed: TAILORED or ORIGINAL. */
+  resumeUsed: text("resume_used"),
+  updatedAt: updatedAt(),
+});
+
+/** What the ops service did (restarts, requeues, updates). System-wide: no user data, ids or values. 30 days. */
+export const opsEvents = pgTable(
+  "ops_events",
+  {
+    id: id(),
+    time: timestamp("time", { withTimezone: true }).notNull().defaultNow(),
+    checkName: text("check_name").notNull(),
+    action: text("action").notNull(),
+    result: text("result").notNull(),
+  },
+  (t) => [index("ops_events_time_idx").on(t.time)],
+);

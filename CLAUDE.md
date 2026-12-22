@@ -72,7 +72,7 @@ pnpm gateway:dev      # gateway with watch
 pnpm test             # Vitest (unit, PGlite DB tests, real-Redis processor tests, gateway tests)
 pnpm runner:build     # build the runner image (applyos-runner:dev)
 pnpm doctor           # check the stack from the host: services, runner image, worker, DNS/internet vs egress proxy; prints the fix command per failure
-pnpm runtime:up       # compose profile 'runtime': worker + gateway + fixtures
+pnpm runtime:up       # compose profile 'runtime': worker + gateway + fixtures + ops (self-healing)
 pnpm dev:seed         # create a test application against the fixture site, prints its id
 pnpm dev:enqueue <id> # enqueue it
 pnpm dev:outreach-seed <email>  # two sample outreach drafts for an existing user (mail goes to Mailpit, http://localhost:8025)
@@ -212,6 +212,8 @@ Rules:
 - Settle and refill: after the form appears the filler waits (bounded, a timeout means "continue", logged as `greenhouse.settle {settled}`) for load state `load` then `networkidle`, plus ~1s, because React hydration can wipe inputs typed too early (`boundedWait` in `greenhouse/settle.ts`; timings are options). After the fill stage ONE read-only re-enumeration finds FILLED fields whose value is gone and refills each once through `GuardedActor` (`greenhouse.refill {count}`), then a final read-only check; a field still lost is `DEGRADED:NOT_STUCK` (and flagged to the human if required). Outcomes logged per field are the final state.
 - Education/country/location: the mapper fills Country (US spellings become "United States", options matched by contains, so "United States +1" works), School, Degree (normalized to option hints such as "Bachelor's Degree"), Discipline and start/end month (full names) and year, all from the most recent education entry. School accepts the option with the best significant-word overlap (>= 0.6, one word set must contain the other), otherwise the human. "Location (City)" types "City, Region" and clicks a suggestion containing the city; with no suggestion the text stays and a required field goes to the human. "Locate me", "Add another" and "Autofill my application" are never clicked.
 - Common application answers: `candidate_profiles.common_answers` (jsonb, `commonAnswersSchema`, migration 0005; profile form section "Common application answers") stores authorizedToWorkUS, needsSponsorshipNow/Future, residenceState (full name, `src/domain/regions.ts`), referralSource, pronouns, inOfficeOk (`remote_only`/`hybrid_ok`/`onsite_ok`), is18OrOlder (yes/no; never store a birth date) and preferredCodingLanguage, each `null` = not set, plus `languages` (up to 10, default none). The worker loads it with the profile (scoped by user) into `CandidateAnswers`; the mapper answers sponsorship (now vs future), US state/province, referral source and pronouns only when set (alternates tried in order), else the field stays a human handoff. Spoken-language questions (not programming languages or proficiency level) are answered from `languages`: every matching box of a checkbox group or multi-select, the first language for a single choice, a comma-joined list for text; no match goes to the human. Office-attendance yes/no questions are answered from inOfficeOk (five-day/fully onsite: Yes only for `onsite_ok`, `hybrid_ok` goes to the human; relocation questions use the relocation rule) and are never put to the model. Graduation-term confirmations ("I confirm my graduation date is Fall 2026 or Spring 2027") are answered by rule from the latest education end date (Aug-Dec Fall, Jan-May Spring, Jun-Jul Summer), before the AI step; ranges, months or a missing date go to the human. EEO fields are never touched by these answers.
+- Saved ranked preferences and dates (`src/domain/saved-answers.ts`): `commonAnswers` also holds `offerDeadline`, `locationPreferences` (max 5), `openToAnyLocation` and `engineeringInterests` (max 6). "First/second/third" office or engineering questions take the Nth distinct option of the saved ranking, computed from the option list alone (so they never repeat); only `openToAnyLocation` lets remaining offices fill a gap. Start-date dropdowns take the option whose range holds `preferences.earliestStartDate` (text boxes get "January 4, 2027"); a passed offer deadline goes to the human. These comboboxes are picked from the full list without typing, and ranked choice questions are never put to the model.
+- Comboboxes: before opening one (and after listing its options) the actor blurs the focused combobox so a menu left open cannot cover the next field (no key, no click); listing retries once on timeout.
 - Known gaps: comboboxes whose options are only known after opening (e.g. "how did you hear" as react-select) go to the human; the in-page enumeration is tested only against a fake DOM and has not been run on real Greenhouse pages.
 
 ### Ashby (`src/worker/automation/ashby-filler.ts`, `ashby/`)
@@ -270,10 +272,69 @@ Fields the rules leave `NEEDS_HUMAN` (required ones only, plus Greenhouse/Ashby 
 - LinkedIn and Indeed are not fetched: they ban automated access. `/jobs` shows search links built from the saved search; the user pastes a job link under Applications.
 - Queueing a match goes through `createApplication` and the normal run queue. Nothing is applied to automatically: the form filler still stops at the final review.
 - `STARTER_SOURCES` was written from memory and is NOT verified against the live boards; dead slugs show up as failing sources and switch themselves off. The source list is shared by all users (capped at 400); before real users, add per-user source ownership or an admin review of added companies.
-- Not built: description-based scoring for Workday (needs a detail request per job), per-user daily limits on adding companies, email alerts for new matches.
+- Not built: description-based scoring for Workday (needs a detail request per job), per-user daily limits on adding companies, (new-match alerts: see Real-time job feed).
+
+## Real-time job feed
+
+Goal: apply early. Separate from the 6-hour job sync; shares `job_sources` / `job_postings` / `job_matches`.
+
+- Queue `job-feed` (`processors/job-feed.ts`, concurrency 1): a poll every `JOB_FEED_INTERVAL_MIN` (default 10, min 5), plus "feed-now" after a company is added, plus weekly discovery. Greenhouse, Lever and Ashby only (`lib/feed-fetch.ts` over the ordinary fetchers).
+- Politeness: ETag / If-Modified-Since where the board sends them (304 keeps postings open), at most 2 requests per host at a time with jitter, `FEED_REQUEST_BUDGET` requests per poll (least recently polled first), per-board exponential backoff on errors (missing board: 24 h), a 429 stops that host for the rest of the poll. Poll state is in `job_sources.feed_*`.
+- Watchlist (`job_watch_companies`, per user, `/jobs/watchlist`): paste any board or job link (`domain/watch-url.ts`). Seeded once per user from `domain/watchlist-seed.ts` (tokens unverified). Removal is a soft delete so seeding and discovery never bring a company back. Discovery reads the SimplifyJobs new-grad README and only SUGGESTS companies (`FEED_DISCOVERY_ENABLED`).
+- Freshness (`domain/freshness.ts`) = earliest reliable of the board's posted time (`posted_at`: Greenhouse first_published, Lever createdAt, Ashby publishedAt), `ats_updated_at`, and `first_seen_at`. `/jobs` opens on "Fresh (last 24h)"; "All matches" hides postings over 30 days unless asked.
+- Each poll matches fresh postings from watched boards against the saved search (`matchPosting`: title, excluded words including intern, years, location) and stores `scoreFit` in `job_matches.fit_score`. It reads current state, so it does not matter which sync stored a posting first.
+- Alerts at `FEED_ALERT_SCORE` (70): a `notifications` row, unique per (user, posting), so never twice; the bell (root layout) polls `/api/notifications` every 30 s and raises browser notifications. Email is opt-in, one digest per 30 min, title/company/link only, through the SMTP mailer (compose points it at Mailpit, so nothing reaches a real inbox there).
+- Auto-queue is opt-in, default off: fit >= `AUTO_QUEUE_SCORE` (80) goes through `queueJobMatches` (daily cap, duplicates, never LinkedIn/Indeed) and ends in `/review`. Nothing is submitted.
+
+## Fit score, batch queue, review queue
+
+- Fit score: `scoreFit` (`src/domain/job-match.ts`) rates a matched posting 0-100 with up to three reasons, computed when `/jobs` renders (title, required years vs resume months, saved locations, sponsorship, skill overlap). It is separate from `job_matches.score`, which `matchPosting` still writes. Sort and "hide poor fits (<40)" are URL params (`sort`, `hide`).
+- Posting text is still not stored: `extractJobSignals` (`src/domain/job-signals.ts`) keeps `{noSponsorship, entryLevel, tech}` in `job_postings.signals` at sync time (null for Workday and until a posting is re-synced).
+- Daily run cap: `user_settings.daily_run_cap` (default 25, 1-100) and `run_usage` per UTC day; every user-started run (queue from Jobs, add, retry) goes through `withRunSlot` (`src/db/run-quota.ts`). Worker network retries do not count; cancelling does not refund.
+- `/review`: AWAITING_HUMAN (oldest first), running and queued, scoped by user (`src/db/review-queue.ts`), refreshed every 10 s; optional browser notifications while the page is open.
 
 ## Run start speed and the warm-pool next step
 
 - Start is timed per attempt: the worker logs one `run.start_timing {applicationId, attempt, createMs, startMs, ipMs, healthMs, cdpMs, totalMs}` line after CDP connects (`src/worker/docker/start-timing.ts`; durations only). Read it before optimizing; `healthMs` (Xvfb + Chromium + guard coming up) normally dominates.
 - `waitHealthy` probes at once, then every 250 ms (2 s per probe), and still fails fast when the container died. `RUNNER_HEALTH_TIMEOUT_MS` defaults to 180000 (min 5000). The CDP guard caps its calls to Chromium at 3 s so `/healthz` never hangs.
 - Next step (NOT built): a warm pool of pre-started runners, so a run claims an already-healthy container instead of paying `healthMs`. It needs: (1) a per-run CDP/VNC token claim, because today the secret is derived from `(applicationId, attempt)` and baked into the container env at creation, so a pooled container needs a claim step (e.g. the guard accepts a one-time `POST /claim` that swaps in the run's secret and token file, then locks) and a fresh browser profile per claim; (2) container naming and DNS: containers are named `applyos-run-<applicationId>` and the live-view gateway and DB `runnerHost` derive that name, so pooled containers need a neutral name plus a stored address (the worker already prefers the IP) that the gateway reads instead of deriving it; (3) pool sizing against `MAX_RUNNERS`, a max idle age, and reaper rules that distinguish idle-pool from run containers (labels). Never reuse a container across applications.
+
+## Tailored resumes
+
+A resume written for one application, approved by the user before any filler uploads it.
+
+User's guidelines (in the prompt, `TAILOR_GUIDELINES`, and checked by `src/domain/resume-lint.ts`):
+- Every Experience and Projects bullet follows the XYZ / Action-Context-Result formula: "Accomplished [X] as measured by [Y], by doing [Z]".
+- Start with a strong action verb (Architected, Built, Automated, Reduced, Migrated, Engineered); never "Worked on", "Responsible for", "Helped with", "Assisted".
+- Include the tech stack inside the bullet where it was used.
+- Quantify the outcome (latency, test coverage, adoption, time saved).
+- Mirror the job description's exact terminology ("CI/CD", "REST APIs") naturally in bullets and the skills list.
+
+Honesty rules (never weaken):
+- Employers, titles, dates and education are copied by code from the profile; the model only rewords existing bullets (each names its source bullet) and regroups skills.
+- Numbers must come from that bullet or its `impact` fact. No known metric = no number and a "add a metric" flag; never a placeholder.
+- A technology or posting keyword is used only when the candidate's data lists or clearly implies it (`resume-terms.ts`); otherwise it is shown as a missing keyword.
+- Errors (unsupported number/technology, placeholder) block approval. Numbers and terms the user types into a bullet are warnings: they are the user's own claim.
+- Limits of the checks: invented claims with no number or technology name ("led a team") are not detected, and unknown technology is only spotted when capitalised. The user's review is the last line.
+
+How it works:
+- Tables (migration 0008): `resume_facts` (technologies, impacts, projects; separate from `resume_data` so saving the profile form never drops them), `tailored_resumes` (DRAFT/APPROVED/REJECTED, content, lint, file key), `application_tailoring` (captured posting text, pending/failed code, which resume the last run used), `user_settings.tailor_resume` (default off).
+- Queue `resume-tailor` (`processors/resume-tailor.ts`): WRITE provider through the AI session and its daily cap; posting text from the run, a paste, or Jina Reader (`JOB_POSTING_FETCH`). Sent: name, summary, roles, projects, skills, education. Never email, phone, links, address, GPA or EEO. Never log prompts, replies or content.
+- A run captures the description (`FillerContext.onDescription`, every filler must call it) and queues a draft; it never waits for it. `processors/application-run.ts` uploads the APPROVED PDF if there is one, else the original, and records which.
+- PDF only (`src/lib/resume-pdf.ts`, pdf-lib, single column, WinAnsi), stored like other resumes. UI: card on `/applications/<id>/live` and a section on `/profile`.
+
+## Self-healing ops
+
+The `ops` compose service (`src/ops`, profile `runtime`) fixes the stack so nobody has to run docker commands. No HTTP port; the web app talks to it over Redis (`src/lib/ops-protocol.ts`). Import rules: `src/ops` may import `db`, `lib`, `queue` and `src/worker`; `src/app` must not import `src/ops` or `src/worker`.
+
+- Healthchecks: every long-running service has one. Worker and ops touch a heartbeat file; the worker also writes `applyos:worker:heartbeat` (time, build, which AI keys are set).
+- Autoheal (every 30 s): a service of THIS compose project that is `unhealthy` twice in a row is restarted, at most 3 times per 15 min, then left alone ("degraded") until healthy or fixed by hand. Runner containers are never touched (only the reaper does).
+- Fix loop (every 60 s): egress proxy unhealthy (its check is a real CONNECT to the job site) while the internet works -> restart once per 10 min; worker heartbeat older than 90 s twice -> restart; runner image missing -> alert only (`pnpm runner:build`); RUNNING with no heartbeat or container for 5 min -> `recoverStuckRuns`. Actions go to `ops_events` (30 days) and `ops.*` log lines.
+- `/system`: status lights, recent events, "Run checks now", "Fix" buttons (fixed list `OPS_FIX_ACTIONS`), auto-update switch. Admins only: `OPS_ADMIN_EMAILS`, else the first account (`src/lib/ops-access.ts`).
+- "Copy diagnostics" on the live page: owner-scoped status, history, report labels/outcomes and this application's worker log lines, built by `src/lib/diagnostics-bundle.ts` (field allowlist, sensitive lines dropped, 40 KB). Never add values to it.
+- Hot reload: `src/ops/supervisor.ts` restarts worker, gateway and ops (SIGTERM first) 3 s after `src/` or `.build-id` stops changing; `.reload-hold` pauses it. A worker reload ends live runs, including ones waiting for the user (`WORKER_SHUTDOWN`). `scripts/apply-patch.sh` recreates containers only for compose/dependency/supervisor changes.
+- Auto-update (`src/ops/updater.ts`, every `AUTO_UPDATE_INTERVAL_MIN`): only when the checkout is on `claude/updates`, clean, and the update is a fast-forward; waits (30 min max) for RUNNING applications and pauses the run queue; installs and migrates as needed; rolls back the pulled commits if a healthy stack is unhealthy 2 min later (migrations stay). It cannot recreate containers or build images: that is recorded as "needs manual restart". Never pushes, never touches another branch.
+
+Security:
+- `ops-docker-proxy` (`CONTAINERS=1 IMAGES=1 POST=0 ALLOW_RESTARTS=1`) is separate from the worker's proxy so ops cannot create, start or exec. It CAN read every container's environment and logs, and restart/stop/kill any container on the host. `src/ops/docker.test.ts` pins the calls.
+- Auto-update means: whoever can push to `claude/updates` can run code on this computer (the pulled worker code drives Docker with create rights). Protect the branch, keep `GIT_UPDATE_TOKEN` read-only, and switch it off (`/system` or `AUTO_UPDATE_ENABLED=false`) where that is not acceptable.

@@ -6,9 +6,11 @@ import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { getRunReport } from "@/db/run-reports";
+import { CopyDiagnostics } from "@/components/live/copy-diagnostics";
 import { ReviewPanel } from "@/components/live/review-panel";
 import { reportKeyring } from "@/lib/report-keyring";
 import { LiveViewer } from "@/components/live/live-viewer";
+import { TailoredResumeCard } from "@/components/resume/tailored-section";
 import { verifySession } from "@/lib/session";
 
 async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
@@ -30,6 +32,8 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
         initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
       />
       <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} />
+      <TailoredResumeCard userId={userId} applicationId={app.id} />
+      <CopyDiagnostics applicationId={app.id} />
     </main>
   );
 }

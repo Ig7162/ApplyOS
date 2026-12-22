@@ -51,6 +51,13 @@ export interface CandidateAnswers {
   /** Spoken languages, most preferred first; absent when none are saved. */
   languages?: string[];
   willingToRelocate?: boolean;
+  /** Saved offer / recruiting-process deadline. */
+  offerDeadline?: NonNullable<CommonAnswers["offerDeadline"]>;
+  /** Preferred offices, best first. */
+  locationPreferences?: string[];
+  openToAnyLocation?: boolean;
+  /** Engineering interests, best first. */
+  engineeringInterests?: string[];
   /** Saved willingness to work in the office. */
   inOfficeOk?: NonNullable<CommonAnswers["inOfficeOk"]>;
   /** Saved compliance attestations (see commonAnswersSchema). */
@@ -160,6 +167,10 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     previouslyEmployedAtEmployer: common?.previouslyEmployedAtEmployer ?? undefined,
     languages: common && common.languages.length > 0 ? common.languages : undefined,
     willingToRelocate: prefs.willingToRelocate,
+    offerDeadline: common?.offerDeadline ?? undefined,
+    locationPreferences: common && common.locationPreferences.length > 0 ? common.locationPreferences : undefined,
+    openToAnyLocation: common?.openToAnyLocation || undefined,
+    engineeringInterests: common && common.engineeringInterests.length > 0 ? common.engineeringInterests : undefined,
     inOfficeOk: common?.inOfficeOk ?? undefined,
     governmentOfficial: common?.governmentOfficial ?? undefined,
     relativeOfGovernmentOfficial: common?.relativeOfGovernmentOfficial ?? undefined,

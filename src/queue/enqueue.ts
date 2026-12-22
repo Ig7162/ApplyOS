@@ -4,8 +4,8 @@ import type { Redis } from "ioredis";
 import { applications } from "@/db/schema";
 import type { Db } from "@/db/application-transitions";
 import { signalsStreamKey } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND } from "./names";
-import { applicationRunPayload, jobSyncPayload, outreachSendPayload } from "./payloads";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND, QUEUE_RESUME_TAILOR } from "./names";
+import { applicationRunPayload, jobSyncPayload, outreachSendPayload, resumeTailorPayload } from "./payloads";
 import { runSignal, SIGNAL_STREAM_MAXLEN, SIGNAL_STREAM_TTL_SECONDS, type RunSignal } from "./signals";
 
 export function createRunQueue(connection: Redis) {
@@ -77,4 +77,27 @@ export async function enqueueJobSyncNow(queue: Queue) {
     removeOnComplete: true,
     removeOnFail: true,
   });
+}
+
+export function createResumeTailorQueue(connection: Redis) {
+  return new Queue(QUEUE_RESUME_TAILOR, { connection });
+}
+
+/** One pending tailoring job per application; asking again while one is queued or running adds nothing. */
+export async function enqueueResumeTailor(queue: Queue, userId: string, applicationId: string) {
+  return queue.add("tailor", resumeTailorPayload.parse({ userId, applicationId }), {
+    jobId: `tailor-${applicationId}`,
+    attempts: 1,
+    removeOnComplete: true,
+    removeOnFail: true,
+  });
+}
+
+export function createJobFeedQueue(connection: Redis) {
+  return new Queue(QUEUE_JOB_FEED, { connection });
+}
+
+/** Poll the watchlist right away (after adding a company). One job id, so repeats add nothing. */
+export async function enqueueJobFeedNow(queue: Queue) {
+  return queue.add("poll", {}, { jobId: "job-feed-now", attempts: 1, removeOnComplete: true, removeOnFail: true });
 }

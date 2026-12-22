@@ -68,3 +68,20 @@ describe("AI-chosen combobox options", () => {
     await expect(hung.actor.pickComboboxBy("#q", "3.4", () => 0)).rejects.toBeInstanceOf(ActionError);
   });
 });
+
+describe("consecutive comboboxes whose menu stays open", () => {
+  const three = ["#a", "#b", "#c"].map((selector) => spec({ selector, coveredByOpenMenu: true }));
+
+  it("closes each listed menu so the next field can be opened", async () => {
+    const fake = createFakeGreenhousePage(three);
+    const actor = new GuardedActor(fake.page, { fieldTimeoutMs: 100, optionWaitMs: 10, sleep: realSleep, stuckGraceMs: 20 });
+    for (const s of three) expect(await actor.listComboboxOptions(s.selector)).toEqual(["Hammer", "Saw"]);
+  });
+
+  it("closes a menu left open by a failed pick before listing the next field", async () => {
+    const fake = createFakeGreenhousePage(three);
+    const actor = new GuardedActor(fake.page, { fieldTimeoutMs: 100, optionWaitMs: 10, sleep: realSleep, stuckGraceMs: 20 });
+    await expect(actor.pickComboboxOption("#a", "Wrench", [])).rejects.toMatchObject({ code: "NO_OPTION" });
+    expect(await actor.listComboboxOptions("#b")).toEqual(["Hammer", "Saw"]);
+  });
+});

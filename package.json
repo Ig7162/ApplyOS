@@ -43,6 +43,7 @@
     "ioredis": "^6.2.0",
     "next": "16.5.3",
     "nodemailer": "^10.6.8",
+    "pdf-lib": "^1.17.1",
     "pino": "^10.4.0",
     "playwright-core": "1.56.1",
     "postgres": "^4.3.0",

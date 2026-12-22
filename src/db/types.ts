@@ -126,6 +126,17 @@ export const commonAnswersSchema = z.object({
   is18OrOlder: z.boolean().nullable().default(null),
   /** e.g. "Python"; answers "preferred coding language" questions. */
   preferredCodingLanguage: optionalText(40),
+  /** A pending offer or recruiting-process deadline. Null = not set (a human answers). */
+  offerDeadline: z
+    .object({ hasDeadline: z.boolean(), date: z.string().date().optional(), note: z.string().trim().max(200).optional() })
+    .nullable()
+    .default(null),
+  /** Preferred office cities (or "Remote"), best first. */
+  locationPreferences: z.array(z.string().trim().min(1).max(60)).max(5).default([]),
+  /** May further office choices be filled with any remaining office? */
+  openToAnyLocation: z.boolean().default(false),
+  /** Kinds of engineering work, best first, e.g. ["Full-stack", "Backend"]. */
+  engineeringInterests: z.array(z.string().trim().min(1).max(40)).max(6).default([]),
   // Compliance attestations: set only by the user, never inferred, never answered by the model.
   /** A government official now or in the past 5 years. */
   governmentOfficial: z.boolean().nullable().default(null),

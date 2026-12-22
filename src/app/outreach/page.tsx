@@ -5,6 +5,7 @@ import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { DraftCard } from "@/components/outreach/draft-card";
 import { GenerateDraftForm } from "@/components/outreach/generate-form";
 import { ManualDraftForm } from "@/components/outreach/manual-form";
+import { ReviewNavLink } from "@/components/review/review-nav-link";
 import { db } from "@/db";
 import { listApplications } from "@/db/applications";
 import { listOwnedOutreachDrafts } from "@/db/outreach-queries";
@@ -21,7 +22,10 @@ async function OutreachContent() {
     <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
       <header className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold">Outreach</h1>
-        <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
+        <nav className="flex gap-4">
+          <ReviewNavLink />
+          <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
+        </nav>
       </header>
       <AutoRefresh active={inFlight} />
       <GenerateDraftForm

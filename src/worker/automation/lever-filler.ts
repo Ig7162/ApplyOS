@@ -1,7 +1,7 @@
 import { FormNotFoundError } from "./form-not-found";
 import { isBesideSignature, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
-import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, matchLanguageOptions, matchOption, pronounCandidates, type FieldKind } from "@/domain/form-field-mapping";
+import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, matchLanguageOptions, matchOption, pronounCandidates, type FieldKind } from "@/domain/form-field-mapping";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { ActionError } from "./greenhouse/actions";
@@ -144,7 +144,7 @@ export function planLeverField(f: LeverField, profile: FillerContext["profile"],
   const acknowledgment = planAcknowledgment(f, answers, besideSignature);
   if (acknowledgment) return acknowledgment;
   // No rule answers essays or clearance questions (the AI step may draft essays, never clearance).
-  if ((f.kind === "textarea" && !isSpokenLanguageLabel(f.label)) || /\bclearance\b/i.test(f.label)) return leave;
+  if ((f.kind === "textarea" && !isSpokenLanguageLabel(f.label) && !isDeadlineQuestion(f.label)) || /\bclearance\b/i.test(f.label)) return leave;
   if (f.kind === "checkbox" || f.kind === "checkboxes") {
     const graduation = mapGraduationConfirmation({ ...f, kind: f.kind }, answers.educationEnd);
     if (graduation?.kind === "VALUE") {
@@ -157,6 +157,12 @@ export function planLeverField(f: LeverField, profile: FillerContext["profile"],
   }
   if (f.kind === "checkboxes" && isSpokenLanguageLabel(f.label)) {
     const hits = matchLanguageOptions(f.options ?? [], answers.languages ?? []);
+    const selectors = hits.flatMap((o) => f.optionSelectors?.[(f.options ?? []).indexOf(o)] ?? []);
+    return selectors.length > 0 && selectors.length === hits.length ? { kind: "CHECK", selectors } : leave;
+  }
+  const ranked = f.kind === "checkboxes" ? mapRankedCheckboxes(f, answers) : null;
+  if (ranked) {
+    const hits = ranked.kind === "VALUE" && Array.isArray(ranked.value) ? ranked.value : [];
     const selectors = hits.flatMap((o) => f.optionSelectors?.[(f.options ?? []).indexOf(o)] ?? []);
     return selectors.length > 0 && selectors.length === hits.length ? { kind: "CHECK", selectors } : leave;
   }
@@ -210,7 +216,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         ...f, label: FIXED_LABELS[f.name] ?? f.label, eeoSection: isEeoName(f.name),
       }))),
 
-    async *run({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report }): AsyncGenerator<StepResult> {
+    async *run({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription }): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
 
@@ -235,6 +241,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       const posting = ai
         ? await visitForDescription(page, leverPostingUrl(jobUrl), { selectors: LEVER_DESCRIPTION, bodyFallback: true }, { ats: "lever", signal, log, sleep, settleLoadMs, settleIdleMs })
         : null;
+      if (posting) onDescription?.(posting);
       await gotoWithRetry(page, leverApplyUrl(jobUrl), { sleep, signal, log });
       await page.waitForLoadState("domcontentloaded");
       yield* clearBlockers();
