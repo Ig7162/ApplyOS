@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { sourceText, type SourceResume } from "./resume-facts";
 import { MAX_BULLETS_PER_ENTRY, type TailoredResume } from "./resume-tailor";
-import { containsWord, findTerm, isSupported, mentions, TERMS, termsIn } from "./resume-terms";
+import { containsWord, findTerm, isSupported, mentions, normalizeText, TERMS, termsIn } from "./resume-terms";
 
 /** Deterministic checks of a tailored resume against the candidate's own data. Pure. Errors block approval. */
 
@@ -35,19 +35,53 @@ const WEAK_RE = /^(worked|working|responsible|helped|helping|assisted|assisting|
 const WEAK_PHRASE_RE = /\b(worked on|responsible for|helped with|assisted (with|in))\b/i;
 const IRREGULAR_VERBS = new Set(["built", "led", "wrote", "cut", "drove", "made", "ran", "set", "rebuilt", "rewrote", "won", "grew", "taught", "brought", "sped", "shrank", "spun", "oversaw", "build", "lead", "write", "design", "develop", "automate", "maintain", "engineer", "architect", "migrate", "reduce", "create", "implement", "ship"]);
 
-const SPELLED_RE = /\b(doubl(?:ed|ing)|tripl(?:ed|ing)|quadrupled|halved|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozens?|hundreds?|thousands?|millions?|billions?|tenfold)\b/gi;
-const NUMBER_RE = /(?<![A-Za-z\d.,])(\d+(?:,\d{3})*(?:\.\d+)?)(\s*(?:%|percent\b)|[kKmMbB](?![A-Za-z]))?/g;
+const VAGUE_RE = /\b(doubl(?:ed|ing)|tripl(?:ed|ing)|quadrupled|halved|dozens?|hundreds?|thousands?|millions?|billions?|tenfold)\b/gi;
+const NUMBER_RE = /(?<![A-Za-z\d.,])(\d+(?:,\d{3})*(?:\.\d+)?)(\s*(?:%|per ?cent\b)|[kKmMbB](?![A-Za-z]))?/g;
 const SCALE: Record<string, number> = { k: 1e3, m: 1e6, b: 1e9 };
 
-/** Comparable numeric claims: "20k" = "20,000", while "40%" and "40" differ. Digits inside names (S3, EC2) are skipped. */
+const UNITS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+const TEENS = ["ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+const TENS = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+const MULTIPLIERS: Record<string, number> = { hundred: 100, thousand: 1e3, million: 1e6, billion: 1e9 };
+const WORD_VALUE = new Map<string, number>([
+  ["zero", 0],
+  ...[...UNITS, ...TEENS].map((w, i): [string, number] => [w, i + 1]),
+  ...TENS.map((w, i): [string, number] => [w, (i + 2) * 10]),
+]);
+const SPELLED_RE = new RegExp(
+  `\\b(${[...WORD_VALUE.keys()].join("|")})\\b(?:[- ](${UNITS.join("|")})\\b)?((?:[- ](?:hundred|thousand|million|billion)\\b)*)(?!\\.[a-z])`,
+  "gi",
+);
+
+/** "three" -> "3", "twenty-five" -> "25", "two hundred" -> "200". A lone "one" stays a word: it is rarely a metric. */
+function spelledToDigits(text: string): string {
+  return text.replace(SPELLED_RE, (all: string, first: string, unit: string | undefined, scales: string) => {
+    const base = WORD_VALUE.get(first.toLowerCase()) ?? 0;
+    const compound = unit !== undefined && base >= 20;
+    if (base === 1 && !scales) return all;
+    const factor = (scales.match(/[a-z]+/gi) ?? []).reduce((f, w) => f * (MULTIPLIERS[w.toLowerCase()] ?? 1), 1);
+    const value = (base + (compound ? (WORD_VALUE.get(unit.toLowerCase()) ?? 0) : 0)) * factor;
+    return unit !== undefined && !compound ? `${value} ${unit}` : String(value);
+  });
+}
+
+/** Comparable numeric claims: "20k" = "20,000" and "three" = "3", while "40%" and "40" differ. Digits inside names (S3, EC2) are skipped. */
 export function numbersIn(text: string): string[] {
+  const digits = spelledToDigits(normalizeText(text));
   const out: string[] = [];
-  for (const m of text.matchAll(NUMBER_RE)) {
+  for (const m of digits.matchAll(NUMBER_RE)) {
     const suffix = (m[2] ?? "").trim().toLowerCase();
     const value = Number(m[1].replace(/,/g, "")) * (SCALE[suffix] ?? 1);
-    out.push(suffix === "%" || suffix === "percent" ? `${value}%` : String(value));
+    out.push(suffix === "%" || suffix.startsWith("per") ? `${value}%` : String(value));
   }
-  for (const m of text.matchAll(SPELLED_RE)) out.push(m[1].toLowerCase());
+  for (const m of digits.matchAll(VAGUE_RE)) out.push(m[1].toLowerCase());
+  return out;
+}
+
+/** What the data backs. A "one" in the data ("one service", not "one of") also backs "1". */
+function backedNumbers(source: string): Set<string> {
+  const out = new Set(numbersIn(source));
+  if (/\bone\b(?![- ](?:of|on|another)\b)/i.test(normalizeText(source))) out.add("1");
   return out;
 }
 
@@ -56,7 +90,7 @@ const COMMON_CAPS = new Set(["api", "apis", "ui", "ux", "i"]);
 /** Names (capitalised or symbol-bearing words after the first) that appear nowhere in the candidate's data. */
 function unknownNames(text: string, source: string): string[] {
   const known = TERMS.filter((t) => mentions(text, t));
-  return text
+  return normalizeText(text)
     .split(/[\s,;:()/]+/)
     .slice(1)
     .map((w) => w.replace(/^[^A-Za-z]+|[^A-Za-z0-9+#]+$/g, "").replace(/['’]s$/, ""))
@@ -78,12 +112,12 @@ function supportIssues(text: string, modelText: string, numberSource: string, al
       at,
       message: fromModel ? `"${claim}" is not in your data` : `You added "${claim}": keep it only if it is true`,
     });
-  const allowed = new Set(numbersIn(numberSource));
+  const allowed = backedNumbers(numberSource);
   const modelNumbers = new Set(numbersIn(modelText));
   for (const n of new Set(numbersIn(text))) if (!allowed.has(n)) add("unsupported_number", n, modelNumbers.has(n));
   const bad = new Set([...termsIn(text).filter((t) => !isSupported(t, allText)).map((t) => t.name), ...unknownNames(text, allText).filter((w) => !findTerm(w))]);
   for (const name of bad) add("unsupported_tech", name, containsWord(modelText, name) || (findTerm(name) !== undefined && termsIn(modelText).some((t) => t.name === name)));
-  if (/\[[^\]]{0,20}\]|\bX\s?%|\bXX+\b|\bTBD\b/.test(text)) issues.push({ severity: "error", code: "placeholder", at, message: "Contains a placeholder" });
+  if (/\[[^\]]{0,20}\]|\bX\s?%|\bXX+\b|\bTBD\b/.test(normalizeText(text))) issues.push({ severity: "error", code: "placeholder", at, message: "Contains a placeholder" });
   return issues;
 }
 
@@ -151,7 +185,7 @@ export function lintTailoredResume(tailored: TailoredResume, source: SourceResum
   if (tailored.summary) issues.push(...supportIssues(tailored.summary, tailored.summaryModel ?? "", all, all, "summary"));
   for (const keyword of tailored.skills.flatMap((s) => s.keywords)) {
     const term = findTerm(keyword);
-    if (term ? !isSupported(term, all) : !all.toLowerCase().includes(keyword.toLowerCase())) {
+    if (term ? !isSupported(term, all) : !normalizeText(all).toLowerCase().includes(normalizeText(keyword).toLowerCase())) {
       issues.push({ severity: "error", code: "unsupported_tech", at: "skills", message: `"${keyword}" is not in your data` });
     }
   }

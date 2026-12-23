@@ -54,13 +54,42 @@ export const TERMS: readonly Term[] = [
   { name: "Agile", aliases: ["Scrum"] },
   { name: "object-oriented programming", aliases: ["OOP", "object oriented"] },
   { name: "distributed systems" },
+  ...exact("C", "R"),
 ];
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/**
+ * ASCII hyphens and spaces for their Unicode look-alikes, so the model's typography cannot make a word look new.
+ * Em dashes separate words, so they get spaces around them.
+ */
+export function normalizeText(text: string): string {
+  return text
+    .replace(/\u00ad/g, "")
+    .replace(/[\u2014\u2015]/g, " - ")
+    .replace(/[\u2010-\u2013\u2212]/g, "-")
+    .replace(/[\u00a0\u2007\u202f]/g, " ")
+    .replace(/\u00d7/g, "x");
+}
+
+/** Names that are also English words or letters: only the capitalised, standalone form is the technology. */
+const AMBIGUOUS = new Map(["Go", "R", "C", "Swift", "Rust", "Ruby", "Express", "Spring", "Rails"].map((n) => [n.toLowerCase(), n]));
+/** Hyphen endings that make an ordinary phrase (go-live, Go-to-market, C-suite, C-level), not the technology. */
+const IDIOM = "(?:live|to|ahead|getter|forward|between|suite|level)(?![A-Za-z])";
+
+function containsAmbiguous(text: string, name: string): boolean {
+  // A line holding nothing else is a skill or technology entry, where any capitalisation is the candidate's claim.
+  if (new RegExp(`^[ \\t]*${name}[ \\t]*$`, "im").test(text)) return true;
+  return new RegExp(`(?<![A-Za-z0-9+#&_'’.]|[a-z]-|Series )${name}(?![A-Za-z0-9+#&_]|[.'’][A-Za-z0-9]|-(?:${IDIOM}))`).test(text);
+}
+
 /** Whole-word containment that keeps C, C++, C# and Node.js apart. */
 export function containsWord(text: string, word: string, caseSensitive = false): boolean {
-  return new RegExp(`(?<![A-Za-z0-9+#])${escapeRe(word)}(?![A-Za-z0-9+#])`, caseSensitive ? "" : "i").test(text);
+  const hay = normalizeText(text);
+  const needle = normalizeText(word);
+  const ambiguous = AMBIGUOUS.get(needle.toLowerCase());
+  if (ambiguous) return containsAmbiguous(hay, ambiguous);
+  return new RegExp(`(?<![A-Za-z0-9+#])${escapeRe(needle)}(?![A-Za-z0-9+#])`, caseSensitive ? "" : "i").test(hay);
 }
 
 export function mentions(text: string, term: Term): boolean {
