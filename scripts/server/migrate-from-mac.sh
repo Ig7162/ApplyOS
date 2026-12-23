@@ -63,7 +63,7 @@ NOTE
   REMOTE="$(ssh "$TARGET" 'mktemp -d "$HOME/applyos-migrate.XXXXXX"')"
   scp -q "$TMP/db.dump" "$TMP/uploads.tar.gz" "$TMP/env" "$TARGET:$REMOTE/"
   # shellcheck disable=SC2029
-  ssh "$TARGET" "bash applyos/scripts/server/restore-on-server.sh '$REMOTE'"
+  ssh -t "$TARGET" "bash applyos/scripts/server/restore-on-server.sh '$REMOTE'"
 
   echo
   echo "This Mac had: users=$users applications=$applications uploaded_files=$files"
