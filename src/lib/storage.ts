@@ -22,7 +22,13 @@ export const resumeKeyOwner = (key: string): string | null => (isValidResumeKey(
 
 const SUBMISSION_KEY_RE = /^submissions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-(before|after)\.jpg$/;
 
-export const isValidStorageKey = (key: string): boolean => isValidResumeKey(key) || SUBMISSION_KEY_RE.test(key);
+const RUN_SNAPSHOT_KEY_RE = /^runs\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-\d\.jpg$/;
+
+export const isValidStorageKey = (key: string): boolean => isValidResumeKey(key) || SUBMISSION_KEY_RE.test(key) || RUN_SNAPSHOT_KEY_RE.test(key);
+
+export function newRunSnapshotKey(userId: string, applicationId: string, attempt: number, n: number): string {
+  return `runs/${userId}/${applicationId}/${attempt}-${n}.jpg`;
+}
 
 /** The user a file belongs to; null for anything that is not a server-made key. */
 export const storageKeyOwner = (key: string): string | null => (isValidStorageKey(key) ? key.split("/")[1] : null);

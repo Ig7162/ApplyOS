@@ -1,68 +1,98 @@
 import Link from "next/link";
-import type { QueueItem, ReviewItem, ReviewQueue } from "@/db/review-queue";
-import { formatReportCounts } from "@/domain/fill-report";
+import { Badge, badgeVariantFor } from "@/components/ui/badge";
+import { buttonClass } from "@/components/ui/button";
+import { cardClass } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import type { QueueItem, ReviewCardDetail, ReviewItem, ReviewQueue } from "@/db/review-queue";
+import { detectAts } from "@/domain/job-url";
 import { formatWait } from "@/domain/wait-time";
+import { reviewCard } from "./review-card";
 
-const list = "flex flex-col divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800";
-const muted = "text-sm text-zinc-600 dark:text-zinc-400";
+const h2 = "text-lg font-semibold";
+const ATS_NAME: Readonly<Record<string, string>> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workday: "Workday" };
 
-const REASON: Readonly<Record<NonNullable<ReviewItem["reason"]>, string>> = {
-  FINAL_REVIEW: "Ready for your review",
-  UNKNOWN_FIELD: "Has questions for you",
-  CAPTCHA: "CAPTCHA to solve",
-  LOGIN_REQUIRED: "Sign-in needed",
-};
+const atsName = (jobUrl: string | undefined): string | null =>
+  jobUrl && URL.canParse(jobUrl) ? (ATS_NAME[detectAts(new URL(jobUrl)) ?? ""] ?? null) : null;
 
-const Name = ({ item }: { item: QueueItem }) => <span className="font-medium">{item.role} at {item.company}</span>;
+const Initial = ({ name }: { name: string }) => (
+  <span aria-hidden className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-soft font-heading font-semibold text-link">
+    {name.trim().charAt(0).toUpperCase()}
+  </span>
+);
 
-export function ReviewLists({ queue, now }: { queue: ReviewQueue; now: Date }) {
+function NeedsYouCard({ item, detail, now }: { item: ReviewItem; detail: ReviewCardDetail | undefined; now: Date }) {
+  const card = reviewCard(item);
+  const ats = atsName(detail?.jobUrl);
+  const line = [item.company, ats, card.filled].filter(Boolean).join(" · ");
+  return (
+    <li className={`${cardClass} flex flex-wrap items-center gap-4`}>
+      <Initial name={item.company} />
+      <div className="min-w-0 flex-[1_1_15rem]">
+        <h3 className="font-sans text-base font-semibold">{item.role}</h3>
+        <p className="mt-0.5 text-sm text-muted">{line}</p>
+        <p className="mt-2 text-[0.8125rem] text-muted">
+          {card.note}
+          {item.waitingSince ? ` · waiting ${formatWait(item.waitingSince, now)}` : ""}
+        </p>
+        {detail?.draftResume ? <p className="mt-1 text-[0.8125rem] text-link">Tailored resume ready to approve</p> : null}
+      </div>
+      <Badge variant={badgeVariantFor(item.reason ?? "AWAITING_HUMAN")}>{card.badge}</Badge>
+      <Link href={`/applications/${item.id}/live`} className={buttonClass("primary", "max-sm:w-full")}>
+        {card.action}
+        <span className="sr-only">: {item.role} at {item.company}</span>
+      </Link>
+    </li>
+  );
+}
+
+function RunningRow({ item }: { item: QueueItem }) {
+  return (
+    <li className={`${cardClass} flex flex-wrap items-center justify-between gap-3 py-3`}>
+      <span className="text-[0.9375rem] font-medium">{item.company} · {item.role}</span>
+      <span className="flex items-center gap-3">
+        <Badge variant={badgeVariantFor("RUNNING")}>Running</Badge>
+        <Link href={`/applications/${item.id}/live`} className={buttonClass("ghost")}>
+          Watch<span className="sr-only">: {item.role} at {item.company}</span>
+        </Link>
+      </span>
+    </li>
+  );
+}
+
+export function ReviewLists({ queue, details, now }: { queue: ReviewQueue; details: ReadonlyMap<string, ReviewCardDetail>; now: Date }) {
   const { awaiting, running, queued } = queue;
   return (
     <>
-      <section className="flex flex-col gap-3">
-        <h2 className="text-lg font-medium">Needs you ({awaiting.length})</h2>
+      <section aria-labelledby="needs-title" className="flex flex-col gap-3">
+        <h2 id="needs-title" className={h2}>Needs you</h2>
         {awaiting.length === 0 ? (
-          <p className={muted}>
-            Nothing is waiting for you. Pick roles on the <Link href="/jobs" className="underline">Jobs</Link> page to queue more.
-          </p>
+          <EmptyState title="Nothing is waiting for you.">
+            Pick roles on the <Link href="/jobs" className="underline">Jobs</Link> page to queue more.
+          </EmptyState>
         ) : (
-          <ul className={list}>
-            {awaiting.map((a) => (
-              <li key={a.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
-                <div className="flex min-w-0 flex-col">
-                  <Name item={a} />
-                  <span className={muted}>{a.reason ? REASON[a.reason] : "Waiting"}{a.waitingSince ? ` · waiting ${formatWait(a.waitingSince, now)}` : ""}</span>
-                  <span className="text-xs text-zinc-500">{a.counts ? formatReportCounts(a.counts) : "No fill report"}</span>
-                </div>
-                <Link href={`/applications/${a.id}/live`} className="tap rounded-md bg-zinc-900 px-3 py-2 text-center text-sm font-medium text-white max-sm:w-full max-sm:justify-center dark:bg-zinc-50 dark:text-black">Open</Link>
-              </li>
-            ))}
+          <ul className="flex flex-col gap-3">
+            {awaiting.map((a) => <NeedsYouCard key={a.id} item={a} detail={details.get(a.id)} now={now} />)}
           </ul>
         )}
       </section>
 
       {running.length > 0 ? (
-        <section className="flex flex-col gap-3">
-          <h2 className="text-lg font-medium">Running ({running.length})</h2>
-          <ul className={list}>
-            {running.map((r) => (
-              <li key={r.id} className="flex items-center justify-between gap-3 p-4">
-                <Name item={r} />
-                <Link href={`/applications/${r.id}/live`} className="tap text-sm underline">Watch</Link>
-              </li>
-            ))}
+        <section aria-labelledby="running-title" className="flex flex-col gap-3">
+          <h2 id="running-title" className={h2}>Running</h2>
+          <ul className="flex flex-col gap-3">
+            {running.map((r) => <RunningRow key={r.id} item={r} />)}
           </ul>
         </section>
       ) : null}
 
       {queued.length > 0 ? (
-        <section className="flex flex-col gap-3">
-          <h2 className="text-lg font-medium">Queued ({queued.length})</h2>
-          <ol className={list}>
+        <section aria-labelledby="queued-title" className="flex flex-col gap-3">
+          <h2 id="queued-title" className={h2}>Queued ({queued.length})</h2>
+          <ol className={`${cardClass} flex flex-col divide-y divide-line py-1`}>
             {queued.map((r, i) => (
-              <li key={r.id} className="flex items-center gap-3 p-4">
-                <span className="text-sm text-zinc-500">#{i + 1}</span>
-                <Name item={r} />
+              <li key={r.id} className="flex items-center gap-3 py-3 text-sm">
+                <span className="text-muted">#{i + 1}</span>
+                <span className="font-medium">{r.role} at {r.company}</span>
               </li>
             ))}
           </ol>

@@ -4,6 +4,7 @@ import { Worker } from "bullmq";
 import { chromium } from "playwright-core";
 import { db } from "@/db";
 import { deleteOldRunReports } from "@/db/run-reports";
+import { deleteOldRunSteps } from "@/db/run-timeline";
 import { expirePreparedAnswers } from "@/db/prepared";
 import { deleteOldScreenshots } from "@/db/submissions";
 import { realClock } from "./ai/pacer";
@@ -14,11 +15,12 @@ import { loadPushEnv } from "@/lib/push-env";
 import { startHeartbeat, touchFile, WORKER_HEARTBEAT_FILE } from "@/lib/heartbeat";
 import { WORKER_BEAT_MS, WORKER_STATUS_KEY, type WorkerStatus } from "@/lib/ops-protocol";
 import { createRedis } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR } from "@/queue/names";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, STARTUP_DISCOVERY_JOB } from "@/queue/names";
 import { createJobFeedQueue, createJobSyncQueue, createOutreachQueue, createResumeTailorQueue, createRunQueue } from "@/queue/enqueue";
 import { jobSyncPayload } from "@/queue/payloads";
 import { FORCED_SYNC_MIN_AGE_MS, runJobSync } from "./processors/job-sync";
 import { runFeedDiscovery, runJobFeed } from "./processors/job-feed";
+import { runStartupDiscovery } from "./processors/startup-discovery";
 import { stubFiller } from "./automation/stub-filler";
 import { greenhouseFiller } from "./automation/greenhouse-filler";
 import { ashbyFiller } from "./automation/ashby-filler";
@@ -137,6 +139,7 @@ async function main() {
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));
       await expirePreparedAnswers(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "prepared answer retention failed"));
       await deleteOldScreenshots(db, (key) => storage.delete(key)).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "screenshot retention failed"));
+      await deleteOldRunSteps(db, (key) => storage.delete(key)).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "run timeline retention failed"));
       await runOutreachReconcile({
         db, outreachQueue, log: logger,
         config: { sendDelayMs: env.OUTREACH_SEND_DELAY_MS, sendingTimeoutMs: env.OUTREACH_SENDING_TIMEOUT_MS },
@@ -169,6 +172,20 @@ async function main() {
         QUEUE_JOB_SYNC,
         async (job) => {
           const { force } = jobSyncPayload.parse(job.data ?? {});
+          if (job.name === STARTUP_DISCOVERY_JOB) {
+            // Off by default: an on-demand or leftover job reads nothing either.
+            if (!env.STARTUP_DISCOVERY_ENABLED) return;
+            await runStartupDiscovery(
+              {
+                db, log: logger, now: () => new Date(), random: Math.random,
+                sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+                fetch: (url, init) => fetch(url, init),
+                requestBudget: env.STARTUP_REQUEST_BUDGET, jitterMs: 800, signal: stopSignal.signal,
+              },
+              force,
+            );
+            return;
+          }
           await runJobSync(
             {
               db, log: logger, now: () => new Date(),
@@ -188,6 +205,11 @@ async function main() {
     : null;
   if (jobSyncQueue) {
     await jobSyncQueue.upsertJobScheduler("job-sync", { every: env.JOB_SYNC_INTERVAL_MINUTES * 60_000 }, { name: "sync", data: { force: false } });
+    if (env.STARTUP_DISCOVERY_ENABLED) {
+      await jobSyncQueue.upsertJobScheduler("startup-discovery", { every: 24 * 60 * 60_000 }, { name: STARTUP_DISCOVERY_JOB, data: { force: false }, opts: { removeOnComplete: true, removeOnFail: true } });
+    } else {
+      await jobSyncQueue.removeJobScheduler("startup-discovery");
+    }
   }
   jobSyncWorker?.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job sync failed"));
 

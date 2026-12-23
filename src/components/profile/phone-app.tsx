@@ -3,8 +3,10 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { sendTestPushAction, setPushEnabledAction, subscribePushAction, unsubscribePushAction, type PushActionResult } from "@/app/profile/push-actions";
 import { SERVICE_WORKER_URL } from "@/components/pwa/register-sw";
+import { buttonClass } from "@/components/ui/button";
+import { cardClass } from "@/components/ui/card";
 
-const btn = "rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium disabled:opacity-50 dark:border-zinc-700";
+const btn = buttonClass("secondary");
 
 /** What this browser can do, read on the client only. */
 type Support = "loading" | "insecure" | "install_first" | "unsupported" | "ready";
@@ -91,9 +93,9 @@ export function PhoneApp({ vapidPublicKey, enabled }: { vapidPublicKey: string |
     });
 
   return (
-    <section id="phone" aria-labelledby="phone-title" className="flex flex-col gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-      <h2 id="phone-title" className="text-lg font-medium">Phone app</h2>
-      <ol className="list-decimal pl-5 text-sm text-zinc-600 dark:text-zinc-400">
+    <section id="phone" aria-labelledby="phone-title" className={`${cardClass} flex flex-col gap-3`}>
+      <h2 id="phone-title" className="text-lg font-semibold">Phone app</h2>
+      <ol className="list-decimal pl-5 text-sm text-muted">
         <li>Connect the Tailscale app on your phone.</li>
         <li>Open this site in Safari, tap Share, then “Add to Home Screen”.</li>
         <li>Open ApplyOS from the Home Screen, sign in, and turn notifications on here.</li>
@@ -121,7 +123,7 @@ export function PhoneApp({ vapidPublicKey, enabled }: { vapidPublicKey: string |
           </button>
         </div>
       ) : null}
-      {result ? <p role="status" className={`text-sm ${result.ok ? "text-green-700" : "text-red-600"}`}>{result.message}</p> : null}
+      {result ? <p role="status" className={`text-sm ${result.ok ? "text-link" : "text-danger-ink"}`}>{result.message}</p> : null}
     </section>
   );
 }

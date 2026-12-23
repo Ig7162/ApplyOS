@@ -62,7 +62,7 @@ class FetchFailure extends Error {
   }
 }
 
-async function readLimited(res: Response, maxBytes: number): Promise<string> {
+export async function readLimited(res: Response, maxBytes: number): Promise<string> {
   const declared = Number(res.headers.get("content-length") ?? "0");
   if (declared > maxBytes) throw new FetchFailure("TOO_LARGE");
   if (!res.body) return "";

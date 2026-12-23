@@ -31,12 +31,11 @@ export type BridgeResolution =
 export const MAX_BOARD_PROBES = 9;
 const BOARDS: readonly WatchAts[] = ["GREENHOUSE", "LEVER", "ASHBY"];
 
-/** Boards already known for the company first (the stored list may be hours old), then guesses; one round per name. */
-function probeRounds(company: string, known: KnownCompany): Board[][] {
-  const knownBoards = known.sources.flatMap((s) => (s.ats === "WORKDAY" ? [] : [{ ats: s.ats, token: s.slug }]));
-  const rounds = [knownBoards, ...boardTokenVariants(company).map((token) => BOARDS.map((ats) => ({ ats, token })))];
+/** Known boards first, then each token on the three job boards; one round per token, deduplicated and capped. */
+export function boardRounds(knownBoards: readonly Board[], tokens: readonly string[], max = MAX_BOARD_PROBES): Board[][] {
+  const rounds = [knownBoards, ...tokens.map((token) => BOARDS.map((ats) => ({ ats, token })))];
   const seen = new Set<string>();
-  let budget = MAX_BOARD_PROBES;
+  let budget = max;
   return rounds.map((round) =>
     round.filter((b) => {
       const key = `${b.ats}:${b.token.toLowerCase()}`;
@@ -52,9 +51,12 @@ export async function resolveBridge(query: BridgeQuery, known: KnownCompany, dep
   const stored = matchPostings(query, known.postings);
   if (stored.length > 0) return { kind: "found", matches: stored };
 
+  // Boards already known for the company first (the stored list may be hours old), then guesses.
+  const knownBoards = known.sources.flatMap((s) => (s.ats === "WORKDAY" ? [] : [{ ats: s.ats, token: s.slug }]));
+
   let watch: Board | null = null;
   let failed = false;
-  for (const round of probeRounds(query.company, known)) {
+  for (const round of boardRounds(knownBoards, boardTokenVariants(query.company))) {
     const results = await Promise.all(
       round.map(async (board) => ({
         board,

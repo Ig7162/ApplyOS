@@ -3,6 +3,8 @@ import { parseWatchInput, type WatchAts } from "./watch-url";
 export interface DiscoveredBoard {
   readonly ats: WatchAts;
   readonly token: string;
+  /** Company name when the list knows it; else the token is shown. */
+  readonly name?: string;
   /** How many links in the list point at this board. */
   readonly links: number;
 }

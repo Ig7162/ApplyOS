@@ -1,12 +1,19 @@
 import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Geist_Mono, Inter, Space_Grotesk } from "next/font/google";
 import { NotificationBell } from "@/components/notifications/notification-bell";
 import { RegisterServiceWorker } from "@/components/pwa/register-sw";
+import { AppNav } from "@/components/shell/app-nav";
+import { NeedsYouBadge, StatusChip, SystemLink } from "@/components/shell/shell-slots";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const inter = Inter({
+  variable: "--font-inter",
+  subsets: ["latin"],
+});
+
+const spaceGrotesk = Space_Grotesk({
+  variable: "--font-space-grotesk",
   subsets: ["latin"],
 });
 
@@ -31,8 +38,8 @@ export const viewport: Viewport = {
   // Lets the page reach the screen edges; globals.css pads for the notch and the home indicator.
   viewportFit: "cover",
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
-    { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },
+    { media: "(prefers-color-scheme: light)", color: "#134e4a" },
+    { media: "(prefers-color-scheme: dark)", color: "#0f3a37" },
   ],
 };
 
@@ -40,9 +47,22 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${inter.variable} ${spaceGrotesk.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col"><Suspense>{children}</Suspense><NotificationBell /><RegisterServiceWorker /></body>
+      <body className="flex min-h-full flex-col md:flex-row">
+        <Suspense fallback={<div aria-hidden className="hidden w-60 shrink-0 bg-sidebar md:block" />}>
+          <AppNav
+            badge={<Suspense fallback={null}><NeedsYouBadge /></Suspense>}
+            admin={<Suspense fallback={null}><SystemLink /></Suspense>}
+            status={<Suspense fallback={null}><StatusChip /></Suspense>}
+          />
+        </Suspense>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <Suspense>{children}</Suspense>
+        </div>
+        <NotificationBell />
+        <RegisterServiceWorker />
+      </body>
     </html>
   );
 }

@@ -2,6 +2,8 @@
 
 import { useActionState } from "react";
 import { saveRunCapAction, type JobsFormState } from "@/app/jobs/actions";
+import { Button } from "@/components/ui/button";
+import { fieldClass } from "@/components/ui/field";
 
 export function RunCapForm({ cap, used }: { cap: number; used: number }) {
   const [state, action, pending] = useActionState<JobsFormState, FormData>(saveRunCapAction, {});
@@ -17,12 +19,12 @@ export function RunCapForm({ cap, used }: { cap: number; used: number }) {
           max={100}
           required
           defaultValue={cap}
-          className="w-20 rounded-md border border-zinc-300 bg-white px-2 py-1 text-black dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50"
+          className={`${fieldClass} !w-24`}
         />
       </label>
-      <button type="submit" disabled={pending} className="underline">Save limit</button>
-      {state.message ? <span role="status" className="text-zinc-600 dark:text-zinc-400">{state.message}</span> : null}
-      {state.error ? <span role="alert" className="text-red-600">{state.error}</span> : null}
+      <Button type="submit" disabled={pending}>Save limit</Button>
+      {state.message ? <span role="status" className="text-muted">{state.message}</span> : null}
+      {state.error ? <span role="alert" className="text-danger-ink">{state.error}</span> : null}
     </form>
   );
 }

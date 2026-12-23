@@ -25,6 +25,8 @@ import type { AiRuntime } from "../ai/session";
 import type { RunTailoring } from "./resume-tailor";
 import { eeoForFill } from "./eeo-for-fill";
 import { createReportBuffer } from "./report-buffer";
+import { createRunRecorder } from "./run-recorder";
+import { tallyEntries } from "@/domain/run-timeline";
 import { swapResume } from "./resume-swap";
 import { CAPACITY_RECHECK_MS, claimIfFree, hasFreeSlot } from "./run-capacity";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
@@ -235,6 +237,13 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       return null;
     }
   };
+  /** Name and email, kept out of timeline labels. */
+  let personal: readonly string[] = [];
+  const timeline = createRunRecorder({
+    db: d.db, userId: app.userId, applicationId: id, attempt, log, redact: () => personal,
+    publish: (channel, message) => d.redis.publish(channel, message),
+    ...(d.env.RUN_SNAPSHOTS && d.storage ? { snapshots: d.storage } : {}),
+  });
   // Parked answers (domain/prepared.ts): what an earlier park left, and what this run would leave.
   let prior: PriorPrepared | null = null;
   let capture = createPreparedCapture();
@@ -243,10 +252,16 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   /** When the user last changed something on the form (a parked run waits for them to be idle). */
   let activeAt = 0;
   let formSeen: string | undefined;
+  /** Whether the user touched the form during the current (or last) wait. */
+  let formChanged = false;
+  let userActed = false;
   const seeForm = (fields: readonly RecheckField[]) => {
     capture.observe(fields);
     const now = JSON.stringify(fields.map((f) => [f.label, f.filled, f.value ?? null]));
-    if (formSeen !== undefined && now !== formSeen) activeAt = Date.now();
+    if (formSeen !== undefined && now !== formSeen) {
+      activeAt = Date.now();
+      formChanged = true;
+    }
     formSeen = now;
   };
 
@@ -396,6 +411,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   void watch();
 
   let current: "RUNNING" | "AWAITING_HUMAN" = "RUNNING";
+  timeline.step("OPENED", { label: URL.canParse(app.jobUrl) ? new URL(app.jobUrl).hostname : "Job page" });
+  /** The page as it is now, for the SUBMITTED step. */
+  let submittedShot: string | null = null;
+  let pageRef: PageLike | undefined;
   let everAwaited = false;
   // Automatic submission: tried at most once per run.
   let autoTried = false;
@@ -467,6 +486,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       void late.close().catch((e: unknown) => log.warn({ err: e }, "could not close a late browser connection"));
     });
     const page = await untilAborted(browser.page(), ac.signal);
+    pageRef = page;
     if (startWatch) {
       startWatch.mark("cdp");
       log.info({ ...startWatch.snapshot() }, "run.start_timing");
@@ -522,7 +542,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
     }
     if (tailoredUsed) tailoredOnForm = await getApprovedTailoredId(d.db, app.userId, id).catch(() => null);
-    const autoLog: AutomationLog = (event, data) => log.info({ event, ...data }, "automation");
+    personal = [basics.fullName, basics.email];
+    const autoLog: AutomationLog = (event, data) => {
+      log.info({ event, ...data }, "automation");
+      if (event.endsWith(".fields_found") || event === "agent.step") timeline.step("PAGE", { label: "Application form" });
+    };
 
     prior = await loadPrepared(d.db, app.userId, id, readKeyring()).catch((e: unknown) => {
       log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load the prepared answers");
@@ -601,7 +625,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
       report: (entry) => {
         const origin = entry.source === "past_answer" ? replayed.get(entry.label) : undefined;
-        report.add(origin ? relabelReplayed(entry, origin) : entry);
+        const reported = origin ? relabelReplayed(entry, origin) : entry;
+        report.add(reported);
+        timeline.field(reported);
       },
       prepared: (question) => {
         const hit = findPrepared(question, prior?.answers ?? []);
@@ -668,22 +694,31 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
       const startId = await streamTip();
       await report.flush();
+      // Only of a form: a login or CAPTCHA page has nothing worth keeping.
+      const handoffShot = step.reason === "FINAL_REVIEW" || step.reason === "UNKNOWN_FIELD" ? await untilAborted(timeline.snapshot(page), ac.signal) : null;
       await transitionApplication(d.db, {
         id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: step.reason, expectedAttempt: attempt, onCommitted: publish,
         ...(detail ? { message: detail } : {}),
       });
       current = "AWAITING_HUMAN";
+      formChanged = false;
+      userActed = false;
+      timeline.step("WAITING_FOR_YOU", { label: step.reason, counts: tallyEntries(report.entries()), snapshotKey: handoffShot });
       everAwaited = true;
       notify(needsYouMessage(pushRef));
 
       const onSwapResume = async (tailoredResumeId: string) => {
         activeAt = Date.now();
+        formChanged = true;
         await swapResume({
           db: d.db, userId: app.userId, applicationId: id, tailoredResumeId, loadResume: d.loadResume,
           ...(step.replaceResume ? { replace: step.replaceResume } : {}), report, signal: ac.signal, log,
         });
         const state = await getTailoringState(d.db, app.userId, id).catch(() => null);
-        if (state?.resumeUsed === "SWAPPED") tailoredOnForm = tailoredResumeId;
+        if (state?.resumeUsed === "SWAPPED") {
+          tailoredOnForm = tailoredResumeId;
+          timeline.step("RESUME_UPLOADED", { label: "Resume" });
+        }
       };
       // A swap approved just as the previous wait ended (other old signals stay ignored).
       const missed = parseSignalEntries((await d.redis.xrange(key, `(${swapCursor}`, startId)) as Array<[string, string[]]>);
@@ -723,6 +758,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       // "I'm done, resume" (or the page resolving) gets one fresh look before automation carries on.
       await untilAborted(rechecks.now(), ac.signal);
       await report.learn();
+      userActed = true;
+      timeline.step("RESUMED", { counts: tallyEntries(report.entries()), acted: true });
 
       await transitionApplication(d.db, {
         id, from: "AWAITING_HUMAN", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
@@ -743,6 +780,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     if (autoConfirmed) outcome = { to: "SUBMITTED" };
     // Not awaited: a generator stuck inside a step would never answer.
     if (steps) void steps.return(undefined).catch((e: unknown) => log.debug({ err: e }, "filler did not close cleanly"));
+
+    // A confirmation is on screen only now; the runner is still up.
+    if (outcome.to === "SUBMITTED" && pageRef && !ac.signal.aborted) submittedShot = await timeline.snapshot(pageRef);
 
     // Transient failures (network, runner start) are re-queued automatically, but never once a human has been involved
     // in this attempt, and never once Submit was pressed automatically (now or in an earlier attempt: the database
@@ -770,6 +810,14 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
     }
     await report.flush();
+    // `current` is AWAITING_HUMAN when this step closes a wait (timeout, park, cancel).
+    timeline.step(outcome.to === "SUBMITTED" ? "SUBMITTED" : outcome.code === "PREPARED" ? "PARKED" : "FAILED", {
+      counts: tallyEntries(report.entries()),
+      ...(outcome.to === "FAILED" && outcome.code !== "PREPARED" ? { label: outcome.code } : {}),
+      ...(current === "AWAITING_HUMAN" ? { acted: userActed || formChanged } : {}),
+      snapshotKey: submittedShot,
+    });
+    await timeline.close();
     try {
       if (outcome.to === "SUBMITTED") {
         await transitionApplication(d.db, {

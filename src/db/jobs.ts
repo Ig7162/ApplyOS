@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { createApplication } from "@/db/applications";
 import { withRunSlot } from "@/db/run-quota";
@@ -8,6 +8,7 @@ import {
   jobPostings,
   jobSearches,
   jobSources,
+  startupCompanies,
   type JobMatchStatus,
   type JobSourceAts,
 } from "@/db/schema";
@@ -21,6 +22,7 @@ import {
 } from "@/db/types";
 import { experienceMonths, matchPosting, type FitProfile } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
+import type { StartupTag } from "@/domain/startups";
 import { parseSourceInput, STARTER_SOURCES } from "@/domain/job-sources";
 import type { FetchErrorCode, NormalizedPosting } from "@/lib/ats-fetchers";
 
@@ -30,6 +32,12 @@ export const MAX_JOB_SOURCES = 400;
 export const MAX_CONSECUTIVE_FAILURES = 5;
 
 /* --------------------------------- sources -------------------------------- */
+
+/** Sources that count against MAX_JOB_SOURCES: everything except the ones startup discovery created. */
+export async function countJobSources(db: Db): Promise<number> {
+  const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(jobSources).where(eq(jobSources.startup, false));
+  return row?.n ?? 0;
+}
 
 /** One-time seed: only runs while the table is empty, so later syncs do not redo ~60 upserts or resurrect removed rows. */
 export async function ensureStarterSources(db: Db): Promise<void> {
@@ -65,8 +73,7 @@ export async function addJobSource(db: Db, input: string): Promise<AddSourceResu
       .where(and(eq(jobSources.ats, ats), eq(jobSources.slug, slug)));
     return { kind: "exists", label: existing.label };
   }
-  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(jobSources);
-  if ((n ?? 0) >= MAX_JOB_SOURCES) return { kind: "limit" };
+  if ((await countJobSources(db)) >= MAX_JOB_SOURCES) return { kind: "limit" };
 
   const label = slug.split("/")[0] ?? slug;
   await db.insert(jobSources).values({ ats, slug, label }).onConflictDoNothing({ target: [jobSources.ats, jobSources.slug] });
@@ -310,6 +317,8 @@ export interface MatchRow {
   remote: boolean | null;
   /** Raw column; parse with jobSignalsSchema. */
   signals: unknown;
+  /** Set when the role's company is on a startup list; see startupTag (domain/startups.ts). */
+  startup: StartupTag | null;
 }
 
 /** The earliest of the board's own times and when ApplyOS first saw it (LEAST skips nulls). See domain/freshness.ts. */
@@ -321,10 +330,16 @@ export async function listJobMatches(
   userId: string,
   statuses: readonly JobMatchStatus[] = ["NEW", "SAVED"],
   limit = 200,
-  options: { freshSince?: Date; newestFirst?: boolean } = {},
+  options: { freshSince?: Date; newestFirst?: boolean; startupOnly?: boolean } = {},
 ): Promise<MatchRow[]> {
-  return db
+  const rows = await db
     .select({
+      startupSource: startupCompanies.source,
+      batch: startupCompanies.batch,
+      stage: startupCompanies.stage,
+      teamSize: startupCompanies.teamSize,
+      industries: startupCompanies.industries,
+      websiteHost: startupCompanies.websiteHost,
       matchId: jobMatches.id,
       status: jobMatches.status,
       score: jobMatches.score,
@@ -346,10 +361,16 @@ export async function listJobMatches(
     .from(jobMatches)
     .innerJoin(jobPostings, eq(jobPostings.id, jobMatches.postingId))
     .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
+    .leftJoin(startupCompanies, eq(startupCompanies.sourceId, jobSources.id))
     .where(and(eq(jobMatches.userId, userId), inArray(jobMatches.status, [...statuses]), isNull(jobPostings.closedAt),
+      options.startupOnly ? isNotNull(startupCompanies.id) : undefined,
       options.freshSince ? sql`${freshnessSql} >= ${options.freshSince.toISOString()}::timestamptz` : undefined))
     .orderBy(...(options.newestFirst ? [sql`${freshnessSql} desc`, asc(jobMatches.id)] : [desc(jobMatches.score), sql`${jobPostings.postedAt} desc nulls last`, asc(jobMatches.id)]))
     .limit(limit);
+  return rows.map(({ startupSource, batch, stage, teamSize, industries, websiteHost, ...row }) => ({
+    ...row,
+    startup: startupSource === null ? null : { source: startupSource, batch, stage, teamSize, industries: industries ?? [], websiteHost },
+  }));
 }
 
 /** NEW/SAVED/DISMISSED only; queuing goes through queueJobMatches. Returns how many rows changed. */

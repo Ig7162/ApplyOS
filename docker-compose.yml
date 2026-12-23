@@ -206,6 +206,9 @@ services:
       FEED_ALERT_SCORE: ${FEED_ALERT_SCORE:-}
       AUTO_QUEUE_SCORE: ${AUTO_QUEUE_SCORE:-}
       FEED_DISCOVERY_ENABLED: ${FEED_DISCOVERY_ENABLED:-true}
+      STARTUP_DISCOVERY_ENABLED: ${STARTUP_DISCOVERY_ENABLED:-false}
+      RUN_SNAPSHOTS: ${RUN_SNAPSHOTS:-false}
+      STARTUP_REQUEST_BUDGET: ${STARTUP_REQUEST_BUDGET:-}
     # So an Ollama server on the host is reachable on Linux too (Docker Desktop has this name already).
     extra_hosts:
       - "host.docker.internal:host-gateway"

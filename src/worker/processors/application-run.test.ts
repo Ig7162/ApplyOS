@@ -4,6 +4,8 @@ import { eq } from "drizzle-orm";
 import pino from "pino";
 import { Redis } from "ioredis";
 import { getRunReport } from "@/db/run-reports";
+import { getRunTimeline } from "@/db/run-timeline";
+import { runStepEventSchema, runStepsChannel } from "@/domain/run-timeline";
 import { getLatestTailored, getTailoringState, insertDraft, updateTailored } from "@/db/tailored-resumes";
 import { reportEntry } from "@/domain/fill-report";
 import { applicationEvents, applications, candidateProfiles } from "@/db/schema";
@@ -769,5 +771,61 @@ describe("tailor and use automatically in a run", () => {
       expect(tailoring.tailorNow).not.toHaveBeenCalled();
       expect(tailoring.usedDefault).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(String), "NO_POSTING_BEFORE_UPLOAD");
     }
+  });
+});
+
+describe("run timeline", () => {
+  const filling = (): FormFiller => ({
+    matches: () => true,
+    async *run(c: FillerContext) {
+      c.log?.("greenhouse.fields_found", { count: 2 });
+      c.report?.(reportEntry({ label: "First name", kind: "text", required: true, outcome: "FILLED", source: "profile", value: "Zanzibar" }));
+      c.report?.(reportEntry({ label: "Resume", kind: "file", required: true, outcome: "FILLED", source: "profile", value: "zanzibar.pdf" }));
+      yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: neverResolved };
+      yield { kind: "SUBMITTED" };
+    },
+  });
+
+  it("records the steps, publishes them live and takes no screenshots by default", async () => {
+    const { app } = await seedApplication(db);
+    const sub = new Redis(`redis://127.0.0.1:${PORT}`);
+    const messages: string[] = [];
+    sub.on("message", (_c, m) => messages.push(m));
+    await sub.subscribe(runStepsChannel(app.id));
+    const put = vi.fn(async () => {});
+    const deps = { ...makeDeps(filling(), makeDocker().docker), storage: { put, get: async () => null, delete: async () => {} } };
+    const run = processApplicationRun(job(app.id), "t", deps);
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    await sendRunSignal(redis, app.id, { kind: "RESUME", attempt: 0, actor: "USER", at: new Date().toISOString() });
+    await run;
+
+    const timeline = await getRunTimeline(db, app.userId, app.id);
+    expect(timeline?.steps.map((s) => s.kind)).toEqual(["OPENED", "PAGE", "FIELD_FILLED", "RESUME_UPLOADED", "WAITING_FOR_YOU", "RESUMED", "SUBMITTED"]);
+    expect(timeline?.counts).toEqual({ filled: 2, ai: 0, needsYou: 0, total: 2, you: 0 });
+    expect(put).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(messages).toHaveLength(7));
+    expect(messages.map((m) => runStepEventSchema.parse(JSON.parse(m)).seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(JSON.stringify([timeline, messages]).toLowerCase()).not.toContain("zanzibar");
+    sub.disconnect();
+  });
+
+  it("with RUN_SNAPSHOTS on, keeps the handoff and confirmation pictures; a failing screenshot changes nothing", async () => {
+    const { app } = await seedApplication(db);
+    const put = vi.fn(async () => {});
+    let shots = 0;
+    const page = { screenshot: async () => { shots += 1; if (shots > 1) throw new Error("page gone"); return Buffer.from("jpg"); } };
+    const deps = {
+      ...makeDeps(filling(), makeDocker().docker, { RUN_SNAPSHOTS: "true" }),
+      storage: { put, get: async () => null, delete: async () => {} },
+      connectBrowser: async () => ({ page: async () => page as never, close: async () => {} }),
+    };
+    const run = processApplicationRun(job(app.id), "t", deps);
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    await sendRunSignal(redis, app.id, { kind: "RESUME", attempt: 0, actor: "USER", at: new Date().toISOString() });
+    await run;
+    expect((await finalState(app.id)).status).toBe("SUBMITTED");
+    expect(put).toHaveBeenCalledTimes(1);
+    const steps = (await getRunTimeline(db, app.userId, app.id))!.steps;
+    expect(steps.find((s) => s.kind === "WAITING_FOR_YOU")?.snapshotKey).toBe(`runs/${app.userId}/${app.id}/0-1.jpg`);
   });
 });

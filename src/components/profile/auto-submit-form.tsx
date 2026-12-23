@@ -2,8 +2,10 @@
 
 import { useActionState } from "react";
 import { saveAutoSubmitAction, type AutoSubmitFormState } from "@/app/profile/auto-submit-actions";
-
-const input = "rounded border border-zinc-300 bg-transparent px-2 py-1 text-sm dark:border-zinc-700";
+import { Button } from "@/components/ui/button";
+import { cardClass } from "@/components/ui/card";
+import { fieldClass } from "@/components/ui/field";
+import { Switch } from "@/components/ui/switch";
 
 export function AutoSubmitForm(props: {
   enabled: boolean;
@@ -14,31 +16,25 @@ export function AutoSubmitForm(props: {
 }) {
   const [state, action, pending] = useActionState<AutoSubmitFormState, FormData>(saveAutoSubmitAction, {});
   return (
-    <section aria-labelledby="auto-submit-title" className="flex flex-col gap-3">
+    <section aria-labelledby="auto-submit-title" className={`${cardClass} flex flex-col gap-4`}>
       <h2 id="auto-submit-title" className="text-lg font-semibold">Automatic submission</h2>
-      <p className="rounded border border-amber-400 p-3 text-sm">
+      <p className="rounded-[10px] bg-warn px-3 py-2.5 text-sm text-warn-ink">
         Applications submitted automatically can&apos;t be undone. ApplyOS only submits when every check passes; anything else is saved
         for you.
       </p>
       <form action={action} className="flex flex-col gap-3">
-        <label className="flex gap-2 text-sm">
-          <input type="checkbox" name="enabled" defaultChecked={props.enabled} />
-          Submit applications automatically
-        </label>
+        <Switch name="enabled" defaultChecked={props.enabled} label="Submit applications automatically" />
         <label className="flex items-center gap-2 text-sm">
           At most
-          <input type="number" name="dailyCap" min={1} max={50} defaultValue={props.dailyCap} required className={`${input} w-20`} />
+          <input type="number" name="dailyCap" min={1} max={50} defaultValue={props.dailyCap} required className={`${fieldClass} !w-24`} />
           per day (resets at midnight UTC)
         </label>
-        <label className="flex gap-2 text-sm">
-          <input type="checkbox" name="allowAiEssays" defaultChecked={props.allowAiEssays} />
-          Allow AI-written answers (each one still has to pass a second check)
-        </label>
+        <Switch name="allowAiEssays" defaultChecked={props.allowAiEssays} label="Allow AI-written answers" description="Each one still has to pass a second check." />
         <label className="flex flex-col gap-1 text-sm">
           Never submit to these companies or job boards (one per line, for example your current employer)
-          <textarea name="blockedCompanies" rows={4} defaultValue={props.blockedCompanies.join("\n")} className={input} />
+          <textarea name="blockedCompanies" rows={4} defaultValue={props.blockedCompanies.join("\n")} className={fieldClass} />
         </label>
-        <p className="text-xs text-zinc-500">The second check needs an AI provider key on the worker. Without one, nothing is submitted.</p>
+        <p className="text-xs text-muted">The second check needs an AI provider key on the worker. Without one, nothing is submitted.</p>
         <details className="text-sm">
           <summary>Never submitted automatically</summary>
           <ul className="list-disc pl-5">
@@ -47,11 +43,9 @@ export function AutoSubmitForm(props: {
             ))}
           </ul>
         </details>
-        <button type="submit" disabled={pending} className="self-start rounded border border-zinc-300 px-3 py-1 text-sm dark:border-zinc-700">
-          Save
-        </button>
-        {state.error ? <p role="alert" className="text-sm text-red-600">{state.error}</p> : null}
-        {state.ok ? <p role="status" className="text-sm text-green-700">Saved.</p> : null}
+        <Button type="submit" variant="primary" disabled={pending} className="self-start">Save</Button>
+        {state.error ? <p role="alert" className="text-sm text-danger-ink">{state.error}</p> : null}
+        {state.ok ? <p role="status" className="text-sm text-link">Saved.</p> : null}
       </form>
     </section>
   );

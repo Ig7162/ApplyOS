@@ -120,6 +120,20 @@
       "when": 1798065484106,
       "tag": "0016_worthless_zzzax",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798067474440,
+      "tag": "0017_lively_king_bedlam",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798068255656,
+      "tag": "0018_bent_marten_broadcloak",
+      "breakpoints": true
     }
   ]
 }

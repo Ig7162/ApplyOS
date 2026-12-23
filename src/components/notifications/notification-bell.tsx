@@ -61,13 +61,13 @@ export function NotificationBell() {
         aria-label={`Notifications, ${data.unread} unread`}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="tap flex items-center gap-1 rounded-full border border-zinc-300 bg-white px-3 py-1 text-black shadow dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50"
+        className="flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full border border-line-strong bg-card px-3 text-ink shadow"
       >
         <span aria-hidden>🔔</span>
         {data.unread > 0 ? <span className="rounded-full bg-red-600 px-1.5 text-xs font-medium text-white">{data.unread}</span> : null}
       </button>
       {open ? (
-        <div className="flex max-h-96 w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-2 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-3 text-black shadow-lg dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-50">
+        <div className="flex max-h-96 w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-2 overflow-y-auto rounded-2xl border border-line bg-card p-3 text-ink shadow-lg">
           {permission === "default" ? (
             <button type="button" className="self-start underline" onClick={() => void Notification.requestPermission().then(setPermission)}>
               Turn on browser notifications
@@ -80,7 +80,7 @@ export function NotificationBell() {
           ) : null}
           {data.items.length === 0 ? <p>No alerts yet.</p> : null}
           {data.items.map((i) => (
-            <a key={i.id} href={i.url} {...(i.kind === "prepared" ? {} : { target: "_blank", rel: "noopener noreferrer" })} className={i.readAt ? "text-zinc-500" : "font-medium"}>
+            <a key={i.id} href={i.url} {...(i.kind === "prepared" ? {} : { target: "_blank", rel: "noopener noreferrer" })} className={i.readAt ? "text-muted" : "font-medium"}>
               {i.kind === "prepared" ? i.title : `${i.title} at ${i.company} (${i.score})`}
             </a>
           ))}

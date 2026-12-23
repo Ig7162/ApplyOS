@@ -4,7 +4,7 @@ import type { Redis } from "ioredis";
 import { applications } from "@/db/schema";
 import type { Db } from "@/db/application-transitions";
 import { signalsStreamKey } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR } from "./names";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, STARTUP_DISCOVERY_JOB } from "./names";
 import { applicationRunPayload, jobSyncPayload, outreachSendPayload, referralDraftPayload, resumeTailorPayload } from "./payloads";
 import { runSignal, SIGNAL_STREAM_MAXLEN, SIGNAL_STREAM_TTL_SECONDS, type RunSignal } from "./signals";
 
@@ -73,6 +73,16 @@ export function createJobSyncQueue(connection: Redis) {
 export async function enqueueJobSyncNow(queue: Queue) {
   return queue.add("sync-now", jobSyncPayload.parse({ force: true }), {
     jobId: "job-sync-now",
+    attempts: 1,
+    removeOnComplete: true,
+    removeOnFail: true,
+  });
+}
+
+/** Read the startup lists again and resolve more boards now. Runs on the job-sync queue; one job id, like sync-now. */
+export async function enqueueStartupDiscoveryNow(queue: Queue) {
+  return queue.add(STARTUP_DISCOVERY_JOB, jobSyncPayload.parse({ force: true }), {
+    jobId: "startup-discovery-now",
     attempts: 1,
     removeOnComplete: true,
     removeOnFail: true,

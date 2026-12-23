@@ -450,3 +450,60 @@ Nightly backup of the always-on server (`docs/azure-hosting.md`, "Backups").
 - `restore-backup.sh <dir>` (ubuntu user): checksums, typed `yes`, pre-restore copy, drop/create + restore + migrate, replace uploads, restart. It turns automatic submission off, because the `submissions` double-submit guard went back in time too.
 - Off the server: the latest backup is also in `/home/ubuntu/applyos-backup-latest/` (600) for `pull-backup.sh` on the Mac (bash 3.2 compatible; keeps 7). Optional `RCLONE_REMOTE` in the conf, off by default; never store its credentials in the repo.
 - `/var/backups/applyos/last-status.json` (no secrets) is read by `pnpm doctor` (`src/ops/backup-status.ts`), which warns after 36 h. Nothing on `/system` yet (ops has no mount of that directory).
+
+## Startup discovery
+
+Finds startups on a public list and gets their open roles into the ordinary job pipeline. Nothing new is applied to or submitted.
+
+**Sources (checked 2026-12-23; re-check the terms before adding one)**
+
+| Source | Decision |
+|---|---|
+| yc-oss company list (`yc-oss.github.io/api/companies/hiring.json`) | **Used.** Public static JSON published for programmatic reading, no login. Caveats: unofficial, built daily from the search index behind YC's site (YC's own terms forbid scraping that site), and no LICENSE file was found in the repo. If YC or the project objects, set `STARTUP_DISCOVERY_ENABLED=false`. |
+| SimplifyJobs New-Grad-Positions README (already used by feed discovery) | **Used as a hint only**: which job board to try first for a YC company. It is not a startup list, so it never tags anyone. |
+| ycombinator.com company and job pages | **Not used.** Terms of Use forbid robots and scraping; robots.txt also disallows `/companies`. |
+| Work at a Startup | **Never.** Needs a login. |
+| Getro portfolio boards | **Not used.** Terms 7.2.8 forbid crawling and scraping. |
+| Consider portfolio boards (a16z, Sequoia and others) | **Not used.** Terms 1.4 forbid automated access without written permission. |
+| Wellfound, LinkedIn, Indeed | **Never automated.** |
+
+**How it works**
+- Job `startup-discovery` on the `job-sync` queue (`processors/startup-discovery.ts`): daily, plus on demand with `enqueueStartupDiscoveryNow(getJobSyncQueue())`. The list is re-read at most weekly (every time on demand); a failed or empty download keeps the stored list. Env: `STARTUP_DISCOVERY_ENABLED` (**false by default**: nothing reads the unofficial yc-oss list, on a schedule or on demand, until set to true), `STARTUP_REQUEST_BUDGET` (800 per run). Off when `JOB_SYNC_ENABLED` is off.
+- `domain/startups.ts` keeps `status = Active` and `isHiring` companies (zod per row). `startup_companies` (migration 0017) holds the public metadata and resolution state.
+- Resolution order: North Carolina, then US/remote, then the rest. At most 2 tokens (website name, company name, list slug) on Greenhouse, Lever and Ashby, sharing `boardRounds` with the bridge and `pollBoard` with the feed; at most 2 companies in flight, with jitter. A board already in `job_sources` under the same name is linked without a request. A board needs at least one posting; a guessed Greenhouse board must also carry the company's name. **Lever and Ashby boards publish no company name, so a namesake's board can be matched by mistake.**
+- Misses retry after 30 days, errors after 1, 2, 4... days (max 30). A 429 drops that host for the run and the affected companies keep their turn. Unfinished companies carry over to the next run; a full first pass takes a couple of weeks.
+- Cap: sources created here have `job_sources.startup = true` and count against `MAX_STARTUP_SOURCES` (600), not the 400 of `MAX_JOB_SOURCES`. Every one is read by the normal job sync, which then takes several runs to cover everything.
+- Matching is the ordinary `matchPosting` / `scoreFit` against each user's saved search. Then startups with an open match become watchlist suggestions, or are watched outright if `user_settings.auto_watch_startups` (default off). Removed companies stay removed. Only watched boards get the real-time feed and alerts.
+
+**Read API for the UI** (every per-user call takes `userId` from `verifySession()`)
+- `listJobMatches(db, userId, statuses, limit, { startupOnly: true, ... })` (`db/jobs.ts`) is the "Startups" filter. Every `MatchRow` has `startup: { source, batch, stage, teamSize, industries, websiteHost } | null`.
+- `startupTag(row.startup)` (`domain/startups.ts`, client safe) gives "Startup · W24".
+- `getAutoWatchStartups` / `setAutoWatchStartups(db, userId, on)` (`db/startups.ts`) for the opt-in toggle. Suggestions appear through `listWatchCompanies` (`suggested: true`).
+
+## UI design system
+
+Stage 1 of the redesign: tokens, app shell, `/review`, `/profile`. Jobs, Applications, the live page and Network still use their old zinc styles (stage 2).
+
+- Tokens are CSS variables in `src/app/globals.css`, each with a light and a dark value (`prefers-color-scheme`), exposed as Tailwind colours (`bg-card`, `text-muted`, `border-line`, `bg-primary`, `bg-warn text-warn-ink`, ...). Use tokens, not raw colours. Button fill is `#0F766E`: white on the lighter `#0D9488` fails 4.5:1, so `accent` is for indicators only.
+- Fonts: Inter (`font-sans`) and Space Grotesk (`font-heading`, default on h1-h3) via `next/font/google`.
+- Components in `src/components/ui/`: `Button`/`buttonClass`, `Card`/`cardClass`, `fieldClass`, `Badge` (`badgeVariantFor`: amber needs you, teal running/final review, indigo submitted, red failed, gray prepared/queued), `PageHeader`, `Tabs`/`TabSection` (`?tab=`), `Switch` (a native checkbox with `role="switch"`, so it posts with its form), `StatCard`, `ProgressBar`, `EmptyState`. Targets are at least 44px.
+- Tabs keep every section mounted and hide the rest: the profile form spans Basics, Experience and Answers and replaces the whole profile on save, so never render only the active tab's fields.
+- Shell (`src/components/shell/`): sidebar from `md`; on phones a top bar plus five-item tab bar, which is dropped under `sm` on pages with their own bottom bar (`hasOwnBottomBar`). The root layout renders it, so its server slots use `getSession()` and render nothing signed out (never `verifySession()`, which would redirect the login page).
+
+## Run timeline and analytics
+
+Backend only; the screens are redesign stage 2. No values are ever stored or published here.
+
+**Timeline**
+- Table `run_steps` (migration 0018): per application attempt, `seq`, `at`, `kind` (OPENED, PAGE, FIELD_FILLED, AI_ANSWERED, RESUME_UPLOADED, WAITING_FOR_YOU, RESUMED, SUBMITTED, PARKED, FAILED), sanitized `label`, `counts` `{filled, ai, needsYou, total, you?}`, `acted`, `snapshot_key`. At most 300 per attempt, kept 365 days.
+- `worker/processors/run-recorder.ts`: batched, fire and forget, never fails a run. Fields come from the worker's wrapper around `FillerContext.report` (label, kind, outcome, source only), so fillers need no extra call. Adapters report a page's fields when they finish it, so field steps arrive in a burst: an animation should stagger them itself. Labels drop links, emails, phone numbers, the user's name and self-ID wording (`sanitizeStepLabel`).
+- A run ended by the reaper or startup recovery has no closing step: use the application's status.
+- Live: each step is published at once on `runStepsChannel(applicationId)` = `applyos:run:<id>:steps` as `RunStepEvent` (`runStepEventSchema`, `domain/run-timeline.ts`): `{v:1, applicationId, attempt, seq, at, kind, label?, counts?}`. The channel has no access control: a route must check ownership (`getRunTimeline` not null) before subscribing, then merge by `attempt` + `seq`.
+- Read: `getRunTimeline(db, userId, applicationId, attempt?)` (`db/run-timeline.ts`).
+- Screenshots: `RUN_SNAPSHOTS` (default false; needs a restart of the worker). At most 4 per attempt (the form at handoff, the confirmation), JPEG, `runs/<userId>/<applicationId>/<attempt>-<n>.jpg`. **They show the filled form, so they are personal data: never log them.** Served only by the signed, owner-checked `/api/files` route (sign `snapshotKey` server side); files deleted after 30 days.
+
+**Analytics**
+- Pure `domain/analytics.ts`; owner-scoped `db/analytics.ts`: `getAnalytics(db, userId, {from?, to?})`, `getShareableSummary(db, userId, {from?, to?, includeCompanies?})` (aggregates only; companies only when asked for that export), `getTimeAssumptions` / `saveTimeAssumptions`.
+- Applications record no replies or interviews, so none are reported; `referrals` comes from the statuses set on referral asks.
+- "Time saved" is an ESTIMATE and must be shown as one with `timeSaved.assumptions`: per submitted application with recorded steps, `user_settings.manual_overhead_seconds` (180) + `manual_seconds_per_field` (20) × fields filled, minus waits the user acted in (never below 0 per application).
+

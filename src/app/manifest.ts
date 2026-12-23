@@ -12,8 +12,8 @@ export default function manifest(): MetadataRoute.Manifest {
     display: "standalone",
     // Android/desktop Chrome only: iOS does not implement Web Share Target (see CLAUDE.md).
     share_target: { action: "/share", method: "GET", params: { url: "url", text: "text", title: "title" } },
-    background_color: "#0a0a0a",
-    theme_color: "#0a0a0a",
+    background_color: "#f4f8f7",
+    theme_color: "#134e4a",
     icons: [
       { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
       { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },

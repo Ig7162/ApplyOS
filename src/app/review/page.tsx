@@ -2,44 +2,93 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
+import { FreshMatches } from "@/components/review/fresh-matches";
+import { PreparedList } from "@/components/review/prepared-list";
 import { ReviewLists } from "@/components/review/review-lists";
 import { ReviewNotifier } from "@/components/review/review-notifier";
+import { Today } from "@/components/review/today";
+import { buttonClass } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
+import { StatCard } from "@/components/ui/stat-card";
 import { db } from "@/db";
-import { getReviewQueue } from "@/db/review-queue";
+import { getFitProfile, getJobCriteria, listJobMatches } from "@/db/jobs";
 import { listPrepared } from "@/db/prepared";
+import { countSubmittedSince, getReviewCardDetails, getReviewQueue } from "@/db/review-queue";
 import { mergeBatch } from "@/domain/batch-review";
-import { PreparedList } from "@/components/review/prepared-list";
+import { FRESH_WINDOW_MS, freshnessOf, postedLabel } from "@/domain/freshness";
+import { scoreFit } from "@/domain/job-match";
+import { jobSignalsSchema } from "@/domain/job-signals";
 import { verifySession } from "@/lib/session";
 
-const small = "tap text-sm underline";
+const WEEK_MS = 7 * 24 * 60 * 60_000;
+
+/** The three best-fitting matches from the last day, scored the way /jobs scores them. */
+async function freshMatches(userId: string, now: Date) {
+  const [matches, criteria, profile] = await Promise.all([
+    listJobMatches(db, userId, ["NEW", "SAVED"], 100, { freshSince: new Date(now.getTime() - FRESH_WINDOW_MS), newestFirst: true }),
+    getJobCriteria(db, userId),
+    getFitProfile(db, userId, now),
+  ]);
+  return matches
+    .map((m) => {
+      const signals = jobSignalsSchema.safeParse(m.signals);
+      return {
+        id: m.matchId,
+        title: m.title,
+        meta: [m.company, m.location, postedLabel(freshnessOf(m, now), now)].filter(Boolean).join(" · "),
+        score: scoreFit({ ...m, signals: signals.success ? signals.data : null }, criteria, profile).score,
+      };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3);
+}
 
 async function ReviewContent() {
   const { userId } = await verifySession();
   const queue = await getReviewQueue(db, userId);
   const prepared = await listPrepared(db, userId);
   const now = new Date();
+  const [submitted, details, fresh] = await Promise.all([
+    countSubmittedSince(db, userId, new Date(now.getTime() - WEEK_MS)),
+    getReviewCardDetails(db, userId, queue.awaiting.map((a) => a.id)),
+    freshMatches(userId, now),
+  ]);
   const batch = mergeBatch(queue.awaiting, prepared).length;
   const notify = queue.awaiting.map((a) => ({ key: `${a.id}:${a.waitingSince?.getTime() ?? 0}`, title: `${a.role} at ${a.company}` }));
+  // The same total as the Review badge in the navigation.
+  const needYou = queue.awaiting.length + prepared.length;
 
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-semibold">Review ({queue.awaiting.length + prepared.length})</h1>
-        <nav className="flex flex-wrap gap-4">
-          <Link href="/jobs" className={small}>Jobs</Link>
-          <Link href="/applications" className={small}>Applications</Link>
-          <Link href="/dashboard" className={small}>Dashboard</Link>
-        </nav>
-      </header>
+    <main className="mx-auto flex w-full max-w-[72rem] flex-1 flex-col gap-7 p-4 sm:p-8 lg:px-10">
       <AutoRefresh active intervalMs={10_000} />
+      <PageHeader
+        eyebrow={<Today />}
+        title={needYou === 0 ? "Nothing needs you" : needYou === 1 ? "1 application needs you" : `${needYou} applications need you`}
+        actions={
+          <>
+            <Link href="/applications" className={buttonClass("secondary")}>Add a job link</Link>
+            {batch > 0 ? <Link href="/review/batch" className={buttonClass("primary")}>Review all ({batch})</Link> : null}
+          </>
+        }
+      />
       <ReviewNotifier items={notify} />
-      {batch > 0 ? (
-        <Link href="/review/batch" className="tap self-start rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white dark:bg-zinc-50 dark:text-black">
-          Review all ({batch})
-        </Link>
-      ) : null}
-      <PreparedList items={prepared} now={now} />
-      <ReviewLists queue={queue} now={now} />
+
+      <section aria-label="Today at a glance">
+        <dl className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+          <StatCard label="Needs you" value={queue.awaiting.length} tone="needs-you" />
+          <StatCard label="Running now" value={queue.running.length} tone="active" />
+          <StatCard label="Submitted, past 7 days" value={submitted} tone="submitted" />
+          <StatCard label="Prepared, waiting" value={prepared.length} />
+        </dl>
+      </section>
+
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <div className="flex min-w-0 flex-col gap-6">
+          <ReviewLists queue={queue} details={details} now={now} />
+          <PreparedList items={prepared} now={now} />
+        </div>
+        <FreshMatches matches={fresh} />
+      </div>
     </main>
   );
 }

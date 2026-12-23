@@ -1,14 +1,20 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import { saveProfileAction, type ProfileFormState } from "@/app/profile/actions";
+import { Button } from "@/components/ui/button";
+import { cardClass } from "@/components/ui/card";
+import { fieldClass as field } from "@/components/ui/field";
+import { TabSection, useTabs } from "@/components/ui/tabs";
 import type { EditableProfile } from "@/db/profiles";
 import { REGIONS } from "@/domain/regions";
+import { errorTab } from "./profile-tabs";
 
-const field =
-  "w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-black outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50";
-const legend = "text-lg font-medium";
-const box = "flex flex-col gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800";
+const legend = "float-left w-full font-heading text-lg font-semibold [&+*]:clear-left";
+const box = `flex flex-col gap-3 ${cardClass}`;
+const link = "inline-flex min-h-11 items-center self-start text-sm font-medium text-link underline";
+const remove = "inline-flex min-h-11 items-center self-start text-sm font-medium text-danger-ink underline";
+const row = "flex flex-col gap-2 rounded-xl border border-line p-3";
 
 const RACES = [
   "American Indian or Alaska Native",
@@ -25,7 +31,7 @@ function Field({ label, error, children }: { label: string; error?: string; chil
     <label className="flex flex-col gap-1 text-sm">
       {label}
       {children}
-      {error ? <span role="alert" className="text-red-600">{error}</span> : null}
+      {error ? <span role="alert" className="text-danger-ink">{error}</span> : null}
     </label>
   );
 }
@@ -56,6 +62,15 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
   const common = p?.commonAnswers;
   const err = state.fieldErrors ?? {};
   const [consent, setConsent] = useState(Boolean(eeo?.consentedAt));
+  const { active, select } = useTabs();
+
+  // A rejected save shows the first tab with a problem, unless the one on screen already has one.
+  useEffect(() => {
+    const tabs: string[] = Object.keys(state.fieldErrors ?? {}).map(errorTab);
+    if (tabs.length > 0 && !tabs.includes(active)) select(tabs[0]);
+    // Only when a new result arrives, not on every tab change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state]);
 
   const links = useRows(basics?.links ?? [], { label: "", url: "" });
   const work = useRows(p?.resumeData.work ?? [], {
@@ -70,6 +85,7 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
 
   return (
     <form action={action} className="flex flex-col gap-6">
+      <TabSection tab="basics" className="flex flex-col gap-6">
       <fieldset className={box}>
         <legend className={legend}>Basics</legend>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -96,20 +112,22 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
             <div key={r.id} className="flex gap-2">
               <input name={`link.${r.id}.label`} placeholder="GitHub" defaultValue={r.value.label} aria-label={`Link ${i + 1} label`} className={field} />
               <input name={`link.${r.id}.url`} placeholder="https://…" defaultValue={r.value.url} aria-label={`Link ${i + 1} URL`} className={field} />
-              <button type="button" onClick={() => links.remove(r.id)} className="text-sm underline">Remove</button>
+              <button type="button" onClick={() => links.remove(r.id)} className={remove}>Remove</button>
             </div>
           ))}
           {Object.keys(err).some((k) => k.startsWith("basics.links")) ? (
-            <span role="alert" className="text-sm text-red-600">Each link needs a full https:// URL.</span>
+            <span role="alert" className="text-sm text-danger-ink">Each link needs a full https:// URL.</span>
           ) : null}
-          <button type="button" onClick={links.add} className="self-start text-sm underline">Add link</button>
+          <button type="button" onClick={links.add} className={link}>Add link</button>
         </div>
       </fieldset>
+      </TabSection>
 
+      <TabSection tab="experience" className="flex flex-col gap-6">
       <fieldset className={box}>
         <legend className={legend}>Work experience</legend>
         {work.rows.map((r) => (
-          <div key={r.id} className="flex flex-col gap-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
+          <div key={r.id} className={row}>
             <div className="grid gap-2 sm:grid-cols-2">
               <Field label="Company"><input name={`work.${r.id}.company`} defaultValue={r.value.company} className={field} /></Field>
               <Field label="Title"><input name={`work.${r.id}.title`} defaultValue={r.value.title} className={field} /></Field>
@@ -124,16 +142,16 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
             <Field label="Highlights (one per line)">
               <textarea name={`work.${r.id}.highlights`} rows={3} defaultValue={r.value.highlights.join("\n")} className={field} />
             </Field>
-            <button type="button" onClick={() => work.remove(r.id)} className="self-start text-sm text-red-600 underline">Remove</button>
+            <button type="button" onClick={() => work.remove(r.id)} className={remove}>Remove</button>
           </div>
         ))}
-        <button type="button" onClick={work.add} className="self-start text-sm underline">Add position</button>
+        <button type="button" onClick={work.add} className={link}>Add position</button>
       </fieldset>
 
       <fieldset className={box}>
         <legend className={legend}>Education</legend>
         {edu.rows.map((r, i) => (
-          <div key={r.id} className="flex flex-col gap-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
+          <div key={r.id} className={row}>
             <div className="grid gap-2 sm:grid-cols-2">
               <Field label="Institution"><input name={`edu.${r.id}.institution`} defaultValue={r.value.institution} className={field} /></Field>
               <Field label="Degree"><input name={`edu.${r.id}.degree`} defaultValue={r.value.degree} className={field} /></Field>
@@ -142,10 +160,10 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
               <Field label="Start"><input name={`edu.${r.id}.startDate`} type="month" defaultValue={r.value.startDate} className={field} /></Field>
               <Field label="End"><input name={`edu.${r.id}.endDate`} type="month" defaultValue={r.value.endDate} className={field} /></Field>
             </div>
-            <button type="button" onClick={() => edu.remove(r.id)} className="self-start text-sm text-red-600 underline">Remove</button>
+            <button type="button" onClick={() => edu.remove(r.id)} className={remove}>Remove</button>
           </div>
         ))}
-        <button type="button" onClick={edu.add} className="self-start text-sm underline">Add education</button>
+        <button type="button" onClick={edu.add} className={link}>Add education</button>
       </fieldset>
 
       <fieldset className={box}>
@@ -154,7 +172,9 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
           <textarea name="skills" rows={4} defaultValue={skillsText} className={field} />
         </Field>
       </fieldset>
+      </TabSection>
 
+      <TabSection tab="answers" className="flex flex-col gap-6">
       <fieldset className={box}>
         <legend className={legend}>Application preferences</legend>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -192,7 +212,7 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
 
       <fieldset className={box}>
         <legend className={legend}>Common application answers</legend>
-        <p className="text-sm text-neutral-600">
+        <p className="text-sm text-muted">
           Used to answer screening questions that nearly every application asks. Anything left as “Not set” is handed to you
           during the run. Not part of the EEO section.
         </p>
@@ -277,7 +297,7 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
 
       <fieldset className={box}>
         <legend className={legend}>Compliance questions</legend>
-        <p className="text-sm text-neutral-600">
+        <p className="text-sm text-muted">
           These are statements you make to an employer, so only your own answer is used; AI never answers them. “Not set”
           hands the question to you.
         </p>
@@ -286,39 +306,39 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
             <select name="governmentOfficial" defaultValue={tri(common?.governmentOfficial)} className={field}>
               <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
             </select>
-            <span className="text-neutral-600">Now or in the past 5 years. Also answers “ever” wordings, so leave Not set if you were one longer ago.</span>
+            <span className="text-muted">Now or in the past 5 years. Also answers “ever” wordings, so leave Not set if you were one longer ago.</span>
           </Field>
           <Field label="Is a close relative a government official?" error={err["common.relativeOfGovernmentOfficial"]}>
             <select name="relativeOfGovernmentOfficial" defaultValue={tri(common?.relativeOfGovernmentOfficial)} className={field}>
               <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
             </select>
-            <span className="text-neutral-600">For example a parent, child, sibling or partner.</span>
+            <span className="text-muted">For example a parent, child, sibling or partner.</span>
           </Field>
           <Field label="Any conflict of interest?" error={err["common.conflictOfInterest"]}>
             <select name="conflictOfInterest" defaultValue={tri(common?.conflictOfInterest)} className={field}>
               <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
             </select>
-            <span className="text-neutral-600">You or a close relative have a role or financial interest in the employer’s competitor, customer or vendor. One answer for every employer.</span>
+            <span className="text-muted">You or a close relative have a role or financial interest in the employer’s competitor, customer or vendor. One answer for every employer.</span>
           </Field>
           <Field label="Referred by a senior leader?" error={err["common.referredBySeniorLeader"]}>
             <select name="referredBySeniorLeader" defaultValue={tri(common?.referredBySeniorLeader)} className={field}>
               <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
             </select>
-            <span className="text-neutral-600">A senior leader or decision-maker referred you. One answer for every employer.</span>
+            <span className="text-muted">A senior leader or decision-maker referred you. One answer for every employer.</span>
           </Field>
           <Field label="How often you use AI tools" error={err["common.aiToolsUsage"]}>
             <select name="aiToolsUsage" defaultValue={common?.aiToolsUsage ?? ""} className={field}>
               <option value="">Not set</option><option value="none">I don’t use them</option><option value="occasionally">Occasionally</option>
               <option value="regularly">Regularly (weekly)</option><option value="daily">Daily</option><option value="builds">I build or automate things with AI</option>
             </select>
-            <span className="text-neutral-600">Picks the closest choice on multiple-choice questions.</span>
+            <span className="text-muted">Picks the closest choice on multiple-choice questions.</span>
           </Field>
         </div>
       </fieldset>
 
       <fieldset className={box}>
         <legend className={legend}>Acknowledgments (you&apos;re agreeing to these)</legend>
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+        <p className="text-sm text-muted">
           Off by default: these are left for you. Anything confirmed for you is listed on the review screen. Marketing
           opt-ins and background check consents are never accepted for you.
         </p>
@@ -331,7 +351,7 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
           <input type="checkbox" name="autoAcceptArbitration" defaultChecked={common?.autoAcceptArbitration ?? false} />
           Automatically accept arbitration agreements
         </label>
-        <p className="text-sm text-amber-700 dark:text-amber-400">
+        <p className="text-sm text-warn-ink">
           Arbitration agreements usually waive your right to sue in court or join a class action.
         </p>
         <Field label="Your name, as you sign it" error={err["common.eSignatureName"]}>
@@ -346,12 +366,12 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
       <fieldset className={box}>
         <legend className={legend}>Voluntary self-identification (EEO)</legend>
         {p?.eeoUnreadable ? (
-          <p role="alert" className="text-sm text-amber-700 dark:text-amber-400">
+          <p role="alert" className="text-sm text-warn-ink">
             Your saved EEO answers couldn&apos;t be read with the current encryption key, so they are shown as declined. Re-enter
             them and save to store them again. Old answers can only be recovered with the key that encrypted them.
           </p>
         ) : null}
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+        <p className="text-sm text-muted">
           Optional. By default every EEO question is answered “Decline to self-identify”. Answers below are used only
           if you tick the box, and unticking it resets them all to decline.
         </p>
@@ -393,17 +413,12 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
           ))}
         </div>
       </fieldset>
+      </TabSection>
 
-      <div className="flex items-center gap-4">
-        <button
-          type="submit"
-          disabled={pending}
-          className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60 dark:bg-zinc-50 dark:text-black"
-        >
-          {pending ? "Saving…" : "Save profile"}
-        </button>
-        {state.ok ? <span role="status" className="text-sm text-green-700">Saved.</span> : null}
-        {state.error ? <span role="alert" className="text-sm text-red-600">{state.error}</span> : null}
+      <div className="sticky bottom-3 z-10 flex flex-wrap items-center gap-4 rounded-2xl border border-line bg-card p-3 shadow-sm max-md:bottom-[calc(4rem+env(safe-area-inset-bottom))]">
+        <Button type="submit" variant="primary" disabled={pending}>{pending ? "Saving…" : "Save profile"}</Button>
+        {state.ok ? <span role="status" className="text-sm text-link">Saved.</span> : null}
+        {state.error ? <span role="alert" className="text-sm text-danger-ink">{state.error}</span> : null}
       </div>
     </form>
   );

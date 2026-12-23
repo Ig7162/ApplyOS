@@ -1,9 +1,10 @@
 import { deleteLearnedAnswerAction, updateLearnedAnswerAction } from "@/app/profile/learned-actions";
+import { Button } from "@/components/ui/button";
+import { cardClass } from "@/components/ui/card";
+import { fieldClass as input } from "@/components/ui/field";
 import { db } from "@/db";
 import { listLearnedAnswers, type SavedAnswerRow } from "@/db/learned-answers";
 
-const input = "rounded border border-zinc-300 bg-transparent px-2 py-1 text-sm dark:border-zinc-700";
-const button = "rounded border border-zinc-300 px-3 py-1 text-sm dark:border-zinc-700";
 
 function Field({ answer }: { answer: SavedAnswerRow }) {
   const { kind, values, optionsSeen, label } = answer;
@@ -43,9 +44,9 @@ function Field({ answer }: { answer: SavedAnswerRow }) {
 export async function LearnedAnswers({ userId }: { userId: string }) {
   const answers = await listLearnedAnswers(db, userId);
   return (
-    <section aria-labelledby="learned-title" className="flex flex-col gap-3">
+    <section aria-labelledby="learned-title" className={`${cardClass} flex flex-col gap-3`}>
       <h2 id="learned-title" className="text-lg font-semibold">Saved answers from your applications</h2>
-      <p className="text-sm text-zinc-500">
+      <p className="text-sm text-muted">
         What you filled in yourself when a run needed you. The same question is answered this way next time.
       </p>
       {answers.length === 0 ? <p className="text-sm">Nothing saved yet.</p> : null}
@@ -53,12 +54,12 @@ export async function LearnedAnswers({ userId }: { userId: string }) {
         {answers.map((a) => (
           <li key={a.id} className="flex flex-col gap-2">
             <p className="text-sm font-medium">{a.label}</p>
-            <p className="text-xs text-zinc-500">Used {a.timesUsed} {a.timesUsed === 1 ? "time" : "times"}</p>
+            <p className="text-xs text-muted">Used {a.timesUsed} {a.timesUsed === 1 ? "time" : "times"}</p>
             <form key={a.updatedAt?.getTime()} action={updateLearnedAnswerAction} className="flex flex-wrap items-center gap-2">
               <input type="hidden" name="id" value={a.id} />
               <Field answer={a} />
-              <button type="submit" className={button}>Save</button>
-              <button type="submit" formAction={deleteLearnedAnswerAction} className={button}>Delete</button>
+              <Button type="submit">Save</Button>
+              <Button type="submit" variant="danger" formAction={deleteLearnedAnswerAction}>Delete</Button>
             </form>
           </li>
         ))}

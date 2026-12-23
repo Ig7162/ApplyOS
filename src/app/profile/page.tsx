@@ -1,25 +1,48 @@
 import { Suspense } from "react";
+import { RunCapForm } from "@/components/jobs/run-cap-form";
 import { PageSkeleton } from "@/components/page-skeleton";
-import Link from "next/link";
-import { db } from "@/db";
-import { EeoKeyMissingError } from "@/db/eeo-storage";
-import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
-import { getAutoSubmitSettings } from "@/db/submissions";
-import { getParkAfterMinutes } from "@/db/prepared";
-import { ParkAfterForm } from "@/components/profile/park-after-form";
-import { NEVER_AUTO_SUBMITTED } from "@/domain/auto-submit-gate";
 import { AutoSubmitForm } from "@/components/profile/auto-submit-form";
+import { profileCompleteness, type Completeness } from "@/components/profile/completeness";
 import { LearnedAnswers } from "@/components/profile/learned-answers";
+import { ParkAfterForm } from "@/components/profile/park-after-form";
 import { PhoneApp } from "@/components/profile/phone-app";
-import { getPushEnabled } from "@/db/push-subscriptions";
-import { loadPushEnv } from "@/lib/push-env";
 import { PortfolioSection } from "@/components/profile/portfolio-section";
 import { ProfileForm } from "@/components/profile/profile-form";
+import { PROFILE_TABS } from "@/components/profile/profile-tabs";
 import { ResumeUpload } from "@/components/profile/resume-upload";
-import { ProfileTailoring } from "@/components/resume/profile-tailoring";
+import { ProfileTailoring, ProjectList } from "@/components/resume/profile-tailoring";
+import { cardClass } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
+import { ProgressBar } from "@/components/ui/progress-bar";
+import { Tabs, TabSection } from "@/components/ui/tabs";
+import { db } from "@/db";
+import { EeoKeyMissingError } from "@/db/eeo-storage";
+import { getParkAfterMinutes } from "@/db/prepared";
+import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
+import { getPushEnabled } from "@/db/push-subscriptions";
+import { getDailyRunCap, getRunsUsedToday } from "@/db/run-quota";
+import { getAutoSubmitSettings } from "@/db/submissions";
+import { NEVER_AUTO_SUBMITTED } from "@/domain/auto-submit-gate";
+import { loadPushEnv } from "@/lib/push-env";
 import { verifySession } from "@/lib/session";
 import { signStorageKey } from "@/lib/storage";
 import { storageSigningSecret } from "@/lib/storage-server";
+
+const main = "mx-auto flex w-full max-w-[74rem] flex-1 flex-col gap-6 p-4 sm:p-8 lg:px-10";
+const panel = "flex flex-col gap-6 pt-6";
+
+function CompletenessMeter({ percent, missing }: Completeness) {
+  return (
+    <div className={`${cardClass} !rounded-xl !px-3.5 !py-2.5`}>
+      <div className="flex items-center gap-2.5 text-sm">
+        <span className="text-muted">Profile complete</span>
+        <ProgressBar label="Profile complete" value={percent} className="w-28" />
+        <span className="font-semibold">{percent}%</span>
+      </div>
+      {missing.length > 0 ? <p className="mt-1 max-w-xs text-xs text-muted">Still empty: {missing.join(", ")}</p> : null}
+    </div>
+  );
+}
 
 async function ProfileContent() {
   const session = await verifySession();
@@ -29,45 +52,64 @@ async function ProfileContent() {
   } catch (err) {
     if (!(err instanceof EeoKeyMissingError)) throw err;
     return (
-      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 p-8">
-        <h1 className="text-2xl font-semibold">Profile &amp; resume</h1>
-        <p role="alert" className="text-sm text-red-600">
+      <main className={main}>
+        <PageHeader title="Profile" />
+        <p role="alert" className="text-sm text-danger-ink">
           Your saved EEO answers are encrypted, but EEO_ENCRYPTION_KEY is missing on the server, so the profile can&apos;t be opened.
           Put the key back in .env and restart the app. Without the original key those answers cannot be recovered.
         </p>
       </main>
     );
   }
+  const now = new Date();
   const autoSubmit = await getAutoSubmitSettings(db, session.userId);
   const parkAfter = await getParkAfterMinutes(db, session.userId);
   const pushEnabled = await getPushEnabled(db, session.userId);
+  const runCap = await getDailyRunCap(db, session.userId);
+  const runsUsed = await getRunsUsedToday(db, session.userId, now);
   const resumeUrl = profile?.baseResumeKey
     ? `/api/files/${signStorageKey(storageSigningSecret(), profile.baseResumeKey, 300)}`
     : null;
 
   return (
-    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 p-4 pt-14 sm:p-8">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-semibold">Profile &amp; resume</h1>
-        <nav className="flex gap-4">
-          <a href="#phone" className="tap text-sm underline">Phone app</a>
-          <Link href="/dashboard" className="tap text-sm underline">Back to dashboard</Link>
-        </nav>
-      </header>
-      <ProfileForm
-        defaults={{
-          fullName: profile?.resumeData.basics.fullName ?? session.name,
-          email: profile?.resumeData.basics.email ?? session.email,
-          profile,
-        }}
+    <main className={main}>
+      <PageHeader
+        title="Profile"
+        subtitle="Everything ApplyOS uses to fill applications for you."
+        actions={<CompletenessMeter {...profileCompleteness(profile)} />}
       />
-      <ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />
-      <ProfileTailoring userId={session.userId} />
-      <PortfolioSection />
-      <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
-      <ParkAfterForm minutes={parkAfter} />
-      <LearnedAnswers userId={session.userId} />
-      <PhoneApp vapidPublicKey={loadPushEnv().vapid?.publicKey ?? null} enabled={pushEnabled} />
+      <Tabs label="Profile sections" tabs={PROFILE_TABS}>
+        <div className={panel}>
+          <TabSection tab={["basics", "experience", "answers"]} className="flex max-w-3xl flex-col gap-6">
+            <ProfileForm
+              defaults={{
+                fullName: profile?.resumeData.basics.fullName ?? session.name,
+                email: profile?.resumeData.basics.email ?? session.email,
+                profile,
+              }}
+            />
+          </TabSection>
+          <TabSection tab="answers" className="max-w-3xl">
+            <LearnedAnswers userId={session.userId} />
+          </TabSection>
+          <TabSection tab="projects" className="flex max-w-3xl flex-col gap-6">
+            <ProjectList userId={session.userId} />
+            <PortfolioSection />
+          </TabSection>
+          <TabSection tab="resume">
+            <ProfileTailoring userId={session.userId} upload={<ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />} />
+          </TabSection>
+          <TabSection tab="automation" className="flex max-w-3xl flex-col gap-6">
+            <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
+            <ParkAfterForm minutes={parkAfter} />
+            <section aria-labelledby="run-cap-title" className={`${cardClass} flex flex-col gap-3`}>
+              <h2 id="run-cap-title" className="text-lg font-semibold">Daily run limit</h2>
+              <RunCapForm cap={runCap} used={runsUsed} />
+            </section>
+            <PhoneApp vapidPublicKey={loadPushEnv().vapid?.publicKey ?? null} enabled={pushEnabled} />
+          </TabSection>
+        </div>
+      </Tabs>
     </main>
   );
 }

@@ -1,8 +1,8 @@
 /** Owner-scoped reads for the review queue (/review) and its nav badge. */
-import { and, asc, count, eq, inArray } from "drizzle-orm";
+import { and, asc, count, eq, gte, inArray } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { listReportCounts } from "@/db/run-reports";
-import { applications } from "@/db/schema";
+import { applications, tailoredResumes } from "@/db/schema";
 import type { ReportCounts } from "@/domain/fill-report";
 import type { HumanReason } from "@/domain/application-transition";
 
@@ -63,4 +63,32 @@ export async function countAwaitingReview(db: Db, userId: string): Promise<numbe
     .from(applications)
     .where(and(eq(applications.userId, userId), eq(applications.status, "AWAITING_HUMAN")));
   return row?.n ?? 0;
+}
+
+export async function countSubmittedSince(db: Db, userId: string, since: Date): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(applications)
+    .where(and(eq(applications.userId, userId), eq(applications.status, "SUBMITTED"), gte(applications.submittedAt, since)));
+  return row?.n ?? 0;
+}
+
+export interface ReviewCardDetail {
+  jobUrl: string;
+  /** A tailored resume is written and not yet approved. */
+  draftResume: boolean;
+}
+
+/** What a review card shows beyond the queue row. Ids that are not this user's are absent. */
+export async function getReviewCardDetails(db: Db, userId: string, ids: readonly string[]): Promise<Map<string, ReviewCardDetail>> {
+  if (ids.length === 0) return new Map();
+  const [apps, drafts] = await Promise.all([
+    db.select({ id: applications.id, jobUrl: applications.jobUrl }).from(applications).where(and(eq(applications.userId, userId), inArray(applications.id, [...ids]))),
+    db
+      .select({ applicationId: tailoredResumes.applicationId })
+      .from(tailoredResumes)
+      .where(and(eq(tailoredResumes.userId, userId), eq(tailoredResumes.status, "DRAFT"), inArray(tailoredResumes.applicationId, [...ids]))),
+  ]);
+  const drafted = new Set(drafts.map((d) => d.applicationId));
+  return new Map(apps.map((a) => [a.id, { jobUrl: a.jobUrl, draftResume: drafted.has(a.id) }]));
 }

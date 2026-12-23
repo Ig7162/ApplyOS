@@ -30,6 +30,8 @@ const schema = z.object({
   WORKER_HOST_ID: z.string().default("local"),
   /** Set by scripts/apply-patch.sh. The logger stamps it on every line ("dev" when unset). */
   BUILD_ID: blankAsUnset(z.string().trim().optional()),
+  /** Key-moment screenshots of a run (personal data, 30-day retention). Off unless set to true. */
+  RUN_SNAPSHOTS: bool,
   /** Proxy that every runner browser must use. Required in production; the runner network has no other way out. */
   RUNNER_EGRESS_PROXY: z.string().url().optional(),
   /** Hosts Chromium may reach directly, `;` separated (dev: the fixture site). Must stay empty in production. */
@@ -67,6 +69,11 @@ const schema = z.object({
   AUTO_QUEUE_SCORE: blankAsUnset(z.coerce.number().int().min(0).max(100).default(80)),
   /** Weekly suggestions of companies from a public new-grad list on GitHub. */
   FEED_DISCOVERY_ENABLED: boolDefaultTrue,
+
+  /** Startup discovery: public startup lists (the unofficial yc-oss list), resolved to job boards a batch at a time. Off by default. */
+  STARTUP_DISCOVERY_ENABLED: bool,
+  /** Most job-board requests one discovery run may make. */
+  STARTUP_REQUEST_BUDGET: positive(800),
 
   /** AI step (server-only keys; never log them). No key and no OLLAMA_MODEL = the step is off. */
   GROQ_API_KEY: secret,

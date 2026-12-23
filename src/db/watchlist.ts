@@ -1,7 +1,7 @@
 /** A user's watched companies. Every read and write of job_watch_companies is scoped by userId. */
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
-import { ensureStarterSources, MAX_JOB_SOURCES } from "@/db/jobs";
+import { countJobSources, ensureStarterSources, MAX_JOB_SOURCES } from "@/db/jobs";
 import { jobSources, jobWatchCompanies, userSettings } from "@/db/schema";
 import type { DiscoveredBoard } from "@/domain/feed-discovery";
 import { parseWatchInput, type WatchAts } from "@/domain/watch-url";
@@ -23,8 +23,7 @@ async function ensureSource(db: Db, ats: WatchAts, token: string, name: string, 
     }
     return true;
   }
-  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(jobSources);
-  if ((n ?? 0) >= MAX_JOB_SOURCES) return false;
+  if ((await countJobSources(db)) >= MAX_JOB_SOURCES) return false;
   await db.insert(jobSources).values({ ats, slug: token, label: name }).onConflictDoNothing({ target: [jobSources.ats, jobSources.slug] });
   return true;
 }
@@ -117,7 +116,7 @@ export async function suggestCompanies(db: Db, userId: string, boards: readonly 
   if (fresh.length > 0) {
     await db
       .insert(jobWatchCompanies)
-      .values(fresh.map((b) => ({ userId, ats: b.ats, token: b.token, name: b.token, addedVia: "discovered" as const, suggested: true, enabled: false })))
+      .values(fresh.map((b) => ({ userId, ats: b.ats, token: b.token, name: b.name ?? b.token, addedVia: "discovered" as const, suggested: true, enabled: false })))
       .onConflictDoNothing();
   }
   return fresh.length;

@@ -29,6 +29,7 @@ import type { GateSnapshot } from "@/domain/auto-submit-gate";
 import type { ReportCounts } from "@/domain/fill-report";
 import type { JobSignals } from "@/domain/job-signals";
 import type { ResumeFacts } from "@/domain/resume-facts";
+import type { StepCounts, StepKind } from "@/domain/run-timeline";
 import type { LintReport } from "@/domain/resume-lint";
 import type { TailoredResume } from "@/domain/resume-tailor";
 import type { PreparedEnvelope } from "@/lib/prepared-crypto";
@@ -582,6 +583,8 @@ export const jobSources = pgTable(
     feedCheckedAt: tstz("feed_checked_at"),
     feedBackoffUntil: tstz("feed_backoff_until"),
     feedFailures: integer("feed_failures").notNull().default(0),
+    /** Created by startup discovery: counted against MAX_STARTUP_SOURCES, not MAX_JOB_SOURCES. */
+    startup: boolean("startup").notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -589,6 +592,48 @@ export const jobSources = pgTable(
     uniqueIndex("job_sources_ats_slug_uq").on(t.ats, t.slug),
     index("job_sources_enabled_synced_idx").on(t.enabled, t.lastSyncedAt),
     check("job_sources_failures_nonneg", sql`${t.consecutiveFailures} >= 0`),
+  ],
+);
+
+/**
+ * One company from a public startup list (domain/startups.ts) and where finding its job board stands. Shared, public
+ * data only. `sourceId` links it to the board its roles come from; one company per board.
+ */
+export const startupCompanies = pgTable(
+  "startup_companies",
+  {
+    id: id(),
+    /** Which list: "yc". */
+    source: text("source").notNull(),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    websiteHost: text("website_host"),
+    /** e.g. "W24". */
+    batch: text("batch"),
+    stage: text("stage"),
+    teamSize: integer("team_size"),
+    industries: jsonb("industries").$type<string[]>().notNull(),
+    /** Resolution order: 0 North Carolina, 1 elsewhere in the US or remote, 2 the rest. */
+    priority: integer("priority").notNull(),
+    launchedAt: tstz("launched_at"),
+    /** Still active and hiring in the last list read. */
+    active: boolean("active").notNull().default(true),
+    listedAt: tstz("listed_at").notNull(),
+    boardAts: jobSourceAts("board_ats"),
+    boardToken: text("board_token"),
+    sourceId: uuid("source_id").references(() => jobSources.id, { onDelete: "set null" }),
+    lastTriedAt: tstz("last_tried_at"),
+    /** found | none | error | capped | duplicate; null = never tried. */
+    outcome: text("outcome"),
+    failures: integer("failures").notNull().default(0),
+    nextTryAt: tstz("next_try_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("startup_companies_source_slug_uq").on(t.source, t.slug),
+    uniqueIndex("startup_companies_job_source_uq").on(t.sourceId),
+    index("startup_companies_due_idx").on(t.active, t.nextTryAt, t.priority),
   ],
 );
 
@@ -747,6 +792,8 @@ export const userSettings = pgTable(
     feedEmailAlerts: boolean("feed_email_alerts").notNull().default(false),
     autoQueue: boolean("auto_queue").notNull().default(false),
     feedDigestAt: tstz("feed_digest_at"),
+    /** Opt-in: startups with matching roles are added to the watchlist instead of only suggested. */
+    autoWatchStartups: boolean("auto_watch_startups").notNull().default(false),
     /** How long a run waits for an absent user before the filled form is parked (domain/prepared.ts). */
     parkAfterMinutes: integer("park_after_minutes").notNull().default(10),
     watchlistSeededAt: tstz("watchlist_seeded_at"),
@@ -758,6 +805,9 @@ export const userSettings = pgTable(
     autoSubmitBlockedCompanies: text("auto_submit_blocked_companies").array().notNull().default(sql`'{}'::text[]`),
     /** Web Push on the user's subscribed devices. Without a subscription nothing is sent either way. */
     pushEnabled: boolean("push_enabled").notNull().default(true),
+    /** Assumptions behind the "time saved" ESTIMATE (domain/analytics.ts); the user can change them. */
+    manualSecondsPerField: integer("manual_seconds_per_field").notNull().default(20),
+    manualOverheadSeconds: integer("manual_overhead_seconds").notNull().default(180),
     updatedAt: updatedAt(),
   },
   (t) => [
@@ -765,6 +815,8 @@ export const userSettings = pgTable(
     check("user_settings_daily_run_cap_range", sql`${t.dailyRunCap} between 1 and 100`),
     check("user_settings_auto_submit_cap_range", sql`${t.autoSubmitDailyCap} between 1 and 50`),
     check("user_settings_auto_submit_blocked_max", sql`cardinality(${t.autoSubmitBlockedCompanies}) <= 100`),
+    check("user_settings_manual_field_range", sql`${t.manualSecondsPerField} between 1 and 600`),
+    check("user_settings_manual_overhead_range", sql`${t.manualOverheadSeconds} between 0 and 3600`),
   ],
 );
 
@@ -1008,3 +1060,38 @@ export const referralAsks = pgTable(
 
 export type Contact = typeof contacts.$inferSelect;
 export type ReferralAsk = typeof referralAsks.$inferSelect;
+
+/**
+ * The run timeline (domain/run-timeline.ts): what happened in each attempt. Labels are sanitized field or page names,
+ * never values. `snapshot_key` points at an optional screenshot (personal data, cleared after 30 days).
+ */
+export const runSteps = pgTable(
+  "run_steps",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    applicationId: uuid("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    attempt: integer("attempt").notNull(),
+    seq: integer("seq").notNull(),
+    at: tstz("at").notNull(),
+    kind: text("kind").$type<StepKind>().notNull(),
+    label: text("label"),
+    counts: jsonb("counts").$type<StepCounts>(),
+    /** On the step that closes a wait: whether the user did anything during it. */
+    acted: boolean("acted"),
+    snapshotKey: text("snapshot_key"),
+  },
+  (t) => [
+    uniqueIndex("run_steps_app_attempt_seq_uq").on(t.applicationId, t.attempt, t.seq),
+    index("run_steps_user_app_idx").on(t.userId, t.applicationId),
+    index("run_steps_at_idx").on(t.at),
+    check(
+      "run_steps_kind_valid",
+      sql`${t.kind} in ('OPENED','PAGE','FIELD_FILLED','AI_ANSWERED','RESUME_UPLOADED','WAITING_FOR_YOU','RESUMED','SUBMITTED','PARKED','FAILED')`,
+    ),
+  ],
+);
