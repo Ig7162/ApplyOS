@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
-import { getProfileFacts, getTailoringState, rejectTailored, saveResumeFacts, setTailoringEnabled, setTailoringState } from "@/db/tailored-resumes";
+import { getProfileFacts, getTailoringState, rejectTailored, saveResumeFacts, saveTailorSettings, setTailoringState } from "@/db/tailored-resumes";
 import { cleanPostingText } from "@/domain/job-posting";
 import { resumeFactsSchema, workKey } from "@/domain/resume-facts";
 import { getRedis, getResumeTailorQueue } from "@/lib/queue-server";
@@ -23,6 +23,7 @@ export interface TailorActionState {
 // Every action re-verifies the session and scopes by owner: Server Actions are public endpoints.
 
 const uuid = z.string().uuid();
+const settingsSchema = z.object({ tailorResume: z.literal("on").optional(), autoUse: z.literal("on").optional() });
 const text = (fd: FormData, key: string): string => {
   const v = fd.get(key);
   return typeof v === "string" ? v.trim() : "";
@@ -32,7 +33,9 @@ const livePath = (id: string) => `/applications/${id}/live`;
 
 export async function setTailoringAction(_prev: TailorActionState, fd: FormData): Promise<TailorActionState> {
   const { userId } = await verifySession();
-  await setTailoringEnabled(db, userId, fd.get("tailorResume") === "on");
+  const parsed = settingsSchema.safeParse({ tailorResume: fd.get("tailorResume") ?? undefined, autoUse: fd.get("autoUse") ?? undefined });
+  if (!parsed.success) return { error: "Invalid request." };
+  await saveTailorSettings(db, userId, { tailorResume: parsed.data.tailorResume === "on", autoUse: parsed.data.autoUse === "on" });
   revalidatePath("/profile");
   return { ok: true, message: "Saved." };
 }

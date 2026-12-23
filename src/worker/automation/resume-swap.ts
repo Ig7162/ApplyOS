@@ -91,7 +91,13 @@ export async function* withResumeSwap(
     ctx.profile.resume = file;
     return { status: "DEFERRED" };
   };
-  const steps = inner({ use: (t) => void (target = t), done: () => void (passed = true) });
+  const steps = inner({
+    use: (t) => {
+      target = t;
+      ctx.profile.resumeReached = true;
+    },
+    done: () => void (passed = true),
+  });
   for await (const step of steps) {
     // A handoff from an adapter this one delegated to already carries its own.
     yield step.kind === "NEEDS_HUMAN" && !step.replaceResume ? { ...step, replaceResume } : step;

@@ -282,7 +282,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       const posting = ai
         ? await visitForDescription(page, ashbyPostingUrl(jobUrl), { selectors: ASHBY_DESCRIPTION, bodyFallback: true }, { ats: "ashby", signal, log, sleep, settleLoadMs, settleIdleMs })
         : null;
-      if (posting) onDescription?.(posting);
+      if (posting) await onDescription?.(posting);
       await gotoWithRetry(page, ashbyApplicationUrl(jobUrl), { sleep, signal, log });
       await page.waitForLoadState("domcontentloaded");
       yield* clearBlockers();

@@ -98,7 +98,7 @@ async function main() {
   // Tailoring writes a whole resume, so it gets a longer model timeout than a form answer.
   const tailorAi = createAiRuntime(env, { fetch: (url, init) => fetch(url, init), redis, clock: realClock, timeoutMs: 90_000 });
   const tailorQueue = createResumeTailorQueue(createRedis(env.REDIS_URL, { blocking: true }));
-  const tailoring = createRunTailoring({ db, storage, queue: tailorQueue });
+  const tailoring = createRunTailoring({ db, storage, queue: tailorQueue, ai: tailorAi, log: logger, timeoutMs: env.TAILOR_INLINE_TIMEOUT_MS });
   const tailorWorker = new Worker(
     QUEUE_RESUME_TAILOR,
     (job) =>

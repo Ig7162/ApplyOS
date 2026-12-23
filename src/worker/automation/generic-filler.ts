@@ -241,7 +241,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let posting: string | null = null;
       const capture = async () => {
         if (ai && posting === null) posting = await readJobDescription(page, { selectors: DESCRIPTION_SELECTORS, bodyFallback: true }, { ats: "generic", signal, log });
-        if (posting) ctx.onDescription?.(posting);
+        if (posting) await ctx.onDescription?.(posting);
       };
 
       const visited = new Set<string>([jobUrl]);

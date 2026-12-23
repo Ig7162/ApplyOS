@@ -39,7 +39,7 @@ import { formatRunnerDiagnostics, isContainerGone, toSingleLineReason } from "..
 import { createStartStopwatch } from "../docker/start-timing";
 import { needsEgressPreflight, preflightEgress, type PreflightResult } from "../docker/egress-preflight";
 import { buildRunnerContainerSpec, runnerCdpUrl, runnerHealthUrl } from "../docker/spec";
-import type { AutomationLog, FileUpload, FormFiller, PageLike } from "../automation/types";
+import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike } from "../automation/types";
 import { parseSignalEntries, waitForHuman } from "../wait-for-human";
 
 export interface BrowserHandle {
@@ -561,6 +561,42 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     ac.signal.throwIfAborted();
     clock.start();
 
+    // "Tailor and use automatically": off, or with an approved version already in hand, nothing changes.
+    const autoTailor =
+      d.tailoring && !tailoredUsed ? await d.tailoring.autoUse(app.userId).catch((e: unknown) => (tailorFailed(e), false)) : false;
+    const profile: FillerContext["profile"] = { fullName: basics.fullName, email: basics.email, answers, resume: resumeFile };
+    let tailorTried = false;
+    const onDescription = async (text: string): Promise<void> => {
+      const tailoring = d.tailoring;
+      if (!tailoring) return;
+      if (!autoTailor || tailorTried || profile.resumeReached) {
+        // Not waited for: a draft for the user, never this upload.
+        if (!tailorTried) void tailoring.captured(app.userId, id, text).catch(tailorFailed);
+        return;
+      }
+      tailorTried = true;
+      // The model's time is bounded by its own timeout, not taken from the run's budget.
+      clock.pause();
+      try {
+        const result = await tailoring.tailorNow(app.userId, id, text, ac.signal);
+        // Unchanged if the upload point was passed meanwhile: the form holds what it was given.
+        if (result.kind === "TAILORED" && !ac.signal.aborted && !profile.resumeReached) {
+          profile.resume = result.file;
+          tailoredOnForm = await getApprovedTailoredId(d.db, app.userId, id);
+        }
+      } catch (e) {
+        tailorFailed(e);
+      } finally {
+        if (watching && !ac.signal.aborted) clock.start();
+      }
+    };
+    /** No description before the upload point: say why the normal resume went out. Once. */
+    const noteNoPosting = async (): Promise<void> => {
+      if (!autoTailor || tailorTried || !profile.resumeReached) return;
+      tailorTried = true;
+      await d.tailoring?.usedDefault(app.userId, id, "NO_POSTING_BEFORE_UPLOAD").catch(tailorFailed);
+    };
+
     steps = d.filler.run({
       page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
       report: (entry) => {
@@ -572,17 +608,18 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         if (hit) replayed.set(reportLabelKey(question.label), hit.origin);
         return hit;
       },
-      profile: { fullName: basics.fullName, email: basics.email, answers, resume: resumeFile },
+      profile,
       eeo: eeoRead.eeo,
       learned,
       ...(ai ? { ai } : {}),
       ...(autoSubmitOn ? { autoSubmit: true } : {}),
-      onDescription: (text) => void d.tailoring?.captured(app.userId, id, text).catch(tailorFailed),
+      onDescription,
     });
     for (;;) {
       // Raced against the abort: a filler stuck outside Playwright (or on a hung page) must not keep the run open.
       const next = await untilAborted(steps.next(), ac.signal);
       ac.signal.throwIfAborted();
+      await noteNoPosting();
       if (next.done) break;
       const step = next.value;
       if (step.kind === "CONTINUE") continue;

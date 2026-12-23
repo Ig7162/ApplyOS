@@ -710,3 +710,64 @@ describe("resume swap during a human wait", () => {
     expect(replaceResume).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("tailor and use automatically in a run", () => {
+  const file = (text: string): FileUpload => ({ name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from(text) });
+
+  async function runWith(opts: { auto: boolean; approved?: boolean; late?: boolean; none?: boolean }) {
+    const { app } = await seedApplication(db);
+    await db.update(candidateProfiles).set({ baseResumeKey: "base" }).where(eq(candidateProfiles.userId, app.userId));
+    const tailoring = {
+      approvedResume: vi.fn(async () => (opts.approved ? file("approved") : null)),
+      captured: vi.fn(async () => {}),
+      autoUse: vi.fn(async () => opts.auto),
+      tailorNow: vi.fn(async () => ({ kind: "TAILORED" as const, file: file("tailored") })),
+      usedDefault: vi.fn(async () => {}),
+    };
+    let uploaded = "";
+    const filler: FormFiller = {
+      matches: () => true,
+      run: async function* (ctx: FillerContext) {
+        const upload = () => {
+          ctx.profile.resumeReached = true;
+          uploaded = ctx.profile.resume?.buffer.toString() ?? "";
+        };
+        if (!opts.late && !opts.none) await ctx.onDescription?.("description");
+        upload();
+        if (opts.late) await ctx.onDescription?.("description");
+        yield { kind: "SUBMITTED" };
+      },
+    };
+    await processApplicationRun(job(app.id), "t", { ...makeDeps(filler, makeDocker().docker), loadResume: async () => file("original"), tailoring });
+    return { uploaded, tailoring };
+  }
+
+  it("setting off: the normal resume, and a draft queued as before", async () => {
+    const { uploaded, tailoring } = await runWith({ auto: false });
+    expect(uploaded).toBe("original");
+    expect(tailoring.tailorNow).not.toHaveBeenCalled();
+    expect(tailoring.captured).toHaveBeenCalledOnce();
+  });
+
+  it("setting on: the tailored resume is what gets uploaded", async () => {
+    const { uploaded, tailoring } = await runWith({ auto: true });
+    expect(uploaded).toBe("tailored");
+    expect(tailoring.captured).not.toHaveBeenCalled();
+    expect(tailoring.usedDefault).not.toHaveBeenCalled();
+  });
+
+  it("an approved resume wins: nothing is regenerated", async () => {
+    const { uploaded, tailoring } = await runWith({ auto: true, approved: true });
+    expect(uploaded).toBe("approved");
+    expect(tailoring.tailorNow).not.toHaveBeenCalled();
+  });
+
+  it("a description after the upload point, or none, means the normal resume with a note", async () => {
+    for (const opts of [{ late: true }, { none: true }]) {
+      const { uploaded, tailoring } = await runWith({ auto: true, ...opts });
+      expect(uploaded).toBe("original");
+      expect(tailoring.tailorNow).not.toHaveBeenCalled();
+      expect(tailoring.usedDefault).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(String), "NO_POSTING_BEFORE_UPLOAD");
+    }
+  });
+});

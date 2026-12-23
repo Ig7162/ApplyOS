@@ -7,6 +7,7 @@ import { KnownLink } from "@/components/network/known-link";
 import { listApplications } from "@/db/applications";
 import { listReportCounts } from "@/db/run-reports";
 import { listSubmissions } from "@/db/submissions";
+import { listAutoTailored } from "@/db/tailored-resumes";
 import { PreparedActions } from "@/components/review/prepared-list";
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
@@ -34,6 +35,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const rows = await listApplications(db, userId);
   const reports = await listReportCounts(db, userId, rows.map((r) => r.id));
   const submitted = await listSubmissions(db, userId, rows.map((r) => r.id));
+  const autoTailored = await listAutoTailored(db, userId, rows.map((r) => r.id));
   const known = await countContactsByCompany(db, userId, rows.map((r) => r.company));
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
@@ -53,6 +55,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
           {rows.map((r) => {
             const counts = reports.get(r.id);
             const submission = submitted.get(r.id);
+            const resumeId = autoTailored.get(r.id);
             return (
             <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
               <div className="flex min-w-0 flex-col">
@@ -83,6 +86,12 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                 {r.status === "FAILED" && r.failureCode === "PREPARED" ? <PreparedActions id={r.id} /> : null}
                 {r.status === "FAILED" && r.failureCode !== "PREPARED" && !submission ? <IdForm id={r.id} action={retryApplicationAction}>Retry</IdForm> : null}
               </div>
+              {resumeId ? (
+                <p className="w-full text-xs">
+                  Tailored automatically ·{" "}
+                  <a className="underline" href={`/api/tailored-resumes/${resumeId}/preview`} target="_blank" rel="noopener noreferrer">Preview</a>
+                </p>
+              ) : null}
               {submission?.submittedAt ? (
                 <Link href={`/applications/${r.id}/live`} className="w-full text-xs underline">Submitted automatically · view screenshots</Link>
               ) : null}

@@ -90,6 +90,8 @@ export interface FillerContext {
     email: string;
     answers: CandidateAnswers;
     resume: FileUpload | null;
+    /** Set once a filler reaches a resume field: a resume tailored after that would not be on the form. */
+    resumeReached?: boolean;
   };
   /**
    * Decrypted voluntary self-ID answers, present ONLY when the user consented and the answers could be read. Sensitive:
@@ -104,8 +106,11 @@ export interface FillerContext {
    */
   prepared?: (question: LearnedQuestion & { multi?: boolean | undefined; maxLength?: number | undefined }) => LearnedHit | null;
   log?: AutomationLog;
-  /** Called with the job description once it has been read (used to tailor the resume). */
-  onDescription?: (text: string) => void;
+  /**
+   * Called with the job description once it has been read (used to tailor the resume). Fillers MUST await it: with
+   * automatic tailoring it replaces `profile.resume` before the upload. It never throws.
+   */
+  onDescription?: (text: string) => void | Promise<void>;
   /** Records one field for the review screen. Build entries with `reportEntry` (it sanitizes values). Never log them. */
   report?: (entry: FillReportEntry) => void;
   /** The AI step for fields the rules cannot answer. Absent = no AI (no provider configured). */

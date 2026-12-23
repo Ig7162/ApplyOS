@@ -741,6 +741,8 @@ export const userSettings = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     dailyRunCap: integer("daily_run_cap").notNull().default(25),
     tailorResume: boolean("tailor_resume").notNull().default(false),
+    /** Opt-in: a run writes the tailored resume and uploads it without the user reading it. Needs tailorResume. */
+    tailorAutoUse: boolean("tailor_auto_use").notNull().default(false),
     /** Real-time feed opt-ins: both off until the user turns them on. */
     feedEmailAlerts: boolean("feed_email_alerts").notNull().default(false),
     autoQueue: boolean("auto_queue").notNull().default(false),
@@ -852,7 +854,7 @@ export const resumeFacts = pgTable("resume_facts", {
   updatedAt: updatedAt(),
 });
 
-/** One resume written for one application. Only an APPROVED one is ever uploaded. Holds personal data: never log it. */
+/** One resume written for one application. Only an APPROVED one is ever uploaded (by the user, or see autoApproved). Holds personal data: never log it. */
 export const tailoredResumes = pgTable(
   "tailored_resumes",
   {
@@ -864,6 +866,8 @@ export const tailoredResumes = pgTable(
       .notNull()
       .references(() => applications.id, { onDelete: "cascade" }),
     status: tailoredResumeStatus("status").notNull().default("DRAFT"),
+    /** APPROVED by a run under tailorAutoUse, not by the user. Any later review by the user clears it. */
+    autoApproved: boolean("auto_approved").notNull().default(false),
     content: jsonb("content").$type<TailoredResume>().notNull(),
     lint: jsonb("lint").$type<LintReport>().notNull(),
     fileKey: text("file_key").notNull(),

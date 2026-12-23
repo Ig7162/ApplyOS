@@ -194,6 +194,7 @@ services:
       AI_DAILY_CALL_CAP: ${AI_DAILY_CALL_CAP:-}
       JINA_API_KEY: ${JINA_API_KEY:-}
       JOB_POSTING_FETCH: ${JOB_POSTING_FETCH:-true}
+      TAILOR_INLINE_TIMEOUT_MS: ${TAILOR_INLINE_TIMEOUT_MS:-}
       # Web Push to the phone app (optional). The web app reads the same values from .env.
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}

@@ -1138,3 +1138,22 @@ describe("swapping in a tailored resume during a handoff", () => {
     await gen.return(undefined);
   });
 });
+
+describe("job description before the resume upload", () => {
+  it("waits for onDescription, so a resume swapped in there is the one uploaded", async () => {
+    const { fake, ctx } = setup();
+    let seen = false;
+    ctx.ai = { context: { candidate: {} }, facts: {}, ask: async () => ({ ok: false, code: "CAP", provider: null }), usage: () => ({ calls: 0, byProvider: {} }) } as never;
+    ctx.onDescription = async () => {
+      seen = true;
+      await new Promise((r) => setTimeout(r, 20));
+      ctx.profile.resume = { ...resume, name: "tailored.pdf" };
+    };
+    const evaluate = fake.page.evaluate.bind(fake.page);
+    ctx.page.evaluate = (async (fn: unknown, arg: unknown) =>
+      (fn as { name?: string }).name === "extractJobDescription" ? "A real job description. ".repeat(20) : evaluate(fn as never, arg as never)) as never;
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    expect(seen).toBe(true);
+    expect(fake.files.get("#resume")?.name).toBe("tailored.pdf");
+  });
+});

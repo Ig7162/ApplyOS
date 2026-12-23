@@ -13,10 +13,30 @@ export async function isTailoringEnabled(db: Db, userId: string): Promise<boolea
 }
 
 export async function setTailoringEnabled(db: Db, userId: string, on: boolean): Promise<void> {
+  // Switching tailoring off also switches automatic use off, so it cannot come back by itself later.
+  const patch = { tailorResume: on, ...(on ? {} : { tailorAutoUse: false }) };
   await db
     .insert(userSettings)
-    .values({ userId, tailorResume: on })
-    .onConflictDoUpdate({ target: userSettings.userId, set: { tailorResume: on, updatedAt: new Date() } });
+    .values({ userId, ...patch })
+    .onConflictDoUpdate({ target: userSettings.userId, set: { ...patch, updatedAt: new Date() } });
+}
+
+/** "Tailor and use automatically": only ever true while tailoring itself is on. */
+export async function isTailorAutoUse(db: Db, userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ on: userSettings.tailorResume, auto: userSettings.tailorAutoUse })
+    .from(userSettings)
+    .where(eq(userSettings.userId, userId))
+    .limit(1);
+  return (row?.on && row.auto) ?? false;
+}
+
+export async function saveTailorSettings(db: Db, userId: string, input: { tailorResume: boolean; autoUse: boolean }): Promise<void> {
+  const patch = { tailorResume: input.tailorResume, tailorAutoUse: input.tailorResume && input.autoUse };
+  await db
+    .insert(userSettings)
+    .values({ userId, ...patch })
+    .onConflictDoUpdate({ target: userSettings.userId, set: { ...patch, updatedAt: new Date() } });
 }
 
 /** The default profile's resume and facts, for the profile page. */
@@ -122,6 +142,7 @@ export interface TailoredRow {
   content: TailoredResume;
   lint: LintReport;
   fileKey: string;
+  autoApproved: boolean;
   updatedAt: Date;
 }
 
@@ -131,6 +152,7 @@ const columns = {
   content: tailoredResumes.content,
   lint: tailoredResumes.lint,
   fileKey: tailoredResumes.fileKey,
+  autoApproved: tailoredResumes.autoApproved,
   updatedAt: tailoredResumes.updatedAt,
 };
 const parseRow = (row: TailoredRow): TailoredRow => ({ ...row, content: tailoredResumeSchema.parse(row.content), lint: lintReportSchema.parse(row.lint) });
@@ -154,7 +176,7 @@ export async function getApprovedFileKey(db: Db, userId: string, applicationId: 
 export async function insertDraft(
   db: Db,
   input: { userId: string; applicationId: string; content: TailoredResume; lint: LintReport; fileKey: string },
-): Promise<{ staleKeys: string[] }> {
+): Promise<{ id: string; staleKeys: string[] }> {
   const content = tailoredResumeSchema.parse(input.content);
   const lint = lintReportSchema.parse(input.lint);
   return db.transaction(async (tx) => {
@@ -162,8 +184,11 @@ export async function insertDraft(
       .delete(tailoredResumes)
       .where(and(owned(input.userId, input.applicationId), inArray(tailoredResumes.status, ["DRAFT", "REJECTED"])))
       .returning({ fileKey: tailoredResumes.fileKey });
-    await tx.insert(tailoredResumes).values({ userId: input.userId, applicationId: input.applicationId, content, lint, fileKey: input.fileKey });
-    return { staleKeys: stale.map((s) => s.fileKey) };
+    const [row] = await tx
+      .insert(tailoredResumes)
+      .values({ userId: input.userId, applicationId: input.applicationId, content, lint, fileKey: input.fileKey })
+      .returning({ id: tailoredResumes.id });
+    return { id: row.id, staleKeys: stale.map((s) => s.fileKey) };
   });
 }
 
@@ -184,7 +209,7 @@ export async function updateTailored(
         .set({ status: "REJECTED", updatedAt: new Date() })
         .where(and(owned(input.userId, input.applicationId), eq(tailoredResumes.status, "APPROVED")));
     }
-    await tx.update(tailoredResumes).set({ content, lint, fileKey: input.fileKey, status: input.status, updatedAt: new Date() }).where(mine);
+    await tx.update(tailoredResumes).set({ content, lint, fileKey: input.fileKey, status: input.status, autoApproved: false, updatedAt: new Date() }).where(mine);
     return true;
   });
 }
@@ -229,4 +254,59 @@ export async function getApprovedTailoredId(db: Db, userId: string, applicationI
     .where(and(owned(userId, applicationId), eq(tailoredResumes.status, "APPROVED")))
     .limit(1);
   return row?.id ?? null;
+}
+
+/**
+ * Approves a draft a run just wrote, under "Tailor and use automatically". Refused (false) when the setting was switched
+ * off meanwhile, the draft is gone or no longer a draft, or another version is already approved.
+ */
+export async function autoApproveTailored(db: Db, userId: string, applicationId: string, id: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    if (!(await isTailorAutoUse(tx as unknown as Db, userId))) return false;
+    const rows = await tx.select({ id: tailoredResumes.id, status: tailoredResumes.status }).from(tailoredResumes).where(owned(userId, applicationId)).for("update");
+    if (rows.some((r) => r.status === "APPROVED") || !rows.some((r) => r.id === id && r.status === "DRAFT")) return false;
+    await tx
+      .update(tailoredResumes)
+      .set({ status: "APPROVED", autoApproved: true, updatedAt: new Date() })
+      .where(and(owned(userId, applicationId), eq(tailoredResumes.id, id)));
+    return true;
+  });
+}
+
+/** Of these applications, those whose last run uploaded a resume tailored automatically: application id -> resume id. */
+export async function listAutoTailored(db: Db, userId: string, applicationIds: string[]): Promise<Map<string, string>> {
+  if (applicationIds.length === 0) return new Map();
+  const rows = await db
+    .select({ applicationId: tailoredResumes.applicationId, id: tailoredResumes.id })
+    .from(tailoredResumes)
+    .innerJoin(
+      applicationTailoring,
+      and(eq(applicationTailoring.applicationId, tailoredResumes.applicationId), eq(applicationTailoring.userId, userId), eq(applicationTailoring.resumeUsed, "TAILORED")),
+    )
+    .where(
+      and(
+        eq(tailoredResumes.userId, userId),
+        eq(tailoredResumes.status, "APPROVED"),
+        eq(tailoredResumes.autoApproved, true),
+        inArray(tailoredResumes.applicationId, applicationIds),
+      ),
+    );
+  return new Map(rows.map((r) => [r.applicationId, r.id]));
+}
+
+/** An audit note on a running application (reason code only, never content). No-op for someone else's application. */
+export async function recordResumeFallbackEvent(db: Db, userId: string, applicationId: string, reason: string): Promise<void> {
+  const [mine] = await db
+    .select({ id: applications.id })
+    .from(applications)
+    .where(and(eq(applications.id, applicationId), eq(applications.userId, userId)))
+    .limit(1);
+  if (!mine) return;
+  await db.insert(applicationEvents).values({
+    applicationId,
+    fromStatus: "RUNNING",
+    toStatus: "RUNNING",
+    actor: "WORKER",
+    message: `Used your normal resume: ${reason}`,
+  });
 }

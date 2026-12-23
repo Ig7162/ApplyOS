@@ -267,7 +267,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           await boundedWait(() => page.waitForLoadState("load"), settleLoadMs);
           await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
           posting = await readJobDescription(page, { selectors: GREENHOUSE_DESCRIPTION, bodyFallback: true }, { ats: "greenhouse", signal, log });
-          if (posting) onDescription?.(posting);
+          if (posting) await onDescription?.(posting);
         }
         const embedUrl = await resolveEmbedUrl(page, actor, jobId, signal, log);
         await gotoWithRetry(page, embedUrl, { sleep, signal, log });
@@ -307,7 +307,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       // A hosted board shows the description above the form. The bare embed page has none, so no whole-page fallback.
       if (ai && jobId === null) {
         posting = await readJobDescription(page, { selectors: GREENHOUSE_DESCRIPTION, bodyFallback: false }, { ats: "greenhouse", signal, log });
-        if (posting) onDescription?.(posting);
+        if (posting) await onDescription?.(posting);
       }
 
       // ---- discovery ----

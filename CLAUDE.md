@@ -344,7 +344,13 @@ Goal: apply early. Separate from the 6-hour job sync; shares `job_sources` / `jo
 
 ## Tailored resumes
 
-A resume written for one application, approved by the user before any filler uploads it.
+A resume written for one application, approved by the user before any filler uploads it (one opt-in exception below).
+
+- **Opt-in exception, "Tailor and use automatically"** (`user_settings.tailor_auto_use`, migration 0016, default off, only with tailoring on): a run writes the resume inline when it captures the description and uploads it WITHOUT the user reading it (`tailored_resumes.auto_approved`, APPROVED). The checks catch invented numbers and technologies, not vague claims, and with automatic submission also on an application can go out with a resume nobody has read.
+  - Used only when the lint report has NO finding at all (warnings included, e.g. a bullet with no metric, so many profiles will rarely qualify), the PDF rendered and the file stored, within `TAILOR_INLINE_TIMEOUT_MS` (60s). Same model code, caps and sent fields as the queued draft (`writeTailored`).
+  - Otherwise the normal resume goes up, any draft stays DRAFT, and `Used your normal resume: <code>` is added to the application's events and card. An existing APPROVED version wins; an existing DRAFT or "Use original" is never overwritten or regenerated.
+  - Fillers must `await ctx.onDescription` before the upload. A description found after the resume field (`profile.resumeReached`), or none at all (bare Greenhouse embed links), means the normal resume.
+  - An auto-approved file is reused by later runs of that application (retry, "Open & finish"), even after the setting is switched off; "Use original" stops that.
 
 User's guidelines (in the prompt, `TAILOR_GUIDELINES`, and checked by `src/domain/resume-lint.ts`):
 - Every Experience and Projects bullet follows the XYZ / Action-Context-Result formula: "Accomplished [X] as measured by [Y], by doing [Z]".

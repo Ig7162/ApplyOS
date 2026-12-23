@@ -86,6 +86,8 @@ const schema = z.object({
   /** Resume tailoring by button, with no captured description: the job link is read through Jina Reader. */
   JINA_API_KEY: secret,
   JOB_POSTING_FETCH: boolDefaultTrue,
+  /** "Tailor and use automatically": how long a run waits for the tailored resume before using the normal one. */
+  TAILOR_INLINE_TIMEOUT_MS: positive(60_000),
 });
 
 export type WorkerEnv = z.infer<typeof schema>;

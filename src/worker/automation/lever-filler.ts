@@ -268,7 +268,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       const posting = ai
         ? await visitForDescription(page, leverPostingUrl(jobUrl), { selectors: LEVER_DESCRIPTION, bodyFallback: true }, { ats: "lever", signal, log, sleep, settleLoadMs, settleIdleMs })
         : null;
-      if (posting) onDescription?.(posting);
+      if (posting) await onDescription?.(posting);
       await gotoWithRetry(page, leverApplyUrl(jobUrl), { sleep, signal, log });
       await page.waitForLoadState("domcontentloaded");
       yield* clearBlockers();

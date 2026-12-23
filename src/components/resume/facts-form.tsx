@@ -13,6 +13,7 @@ interface Bullet {
 }
 interface Props {
   enabled: boolean;
+  autoUse: boolean;
   hasProfile: boolean;
   work: { key: string; label: string; technologies: string; bullets: Bullet[] }[];
   projects: { name: string; technologies: string; bullets: Bullet[] }[];
@@ -28,10 +29,11 @@ const Impact = ({ name, bullet }: { name: string; bullet: Bullet }) => (
   </label>
 );
 
-export function FactsForm({ enabled, hasProfile, work, projects }: Props) {
+export function FactsForm({ enabled, autoUse, hasProfile, work, projects }: Props) {
   const [toggle, toggleAction, toggling] = useActionState(setTailoringAction, {});
   const [facts, factsAction, saving] = useActionState(saveFactsAction, {});
   const [extra, setExtra] = useState(0);
+  const [tailorOn, setTailorOn] = useState(enabled);
   const rows = [...projects, ...Array.from({ length: extra }, () => ({ name: "", technologies: "", bullets: [] as Bullet[] }))];
 
   return (
@@ -39,9 +41,13 @@ export function FactsForm({ enabled, hasProfile, work, projects }: Props) {
       <h2 id="tailoring-title" className="text-lg font-semibold">Tailored resumes</h2>
       <form action={toggleAction} className="flex flex-col gap-2">
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" name="tailorResume" defaultChecked={enabled} /> Tailor my resume for each job
+          <input type="checkbox" name="tailorResume" defaultChecked={enabled} onChange={(e) => setTailorOn(e.target.checked)} /> Tailor my resume for each job
         </label>
-        <p className="text-xs text-zinc-500">Your resume content (not your email or phone) is sent to the AI provider. Nothing is uploaded until you approve it.</p>
+        <p className="text-xs text-zinc-500">Your resume content (not your email or phone) is sent to the AI provider. Nothing tailored is uploaded until you approve it, unless you switch on the option below.</p>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" name="autoUse" defaultChecked={autoUse} disabled={!tailorOn} /> Tailor and use automatically
+        </label>
+        <p className="text-xs text-amber-700 dark:text-amber-400">Resumes go out without you reading them first. The checks catch invented numbers and technologies, not vague claims.</p>
         <button type="submit" className={button} disabled={toggling}>Save setting</button>
         <Status state={toggle} />
       </form>

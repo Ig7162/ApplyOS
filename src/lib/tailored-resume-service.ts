@@ -23,11 +23,12 @@ export async function saveNewDraft(
   db: Db,
   storage: ObjectStorage,
   input: { userId: string; applicationId: string; content: TailoredResume; subject: TailorSubject; posting: string },
-): Promise<void> {
+): Promise<{ id: string; lint: LintReport; fileKey: string }> {
   const { userId, applicationId, content, subject, posting } = input;
   const { lint, fileKey } = await renderAndStore(storage, userId, content, subject, posting);
-  const { staleKeys } = await insertDraft(db, { userId, applicationId, content, lint, fileKey });
+  const { id, staleKeys } = await insertDraft(db, { userId, applicationId, content, lint, fileKey });
   await removeOwn(storage, userId, staleKeys);
+  return { id, lint, fileKey };
 }
 
 export type ReviewResult = { ok: true } | { ok: false; reason: "NOT_FOUND" | "ERRORS" };
