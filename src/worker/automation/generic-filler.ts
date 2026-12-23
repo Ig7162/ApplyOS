@@ -265,6 +265,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let sawCaptcha = false;
       let unfinished = false;
       let cappedOut = true;
+      /** The loop ended on the page to review (not on a step cap, a link elsewhere or a rejected page). */
+      let atReview = false;
 
       const step = (pageState: PageState, actions: number, clicked: ClickKind | "none", outcome: string) =>
         log("agent.step", { n, page_state: pageState, actions, clicked, outcome });
@@ -298,7 +300,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const askModel = async (s: PageScan, fields: readonly AskableField[], errors: readonly string[]) => {
         if (!ai || memory.modelCalls >= maxModelCalls) return null;
         memory.modelCalls += 1;
-        const messages = buildAgentMessages(withPosting(ai.context, posting), buildSnapshot(fields, s.controls, errors));
+        const messages = buildAgentMessages(withPosting(ai.context, posting), buildSnapshot(fields, s.controls, errors), ctx.autoSubmit === true);
         const res = await ai.ask("WRITE", messages, AGENT_MAX_TOKENS, signal);
         const reply = res.ok ? parseAgentReply(res.text) : null;
         if (!reply) log("ai.call_failed", { code: res.ok ? "INVALID_REPLY" : res.code, provider: res.provider ?? "none" });
@@ -421,6 +423,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               }
               step("final_review", 0, "none", "done");
               cappedOut = false;
+              atReview = true;
               break;
             }
             // Nothing the code recognises: the model may point at one of the allowed controls.
@@ -745,7 +748,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             const reply = await askModel(current, [...askable.values()].map((a) => a.ask), errors);
             if (reply) {
               pageState = reply.pageState;
-              const applied = new Map<string, { field: GenericField; question: AiQuestion; answer: string[]; result: MappingResult }>();
+              const applied = new Map<string, { field: GenericField; question: AiQuestion; answer: string[]; result: MappingResult; confidence?: AgentAction["confidence"] }>();
               for (const action of reply.actions) {
                 signal.throwIfAborted();
                 if (action.type === "click") {
@@ -767,7 +770,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 const result: MappingResult = { kind: "VALUE", value: question.kind === "checkboxes" || answer.length > 1 ? answer : (answer[0] ?? "") };
                 try {
                   await apply(target.field, result);
-                  applied.set(action.aid, { field: target.field, question, answer, result });
+                  applied.set(action.aid, { field: target.field, question, answer, result, ...(action.confidence ? { confidence: action.confidence } : {}) });
                 } catch (e) {
                   signal.throwIfAborted();
                   if (!(e instanceof ActionError)) throw e;
@@ -789,7 +792,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   }
                 }
                 if (lost.length > 0) now = await filledNow();
-                for (const { field, question, answer } of applied.values()) {
+                for (const { field, question, answer, confidence } of applied.values()) {
                   const draft = isTextKind(question.kind);
                   const outcome = now.has(keyOf(field)) ? (draft ? "AI_DRAFT" : "AI_FILLED") : "AI_ERROR";
                   log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome, provider: reply.provider ?? "none", ...(outcome === "AI_ERROR" ? { code: "NOT_STUCK" } : {}) });
@@ -797,7 +800,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   actions += 1;
                   aiLabels.push(labelForLog(question.label));
                   record(field, "AI_ANSWERED", "ai");
-                  report?.(reportEntry({ label: question.label, kind: question.kind, required: question.required, outcome, source: "ai", value: answer }));
+                  const entry = reportEntry({ label: question.label, kind: question.kind, required: question.required, outcome, source: "ai", value: answer });
+                  report?.(confidence ? { ...entry, confidence } : entry);
                 }
               }
               const usage = ai.usage();
@@ -864,6 +868,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (!next || s.reviewPage || s.password || pageState === "final_review") {
           step("final_review", actions, "none", "done");
           cappedOut = false;
+          atReview = !s.password;
           break;
         }
         if (needHuman.size > 0 && !onPage.askedHuman) {
@@ -939,7 +944,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           yield { kind: "SUBMITTED" };
           return;
         }
-        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmationShown, detail };
+        yield {
+          kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmationShown, detail,
+          ...(atReview && !unfinished && filledAny ? { submit: { ats: "generic" as const, recheck: async (p: PageLike) => withValues(p, (await scan(p, false)).fields) } } : {}),
+        };
       }
       throw new Error("Application was not submitted after repeated final-review handoffs");
   }

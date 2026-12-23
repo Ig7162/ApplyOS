@@ -62,7 +62,7 @@ export function buildSnapshot(fields: readonly AskableField[], controls: readonl
   return snapshot;
 }
 
-export function buildAgentMessages(context: AiContext, snapshot: Snapshot): ChatMessage[] {
+export function buildAgentMessages(context: AiContext, snapshot: Snapshot, askConfidence = false): ChatMessage[] {
   return [
     {
       role: "system",
@@ -76,6 +76,9 @@ export function buildAgentMessages(context: AiContext, snapshot: Snapshot): Chat
         `For text, write plain first-person text of at most ${MAX_DRAFT_WORDS - 30} words, with no placeholders, contact details, salary figures or links that are not in DATA. Motivation questions may connect the candidate's real background to the job.`,
         "click is only for reaching or moving through the application. Never click anything that submits, signs in, creates an account or accepts terms.",
         "DATA.page.errors lists validation messages: correct the fields they are about.",
+        ...(askConfidence
+          ? ['Also give every field action "confidence":"high"|"medium"|"low". Use "high" only when DATA states the answer outright.']
+          : []),
       ].join("\n"),
     },
     { role: "user", content: `DATA:\n${JSON.stringify({ ...context, page: snapshot })}` },
@@ -87,6 +90,8 @@ const actionSchema = z.object({
   aid: z.string().max(20),
   value: z.union([z.string().max(5000), z.array(z.string().max(500)).min(1).max(MAX_AI_OPTIONS), z.null()]).optional(),
   reason: z.string().max(2000).optional(),
+  /** Asked for only when automatic submission is on. Anything unrecognised reads as absent. */
+  confidence: z.enum(["high", "medium", "low"]).optional().catch(undefined),
 });
 export type AgentAction = z.infer<typeof actionSchema>;
 

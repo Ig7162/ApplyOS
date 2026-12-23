@@ -6,10 +6,12 @@ import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { getRunReport } from "@/db/run-reports";
+import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { CopyDiagnostics } from "@/components/live/copy-diagnostics";
 import { ReviewPanel } from "@/components/live/review-panel";
 import { reportKeyring } from "@/lib/report-keyring";
 import { LiveViewer } from "@/components/live/live-viewer";
+import { SubmissionEvidence } from "@/components/live/submission-evidence";
 import { TailoredResumeCard } from "@/components/resume/tailored-section";
 import { verifySession } from "@/lib/session";
 
@@ -31,6 +33,8 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
         applicationId={app.id}
         initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
       />
+      {app.failureCode === "SUBMIT_UNKNOWN" ? <p role="alert" className="text-sm text-red-600">{SUBMIT_UNKNOWN_MESSAGE}</p> : null}
+      <SubmissionEvidence userId={userId} applicationId={app.id} />
       <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} />
       <TailoredResumeCard userId={userId} applicationId={app.id} awaiting={app.status === "AWAITING_HUMAN"} />
       <CopyDiagnostics applicationId={app.id} />

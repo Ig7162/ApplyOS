@@ -4,6 +4,9 @@ import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { applications, candidateProfiles } from "@/db/schema";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
+import { getAutoSubmitAttempt, getAutoSubmitSettings } from "@/db/submissions";
+import type { ObjectStorage } from "@/lib/storage";
+import { autoSubmit } from "../automation/auto-submit";
 import { TransitionConflictError, transitionApplication, updateLiveRunnerFields, type Db } from "@/db/application-transitions";
 import { FAILURE_CODES, type FailureCode } from "@/domain/application-transition";
 import { isLive } from "@/domain/application-status";
@@ -58,6 +61,10 @@ export interface RunDeps {
   preflight?: (host: string) => Promise<PreflightResult>;
   /** The EEO key ring (default: EEO_ENCRYPTION_KEY from the environment). Tests inject their own. */
   eeoKeyring?: () => EeoKeyring | null;
+  /** Where submission screenshots go. Absent = nothing is ever submitted automatically. */
+  storage?: ObjectStorage;
+  /** How long an automatic submission waits for the site's confirmation (default 30s). */
+  confirmTimeoutMs?: number;
   /** Aborted on SIGTERM so in-flight runs fail as WORKER_SHUTDOWN. */
   active: Map<string, AbortController>;
   recheckIntervalMs?: number;
@@ -326,6 +333,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
   let current: "RUNNING" | "AWAITING_HUMAN" = "RUNNING";
   let everAwaited = false;
+  // Automatic submission: tried at most once per run.
+  let autoTried = false;
+  let pressedSubmit = false;
+  let autoConfirmed = false;
   let delayRun = false;
   let runnerHost = runnerHostName(id);
   let steps: ReturnType<FormFiller["run"]> | undefined;
@@ -466,6 +477,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       used: (answerId: string) => void markLearnedAnswerUsed(d.db, app.userId, answerId).catch(() => log.warn("could not count a learned answer")),
     };
 
+    const autoSubmitOn = d.storage
+      ? await getAutoSubmitSettings(d.db, app.userId).then((s) => s.enabled, () => false)
+      : false;
+
     ac.signal.throwIfAborted();
     clock.start();
 
@@ -475,6 +490,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       eeo: eeoRead.eeo,
       learned,
       ...(ai ? { ai } : {}),
+      ...(autoSubmitOn ? { autoSubmit: true } : {}),
       onDescription: (text) => void d.tailoring?.captured(app.userId, id, text).catch(tailorFailed),
     });
     for (;;) {
@@ -491,11 +507,34 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
       // NEEDS_HUMAN: stop all input, only observe.
       clock.pause();
+
+      // The page to review, with automatic submission on: the gate decides between one Submit press and the handoff.
+      let detail = step.detail;
+      if (autoSubmitOn && d.storage && step.reason === "FINAL_REVIEW" && step.submit && !autoTried) {
+        autoTried = true;
+        const auto = await untilAborted(
+          autoSubmit({
+            db: d.db, storage: d.storage, userId: app.userId, applicationId: id, attempt, company: app.company, jobUrl: app.jobUrl,
+            page, target: step.submit, isConfirmed: step.isResolved, entries: report.entries(), ai, eeoConsented: eeoRead.eeo !== null,
+            humanTouched: everAwaited, signal: ac.signal, log: autoLog,
+            onPressed: () => { pressedSubmit = true; },
+            onConfirmed: () => { autoConfirmed = true; },
+            ...(d.confirmTimeoutMs !== undefined ? { confirmTimeoutMs: d.confirmTimeoutMs } : {}),
+          }),
+          ac.signal,
+        );
+        if (auto.kind === "SUBMITTED") {
+          outcome = { to: "SUBMITTED" };
+          break;
+        }
+        if (auto.kind === "HANDOFF") detail = [auto.message, step.detail].filter(Boolean).join(" ").slice(0, 1500);
+      }
+
       const startId = await streamTip();
       await report.flush();
       await transitionApplication(d.db, {
         id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: step.reason, expectedAttempt: attempt, onCommitted: publish,
-        ...(step.detail ? { message: step.detail } : {}),
+        ...(detail ? { message: detail } : {}),
       });
       current = "AWAITING_HUMAN";
       everAwaited = true;
@@ -548,16 +587,23 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   } finally {
     stopWatcher();
     clock.pause();
+    // A confirmed submission stands, whatever was thrown after it.
+    if (autoConfirmed) outcome = { to: "SUBMITTED" };
     // Not awaited: a generator stuck inside a step would never answer.
     if (steps) void steps.return(undefined).catch((e: unknown) => log.debug({ err: e }, "filler did not close cleanly"));
 
     // Transient failures (network, runner start) are re-queued automatically, but never once a human has been involved
-    // in this attempt. The filler never submits before a human does, so a re-run cannot double-submit.
+    // in this attempt, and never once Submit was pressed automatically (now or in an earlier attempt: the database
+    // refuses that too), so a re-run cannot double-submit.
     let retryNote: string | undefined;
+    if (outcome.to === "FAILED" && !pressedSubmit) {
+      // An earlier attempt's press counts too; unreadable means "do not retry".
+      pressedSubmit = await getAutoSubmitAttempt(d.db, id).then((a) => a !== null, () => true);
+    }
     if (outcome.to === "FAILED") {
       const cls = classifyRunFailure(outcome.code, outcome.reason);
       const tries = autoRetries + 1;
-      const canRetry = cls.transient && !everAwaited && autoRetries < MAX_AUTO_RETRIES && !ac.signal.aborted;
+      const canRetry = cls.transient && !everAwaited && !pressedSubmit && autoRetries < MAX_AUTO_RETRIES && !ac.signal.aborted;
       // A cancel the watcher has not seen yet must not be undone by an automatic re-queue.
       if (canRetry && (await d.redis.exists(cancelRequestKey(id, attempt))) === 1) {
         outcome = { to: "FAILED", code: "CANCELLED", reason: "Cancelled by user" };
@@ -574,7 +620,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     await report.flush();
     try {
       if (outcome.to === "SUBMITTED") {
-        await transitionApplication(d.db, { id, from: current, to: "SUBMITTED", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish });
+        await transitionApplication(d.db, {
+          id, from: current, to: "SUBMITTED", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
+          ...(autoConfirmed ? { message: "Submitted automatically" } : {}),
+        });
       } else {
         await transitionApplication(d.db, {
           id, from: current, to: "FAILED", actor: ac.signal.reason instanceof RunAbort && ac.signal.reason.code === "CANCELLED" ? "USER" : "WORKER",

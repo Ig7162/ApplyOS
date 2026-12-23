@@ -4,6 +4,7 @@ import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { applications } from "@/db/schema";
 import { TransitionConflictError, transitionApplication, type Db } from "@/db/application-transitions";
+import { getAutoSubmitAttempt } from "@/db/submissions";
 import { enqueueApplicationRun } from "@/queue/enqueue";
 import { APP_STATUS_CHANNEL } from "@/lib/redis";
 import type { DockerClient } from "../docker/client";
@@ -45,6 +46,11 @@ export async function runReconcile(d: ReconcileDeps, now = new Date()) {
       if (a.kind === "KILL_CONTAINER") {
         d.log.warn({ containerId: a.containerId, reason: a.reason }, "reaper: removing container");
         await d.docker.stopAndRemove(a.containerId);
+      } else if (a.kind === "FAIL_APP" && (await getAutoSubmitAttempt(d.db, a.id))?.confirmed) {
+        await transitionApplication(d.db, {
+          id: a.id, from: a.from, to: "SUBMITTED", actor: "SYSTEM", expectedAttempt: a.attempt, message: "Submitted automatically",
+          onCommitted: (x) => void d.redis.publish(APP_STATUS_CHANNEL, JSON.stringify({ id: x.id, status: x.status, attempt: x.attemptCount })),
+        });
       } else if (a.kind === "FAIL_APP") {
         d.log.warn({ applicationId: a.id, code: a.code }, "reaper: failing application");
         await transitionApplication(d.db, {

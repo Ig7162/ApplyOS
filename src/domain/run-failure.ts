@@ -10,6 +10,7 @@ export interface RunFailureClass {
 
 /** Pure: decides whether a failed run should be retried automatically. Permanent failures (bad page, validation) fail at once. */
 export function classifyRunFailure(code: FailureCode, message: string): RunFailureClass {
+  if (code === "SUBMIT_UNKNOWN") return { code, transient: false };
   if (code === "NETWORK_ERROR" || code === "CONTAINER_START_FAILED") return { code, transient: true };
   if (code === "AUTOMATION_ERROR" && isTransientNavError(message)) return { code: "NETWORK_ERROR", transient: true };
   return { code, transient: false };

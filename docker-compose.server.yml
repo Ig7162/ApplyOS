@@ -1,0 +1,66 @@
+# Always-on server only (docs/oracle-hosting.md). scripts/server/configure-env.sh selects it with
+# COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml in .env, so a laptop is not affected.
+# The only ports published beyond localhost are bound to the Tailscale address.
+services:
+  web:
+    profiles: ["runtime"]
+    restart: unless-stopped
+    image: node:22-bookworm-slim
+    working_dir: /app
+    # Builds, serves, and rebuilds whenever the auto-updater writes a new .build-id. ops needs no new Docker rights.
+    command: ["bash", "scripts/server/web-run.sh"]
+    init: true
+    environment:
+      NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Everything else is read by Next from the mounted .env; these differ inside the compose network.
+      DATABASE_URL: postgres://applyos:applyos@postgres:5432/applyos
+      REDIS_URL: redis://redis:6379
+      STORAGE_DIR: .data/uploads
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:?run scripts/server/configure-env.sh}
+      GATEWAY_PUBLIC_URL: ${GATEWAY_PUBLIC_URL:?run scripts/server/configure-env.sh}
+    volumes:
+      - .:/app
+      - web_node_modules:/app/node_modules
+      - web_next:/app/.next
+    ports:
+      - "${TAILSCALE_IP:?run scripts/server/configure-env.sh}:3000:3000"
+    networks: [default]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 600s
+      start_interval: 5s
+    stop_grace_period: 20s
+
+  gateway:
+    environment:
+      NODE_ENV: production
+    ports:
+      # Added to the base file's 127.0.0.1:8081.
+      - "${TAILSCALE_IP:?run scripts/server/configure-env.sh}:8081:8081"
+
+  worker:
+    environment:
+      NODE_ENV: production
+      # The fixture-site bypass is dev only; the worker refuses to start with it in production.
+      RUNNER_PROXY_BYPASS: ""
+      # Mailpit has no TLS, which production refuses. Outreach sending is off unless SERVER_MAIL_SMTP_URL is set.
+      MAIL_SMTP_URL: !reset null
+      SERVER_MAIL_SMTP_URL: ${SERVER_MAIL_SMTP_URL:-}
+    command: >-
+      sh -c "if [ -n \"$$SERVER_MAIL_SMTP_URL\" ]; then export MAIL_SMTP_URL=\"$$SERVER_MAIL_SMTP_URL\"; fi;
+      corepack enable && pnpm install --frozen-lockfile && exec node --import tsx src/ops/supervisor.ts src/worker/index.ts"
+
+  ops:
+    environment:
+      NODE_ENV: production
+
+volumes:
+  web_node_modules:
+  web_next:

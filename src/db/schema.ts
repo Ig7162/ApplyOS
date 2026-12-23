@@ -25,6 +25,7 @@ import {
   type JobCriteria,
   type ResumeData,
 } from "./types";
+import type { GateSnapshot } from "@/domain/auto-submit-gate";
 import type { ReportCounts } from "@/domain/fill-report";
 import type { JobSignals } from "@/domain/job-signals";
 import type { ResumeFacts } from "@/domain/resume-facts";
@@ -743,9 +744,19 @@ export const userSettings = pgTable(
     autoQueue: boolean("auto_queue").notNull().default(false),
     feedDigestAt: tstz("feed_digest_at"),
     watchlistSeededAt: tstz("watchlist_seeded_at"),
+    /** Automatic submission: opt-in, off by default (domain/auto-submit-gate.ts). */
+    autoSubmitEnabled: boolean("auto_submit_enabled").notNull().default(false),
+    autoSubmitDailyCap: integer("auto_submit_daily_cap").notNull().default(10),
+    autoSubmitAllowAiEssays: boolean("auto_submit_allow_ai_essays").notNull().default(true),
+    /** Lower-cased company names or board slugs that are never submitted automatically. */
+    autoSubmitBlockedCompanies: text("auto_submit_blocked_companies").array().notNull().default(sql`'{}'::text[]`),
     updatedAt: updatedAt(),
   },
-  (t) => [check("user_settings_daily_run_cap_range", sql`${t.dailyRunCap} between 1 and 100`)],
+  (t) => [
+    check("user_settings_daily_run_cap_range", sql`${t.dailyRunCap} between 1 and 100`),
+    check("user_settings_auto_submit_cap_range", sql`${t.autoSubmitDailyCap} between 1 and 50`),
+    check("user_settings_auto_submit_blocked_max", sql`cardinality(${t.autoSubmitBlockedCompanies}) <= 100`),
+  ],
 );
 
 /** Runs the user started per UTC day, so the daily cap can be reserved atomically. */
@@ -759,6 +770,41 @@ export const runUsage = pgTable(
     used: integer("used").notNull().default(0),
   },
   (t) => [primaryKey({ columns: [t.userId, t.day] }), check("run_usage_used_nonneg", sql`${t.used} >= 0`)],
+);
+
+/* -------------------------------------------------------------------------- */
+/* Automatic submission                                                       */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One row per Submit press by the worker, written BEFORE the click (submitted_at stays null until the site confirms).
+ * The partial unique index allows one automatic press per application, ever.
+ */
+export const submissions = pgTable(
+  "submissions",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    applicationId: uuid("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    attempt: integer("attempt").notNull(),
+    auto: boolean("auto").notNull().default(true),
+    submittedAt: tstz("submitted_at"),
+    /** Storage keys of full-page screenshots; cleared (with the files) after the retention period. */
+    beforeKey: text("before_key"),
+    afterKey: text("after_key"),
+    /** Reasons and field labels only, never values. */
+    gateSnapshot: jsonb("gate_snapshot").$type<GateSnapshot>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("submissions_app_auto_uq").on(t.applicationId).where(sql`${t.auto}`),
+    index("submissions_user_app_idx").on(t.userId, t.applicationId),
+    index("submissions_created_idx").on(t.createdAt),
+  ],
 );
 
 /* -------------------------------------------------------------------------- */

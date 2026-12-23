@@ -287,7 +287,12 @@ function parseJson(raw: string): unknown {
 }
 
 /** Accepted option texts per question id. A question missing from the map goes to the human. Null = unreadable reply. */
-export function parseChoiceReply(raw: string, questions: AiQuestion[]): Map<string, string[]> | null {
+export function parseChoiceReply(
+  raw: string,
+  questions: AiQuestion[],
+  /** Filled with the confidence of each accepted answer. */
+  confidences?: Map<string, "high" | "medium" | "low">,
+): Map<string, string[]> | null {
   const reply = choiceReplySchema.safeParse(parseJson(raw));
   if (!reply.success) return null;
   const accepted = new Map<string, string[]>();
@@ -306,7 +311,10 @@ export function parseChoiceReply(raw: string, questions: AiQuestion[]): Map<stri
     const wanted = [...new Set((Array.isArray(answer) ? answer : [answer]).map((a) => a.trim()))];
     if (!q.multi && wanted.length !== 1) continue;
     const chosen = wanted.map((w) => q.options?.find((o) => o.trim() === w));
-    if (chosen.every((o): o is string => o !== undefined)) accepted.set(id, chosen);
+    if (chosen.every((o): o is string => o !== undefined)) {
+      accepted.set(id, chosen);
+      confidences?.set(id, c);
+    }
   }
   return accepted;
 }

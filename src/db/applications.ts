@@ -1,5 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { transitionApplication, type Db } from "@/db/application-transitions";
+import { getAutoSubmitAttempt } from "@/db/submissions";
 import { applications, candidateProfiles, type ApplicationStatus } from "@/db/schema";
 import { isBlockedSite } from "@/domain/job-posting";
 import { normalizeJobUrl } from "@/domain/job-url";
@@ -113,8 +114,17 @@ export async function cancelQueuedApplication(db: Db, userId: string, id: string
   });
 }
 
+/** Retrying an application ApplyOS may already have submitted needs the user to say they checked. */
+export class SubmitUnknownError extends Error {
+  constructor() {
+    super("This application may already have been submitted");
+    this.name = "SubmitUnknownError";
+  }
+}
+
 /** FAILED -> QUEUED (attempt_count + 1). Null if not yours. Throws TransitionConflictError if it is no longer failed. */
-export async function retryApplication(db: Db, userId: string, id: string) {
+export async function retryApplication(db: Db, userId: string, id: string, opts: { checkedNotSubmitted?: boolean } = {}) {
   if (!(await ownedStatus(db, userId, id))) return null;
+  if (!opts.checkedNotSubmitted && (await getAutoSubmitAttempt(db, id))) throw new SubmitUnknownError();
   return transitionApplication(db, { id, from: "FAILED", to: "QUEUED", actor: "USER" });
 }

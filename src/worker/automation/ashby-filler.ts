@@ -558,7 +558,10 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
           yield { kind: "SUBMITTED" };
           return;
         }
-        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: ashbyConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}) };
+        yield {
+          kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: ashbyConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}),
+          submit: { ats: "ashby", recheck: async (p) => withValues(p, await readAshbyFields(p, false)) },
+        };
       }
       throw new Error("Ashby application was not submitted after repeated final-review handoffs");
   }

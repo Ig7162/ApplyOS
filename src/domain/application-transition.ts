@@ -11,8 +11,12 @@ export const FAILURE_CODES = [
   "RUNNER_LOST",
   "AUTOMATION_ERROR",
   "NETWORK_ERROR",
+  /** A run that pressed Submit ended without the submission being recorded. Never retried automatically. */
+  "SUBMIT_UNKNOWN",
 ] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
+
+export const SUBMIT_UNKNOWN_MESSAGE = "ApplyOS may have submitted this — check your email before retrying.";
 
 export type HumanReason = "CAPTCHA" | "LOGIN_REQUIRED" | "FINAL_REVIEW" | "UNKNOWN_FIELD";
 

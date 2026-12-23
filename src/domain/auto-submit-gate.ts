@@ -1,0 +1,182 @@
+import { z } from "zod";
+import type { FillReportEntry } from "./fill-report";
+import { isEeoLabel } from "./form-field-mapping";
+
+/**
+ * The gate in front of automatic submission. Pure, and fail closed: anything unknown is a reason not to submit. Reasons
+ * and snapshots carry field labels only, never values.
+ */
+
+export const DEFAULT_AUTO_SUBMIT_CAP = 10;
+export const MAX_AUTO_SUBMIT_CAP = 50;
+export const MAX_BLOCKED_COMPANIES = 100;
+
+export interface AutoSubmitSettings {
+  enabled: boolean;
+  dailyCap: number;
+  allowAiEssays: boolean;
+  blockedCompanies: string[];
+}
+
+export const AUTO_SUBMIT_DEFAULTS: AutoSubmitSettings = { enabled: false, dailyCap: DEFAULT_AUTO_SUBMIT_CAP, allowAiEssays: true, blockedCompanies: [] };
+
+export const autoSubmitSettingsSchema = z.object({
+  enabled: z.boolean(),
+  dailyCap: z.coerce.number().int().min(1).max(MAX_AUTO_SUBMIT_CAP),
+  allowAiEssays: z.boolean(),
+  blockedCompanies: z
+    .array(z.string())
+    .transform((list) => [...new Set(list.map((c) => c.replace(/\s+/g, " ").trim().toLowerCase()).filter(Boolean))])
+    .pipe(z.array(z.string().max(200)).max(MAX_BLOCKED_COMPANIES)),
+});
+
+/** Shown in the settings and documented in CLAUDE.md. */
+export const NEVER_AUTO_SUBMITTED: readonly string[] = [
+  "Applications where a required field is empty, failed to fill or was left for you",
+  "Choices the AI was not highly confident about",
+  "AI-written essays, if you turn them off",
+  "Answers the second AI check did not approve, or could not check",
+  "Pages with a CAPTCHA, a sign-in or a validation error",
+  "Companies or job boards on your blocked list",
+  "Applications you had to help with, or that ApplyOS already pressed Submit on",
+  "Forms where the resume upload was not confirmed",
+  "Voluntary self-ID answers you did not consent to",
+  "LinkedIn and Indeed",
+  "Anything past your daily limit",
+];
+
+export interface GateField {
+  label: string;
+  required: boolean;
+  filled: boolean;
+}
+
+export interface GatePage {
+  captcha: boolean;
+  loginWall: boolean;
+  validationErrors: boolean;
+  /** The form re-read right before submitting; null when it could not be. */
+  fields: readonly GateField[] | null;
+  /** A dedicated adapter's form always has fields, so an empty re-read means it failed. */
+  expectFields: boolean;
+}
+
+export interface GateInput {
+  settings: AutoSubmitSettings;
+  entries: readonly FillReportEntry[];
+  page: GatePage;
+  company: string;
+  /** The job link and where the browser is now. */
+  urls: readonly string[];
+  submittedToday: number;
+  /** This attempt was handed to the user at some point. */
+  humanTouched: boolean;
+  /** ApplyOS pressed Submit on this application before. */
+  alreadyPressed: boolean;
+  eeoConsented: boolean;
+}
+
+export type Verification = { status: "passed" } | { status: "failed"; labels: string[] } | { status: "unavailable" };
+
+export interface GateSnapshot {
+  reasons: string[];
+  labels: string[];
+}
+
+export type GateResult = { ok: true } | { ok: false; reasons: string[] };
+
+const FORBIDDEN_HOSTS = ["linkedin.com", "indeed.com"];
+const GENERIC_HOST_PARTS = new Set(["www", "com", "co", "io", "org", "net", "eu", "careers", "jobs", "boards", "job-boards", "apply", "greenhouse", "lever", "ashbyhq"]);
+const FILLED: ReadonlySet<FillReportEntry["outcome"]> = new Set(["FILLED", "AI_FILLED", "AI_DRAFT", "AUTO_ACK"]);
+
+const parse = (url: string): URL | null => (URL.canParse(url) ? new URL(url) : null);
+
+const companyKey = (name: string): string =>
+  name
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\b(inc|llc|ltd|corp|corporation)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Every name a blocked entry may match: the company, the job board slug and the host's own labels. */
+function siteKeys(urls: readonly string[]): Set<string> {
+  const keys = new Set<string>();
+  for (const raw of urls) {
+    const u = parse(raw);
+    if (!u) continue;
+    const host = u.hostname.toLowerCase();
+    keys.add(host);
+    for (const part of host.split(".")) if (!GENERIC_HOST_PARTS.has(part) && !/^wd\d+$/.test(part)) keys.add(part);
+    const first = u.pathname.split("/").filter(Boolean)[0];
+    const slug = first === "embed" ? u.searchParams.get("for") : /(greenhouse\.io|lever\.co|ashbyhq\.com)$/.test(host) ? first : null;
+    if (slug) keys.add(slug.toLowerCase());
+  }
+  return keys;
+}
+
+/** Generous on purpose: a false match only means the user submits that one. */
+export function isBlockedCompany(blocked: readonly string[], company: string, urls: readonly string[]): boolean {
+  const name = ` ${companyKey(company)} `;
+  const sites = siteKeys(urls);
+  return blocked.some((entry) => {
+    const raw = entry.toLowerCase().trim();
+    const key = companyKey(entry);
+    if (!key) return false;
+    return name.includes(` ${key} `) || sites.has(raw) || sites.has(key.replace(/ /g, "")) || sites.has(key.replace(/ /g, "-"));
+  });
+}
+
+const isForbiddenSite = (url: string): boolean => {
+  const host = parse(url)?.hostname.toLowerCase();
+  return host !== undefined && FORBIDDEN_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
+};
+
+const names = (labels: Iterable<string>): string => {
+  const list = [...new Set([...labels].map((l) => l.replace(/\s+/g, " ").trim().slice(0, 80)))];
+  return `${list.slice(0, 5).join(", ")}${list.length > 5 ? ` and ${list.length - 5} more` : ""}`;
+};
+
+/** Everything that can be decided without the second AI check. Empty = the check is worth running. */
+export function gateReasons(input: GateInput): string[] {
+  const { settings, entries, page } = input;
+  if (!settings.enabled) return ["Automatic submission is off"];
+  const reasons: string[] = [];
+  if (input.alreadyPressed) reasons.push("ApplyOS already pressed Submit on this application once. Check your email before submitting again");
+  if (input.humanTouched) reasons.push("You helped with this application, so submitting it is yours");
+  if (input.urls.some(isForbiddenSite)) reasons.push("LinkedIn and Indeed are never submitted automatically");
+  if (isBlockedCompany(settings.blockedCompanies, input.company, input.urls)) reasons.push("This company is on your blocked list");
+  if (input.submittedToday >= settings.dailyCap) reasons.push(`Today's limit of ${settings.dailyCap} automatic submissions is reached`);
+  if (page.captcha) reasons.push("The page shows a CAPTCHA");
+  if (page.loginWall) reasons.push("The page asks for a sign-in");
+  if (page.validationErrors) reasons.push("The form shows a validation error");
+  if (page.fields === null || (page.expectFields && page.fields.length === 0)) reasons.push("Couldn't re-read the form");
+
+  const unfilled = [
+    ...entries.filter((e) => e.required && !FILLED.has(e.outcome)).map((e) => e.label),
+    ...(page.fields ?? []).filter((f) => f.required && !f.filled).map((f) => f.label),
+  ];
+  if (unfilled.length > 0) reasons.push(`Required fields weren't filled: ${names(unfilled)}`);
+
+  const unsure = entries.filter((e) => e.outcome === "AI_FILLED" && e.confidence !== "high").map((e) => e.label);
+  if (unsure.length > 0) reasons.push(`The AI wasn't sure about: ${names(unsure)}`);
+  const drafts = entries.filter((e) => e.outcome === "AI_DRAFT").map((e) => e.label);
+  if (!settings.allowAiEssays && drafts.length > 0) reasons.push(`AI-written answers need your review: ${names(drafts)}`);
+
+  const selfId = entries.filter(
+    (e) => (e.source === "eeo" || isEeoLabel(e.label)) && FILLED.has(e.outcome) && (!input.eeoConsented || e.outcome !== "FILLED"),
+  );
+  if (selfId.length > 0) reasons.push(`Self-ID answers you haven't consented to: ${names(selfId.map((e) => e.label))}`);
+
+  if (!entries.some((e) => e.kind === "file" && e.outcome === "FILLED" && e.source === "profile")) reasons.push("The resume upload wasn't confirmed");
+  return reasons;
+}
+
+export function evaluateAutoSubmit(input: GateInput, verification: Verification): GateResult {
+  const reasons = gateReasons(input);
+  if (verification.status === "unavailable") reasons.push("Couldn't double-check the answers");
+  if (verification.status === "failed") {
+    reasons.push(verification.labels.length > 0 ? `The double-check flagged: ${names(verification.labels)}` : "The double-check found a problem");
+  }
+  return reasons.length === 0 ? { ok: true } : { ok: false, reasons };
+}

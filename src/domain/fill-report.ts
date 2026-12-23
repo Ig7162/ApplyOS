@@ -25,6 +25,8 @@ export const fillReportEntrySchema = z.object({
   outcome: fillOutcomeSchema,
   source: fillSourceSchema,
   value: z.string().max(REPORT_AI_VALUE_MAX).optional(),
+  /** How sure the model was of a choice. Held in memory for the auto-submit gate only: `reportEntry` drops it, so it is never stored. */
+  confidence: z.enum(["high", "medium", "low"]).optional(),
 });
 export type FillReportEntry = z.infer<typeof fillReportEntrySchema>;
 export const fillReportEntriesSchema = z.array(fillReportEntrySchema).max(REPORT_MAX_ENTRIES);

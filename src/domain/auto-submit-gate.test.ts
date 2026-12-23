@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import { autoSubmitSettingsSchema, evaluateAutoSubmit, gateReasons, isBlockedCompany, type GateInput, type GatePage } from "./auto-submit-gate";
+import type { FillReportEntry } from "./fill-report";
+
+const entry = (over: Partial<FillReportEntry>): FillReportEntry => ({ label: "Name", kind: "text", required: true, outcome: "FILLED", source: "profile", ...over });
+const resume = entry({ label: "Resume", kind: "file" });
+const page: GatePage = { captcha: false, loginWall: false, validationErrors: false, expectFields: true, fields: [{ label: "Name", required: true, filled: true }] };
+const base: GateInput = {
+  settings: { enabled: true, dailyCap: 10, allowAiEssays: true, blockedCompanies: [] },
+  entries: [entry({}), resume],
+  page,
+  company: "Acme",
+  urls: ["https://job-boards.greenhouse.io/acme/jobs/1"],
+  submittedToday: 0,
+  humanTouched: false,
+  alreadyPressed: false,
+  eeoConsented: false,
+};
+const withEntries = (...more: FillReportEntry[]): Partial<GateInput> => ({ entries: [resume, ...more] });
+
+describe("gate", () => {
+  it("passes a clean form once the second check passed", () => {
+    expect(evaluateAutoSubmit(base, { status: "passed" })).toEqual({ ok: true });
+  });
+
+  it.each<[string, Partial<GateInput>, RegExp]>([
+    ["setting off", { settings: { ...base.settings, enabled: false } }, /is off/],
+    ["pressed before", { alreadyPressed: true }, /already pressed Submit/],
+    ["human touched", { humanTouched: true }, /You helped/],
+    ["LinkedIn", { urls: ["https://www.linkedin.com/jobs/view/1"] }, /LinkedIn and Indeed/],
+    ["Indeed", { urls: ["https://uk.indeed.com/viewjob?jk=1"] }, /LinkedIn and Indeed/],
+    ["blocked", { settings: { ...base.settings, blockedCompanies: ["acme"] } }, /blocked list/],
+    ["cap", { submittedToday: 10 }, /limit of 10/],
+    ["captcha", { page: { ...page, captcha: true } }, /CAPTCHA/],
+    ["login wall", { page: { ...page, loginWall: true } }, /sign-in/],
+    ["validation", { page: { ...page, validationErrors: true } }, /validation error/],
+    ["unreadable form", { page: { ...page, fields: null } }, /re-read/],
+    ["empty re-read", { page: { ...page, fields: [] } }, /re-read/],
+    ["required left to the user", withEntries(entry({ label: "Why us", outcome: "NEEDS_YOU" })), /Required fields.*Why us/],
+    ["required failed (degraded)", withEntries(entry({ label: "School", outcome: "FAILED" })), /Required fields.*School/],
+    ["required skipped", withEntries(entry({ label: "City", outcome: "SKIPPED" })), /Required fields.*City/],
+    ["required empty on the page", { page: { ...page, fields: [{ label: "Visa", required: true, filled: false }] } }, /Required fields.*Visa/],
+    ["AI choice, medium", withEntries(entry({ label: "Level", outcome: "AI_FILLED", source: "ai", confidence: "medium" })), /wasn't sure.*Level/],
+    ["AI choice, unknown confidence", withEntries(entry({ label: "Level", outcome: "AI_FILLED", source: "ai" })), /wasn't sure/],
+    [
+      "essays off",
+      { settings: { ...base.settings, allowAiEssays: false }, ...withEntries(entry({ label: "Essay", outcome: "AI_DRAFT", source: "ai" })) },
+      /AI-written.*Essay/,
+    ],
+    ["self-ID without consent", withEntries(entry({ label: "Gender", source: "eeo" })), /Self-ID/],
+    ["self-ID from the AI", { eeoConsented: true, ...withEntries(entry({ label: "Veteran status", outcome: "AI_FILLED", source: "ai", confidence: "high" })) }, /Self-ID/],
+    ["no resume", { entries: [entry({})] }, /resume upload/],
+    ["resume only prefilled by the page", { entries: [entry({ label: "Resume", kind: "file", source: "page" })] }, /resume upload/],
+  ])("refuses: %s", (_name, over, reason) => {
+    const result = evaluateAutoSubmit({ ...base, ...over }, { status: "passed" });
+    expect(result.ok).toBe(false);
+    expect(result.ok ? "" : result.reasons.join("; ")).toMatch(reason);
+  });
+
+  it("allows high-confidence choices, permitted essays, consented self-ID and optional gaps", () => {
+    const input = {
+      ...base,
+      eeoConsented: true,
+      ...withEntries(
+        entry({ label: "Level", outcome: "AI_FILLED", source: "ai", confidence: "high" }),
+        entry({ label: "Essay", outcome: "AI_DRAFT", source: "ai" }),
+        entry({ label: "Gender", source: "eeo" }),
+        entry({ label: "Website", required: false, outcome: "SKIPPED" }),
+      ),
+    };
+    expect(gateReasons(input)).toEqual([]);
+  });
+
+  it("refuses when the second check failed or could not run", () => {
+    expect(evaluateAutoSubmit(base, { status: "unavailable" })).toEqual({ ok: false, reasons: ["Couldn't double-check the answers"] });
+    expect(evaluateAutoSubmit(base, { status: "failed", labels: ["School"] })).toEqual({ ok: false, reasons: ["The double-check flagged: School"] });
+  });
+});
+
+describe("blocked companies", () => {
+  it("matches the name, the board slug and the company's own host", () => {
+    expect(isBlockedCompany(["acme"], "Acme, Inc.", [])).toBe(true);
+    expect(isBlockedCompany(["acme corp"], "ACME", [])).toBe(true);
+    expect(isBlockedCompany(["initech"], "Unknown", ["https://jobs.lever.co/initech/123"])).toBe(true);
+    expect(isBlockedCompany(["initech"], "Unknown", ["https://job-boards.greenhouse.io/embed/job_app?for=initech&token=1"])).toBe(true);
+    expect(isBlockedCompany(["initech"], "Unknown", ["https://careers.initech.com/?gh_jid=1"])).toBe(true);
+    expect(isBlockedCompany(["ace"], "Acme", ["https://jobs.lever.co/acme/1"])).toBe(false);
+    expect(isBlockedCompany(["jobs", "com", ""], "Acme", ["https://jobs.lever.co/acme/1"])).toBe(false);
+  });
+
+  it("validates settings", () => {
+    const ok = autoSubmitSettingsSchema.parse({ enabled: true, dailyCap: "5", allowAiEssays: false, blockedCompanies: [" Acme ", "acme", ""] });
+    expect(ok).toEqual({ enabled: true, dailyCap: 5, allowAiEssays: false, blockedCompanies: ["acme"] });
+    for (const dailyCap of [0, 51]) expect(() => autoSubmitSettingsSchema.parse({ ...ok, dailyCap })).toThrow();
+    expect(() => autoSubmitSettingsSchema.parse({ ...ok, blockedCompanies: Array.from({ length: 101 }, (_, i) => `c${i}`) })).toThrow();
+  });
+});

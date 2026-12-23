@@ -4,6 +4,9 @@ import Link from "next/link";
 import { db } from "@/db";
 import { EeoKeyMissingError } from "@/db/eeo-storage";
 import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
+import { getAutoSubmitSettings } from "@/db/submissions";
+import { NEVER_AUTO_SUBMITTED } from "@/domain/auto-submit-gate";
+import { AutoSubmitForm } from "@/components/profile/auto-submit-form";
 import { LearnedAnswers } from "@/components/profile/learned-answers";
 import { ProfileForm } from "@/components/profile/profile-form";
 import { ResumeUpload } from "@/components/profile/resume-upload";
@@ -29,6 +32,7 @@ async function ProfileContent() {
       </main>
     );
   }
+  const autoSubmit = await getAutoSubmitSettings(db, session.userId);
   const resumeUrl = profile?.baseResumeKey
     ? `/api/files/${signStorageKey(storageSigningSecret(), profile.baseResumeKey, 300)}`
     : null;
@@ -48,6 +52,7 @@ async function ProfileContent() {
       />
       <ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />
       <ProfileTailoring userId={session.userId} />
+      <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
       <LearnedAnswers userId={session.userId} />
     </main>
   );

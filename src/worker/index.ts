@@ -4,6 +4,7 @@ import { Worker } from "bullmq";
 import { chromium } from "playwright-core";
 import { db } from "@/db";
 import { deleteOldRunReports } from "@/db/run-reports";
+import { deleteOldScreenshots } from "@/db/submissions";
 import { realClock } from "./ai/pacer";
 import { createAiRuntime } from "./ai/session";
 import { logger } from "@/lib/logger";
@@ -104,7 +105,7 @@ async function main() {
     (job, token) =>
       processApplicationRun(job, token, {
         db, redis, createBlockingRedis: () => createRedis(env.REDIS_URL, { blocking: true }), docker, env, seccompProfileJson,
-        filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring,
+        filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, storage,
       }),
     { connection: bullConn, concurrency: env.MAX_RUNNERS, lockDuration: 60_000, maxStalledCount: 0 },
   );
@@ -114,6 +115,7 @@ async function main() {
     async () => {
       await runReconcile({ db, redis, runQueue, docker, env, log: logger }).catch((e) => logger.error({ err: e }, "reconcile failed"));
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));
+      await deleteOldScreenshots(db, (key) => storage.delete(key)).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "screenshot retention failed"));
       await runOutreachReconcile({
         db, outreachQueue, log: logger,
         config: { sendDelayMs: env.OUTREACH_SEND_DELAY_MS, sendingTimeoutMs: env.OUTREACH_SENDING_TIMEOUT_MS },

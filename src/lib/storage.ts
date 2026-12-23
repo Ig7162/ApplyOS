@@ -20,6 +20,17 @@ export function isValidResumeKey(key: string): boolean {
 
 export const resumeKeyOwner = (key: string): string | null => (isValidResumeKey(key) ? key.split("/")[1] : null);
 
+const SUBMISSION_KEY_RE = /^submissions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-(before|after)\.jpg$/;
+
+export const isValidStorageKey = (key: string): boolean => isValidResumeKey(key) || SUBMISSION_KEY_RE.test(key);
+
+/** The user a file belongs to; null for anything that is not a server-made key. */
+export const storageKeyOwner = (key: string): string | null => (isValidStorageKey(key) ? key.split("/")[1] : null);
+
+export function newSubmissionKey(userId: string, applicationId: string, attempt: number, when: "before" | "after"): string {
+  return `submissions/${userId}/${applicationId}/${attempt}-${when}.jpg`;
+}
+
 export function newResumeKey(userId: string, ext: "pdf" | "docx"): string {
   return `resumes/${userId}/${randomUUID()}.${ext}`;
 }
@@ -29,7 +40,7 @@ export class LocalDiskStorage implements ObjectStorage {
   constructor(private readonly root: string) {}
 
   private resolve(key: string): string {
-    if (!isValidResumeKey(key)) throw new Error("Invalid storage key");
+    if (!isValidStorageKey(key)) throw new Error("Invalid storage key");
     const full = path.resolve(this.root, key);
     if (!full.startsWith(path.resolve(this.root) + path.sep)) throw new Error("Invalid storage key");
     return full;
@@ -98,5 +109,5 @@ export function verifyStorageToken(secret: string, token: string, now: Date = ne
   const a = Buffer.from(sig);
   const b = Buffer.from(mac(secret, key, exp));
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
-  return isValidResumeKey(key) ? key : null;
+  return isValidStorageKey(key) ? key : null;
 }

@@ -79,11 +79,11 @@ export async function runAiStep(
   const pageError = (q: AiQuestion, provider: ProviderName | null, e: ActionError, stage: Stage) =>
     report(q, "AI_ERROR", provider, e.code === "TIMEOUT" ? "APPLY_TIMEOUT" : e.code, { stage, ...(e.step ? { step: e.step } : {}) });
 
-  const applied: Array<{ candidate: AiCandidate; answer: string[]; provider: ProviderName }> = [];
-  const tryApply = async (candidate: AiCandidate, answer: string[], provider: ProviderName) => {
+  const applied: Array<{ candidate: AiCandidate; answer: string[]; provider: ProviderName; confidence?: "high" | "medium" | "low" }> = [];
+  const tryApply = async (candidate: AiCandidate, answer: string[], provider: ProviderName, confidence?: "high" | "medium" | "low") => {
     try {
       await candidate.apply(answer);
-      applied.push({ candidate, answer, provider });
+      applied.push({ candidate, answer, provider, ...(confidence ? { confidence } : {}) });
     } catch (e) {
       signal.throwIfAborted();
       if (!(e instanceof ActionError)) throw e;
@@ -131,14 +131,15 @@ export async function runAiStep(
     // Short ids: selectors are meaningless to the model and waste tokens.
     const questions = choices.map((c, i) => ({ ...c.question, id: `q${i + 1}` }));
     const res = await ai.ask("FAST", buildChoiceMessages(ai.context, questions), Math.min(2000, 600 + 120 * questions.length), signal);
-    const accepted = res.ok ? parseChoiceReply(res.text, questions) : null;
+    const confidences = new Map<string, "high" | "medium" | "low">();
+    const accepted = res.ok ? parseChoiceReply(res.text, questions, confidences) : null;
     for (const [i, c] of choices.entries()) {
       signal.throwIfAborted();
       if (!res.ok) modelError(c.question, res.provider, res.code);
       else if (!accepted) report(c.question, "AI_ERROR", res.provider, "INVALID_REPLY");
       else {
         const answer = accepted.get(`q${i + 1}`);
-        if (answer) await tryApply(c, answer, res.provider);
+        if (answer) await tryApply(c, answer, res.provider, confidences.get(`q${i + 1}`));
         else report(c.question, "AI_DECLINED", res.provider);
       }
     }
@@ -174,7 +175,7 @@ export async function runAiStep(
       }
     }
     if (lost.length > 0) now = await opts.filled(ids);
-    for (const { candidate, answer, provider } of applied) {
+    for (const { candidate, answer, provider, confidence } of applied) {
       const q = candidate.question;
       if (!now.has(q.id)) {
         report(q, "AI_ERROR", provider, "NOT_STUCK");
@@ -185,9 +186,8 @@ export async function runAiStep(
       const draft = isTextKind(q.kind);
       counts[draft ? "drafted" : "filled"] += 1;
       report(q, draft ? "AI_DRAFT" : "AI_FILLED", provider);
-      opts.report?.(
-        reportEntry({ label: q.label, kind: q.kind, required: q.required, outcome: draft ? "AI_DRAFT" : "AI_FILLED", source: "ai", value: answer }),
-      );
+      const entry = reportEntry({ label: q.label, kind: q.kind, required: q.required, outcome: draft ? "AI_DRAFT" : "AI_FILLED", source: "ai", value: answer });
+      opts.report?.(confidence ? { ...entry, confidence } : entry);
     }
   }
 

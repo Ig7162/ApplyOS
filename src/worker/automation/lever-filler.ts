@@ -535,7 +535,14 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           yield { kind: "SUBMITTED" };
           return;
         }
-        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: leverConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}) };
+        yield {
+          kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: leverConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}),
+          submit: {
+            ats: "lever",
+            recheck: async (p) =>
+              withValues(p, (await readLeverFields(p, false)).map((f) => ({ ...f, label: FIXED_LABELS[f.name] ?? f.label, eeoSection: isEeoName(f.name) }))),
+          },
+        };
       }
       throw new Error("Lever application was not submitted after repeated final-review handoffs");
   }

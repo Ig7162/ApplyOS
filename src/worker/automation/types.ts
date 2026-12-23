@@ -38,6 +38,8 @@ export interface PageLike {
   content(): Promise<string>;
   locator(selector: string): LocatorLike;
   waitForLoadState(state?: "load" | "domcontentloaded" | "networkidle"): Promise<void>;
+  /** Evidence for automatic submission. Optional: without it nothing is submitted automatically. */
+  screenshot?(options: { type: "jpeg"; quality: number; fullPage: boolean }): Promise<Buffer>;
   /** Runs `fn(arg)` inside the page. `fn` must be self-contained and `arg`/result plain serializable data. */
   evaluate<A, R>(fn: (arg: A) => R, arg: A): Promise<R>;
 }
@@ -55,7 +57,15 @@ export type StepResult =
       detail?: string;
       /** User-triggered only (see resume-swap.ts). Absent = this filler cannot swap the resume. */
       replaceResume?: (file: FileUpload) => Promise<ResumeSwap>;
+      /** FINAL_REVIEW only: what automatic submission needs (auto-submit.ts). Absent = only the human can submit. */
+      submit?: SubmitTarget;
     };
+
+/** The adapter whose form is ready, and its own READ-ONLY look at it (required/filled and current values). */
+export interface SubmitTarget {
+  ats: "greenhouse" | "ashby" | "lever" | "generic";
+  recheck(page: PageLike): Promise<RecheckField[]>;
+}
 
 /** REPLACED: on the form. DEFERRED: the run has not reached the resume field and will upload it. UNAVAILABLE: by hand. */
 export interface ResumeSwap {
@@ -95,6 +105,8 @@ export interface FillerContext {
   report?: (entry: FillReportEntry) => void;
   /** The AI step for fields the rules cannot answer. Absent = no AI (no provider configured). */
   ai?: AiSession;
+  /** The user switched automatic submission on: the agent loop then also asks the model how sure it is. */
+  autoSubmit?: boolean;
 }
 
 export interface FormFiller {

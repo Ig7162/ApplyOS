@@ -1,5 +1,5 @@
 import { locationQueries, matchLocations, type Place } from "@/domain/location-suggestions";
-import { abortablePage, ActionError, ActionQueue, runTimed, type ActorConfig } from "../greenhouse/actions";
+import { abortablePage, ActionError, ActionQueue, runTimed, type ActorConfig, locateSubmitControl, type SubmitControl } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { controlInfoSchema, inspectControl, probeLocationSuggestions, suggestionsSchema } from "./enumerate";
 
@@ -126,5 +126,14 @@ export class LeverActor {
       if (polls >= 3 && Date.now() >= deadline) return { texts, index: null, ambiguous: false };
       await this.cfg.sleep(SUGGESTION_POLL_MS);
     }
+  }
+}
+
+/** "Submit application" only (never the cookie or hCaptcha submit buttons). Construct it only in auto-submit.ts. */
+export class LeverSubmitActor {
+  constructor(private readonly page: PageLike) {}
+
+  locate(): Promise<SubmitControl> {
+    return locateSubmitControl(this.page, 'button[type="submit"], #btn-submit', /^submit application$/i);
   }
 }

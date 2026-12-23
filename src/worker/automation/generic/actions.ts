@@ -1,7 +1,10 @@
 import { z } from "zod";
-import { abortablePage, ActionError, GuardedActor, type ActorConfig } from "../greenhouse/actions";
+import { abortablePage, ActionError, GuardedActor, type ActorConfig, singleUse, type SubmitControl } from "../greenhouse/actions";
+import { installNameShim } from "../greenhouse-filler";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { FORBIDDEN_TEXT } from "./clicks";
+import { MAX_CONTROLS, MAX_FIELDS, pageScanSchema, scanPage } from "./scan";
+import { isForbidden } from "./urls";
 
 /**
  * The ONLY code that touches controls on an unknown page. It is GuardedActor (the same fill / select / check / upload /
@@ -174,5 +177,39 @@ export class GenericActor extends GuardedActor {
       if (!t.found || t.type === "image" || t.type === "reset" || FORBIDDEN_TEXT.test(t.text)) throw new ActionError("REFUSED");
       await raw.locator(selector).click();
     });
+  }
+}
+
+const FINAL_SUBMIT_TEXT = /^(submit|submit application|apply|send application)$/i;
+
+/**
+ * The single visible submit control of an unknown page that the agent loop ended on as the page to review. Never on
+ * LinkedIn or Indeed. Construct it only in auto-submit.ts.
+ */
+export class GenericSubmitActor {
+  constructor(private readonly page: PageLike) {}
+
+  async locate(): Promise<SubmitControl> {
+    const selector = await this.find();
+    return singleUse(async () => {
+      // Looked at again right before the click: the page may have changed since.
+      if ((await this.find()) !== selector) throw new ActionError("REFUSED");
+      const t = await inspect(this.page, selector);
+      if (!t.found || t.inLink || t.type === "reset" || t.type === "image") throw new ActionError("REFUSED");
+      await this.page.locator(selector).click();
+    });
+  }
+
+  private async find(): Promise<string> {
+    if (isForbidden(this.page.url())) throw new ActionError("REFUSED");
+    await this.page.evaluate(installNameShim, undefined);
+    const scan = pageScanSchema.safeParse(await this.page.evaluate(scanPage, { tag: true, max: MAX_FIELDS, maxControls: MAX_CONTROLS }));
+    if (!scan.success) throw new ActionError("FAILED");
+    const hits = scan.data.controls.filter(
+      (c) => c.region === "main" && c.role === "button" && c.href === null && !c.disabled && FINAL_SUBMIT_TEXT.test(c.text.replace(/\s+/g, " ").trim()),
+    );
+    const [only] = hits;
+    if (hits.length !== 1 || !only) throw new ActionError("REFUSED");
+    return only.selector;
   }
 }

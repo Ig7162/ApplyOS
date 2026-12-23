@@ -4,6 +4,8 @@ import Link from "next/link";
 import { db } from "@/db";
 import { listApplications } from "@/db/applications";
 import { listReportCounts } from "@/db/run-reports";
+import { listSubmissions } from "@/db/submissions";
+import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
 import { ReviewNavLink } from "@/components/review/review-nav-link";
 import { formatReportCounts } from "@/domain/fill-report";
@@ -28,6 +30,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const cap = capHit ? await getDailyRunCap(db, userId) : 0;
   const rows = await listApplications(db, userId);
   const reports = await listReportCounts(db, userId, rows.map((r) => r.id));
+  const submitted = await listSubmissions(db, userId, rows.map((r) => r.id));
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
       <header className="flex items-center justify-between">
@@ -45,6 +48,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
         <ul className="flex flex-col divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
           {rows.map((r) => {
             const counts = reports.get(r.id);
+            const submission = submitted.get(r.id);
             return (
             <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
               <div className="flex min-w-0 flex-col">
@@ -65,8 +69,23 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                   <Link href={`/applications/${r.id}/live`} className={small}>{r.status === "AWAITING_HUMAN" ? "Take over" : "Watch"}</Link>
                 ) : null}
                 {r.status === "QUEUED" ? <IdForm id={r.id} action={cancelApplicationAction} danger>Cancel</IdForm> : null}
-                {r.status === "FAILED" ? <IdForm id={r.id} action={retryApplicationAction}>Retry</IdForm> : null}
+                {r.status === "FAILED" && !submission ? <IdForm id={r.id} action={retryApplicationAction}>Retry</IdForm> : null}
               </div>
+              {submission?.submittedAt ? (
+                <Link href={`/applications/${r.id}/live`} className="w-full text-xs underline">Submitted automatically · view screenshots</Link>
+              ) : null}
+              {submission && r.status === "FAILED" ? (
+                <form action={retryApplicationAction} className="flex w-full flex-wrap items-center gap-3 text-xs">
+                  <input type="hidden" name="id" value={r.id} />
+                  <span role="alert" className="text-red-600">{SUBMIT_UNKNOWN_MESSAGE}</span>
+                  <Link href={`/applications/${r.id}/live`} className="underline">View screenshots</Link>
+                  <label className="flex gap-1">
+                    <input type="checkbox" name="checkedNotSubmitted" value="yes" required />
+                    I checked: it did not go through
+                  </label>
+                  <button type="submit" className={small}>Retry</button>
+                </form>
+              ) : null}
             </li>
             );
           })}

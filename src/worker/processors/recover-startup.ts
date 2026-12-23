@@ -3,6 +3,8 @@ import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { applicationEvents, applications, type ApplicationStatus } from "@/db/schema";
 import { TransitionConflictError, transitionApplication, type Db } from "@/db/application-transitions";
+import { listAutoSubmitAttempts } from "@/db/submissions";
+import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { APP_STATUS_CHANNEL, heartbeatKey } from "@/lib/redis";
 import type { DockerClient, ManagedContainer } from "../docker/client";
 
@@ -14,6 +16,8 @@ export interface RecoverApp {
 
 export type RecoverAction =
   | { kind: "REQUEUE"; id: string; attempt: number }
+  /** The site confirmed an automatic submission but the status was never written. */
+  | { kind: "SUBMITTED"; id: string; from: "RUNNING" | "AWAITING_HUMAN"; attempt: number }
   | { kind: "FAIL"; id: string; from: "RUNNING" | "AWAITING_HUMAN"; attempt: number; reason: string };
 
 export const RUNNER_LOST_MESSAGE =
@@ -24,14 +28,22 @@ export const RUNNER_LOST_MESSAGE =
  * container no longer exists can never finish. RUNNING is re-queued once (the filler never submits on its own, so a
  * re-run is safe); AWAITING_HUMAN fails with RUNNER_LOST because the human's browser state is gone. Applications whose
  * container still exists are left to the reaper. `alreadyRequeued` holds ids that were recovered this way before.
+ * `pressed` holds the applications where ApplyOS pressed Submit (value: the site confirmed it): never re-queued.
  */
-export function decideStartupRecovery(containers: ManagedContainer[], apps: RecoverApp[], alreadyRequeued: ReadonlySet<string>): RecoverAction[] {
+export function decideStartupRecovery(
+  containers: ManagedContainer[],
+  apps: RecoverApp[],
+  alreadyRequeued: ReadonlySet<string>,
+  pressed: ReadonlyMap<string, boolean> = new Map(),
+): RecoverAction[] {
   const alive = new Set(containers.filter((c) => c.state === "running" && c.appId !== null).map((c) => `${c.appId}:${c.attempt}`));
   const actions: RecoverAction[] = [];
   for (const a of apps) {
     if (a.status !== "RUNNING" && a.status !== "AWAITING_HUMAN") continue;
     if (alive.has(`${a.id}:${a.attemptCount}`)) continue;
-    if (a.status === "RUNNING" && !alreadyRequeued.has(a.id)) actions.push({ kind: "REQUEUE", id: a.id, attempt: a.attemptCount });
+    if (pressed.get(a.id)) actions.push({ kind: "SUBMITTED", id: a.id, from: a.status, attempt: a.attemptCount });
+    else if (pressed.has(a.id)) actions.push({ kind: "FAIL", id: a.id, from: a.status, attempt: a.attemptCount, reason: SUBMIT_UNKNOWN_MESSAGE });
+    else if (a.status === "RUNNING" && !alreadyRequeued.has(a.id)) actions.push({ kind: "REQUEUE", id: a.id, attempt: a.attemptCount });
     else actions.push({ kind: "FAIL", id: a.id, from: a.status, attempt: a.attemptCount, reason: RUNNER_LOST_MESSAGE });
   }
   return actions;
@@ -73,9 +85,14 @@ export async function recoverLostRuns(d: RecoverDeps, only?: (app: RecoverApp & 
 
   const publish = (x: { id: string; status: string; attemptCount: number }) =>
     void d.redis.publish(APP_STATUS_CHANNEL, JSON.stringify({ id: x.id, status: x.status, attempt: x.attemptCount }));
-  const actions = decideStartupRecovery(containers, apps, already);
+  const pressed = await listAutoSubmitAttempts(d.db, apps.map((a) => a.id));
+  const actions = decideStartupRecovery(containers, apps, already, pressed);
   for (const a of actions) {
     try {
+      if (a.kind === "SUBMITTED") {
+        await transitionApplication(d.db, { id: a.id, from: a.from, to: "SUBMITTED", actor: "SYSTEM", expectedAttempt: a.attempt, message: "Submitted automatically", onCommitted: publish });
+        continue;
+      }
       const from = a.kind === "FAIL" ? a.from : "RUNNING";
       await transitionApplication(d.db, {
         id: a.id, from, to: "FAILED", actor: "SYSTEM", expectedAttempt: a.attempt, onCommitted: publish,

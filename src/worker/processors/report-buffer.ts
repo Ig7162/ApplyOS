@@ -31,6 +31,8 @@ export function createReportBuffer(o: {
   };
 
   return {
+    /** A copy of what the run has reported so far (for the auto-submit gate). */
+    entries: (): FillReportEntry[] => [...entries],
     add(entry: FillReportEntry): void {
       if (entries.length < REPORT_MAX_ENTRIES) entries.push(entry);
     },

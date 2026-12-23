@@ -1,5 +1,6 @@
 "use client";
 
+import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type RFBType from "@novnc/novnc";
@@ -329,7 +330,7 @@ export function LiveViewer({ applicationId, initial }: { applicationId: string; 
             })}
           </span>
         ) : null}
-        {status.status === "FAILED" ? <span>Failed: {status.failureCode ?? "unknown"}</span> : null}
+        {status.status === "FAILED" ? <span>Failed: {status.failureCode === "SUBMIT_UNKNOWN" ? SUBMIT_UNKNOWN_MESSAGE : (status.failureCode ?? "unknown")}</span> : null}
         {conn === "connected" ? <span className="text-green-700">Live ({scope === "CONTROL" ? "you are in control" : "view only"})</span> : null}
       </div>
 

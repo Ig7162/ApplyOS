@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
 import { TransitionConflictError } from "@/db/application-transitions";
-import { cancelQueuedApplication, createApplication, newApplicationInput, retryApplication } from "@/db/applications";
+import { cancelQueuedApplication, createApplication, newApplicationInput, retryApplication, SubmitUnknownError } from "@/db/applications";
 import { dailyCapMessage, withRunSlot } from "@/db/run-quota";
 import { logger } from "@/lib/logger";
 import { getRunQueue } from "@/lib/queue-server";
@@ -76,12 +76,14 @@ export async function retryApplicationAction(formData: FormData): Promise<void> 
   const { userId } = await verifySession();
   const parsed = id.safeParse(formData.get("id"));
   if (!parsed.success) return;
+  const checkedNotSubmitted = formData.get("checkedNotSubmitted") === "yes";
   try {
-    const slot = await withRunSlot(db, userId, new Date(), () => retryApplication(db, userId, parsed.data), (app) => app !== null);
+    const slot = await withRunSlot(db, userId, new Date(), () => retryApplication(db, userId, parsed.data, { checkedNotSubmitted }), (app) => app !== null);
     if (!slot.allowed) redirect("/applications?limit=1");
     if (slot.value) await enqueue(slot.value.id, slot.value.attemptCount);
   } catch (err) {
-    if (!(err instanceof TransitionConflictError)) throw err;
+    // SubmitUnknownError: the list shows the warning and the box to tick.
+    if (!(err instanceof TransitionConflictError || err instanceof SubmitUnknownError)) throw err;
   }
   revalidatePath("/applications");
 }

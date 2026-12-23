@@ -707,7 +707,10 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           yield { kind: "SUBMITTED" };
           return;
         }
-        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmationShown, ...(aiDetail ? { detail: aiDetail } : {}) };
+        yield {
+          kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmationShown, ...(aiDetail ? { detail: aiDetail } : {}),
+          submit: { ats: "greenhouse", recheck: async (p) => withValues(p, await readFormFields(p, false)) },
+        };
       }
       throw new Error("Greenhouse application was not submitted after repeated final-review handoffs");
   }
