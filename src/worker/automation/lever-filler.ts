@@ -13,6 +13,7 @@ import { LeverActor } from "./lever/actions";
 import { enumerateLeverFields, leverFieldsSchema, LEVER_FORM_SELECTOR, type LeverField } from "./lever/enumerate";
 import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
+import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
 
 /**
@@ -216,7 +217,10 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         ...f, label: FIXED_LABELS[f.name] ?? f.label, eeoSection: isEeoName(f.name),
       }))),
 
-    async *run({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription }): AsyncGenerator<StepResult> {
+    run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
+  };
+
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
 
@@ -281,6 +285,12 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       let uploaded = false;
       for (const f of fields.filter(isResume)) {
         signal.throwIfAborted();
+        slot.use({
+          label: f.label,
+          inputSelector: f.selector,
+          present: async () => (await readLeverFields(page, false)).some((r) => r.selector === f.selector && isResume(r)),
+          upload: (file) => actor.uploadResume(f.selector, file),
+        });
         if (!profile.resume) {
           outcomes.set(f.selector, { outcome: "RESUME_MISSING" });
           if (f.required) needHuman.add(f.selector);
@@ -303,6 +313,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           degrade(f, e, f.required);
         }
       }
+      slot.done();
       if (uploaded) {
         await sleep(parsePauseMs);
         fields = await readLeverFields(page, true);
@@ -504,8 +515,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: leverConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}) };
       }
       throw new Error("Lever application was not submitted after repeated final-review handoffs");
-    },
-  };
+  }
 }
 
 export const leverFiller = createLeverFiller();

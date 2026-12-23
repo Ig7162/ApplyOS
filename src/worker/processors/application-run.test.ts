@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import pino from "pino";
 import { Redis } from "ioredis";
 import { getRunReport } from "@/db/run-reports";
+import { getLatestTailored, getTailoringState, insertDraft, updateTailored } from "@/db/tailored-resumes";
 import { reportEntry } from "@/domain/fill-report";
 import { applicationEvents, applications, candidateProfiles } from "@/db/schema";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
@@ -678,5 +679,32 @@ describe("rechecks while the user fills the form", () => {
     expect(touched).toEqual([]);
     await sendRunSignal(redis, app.id, { kind: "CANCEL", attempt: 0, actor: "USER", userId: user.id, at: new Date().toISOString() });
     await running;
+  });
+});
+
+describe("resume swap during a human wait", () => {
+  it("handles the signal once and stays AWAITING_HUMAN", async () => {
+    const { app, user } = await seedApplication(db);
+    const content = { experience: [], projects: [], skills: [], education: [] };
+    const lint = { issues: [], keywords: { used: [], unused: [], missing: [] }, wordCount: 0 };
+    const fileKey = `resumes/${user.id}/tailored.pdf`;
+    await insertDraft(db, { userId: user.id, applicationId: app.id, content, lint, fileKey });
+    const row = await getLatestTailored(db, user.id, app.id);
+    if (!row) throw new Error("no draft");
+    await updateTailored(db, { userId: user.id, applicationId: app.id, id: row.id, content, lint, fileKey, status: "APPROVED" });
+    const replaceResume = vi.fn(async () => ({ status: "REPLACED" as const, label: "Resume" }));
+    const filler = scripted([
+      { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: neverResolved, replaceResume },
+      { kind: "SUBMITTED" },
+    ]);
+    const deps = { ...makeDeps(filler, makeDocker().docker), loadResume: async () => ({ name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("x") }) };
+    const run = processApplicationRun(job(app.id), "t", deps);
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    await sendRunSignal(redis, app.id, { kind: "SWAP_RESUME", tailoredResumeId: row.id, attempt: 0, actor: "USER", at: "t" });
+    await vi.waitFor(async () => expect((await getTailoringState(db, user.id, app.id))?.resumeUsed).toBe("SWAPPED"), { timeout: 8000 });
+    expect((await finalState(app.id)).status).toBe("AWAITING_HUMAN");
+    await sendRunSignal(redis, app.id, { kind: "RESUME", attempt: 0, actor: "USER", at: "t" });
+    await run;
+    expect(replaceResume).toHaveBeenCalledTimes(1);
   });
 });

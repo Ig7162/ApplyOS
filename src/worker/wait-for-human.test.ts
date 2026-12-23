@@ -52,3 +52,23 @@ describe("parseSignalEntries", () => {
     expect(out.lastId).toBe("4-0");
   });
 });
+
+describe("waitForHuman resume swap", () => {
+  it("runs each SWAP_RESUME once, one at a time, and keeps waiting", async () => {
+    const seen: string[] = [];
+    let running = 0;
+    const swap = (id: string): RunSignal => ({ kind: "SWAP_RESUME", tailoredResumeId: id, attempt: 0, actor: "USER", at: "t" });
+    const outcome = await waitForHuman(deps({
+      script: [[swap("a"), swap("b")], [{ ...swap("old"), attempt: 1 }], [sig("RESUME")]],
+      onSwapResume: async (id) => {
+        expect(running).toBe(0);
+        running += 1;
+        await new Promise((r) => setTimeout(r, 5));
+        seen.push(id);
+        running -= 1;
+      },
+    }));
+    expect(outcome).toBe("RESUME");
+    expect(seen).toEqual(["a", "b"]);
+  });
+});

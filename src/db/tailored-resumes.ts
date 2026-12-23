@@ -1,7 +1,7 @@
 /** All tailored-resume storage. Every query is scoped by userId. Content holds personal data: never log it. */
 import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
-import { applications, applicationTailoring, candidateProfiles, resumeFacts, tailoredResumes, userSettings } from "@/db/schema";
+import { applicationEvents, applications, applicationTailoring, candidateProfiles, resumeFacts, tailoredResumes, userSettings } from "@/db/schema";
 import { resumeDataSchema } from "@/db/types";
 import { buildSourceResume, EMPTY_RESUME_FACTS, resumeFactsSchema, type ResumeFacts, type SourceResume } from "@/domain/resume-facts";
 import { lintReportSchema, type LintReport } from "@/domain/resume-lint";
@@ -103,6 +103,17 @@ export async function setTailoringState(db: Db, userId: string, applicationId: s
       setWhere: eq(applicationTailoring.userId, userId),
     });
   return true;
+}
+
+/** An audit note on a run that is waiting for the user; the status does not change. No-op for someone else's application. */
+export async function recordResumeSwapEvent(db: Db, userId: string, applicationId: string, message: string): Promise<void> {
+  const [owned] = await db
+    .select({ id: applications.id })
+    .from(applications)
+    .where(and(eq(applications.id, applicationId), eq(applications.userId, userId)))
+    .limit(1);
+  if (!owned) return;
+  await db.insert(applicationEvents).values({ applicationId, fromStatus: "AWAITING_HUMAN", toStatus: "AWAITING_HUMAN", actor: "WORKER", message });
 }
 
 export interface TailoredRow {

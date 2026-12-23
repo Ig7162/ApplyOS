@@ -28,7 +28,8 @@ import { ASHBY_DESCRIPTION, visitForDescription } from "./job-description";
 import { challengeShowing, installNameShim, loginWall } from "./greenhouse-filler";
 import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
-import type { AutomationLog, FormFiller, PageLike, StepResult } from "./types";
+import { withResumeSwap, type ResumeSlot } from "./resume-swap";
+import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
 
 /**
  * Ashby hosted job boards (jobs.ashbyhq.com) only.
@@ -231,7 +232,10 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     matches: isAshbyUrl,
     recheck: async (page) => withValues(page, await readAshbyFields(page, false)),
 
-    async *run({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription }): AsyncGenerator<StepResult> {
+    run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
+  };
+
+  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
       const actor = new AshbyActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("ashby.actor_stuck") });
@@ -344,6 +348,12 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         }
         try {
           if (plan.do === "resume") {
+            slot.use({
+              label: f.label,
+              inputSelector: `${f.selector} input[type="file"]`,
+              present: async () => (await readNow()).get(f.id)?.selector === f.selector,
+              upload: (file) => actor.uploadResume(f.selector, file),
+            });
             if (!profile.resume) {
               outcomes.set(f.id, { outcome: "RESUME_MISSING" });
               flagHuman(f);
@@ -369,6 +379,8 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
           degrade(f, e);
         }
       }
+
+      slot.done();
 
       // ---- verify and refill ONCE ----
       signal.throwIfAborted();
@@ -526,8 +538,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: ashbyConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}) };
       }
       throw new Error("Ashby application was not submitted after repeated final-review handoffs");
-    },
-  };
+  }
 }
 
 export const ashbyFiller = createAshbyFiller();

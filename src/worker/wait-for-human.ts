@@ -14,10 +14,13 @@ export interface WaitDeps {
   startId: string;
   pollMs?: number;
   now?: () => number;
+  /** A SWAP_RESUME signal. Awaited, so two swaps never overlap. */
+  onSwapResume?(tailoredResumeId: string): Promise<void>;
 }
 
 /**
- * While a human acts, automation is READ-ONLY: it only polls the page and listens for signals.
+ * While a human acts, automation is READ-ONLY: it only polls the page and listens for signals. The single exception is
+ * a resume swap the user asked for (SWAP_RESUME).
  * Signals for other attempts are ignored.
  */
 export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
@@ -34,6 +37,7 @@ export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
       if (s.attempt !== d.attempt) continue;
       if (s.kind === "CANCEL") return "CANCEL";
       if (s.kind === "RESUME") return "RESUME";
+      if (s.kind === "SWAP_RESUME") await d.onSwapResume?.(s.tailoredResumeId);
     }
     try {
       if (await d.isResolved(d.page)) return "RESOLVED";

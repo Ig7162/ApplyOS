@@ -1051,3 +1051,52 @@ describe("greenhouse: saved ranked preferences", () => {
     expect(fake.actions.filter((a) => a.type === "type")).toEqual([]);
   });
 });
+
+describe("swapping in a tailored resume during a handoff", () => {
+  const tailored: FileUpload = { name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 a longer tailored one") };
+  const untilFinalReview = async (gen: AsyncGenerator<StepResult>): Promise<Human> => {
+    for (;;) {
+      const next = await gen.next();
+      if (next.done) throw new Error("no handoff");
+      if (next.value.kind === "NEEDS_HUMAN") return next.value;
+    }
+  };
+
+  it("replaces the file through setInputFiles and nothing else", async () => {
+    const { fake, ctx } = setup();
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    const handoff = await untilFinalReview(gen);
+    const before = fake.actions.length;
+    expect(await handoff.replaceResume?.(tailored)).toEqual({ status: "REPLACED", label: "Resume/CV" });
+    expect(fake.actions.slice(before)).toEqual([{ type: "setInputFiles", selector: "#resume", detail: "resume.pdf" }]);
+    expect(fake.files.get("#resume")?.buffer).toBe(tailored.buffer);
+    await gen.return(undefined);
+  });
+
+  it("does nothing when Greenhouse has removed the input after the upload", async () => {
+    const specs = fields().map((f) => (f.selector === "#resume" ? { ...f, fileGroup: '.file-upload[aria-labelledby="r"]' } : f));
+    const { fake, ctx } = setup(specs);
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    const handoff = await untilFinalReview(gen);
+    const before = fake.actions.length;
+    expect(await handoff.replaceResume?.(tailored)).toEqual({ status: "UNAVAILABLE", label: "Resume/CV" });
+    expect(fake.actions.length).toBe(before);
+    await gen.return(undefined);
+  });
+
+  it("before the form is filled, the run uploads the new file later", async () => {
+    const { fake, ctx } = setup();
+    fake.state.recaptchaFrame = true;
+    fake.state.challengeVisible = true;
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    const captcha = await untilFinalReview(gen);
+    expect(captcha.reason).toBe("CAPTCHA");
+    expect(await captcha.replaceResume?.(tailored)).toEqual({ status: "DEFERRED" });
+    expect(fake.actions.some((a) => a.type === "setInputFiles")).toBe(false);
+    fake.state.recaptchaFrame = false;
+    fake.state.challengeVisible = false;
+    await untilFinalReview(gen);
+    expect(fake.files.get("#resume")?.buffer).toBe(tailored.buffer);
+    await gen.return(undefined);
+  });
+});

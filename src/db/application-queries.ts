@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { applicationEvents, applications } from "@/db/schema";
 
@@ -35,7 +35,12 @@ export async function getOwnedLiveSummary(db: Db, userId: string, applicationId:
   const [event] = await db
     .select({ message: applicationEvents.message })
     .from(applicationEvents)
-    .where(and(eq(applicationEvents.applicationId, row.id), eq(applicationEvents.toStatus, "AWAITING_HUMAN")))
+    // Not the notes written during a wait (AWAITING_HUMAN -> AWAITING_HUMAN): this is the handoff's own message.
+    .where(and(
+      eq(applicationEvents.applicationId, row.id),
+      eq(applicationEvents.toStatus, "AWAITING_HUMAN"),
+      or(isNull(applicationEvents.fromStatus), ne(applicationEvents.fromStatus, "AWAITING_HUMAN")),
+    ))
     .orderBy(desc(applicationEvents.createdAt))
     .limit(1);
   return { ...row, humanActionDetail: event?.message ?? null };

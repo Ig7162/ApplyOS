@@ -47,7 +47,21 @@ export type StepResult =
   | { kind: "CONTINUE" }
   | { kind: "SUBMITTED" }
   /** Automation stops all input. `isResolved` is polled READ-ONLY while the human acts. */
-  | { kind: "NEEDS_HUMAN"; reason: HumanReason; isResolved: (page: PageLike) => Promise<boolean>; detail?: string };
+  | {
+      kind: "NEEDS_HUMAN";
+      reason: HumanReason;
+      isResolved: (page: PageLike) => Promise<boolean>;
+      detail?: string;
+      /** User-triggered only (see resume-swap.ts). Absent = this filler cannot swap the resume. */
+      replaceResume?: (file: FileUpload) => Promise<ResumeSwap>;
+    };
+
+/** REPLACED: on the form. DEFERRED: the run has not reached the resume field and will upload it. UNAVAILABLE: by hand. */
+export interface ResumeSwap {
+  status: "REPLACED" | "DEFERRED" | "UNAVAILABLE";
+  /** The resume field's label, when the run has one. */
+  label?: string;
+}
 
 /**
  * Structured, PII-free event sink: codes, counts, and page content (field labels, option texts) only; never values

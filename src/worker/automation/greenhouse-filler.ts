@@ -21,6 +21,7 @@ import {
 import { boundedWait } from "./greenhouse/settle";
 import { GREENHOUSE_DESCRIPTION, readJobDescription } from "./job-description";
 import { withValues } from "./recheck";
+import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
 
 /**
@@ -224,7 +225,10 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     matches: isGreenhouseUrl,
     recheck: async (page) => withValues(page, await readFormFields(page, false)),
 
-    async *run({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription }): AsyncGenerator<StepResult> {
+    run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
+  };
+
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new GuardedActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") });
 
@@ -514,6 +518,12 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       // ---- resume ----
       for (const f of resumeFields) {
         signal.throwIfAborted();
+        slot.use({
+          label: f.label,
+          inputSelector: f.selector,
+          present: async () => (await readFormFields(page, false)).some((r) => r.selector === f.selector && r.kind === "file"),
+          upload: (file) => actor.uploadResume(f.selector, file),
+        });
         if (!profile.resume) {
           outcomes.set(f.selector, { outcome: "RESUME_MISSING" });
           flagHuman(f);
@@ -540,6 +550,8 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           flagHuman(f);
         }
       }
+
+      slot.done();
 
       // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
       let aiDetail: string | undefined;
@@ -658,8 +670,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmationShown, ...(aiDetail ? { detail: aiDetail } : {}) };
       }
       throw new Error("Greenhouse application was not submitted after repeated final-review handoffs");
-    },
-  };
+  }
 }
 
 export const greenhouseFiller = createGreenhouseFiller();

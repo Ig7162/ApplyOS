@@ -16,7 +16,8 @@ import { installNameShim } from "./greenhouse-filler";
 import { readJobDescription } from "./job-description";
 import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
-import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
+import { withResumeSwap, type ResumeSlot } from "./resume-swap";
+import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike, StepResult } from "./types";
 
 /**
  * The page-agnostic agent ("AI filler v2"), for any job page no dedicated adapter claims. A bounded loop: snapshot the
@@ -200,7 +201,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       return withValues(page, (await scan(page, false)).fields);
     },
 
-    async *run(ctx: FillerContext): AsyncGenerator<StepResult> {
+    run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
+  };
+
+  async function* steps(ctx: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const { page, jobUrl, signal, profile, ai, report } = ctx;
       const log: AutomationLog = ctx.log ?? (() => undefined);
       const actor = new GenericActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("generic.actor_stuck") });
@@ -225,6 +229,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       });
       /** Where a link may be followed to. Anything else is the human's. */
       const followable = (url: string, here: string) => sameOrigin(url, here) || adapterFor(url) !== undefined || accountSite(url) !== null || isAtsUrl(url);
+
+      const resumeTarget = (f: GenericField) => ({
+        label: f.label,
+        inputSelector: f.selector,
+        present: async () => (await scan(page, false)).fields.some((x) => x.kind === "file" && keyOf(x) === keyOf(f)),
+        upload: (file: FileUpload) => actor.uploadFile(f.selector, file),
+      });
 
       let posting: string | null = null;
       const capture = async () => {
@@ -553,10 +564,14 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           signal.throwIfAborted();
           if (f.filled) record(f, "ALREADY_FILLED", "page");
           else if (!isResumeField(f, current.fields)) record(f, "SKIPPED", "none");
-          else if (!profile.resume) record(f, "RESUME_MISSING", "none");
+          else if (!profile.resume) {
+            slot.use(resumeTarget(f));
+            record(f, "RESUME_MISSING", "none");
+          }
           else if (uploaded || onPage.attempted.has(keyOf(f))) record(f, "SKIPPED", "none");
           else {
             onPage.attempted.add(keyOf(f));
+            slot.use(resumeTarget(f));
             try {
               await actor.uploadFile(f.selector, profile.resume);
               let stuck = false;
@@ -877,6 +892,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       }
 
       // ---------- the human reviews and submits ----------
+      slot.done();
       log("generic.summary", counts);
       log("agent.summary", { steps: n, ai_answers: aiLabels.length, capped: cappedOut });
       if (sawCaptcha) log("generic.captcha", { present: true });
@@ -906,8 +922,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmationShown, detail };
       }
       throw new Error("Application was not submitted after repeated final-review handoffs");
-    },
-  };
+  }
 }
 
 /** What the review screen says about one field. */

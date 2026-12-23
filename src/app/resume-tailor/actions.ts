@@ -3,7 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/db";
-import { getProfileFacts, rejectTailored, saveResumeFacts, setTailoringEnabled, setTailoringState } from "@/db/tailored-resumes";
+import { getOwnedLiveSummary } from "@/db/application-queries";
+import { getProfileFacts, getTailoringState, rejectTailored, saveResumeFacts, setTailoringEnabled, setTailoringState } from "@/db/tailored-resumes";
 import { cleanPostingText } from "@/domain/job-posting";
 import { resumeFactsSchema, workKey } from "@/domain/resume-facts";
 import { getRedis, getResumeTailorQueue } from "@/lib/queue-server";
@@ -11,7 +12,7 @@ import { consumeGenerationQuota } from "@/lib/generation-quota";
 import { verifySession } from "@/lib/session";
 import { getStorage } from "@/lib/storage-server";
 import { reviewTailored } from "@/lib/tailored-resume-service";
-import { enqueueResumeTailor } from "@/queue/enqueue";
+import { enqueueResumeTailor, sendRunSignal } from "@/queue/enqueue";
 
 export interface TailorActionState {
   ok?: boolean;
@@ -82,6 +83,21 @@ export async function tailorResumeAction(applicationId: string, _prev: TailorAct
   return { ok: true, message: "Writing your tailored resume. Reload in a minute." };
 }
 
+/** Asks a run that is waiting for this user to put the approved resume on its form. Null when none is waiting. */
+async function requestResumeSwap(userId: string, applicationId: string, tailoredResumeId: string): Promise<"SENT" | "FAILED" | null> {
+  const app = await getOwnedLiveSummary(db, userId, applicationId);
+  if (app?.status !== "AWAITING_HUMAN") return null;
+  // Before the signal, so the worker's answer is never overwritten.
+  await setTailoringState(db, userId, applicationId, { resumeUsed: "SWAPPING" });
+  try {
+    await sendRunSignal(getRedis(), applicationId, { kind: "SWAP_RESUME", tailoredResumeId, attempt: app.attemptCount, actor: "USER", userId, at: new Date().toISOString() });
+    return "SENT";
+  } catch {
+    await setTailoringState(db, userId, applicationId, { resumeUsed: "SWAP_FAILED" });
+    return "FAILED";
+  }
+}
+
 export async function reviewTailoredAction(applicationId: string, rowId: string, _prev: TailorActionState, fd: FormData): Promise<TailorActionState> {
   const { userId } = await verifySession();
   const ids = z.tuple([uuid, uuid]).safeParse([applicationId, rowId]);
@@ -92,14 +108,21 @@ export async function reviewTailoredAction(applicationId: string, rowId: string,
   if (intent.data === "original") {
     await rejectTailored(db, userId, appId);
     revalidatePath(livePath(appId));
-    return { ok: true, message: "Your original resume will be used." };
+    const onForm = (await getTailoringState(db, userId, appId))?.resumeUsed === "SWAPPED";
+    return {
+      ok: true,
+      message: onForm ? "The tailored resume is already on this form. Attach your original there yourself if you want it." : "Your original resume will be used.",
+    };
   }
   const edits: Record<string, string> = {};
   for (const [key, value] of fd.entries()) {
     if (key.startsWith("edit:") && typeof value === "string") edits[key.slice(5)] = value.slice(0, 600);
   }
   const result = await reviewTailored(db, getStorage(), { userId, applicationId: appId, id: tailoredId, edits, approve: intent.data === "approve" });
+  const swap = result.ok && intent.data === "approve" ? await requestResumeSwap(userId, appId, tailoredId) : null;
   revalidatePath(livePath(appId));
+  if (swap === "SENT") return { ok: true, message: "Approved. Uploading to the form…" };
+  if (swap === "FAILED") return { ok: true, message: "Approved, but the running form could not be reached. Upload it yourself." };
   if (!result.ok) return { error: result.reason === "ERRORS" ? "Fix the red items before approving. Your edits are saved." : "This draft changed. Reload the page." };
   return { ok: true, message: intent.data === "approve" ? "Approved. The next run uploads this version." : "Saved." };
 }

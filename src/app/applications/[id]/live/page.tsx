@@ -32,7 +32,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
         initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
       />
       <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} />
-      <TailoredResumeCard userId={userId} applicationId={app.id} />
+      <TailoredResumeCard userId={userId} applicationId={app.id} awaiting={app.status === "AWAITING_HUMAN"} />
       <CopyDiagnostics applicationId={app.id} />
     </main>
   );

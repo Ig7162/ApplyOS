@@ -30,6 +30,11 @@ export function createReportBuffer(o: {
     add(entry: FillReportEntry): void {
       if (entries.length < REPORT_MAX_ENTRIES) entries.push(entry);
     },
+    /** Drops the entries `drop` matches, then adds `entry`. */
+    replace(drop: (e: FillReportEntry) => boolean, entry: FillReportEntry): void {
+      const kept = entries.filter((e) => !drop(e)).slice(0, REPORT_MAX_ENTRIES - 1);
+      entries.splice(0, entries.length, ...kept, entry);
+    },
     /** Folds in what the form holds now. True when an entry changed (and needs flushing). */
     recheck(fields: readonly RecheckField[]): boolean {
       const result = applyRecheck(entries, fields);

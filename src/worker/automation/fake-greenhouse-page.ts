@@ -1,5 +1,6 @@
 import { blurCombobox, fieldShowsValue, resolveOwnMenu, type ResolveMenuArg } from "./greenhouse/actions";
 import { APPLICATION_FORM_SELECTOR, APPLY_SELECTOR, enumerateFormFields, tagApplyControl, visibleChallenge, type RawField } from "./greenhouse/enumerate";
+import { readHeldFile } from "./resume-swap";
 import type { FileUpload, LocatorLike, PageLike } from "./types";
 
 /** Test double for a Greenhouse page: records every action and models just enough field state. No Playwright. */
@@ -334,6 +335,10 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
       }
       if (fn === tagApplyControl) return state.applyControl;
       if (fn === visibleChallenge) return state.challengeVisible;
+      if (fn === readHeldFile) {
+        const held = files.get((arg as { selector: string }).selector);
+        return held ? { size: held.buffer.length } : null;
+      }
       return undefined;
     }) as PageLike["evaluate"],
   };

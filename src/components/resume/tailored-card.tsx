@@ -43,7 +43,7 @@ export function TailorButton({ applicationId, again, pending }: { applicationId:
   );
 }
 
-export function TailoredReview({ applicationId, rowId, status, content, lint }: { applicationId: string; rowId: string; status: "DRAFT" | "APPROVED" | "REJECTED"; content: TailoredResume; lint: LintReport }) {
+export function TailoredReview({ applicationId, rowId, status, content, lint, awaiting = false }: { applicationId: string; rowId: string; status: "DRAFT" | "APPROVED" | "REJECTED"; content: TailoredResume; lint: LintReport; awaiting?: boolean }) {
   const [state, action, busy] = useActionState(reviewTailoredAction.bind(null, applicationId, rowId), {});
   const at = (key: string) => lint.issues.filter((i) => i.at === key);
   const previewed = useContext(PreviewedContext);
@@ -106,7 +106,7 @@ export function TailoredReview({ applicationId, rowId, status, content, lint }: 
       <Flags issues={general} />
       <p className={muted}>{lint.wordCount} words</p>
       <div className="flex flex-wrap gap-2">
-        <button type="submit" name="intent" value="approve" className={button} disabled={busy || blocked !== null} aria-describedby={blocked ? `approve-hint-${rowId}` : undefined}>Approve</button>
+        <button type="submit" name="intent" value="approve" className={button} disabled={busy || blocked !== null} aria-describedby={blocked ? `approve-hint-${rowId}` : undefined}>{awaiting ? "Approve & put on this application" : "Approve"}</button>
         <button type="submit" name="intent" value="save" className={button} disabled={busy}>Save and re-check</button>
         <button type="submit" name="intent" value="original" className={button} disabled={busy}>Use original</button>
       </div>

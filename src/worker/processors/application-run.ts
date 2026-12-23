@@ -13,6 +13,7 @@ import type { AiRuntime } from "../ai/session";
 import type { RunTailoring } from "./resume-tailor";
 import { eeoForFill } from "./eeo-for-fill";
 import { createReportBuffer } from "./report-buffer";
+import { swapResume } from "./resume-swap";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { applicationRunPayload } from "@/queue/payloads";
 import { classifyRunFailure, networkFailureMessage } from "@/domain/run-failure";
@@ -242,6 +243,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     const parsed = parseSignalEntries(res[0][1]);
     return { signals: parsed.signals, lastId: parsed.lastId ?? lastId };
   };
+  /** How far the human waits have read, so a swap sent between two waits is not lost. */
+  let swapCursor = "0-0";
   const streamTip = async () => {
     const last = (await d.redis.xrevrange(key, "+", "-", "COUNT", 1)) as Array<[string, string[]]>;
     return last[0]?.[0] ?? "0-0";
@@ -478,10 +481,27 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       current = "AWAITING_HUMAN";
       everAwaited = true;
 
+      const onSwapResume = (tailoredResumeId: string) =>
+        swapResume({
+          db: d.db, userId: app.userId, applicationId: id, tailoredResumeId, loadResume: d.loadResume,
+          ...(step.replaceResume ? { replace: step.replaceResume } : {}), report, signal: ac.signal, log,
+        });
+      // A swap approved just as the previous wait ended (other old signals stay ignored).
+      const missed = parseSignalEntries((await d.redis.xrange(key, `(${swapCursor}`, startId)) as Array<[string, string[]]>);
+      for (const s of missed.signals) {
+        if (s.kind === "SWAP_RESUME" && s.attempt === attempt) await untilAborted(onSwapResume(s.tailoredResumeId), ac.signal);
+      }
+      swapCursor = startId;
+
       const rechecks = startRechecks(page);
       const res = await untilAborted(
         waitForHuman({
-          readSignals: (lastId, blockMs) => readSignals(blocking, lastId, blockMs),
+          readSignals: async (lastId, blockMs) => {
+            const read = await readSignals(blocking, lastId, blockMs);
+            swapCursor = read.lastId;
+            return read;
+          },
+          onSwapResume,
           isResolved: step.isResolved, page, attempt, timeoutMs: d.env.HUMAN_WAIT_TIMEOUT_MS, signal: ac.signal, startId,
         }),
         ac.signal,
