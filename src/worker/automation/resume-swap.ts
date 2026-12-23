@@ -1,9 +1,11 @@
+import { RESUME_REMOVE_SELECTOR, ResumeSwapActor, type ActorConfig } from "./greenhouse/actions";
 import type { FileUpload, FillerContext, PageLike, ResumeSwap, StepResult } from "./types";
 
 /**
  * The one thing automation may do while a human has the page: put an approved tailored resume where this run already
  * uploaded (or tried to upload) the resume, at the user's request. It goes through the adapter's own guarded actor
- * (setInputFiles only): no click, no key press, no other field.
+ * (setInputFiles only): no key press, no other field. The one click, approved by the user for resume swaps only, is
+ * Greenhouse's "Remove file" on the resume group (ResumeSwapActor), when the upload removed the file input.
  */
 
 export interface ResumeTarget {
@@ -15,6 +17,10 @@ export interface ResumeTarget {
   present(): Promise<boolean>;
   /** setInputFiles through the adapter's guarded actor. */
   upload(file: FileUpload): Promise<void>;
+  /** Greenhouse resume group only: the input can be brought back by removing the uploaded file. */
+  restore?: ActorConfig;
+  /** The `.file-upload` group that shows the file name once the input is gone. */
+  group?: string;
 }
 
 export interface ResumeSlot {
@@ -31,19 +37,32 @@ export function readHeldFile(arg: { selector: string }): { size: number } | null
   return file ? { size: file.size } : null;
 }
 
+/** In-page, read-only: the file name a `.file-upload` group shows. Self-contained. */
+export function readShownFileName(arg: { group: string }): string | null {
+  return document.querySelector(`${arg.group} .file-upload__filename p`)?.textContent?.trim() ?? null;
+}
+
 const POLLS = 10;
 const POLL_MS = 500;
 
 async function replaceAt(page: PageLike, target: ResumeTarget, file: FileUpload, sleep: (ms: number) => Promise<void>): Promise<ResumeSwap> {
   const unavailable: ResumeSwap = { status: "UNAVAILABLE", label: target.label };
   try {
-    // Gone (Greenhouse removes the input after an upload) or another page: nothing is touched.
-    if (!(await target.present())) return unavailable;
+    if (!(await target.present())) {
+      // Greenhouse removes the input after an upload. With no remove button (or on another page) nothing is touched.
+      if (!target.restore || (await page.locator(RESUME_REMOVE_SELECTOR).count()) === 0) return unavailable;
+      await new ResumeSwapActor(page, target.restore).removeUploadedResume();
+      if (!(await target.present())) return unavailable;
+    }
     await target.upload(file);
-    // The old and new files share a name, so the name proves nothing: the input must hold a file of the new size.
+    // The old and new files share a name, so while the input is there it must hold a file of the new size. Once it is
+    // gone again, the old file was removed (or never attached), so the name the group shows is the new upload.
     for (let i = 0; i < POLLS; i++) {
       const held = await page.evaluate(readHeldFile, { selector: target.inputSelector });
       if (held?.size === file.buffer.length) return { status: "REPLACED", label: target.label };
+      if (!held && target.group && (await page.evaluate(readShownFileName, { group: target.group })) === file.name) {
+        return { status: "REPLACED", label: target.label };
+      }
       await sleep(POLL_MS);
     }
     return unavailable;

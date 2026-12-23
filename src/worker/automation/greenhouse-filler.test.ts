@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { z } from "zod";
-import { GuardedActor, MENU_OPTION_SELECTORS, resolveOwnMenu } from "./greenhouse/actions";
+import { GuardedActor, MENU_OPTION_SELECTORS, RESUME_FILE_GROUP, RESUME_REMOVE_SELECTOR, ResumeSwapActor, resolveOwnMenu } from "./greenhouse/actions";
 import { createFakeGreenhousePage, HIDDEN_COUNTRY_OPTIONS, isOptionClickSelector, type FakeFieldSpec } from "./fake-greenhouse-page";
 import { confirmationShown, createGreenhouseFiller, isGreenhouseUrl } from "./greenhouse-filler";
 import type { FileUpload, FillerContext, LocatorLike, StepResult } from "./types";
@@ -1082,6 +1082,44 @@ describe("swapping in a tailored resume during a handoff", () => {
     expect(await handoff.replaceResume?.(tailored)).toEqual({ status: "UNAVAILABLE", label: "Resume/CV" });
     expect(fake.actions.length).toBe(before);
     await gen.return(undefined);
+  });
+
+  const attached = (removeButtons: number) => fields().map((f) => (f.selector === "#resume" ? { ...f, fileGroup: RESUME_FILE_GROUP, removeButtons } : f));
+
+  it("removes the uploaded file and uploads the approved one when the input is gone", async () => {
+    const { fake, ctx } = setup(attached(1));
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    const handoff = await untilFinalReview(gen);
+    const before = fake.actions.length;
+    expect(await handoff.replaceResume?.(tailored)).toEqual({ status: "REPLACED", label: "Resume/CV" });
+    expect(fake.actions.slice(before)).toEqual([
+      { type: "click", selector: RESUME_REMOVE_SELECTOR },
+      { type: "setInputFiles", selector: "#resume", detail: "resume.pdf" },
+    ]);
+    expect(fake.files.get("#resume")?.buffer).toBe(tailored.buffer);
+    await gen.return(undefined);
+  });
+
+  it("refuses when there are two remove buttons", async () => {
+    const { fake, ctx } = setup(attached(2));
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    const handoff = await untilFinalReview(gen);
+    const before = fake.actions.length;
+    expect(await handoff.replaceResume?.(tailored)).toEqual({ status: "UNAVAILABLE", label: "Resume/CV" });
+    expect(fake.actions.length).toBe(before);
+    expect(fake.files.get("#resume")?.buffer).toBe(resume.buffer);
+    await gen.return(undefined);
+  });
+
+  it("normal filling never removes a file", async () => {
+    const remove = vi.spyOn(ResumeSwapActor.prototype, "removeUploadedResume");
+    const { fake, ctx } = setup(attached(1));
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    await untilFinalReview(gen);
+    expect(remove).not.toHaveBeenCalled();
+    expect(fake.actions.filter((a) => a.selector === RESUME_REMOVE_SELECTOR)).toEqual([]);
+    await gen.return(undefined);
+    remove.mockRestore();
   });
 
   it("before the form is filled, the run uploads the new file later", async () => {

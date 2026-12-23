@@ -661,3 +661,42 @@ export class GuardedActor {
     });
   }
 }
+
+const RESUME_GROUP = '[role="group"][aria-labelledby="upload-label-resume"]';
+/** The `.file-upload` group selector enumeration reports for the resume field. */
+export const RESUME_FILE_GROUP = '.file-upload[aria-labelledby="upload-label-resume"]';
+export const RESUME_REMOVE_SELECTOR = `${RESUME_GROUP} button[type="button"][aria-label="Remove file"]`;
+export const RESUME_INPUT_SELECTOR = `${RESUME_GROUP} input[type="file"]`;
+
+/**
+ * ONE extra click, which exists by the user's explicit approval for resume swaps: Greenhouse's "Remove file" on the
+ * resume group, so a tailored resume the user approved can replace the uploaded one. Deliberately not part of
+ * GuardedActor, so normal filling cannot call it: construct it only in resume-swap.ts.
+ */
+export class ResumeSwapActor {
+  private readonly queue: ActionQueue;
+
+  constructor(
+    private readonly page: PageLike,
+    private readonly cfg: ActorConfig,
+  ) {
+    this.queue = new ActionQueue(cfg.stuckGraceMs, cfg.onStuck);
+  }
+
+  /** Removes the uploaded resume and waits for the group's file input to come back. */
+  removeUploadedResume(): Promise<void> {
+    return this.queue.run(async (signal) => {
+      const page = abortablePage(this.page, signal);
+      const button = page.locator(RESUME_REMOVE_SELECTOR);
+      if ((await button.count()) !== 1) throw new ActionError("REFUSED");
+      const texts = [...(await button.allTextContents()), (await button.getAttribute("aria-label")) ?? ""];
+      if ((await button.getAttribute("type")) !== "button" || texts.some((t) => SUBMIT_LIKE.test(t))) throw new ActionError("REFUSED");
+      await button.click();
+      const deadline = Date.now() + this.cfg.optionWaitMs;
+      for (let polls = 1; (await page.locator(RESUME_INPUT_SELECTOR).count()) === 0; polls += 1) {
+        if (polls >= STABLE_POLLS && Date.now() >= deadline) throw new ActionError("NOT_STUCK");
+        await this.cfg.sleep(POLL_MS);
+      }
+    }, this.cfg.fieldTimeoutMs + this.cfg.optionWaitMs + POLL_SLACK_MS);
+  }
+}

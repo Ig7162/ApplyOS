@@ -8,7 +8,7 @@ import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { detectCaptcha } from "./detect";
-import { ActionError, GuardedActor, type MenuDiag, type MenuVia } from "./greenhouse/actions";
+import { ActionError, GuardedActor, RESUME_FILE_GROUP, type ActorConfig, type MenuDiag, type MenuVia } from "./greenhouse/actions";
 import { boardFromHtml, boardFromIframeSrc, embedFormUrl, ghJobId, type EmbedBoard } from "./greenhouse/embed";
 import {
   APPLICATION_FORM_SELECTOR,
@@ -230,7 +230,8 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
 
   async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
-      const actor = new GuardedActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") });
+      const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
+      const actor = new GuardedActor(page, actorConfig);
 
       // Human handoffs for CAPTCHA / login, repeated (bounded) until the page is clear.
       async function* clearBlockers(): AsyncGenerator<StepResult> {
@@ -523,6 +524,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           inputSelector: f.selector,
           present: async () => (await readFormFields(page, false)).some((r) => r.selector === f.selector && r.kind === "file"),
           upload: (file) => actor.uploadResume(f.selector, file),
+          ...(f.group === RESUME_FILE_GROUP ? { restore: actorConfig, group: f.group } : {}),
         });
         if (!profile.resume) {
           outcomes.set(f.selector, { outcome: "RESUME_MISSING" });

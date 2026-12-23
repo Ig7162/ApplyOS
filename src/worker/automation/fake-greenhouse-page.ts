@@ -1,6 +1,6 @@
-import { blurCombobox, fieldShowsValue, resolveOwnMenu, type ResolveMenuArg } from "./greenhouse/actions";
+import { blurCombobox, fieldShowsValue, RESUME_FILE_GROUP, RESUME_INPUT_SELECTOR, RESUME_REMOVE_SELECTOR, resolveOwnMenu, type ResolveMenuArg } from "./greenhouse/actions";
 import { APPLICATION_FORM_SELECTOR, APPLY_SELECTOR, enumerateFormFields, tagApplyControl, visibleChallenge, type RawField } from "./greenhouse/enumerate";
-import { readHeldFile } from "./resume-swap";
+import { readHeldFile, readShownFileName } from "./resume-swap";
 import type { FileUpload, LocatorLike, PageLike } from "./types";
 
 /** Test double for a Greenhouse page: records every action and models just enough field state. No Playwright. */
@@ -36,6 +36,8 @@ export interface FakeFieldSpec extends Omit<RawField, "filled" | "eeoSection"> {
   fieldId?: string;
   /** File inputs: the `.file-upload` group selector. Once a file is held the INPUT disappears and this group is listed as a filled field (as on real Greenhouse). */
   fileGroup?: string;
+  /** The resume group: how many "Remove file" buttons it shows while holding a file (real Greenhouse: 1). */
+  removeButtons?: number;
   /** A file input that takes the file but never ends up holding it (the page dropped it). */
   uploadDoesNotStick?: boolean;
   /** Clicking an option of this field does not make it show a value. */
@@ -186,6 +188,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     setInputFiles: async (f) => {
       actions.push({ type: "setInputFiles", selector, detail: f.name });
       await guardedField(s, "");
+      if (s.removeButtons && files.has(s.selector)) throw new Error("no file input while a file is attached");
       if (!s.uploadDoesNotStick) files.set(s.selector, f);
     },
     nth: () => fieldLocator(s, selector),
@@ -285,12 +288,28 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     };
   };
 
+  const resumeSpec = () => specs.find((s) => s.fileGroup === RESUME_FILE_GROUP);
+  const removeCount = () => {
+    const s = resumeSpec();
+    return s && files.has(s.selector) ? (s.removeButtons ?? 0) : 0;
+  };
+  /** Clicking "Remove file" drops the file, which brings the input back. */
+  const removeButton = (): LocatorLike => ({
+    ...simple(removeCount(), () => void files.delete(resumeSpec()?.selector ?? ""), RESUME_REMOVE_SELECTOR),
+    getAttribute: async (name) => (name === "type" ? "button" : name === "aria-label" ? "Remove file" : null),
+  });
+
   const page: PageLike = {
     url: () => url,
     goto: async (u) => void (url = u),
     waitForLoadState: async () => undefined,
     content: async () => state.html,
     locator: (selector) => {
+      if (selector === RESUME_REMOVE_SELECTOR) return removeButton();
+      if (selector === RESUME_INPUT_SELECTOR) {
+        const s = resumeSpec();
+        return simple(s && !files.has(s.selector) ? 1 : 0, undefined, selector);
+      }
       if (selector === APPLICATION_FORM_SELECTOR) return simple(state.formPresent ? 1 : 0);
       if (selector === APPLY_SELECTOR) {
         return simple(state.applyControl ? 1 : 0, () => {
@@ -336,8 +355,13 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
       if (fn === tagApplyControl) return state.applyControl;
       if (fn === visibleChallenge) return state.challengeVisible;
       if (fn === readHeldFile) {
-        const held = files.get((arg as { selector: string }).selector);
+        const { selector } = arg as { selector: string };
+        const held = bySelector(selector)?.removeButtons ? undefined : files.get(selector);
         return held ? { size: held.buffer.length } : null;
+      }
+      if (fn === readShownFileName) {
+        const s = specs.find((x) => x.fileGroup === (arg as { group: string }).group);
+        return (s && files.get(s.selector)?.name) ?? null;
       }
       return undefined;
     }) as PageLike["evaluate"],
