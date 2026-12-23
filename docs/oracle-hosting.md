@@ -23,8 +23,8 @@ The whole stack runs on one free Oracle VM. You reach it privately through Tails
 ```bash
 git fetch origin && git checkout claude/updates && git pull
 scp .env ubuntu@SERVER_IP:applyos.env
-scp scripts/server/setup-oracle.sh ubuntu@SERVER_IP:
-ssh -t ubuntu@SERVER_IP 'bash setup-oracle.sh'
+scp scripts/server/setup-server.sh ubuntu@SERVER_IP:
+ssh -t ubuntu@SERVER_IP 'bash setup-server.sh'
 ```
 
 It asks for the GitHub token, then prints a Tailscale login link: open it and approve the machine. The first run takes
@@ -68,7 +68,7 @@ it reaches the VM. Nothing else ever needs to be opened there.
   few minutes while it rebuilds. If `/system` says "needs manual restart", run on the server, in `~/applyos`:
   `pnpm install && pnpm runtime:up` (and `pnpm runner:build` if it says so).
 - Changes to `docker-compose.server.yml` are not detected: run `pnpm runtime:up` after one. Changes to
-  `scripts/server/firewall.sh` need `bash scripts/server/setup-oracle.sh` again.
+  `scripts/server/firewall.sh` need `bash scripts/server/setup-server.sh` again.
 - The address is plain `http` inside Tailscale's encrypted tunnel. Browsers therefore block the **copy** buttons and
   **desktop notifications** on it.
 - **Outreach email** is not sent from the server until you set `SERVER_MAIL_SMTP_URL` and `MAIL_FROM_ADDRESS` in `.env`,

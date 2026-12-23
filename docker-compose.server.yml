@@ -1,7 +1,17 @@
-# Always-on server only (docs/oracle-hosting.md). scripts/server/configure-env.sh selects it with
+# Always-on server only (docs/azure-hosting.md, docs/oracle-hosting.md). scripts/server/configure-env.sh selects it with
 # COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml in .env, so a laptop is not affected.
 # The only ports published beyond localhost are bound to the Tailscale address.
 services:
+  # Memory limits for small machines (set by configure-env.sh). Unset = Postgres/Redis defaults and no limit.
+  postgres:
+    command: ["postgres", "-c", "shared_buffers=${PG_SHARED_BUFFERS:-128MB}"]
+    mem_limit: ${PG_MEM_LIMIT:-0}
+
+  redis:
+    # Replaces the base command, so its flags are repeated here. maxmemory 0 = unlimited.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction", "--maxmemory", "${REDIS_MAXMEMORY:-0}"]
+    mem_limit: ${REDIS_MEM_LIMIT:-0}
+
   web:
     profiles: ["runtime"]
     restart: unless-stopped

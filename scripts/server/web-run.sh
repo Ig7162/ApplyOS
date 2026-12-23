@@ -12,10 +12,19 @@ held() { [ -n "$(find .reload-hold -mmin -10 2>/dev/null)" ]; }
 
 clear_next() { find .next -mindepth 1 -maxdepth 1 -exec rm -rf {} +; }
 
+# The Next build alone can exhaust a 4 GB machine; cap its heap there (same threshold as configure-env.sh).
+next_build() {
+  if [ "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" -le 5242880 ]; then
+    NODE_OPTIONS="${NODE_OPTIONS:-} --max-old-space-size=1536" pnpm build
+  else
+    pnpm build
+  fi
+}
+
 build() {
   rm -rf "$PREVIOUS"
   if [ -f .next/BUILD_ID ]; then cp -a .next "$PREVIOUS"; fi
-  if pnpm build; then
+  if next_build; then
     rm -rf "$PREVIOUS"
     return 0
   fi

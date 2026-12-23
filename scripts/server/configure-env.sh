@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes the server-specific settings into .env and leaves every secret already there alone. Safe to run again.
-# Used by setup-oracle.sh and restore-on-server.sh. Never prints values from .env.
+# Used by setup-server.sh and restore-on-server.sh. Never prints values from .env.
 set -euo pipefail
 
 die() {
@@ -10,6 +10,27 @@ die() {
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ENV_FILE="$ROOT/.env"
+
+# Same threshold as setup-server.sh and web-run.sh (5 GB in kB).
+small_ram() { [ "$(awk '/^MemTotal:/ {print $2}' "${MEMINFO:-/proc/meminfo}")" -le 5242880 ]; }
+
+# Limits read by docker-compose.server.yml. Bigger machines get none; rerunning after a resize updates them.
+set_memory_env() {
+  local key
+  if small_ram; then
+    set_env MAX_RUNNERS 1
+    set_env MAX_ACTIVE_RUNS 1
+    set_env PG_SHARED_BUFFERS 256MB
+    set_env PG_MEM_LIMIT 768m
+    set_env REDIS_MAXMEMORY 256mb
+    set_env REDIS_MEM_LIMIT 384m
+    echo "Small machine: one runner at a time, Postgres and Redis memory capped"
+  else
+    set_env MAX_RUNNERS 2
+    set_env MAX_ACTIVE_RUNS 1
+    for key in PG_SHARED_BUFFERS PG_MEM_LIMIT REDIS_MAXMEMORY REDIS_MEM_LIMIT; do unset_env "$key"; done
+  fi
+}
 
 has_key() { grep -Eq "^[[:space:]]*(export[[:space:]]+)?$1=.+" "$ENV_FILE"; }
 
@@ -54,8 +75,7 @@ main() {
   set_env COMPOSE_FILE docker-compose.yml:docker-compose.server.yml
   set_env NODE_ENV production
   set_env RUNNER_CHROMIUM_NO_SANDBOX false
-  set_env MAX_RUNNERS 2
-  set_env MAX_ACTIVE_RUNS 1
+  set_memory_env
   # For commands run on the server itself (migrations); containers get their own values from compose.
   set_env DATABASE_URL postgres://applyos:applyos@localhost:5432/applyos
   set_env REDIS_URL redis://localhost:6379

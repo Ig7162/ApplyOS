@@ -43,7 +43,7 @@ NOTE
   read -r -p "Type yes to continue: " answer
   [ "$answer" = "yes" ] || die "cancelled"
 
-  ssh "$TARGET" 'test -f applyos/scripts/server/restore-on-server.sh' || die "run setup-oracle.sh on the server first"
+  ssh "$TARGET" 'test -f applyos/scripts/server/restore-on-server.sh' || die "run setup-server.sh on the server first"
   docker compose --profile runtime stop worker ops gateway
 
   umask 077
