@@ -19,6 +19,7 @@ import { formatSignatureDate, isBesideSignature, isSignatureDateLabel, type AckC
 import { mapCombinedRaceOption, type EeoAnswers } from "@/domain/eeo-mapping";
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
+import { findLearned, type LearnedAnswer } from "@/domain/learned-answers";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { AshbyActor } from "./ashby/actions";
 import { ashbyConfirmation, ashbyFieldsSchema, enumerateAshbyFields, FIELD_ENTRY_SELECTOR, type AshbyField } from "./ashby/enumerate";
@@ -209,6 +210,21 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
   return f.kind === "combobox" ? { do: "location", value } : { do: "text", value };
 }
 
+/** The user's past answer for a question the rules left open. Locations and dates are never taken from it. */
+function planFromPast(f: AshbyField, answers: readonly LearnedAnswer[]): { plan: Plan; id: string } | null {
+  if (f.kind === "combobox" || f.eeoSection) return null;
+  const hit = findLearned(f, answers);
+  if (!hit) return null;
+  const values = Array.isArray(hit.value) ? hit.value : [hit.value];
+  const first = values[0] ?? "";
+  if (f.kind === "text" || f.kind === "textarea" || f.kind === "url") return { plan: { do: "text", value: first }, id: hit.id };
+  if (f.kind === "yesno") {
+    const v = normalizeLabel(first);
+    return v === "yes" || v === "no" ? { plan: { do: "yesno", yes: v === "yes" }, id: hit.id } : null;
+  }
+  return { plan: { do: "check", indexes: values.map((v) => (f.options ?? []).indexOf(v)) }, id: hit.id };
+}
+
 interface Outcome {
   outcome: string;
   optionsSeen?: number;
@@ -235,7 +251,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
       const actor = new AshbyActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("ashby.actor_stuck") });
@@ -330,7 +346,13 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
 
       // Resume first: if the page reacts to the upload, the fill and verify passes below come after it.
       const labels = fields.map((f) => f.label);
-      const plans = fields.map((field, i) => ({ field, plan: planAshbyField(field, profile.answers, eeo, isBesideSignature(labels, i)) }));
+      const fromPast = new Map<string, string>();
+      const plans = fields.map((field, i) => {
+        const plan = planAshbyField(field, profile.answers, eeo, isBesideSignature(labels, i));
+        const past = plan.do === "human" || plan.do === "skip" ? planFromPast(field, learned?.answers ?? []) : null;
+        if (past) fromPast.set(field.id, past.id);
+        return { field, plan: past?.plan ?? plan };
+      });
       for (const { field: f, plan } of [...plans].sort((a, b) => Number(b.plan.do === "resume") - Number(a.plan.do === "resume"))) {
         signal.throwIfAborted();
         if (f.filled) {
@@ -476,7 +498,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
               : plan.do === "check"
                 ? plan.indexes.map((i) => f.options?.[i] ?? "").filter(Boolean)
                 : undefined;
-        return ["FILLED", ruleSource(f.label), value];
+        return ["FILLED", fromPast.has(f.id) ? "past_answer" : ruleSource(f.label), value];
       }
 
       const counts: Record<string, number> = {};
@@ -503,6 +525,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         }
       }
       log("ashby.summary", counts);
+      for (const [id, answerId] of fromPast) if (outcomes.get(id)?.outcome === "FILLED") learned?.used(answerId);
       yield { kind: "CONTINUE" };
 
       // Follow-up questions an answer revealed are not filled; required ones go to the human.

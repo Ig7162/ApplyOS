@@ -43,6 +43,8 @@ afterAll(async () => {
 const baseEnv = {
   DATABASE_URL: "postgres://x", REDIS_URL: `redis://127.0.0.1:${PORT}`, RUNNER_SECRET_KEY: "k".repeat(32),
   HUMAN_WAIT_TIMEOUT_MS: "20000", RUN_TIMEOUT_MS: "60000",
+  // Tests share one database and some leave rows live; the gating tests set their own limits.
+  MAX_ACTIVE_RUNS: "1000", MAX_RUNNERS: "1000",
 };
 
 function makeDocker(over: Partial<DockerClient> = {}) {

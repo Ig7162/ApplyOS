@@ -4,6 +4,7 @@ import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo
 import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, matchLanguageOptions, matchOption, pronounCandidates, type FieldKind } from "@/domain/form-field-mapping";
 import type { Place } from "@/domain/location-suggestions";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
+import { findLearned, type LearnedAnswer } from "@/domain/learned-answers";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { ActionError } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
@@ -190,6 +191,19 @@ export function planLeverField(f: LeverField, profile: FillerContext["profile"],
   return { kind: "TEXT", value: result.value };
 }
 
+/** The user's past answer for a question the rules left open. */
+function planFromPast(f: LeverField, answers: readonly LearnedAnswer[]): { plan: Plan; id: string } | null {
+  if (isEeoName(f.name) || f.name === "location") return null;
+  const hit = findLearned({ ...f, label: FIXED_LABELS[f.name] ?? f.label }, answers);
+  if (!hit) return null;
+  const values = Array.isArray(hit.value) ? hit.value : [hit.value];
+  const first = values[0] ?? "";
+  if (f.kind === "text" || f.kind === "textarea" || f.kind === "url") return { plan: { kind: "TEXT", value: first }, id: hit.id };
+  if (f.kind === "select") return { plan: { kind: "SELECT", value: first }, id: hit.id };
+  const selectors = values.flatMap((v) => f.optionSelectors?.[(f.options ?? []).indexOf(v)] ?? []);
+  return selectors.length === values.length ? { plan: { kind: "CHECK", selectors }, id: hit.id } : null;
+}
+
 const labelForLog = (label: string): string => label.replace(/\s+/g, " ").trim().slice(0, 90);
 
 interface Outcome {
@@ -220,7 +234,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
     run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
 
@@ -350,6 +364,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       }
 
       const filledNow: { field: LeverField; plan: Plan }[] = [];
+      const fromPast = new Map<string, string>();
       for (const f of fields) {
         signal.throwIfAborted();
         if (isResume(f)) continue;
@@ -357,7 +372,14 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
           continue;
         }
-        const plan: Plan = f.kind === "file" ? (f.required ? { kind: "HUMAN" } : { kind: "SKIP" }) : planLeverField(f, profile, eeo ?? null, isBesideSignature(fields.map((x) => x.label), fields.indexOf(f)));
+        let plan: Plan = f.kind === "file" ? (f.required ? { kind: "HUMAN" } : { kind: "SKIP" }) : planLeverField(f, profile, eeo ?? null, isBesideSignature(fields.map((x) => x.label), fields.indexOf(f)));
+        if ((plan.kind === "HUMAN" || plan.kind === "SKIP") && !f.filled) {
+          const past = planFromPast(f, learned?.answers ?? []);
+          if (past) {
+            fromPast.set(f.selector, past.id);
+            plan = past.plan;
+          }
+        }
         if (plan.kind === "HUMAN" || plan.kind === "SKIP") {
           outcomes.set(f.selector, { outcome: f.filled ? "ALREADY_FILLED" : plan.kind === "HUMAN" ? "NEEDS_HUMAN_MAPPER" : "SKIPPED" });
           if (plan.kind === "HUMAN" && !f.filled) needHuman.add(f.selector);
@@ -462,7 +484,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
               : plan.kind === "CHECK"
                 ? plan.selectors.map((s) => f.options?.[(f.optionSelectors ?? []).indexOf(s)] ?? "").filter(Boolean)
                 : undefined;
-        return ["FILLED", ruleSource(f.label), value];
+        return ["FILLED", fromPast.has(f.selector) ? "past_answer" : ruleSource(f.label), value];
       }
 
       const counts: Record<string, number> = {};
@@ -489,6 +511,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         }
       }
       log("lever.summary", counts);
+      for (const [selector, answerId] of fromPast) if (outcomes.get(selector)?.outcome === "FILLED") learned?.used(answerId);
       yield { kind: "CONTINUE" };
 
       if (needHuman.size > 0) {

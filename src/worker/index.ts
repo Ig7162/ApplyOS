@@ -203,7 +203,7 @@ async function main() {
   feedWorker?.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job feed failed"));
 
   runWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job failed"));
-  logger.info({ maxRunners: env.MAX_RUNNERS, host: env.WORKER_HOST_ID }, "worker started");
+  logger.info({ maxRunners: env.MAX_RUNNERS, maxActiveRuns: env.MAX_ACTIVE_RUNS, host: env.WORKER_HOST_ID }, "worker started");
 
   // Read by the container healthcheck (file) and by the ops service (Redis). Which keys exist, never the keys.
   const providers = { groq: Boolean(env.GROQ_API_KEY), gemini: Boolean(env.GEMINI_API_KEY), openrouter: Boolean(env.OPENROUTER_API_KEY), ollama: Boolean(env.OLLAMA_MODEL) };

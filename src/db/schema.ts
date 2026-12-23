@@ -348,6 +348,33 @@ export const runReports = pgTable(
 );
 
 /* -------------------------------------------------------------------------- */
+/* learned_answers                                                            */
+/* -------------------------------------------------------------------------- */
+
+/** Answers the user typed on a live form, reused on later applications. Personal data: never log values. */
+export const learnedAnswers = pgTable(
+  "learned_answers",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The question as the form worded it (display only). */
+    label: text("label").notNull(),
+    /** normalizeLabel(label): what a later form is matched on. */
+    labelKey: text("label_key").notNull(),
+    kind: text("kind").notNull(),
+    answer: jsonb("answer").$type<{ values: string[] }>().notNull(),
+    optionsSeen: jsonb("options_seen").$type<string[]>(),
+    sourceApplicationId: uuid("source_application_id").references(() => applications.id, { onDelete: "set null" }),
+    timesUsed: integer("times_used").notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex("learned_answers_user_label_kind_uq").on(t.userId, t.labelKey, t.kind)],
+);
+
+/* -------------------------------------------------------------------------- */
 /* outreach_drafts                                                            */
 /* -------------------------------------------------------------------------- */
 

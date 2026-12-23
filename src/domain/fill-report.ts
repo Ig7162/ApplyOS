@@ -14,7 +14,7 @@ export const REPORT_AI_VALUE_MAX = 2000;
 export const REPORT_MAX_ENTRIES = 300;
 
 export const fillOutcomeSchema = z.enum(["FILLED", "AI_FILLED", "AI_DRAFT", "SKIPPED", "NEEDS_YOU", "FAILED", "AUTO_ACK"]);
-export const fillSourceSchema = z.enum(["profile", "saved_answer", "eeo", "ai", "page", "you", "none"]);
+export const fillSourceSchema = z.enum(["profile", "saved_answer", "past_answer", "eeo", "ai", "page", "you", "none"]);
 export type FillOutcome = z.infer<typeof fillOutcomeSchema>;
 export type FillSource = z.infer<typeof fillSourceSchema>;
 

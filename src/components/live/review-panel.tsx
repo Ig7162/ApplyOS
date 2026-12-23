@@ -9,6 +9,7 @@ const muted = "text-xs text-zinc-500";
 const SOURCES: Record<FillReportEntry["source"], string> = {
   profile: "from your profile",
   saved_answer: "from your saved answers",
+  past_answer: "from your past answer",
   eeo: "from your voluntary self-ID answers, not shown",
   ai: "AI",
   page: "already on the page",

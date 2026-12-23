@@ -72,6 +72,8 @@ services:
       IMAGES: 1
       POST: 0
       ALLOW_RESTARTS: 1
+      # The logs endpoint is gated separately from CONTAINERS; without it ops gets HTTP 403.
+      ALLOW_LOGS: 1
       EVENTS: 0
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -157,7 +159,8 @@ services:
       RUNNER_NETWORK: applyos_runners
       RUNNER_CHROMIUM_NO_SANDBOX: ${RUNNER_CHROMIUM_NO_SANDBOX:-false}
       RUNNER_HEALTH_TIMEOUT_MS: ${RUNNER_HEALTH_TIMEOUT_MS:-180000}
-      MAX_RUNNERS: ${MAX_RUNNERS:-2}
+      MAX_RUNNERS: ${MAX_RUNNERS:-6}
+      MAX_ACTIVE_RUNS: ${MAX_ACTIVE_RUNS:-2}
       WORKER_HOST_ID: compose
       DOCKER_HOST: tcp://docker-proxy:2375
       RUNNER_EGRESS_PROXY: http://egress-proxy:3128

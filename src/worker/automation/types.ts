@@ -2,6 +2,7 @@ import type { CandidateAnswers } from "@/domain/candidate-answers";
 import type { EeoAnswers } from "@/domain/eeo-mapping";
 import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
+import type { LearnedAnswer } from "@/domain/learned-answers";
 import type { AiSession } from "../ai/session";
 
 /** A file held in memory, handed to the browser as a payload (no path needs to exist inside the runner). */
@@ -85,6 +86,8 @@ export interface FillerContext {
    * never log it or anything derived from it, and never put it in an error message. Null/absent = leave EEO fields blank.
    */
   eeo?: EeoAnswers | null;
+  /** The user's past answers (learned-answers.ts), used when the rules have none. Never logged or sent to the AI. */
+  learned?: { answers: readonly LearnedAnswer[]; used(id: string): void };
   log?: AutomationLog;
   /** Called with the job description once it has been read (used to tailor the resume). */
   onDescription?: (text: string) => void;

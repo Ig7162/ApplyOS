@@ -4,6 +4,7 @@ import Link from "next/link";
 import { db } from "@/db";
 import { EeoKeyMissingError } from "@/db/eeo-storage";
 import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
+import { LearnedAnswers } from "@/components/profile/learned-answers";
 import { ProfileForm } from "@/components/profile/profile-form";
 import { ResumeUpload } from "@/components/profile/resume-upload";
 import { ProfileTailoring } from "@/components/resume/profile-tailoring";
@@ -47,6 +48,7 @@ async function ProfileContent() {
       />
       <ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />
       <ProfileTailoring userId={session.userId} />
+      <LearnedAnswers userId={session.userId} />
     </main>
   );
 }

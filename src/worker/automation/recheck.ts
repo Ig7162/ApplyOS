@@ -56,6 +56,7 @@ export interface LocatedField {
   required: boolean;
   filled: boolean;
   eeoSection?: boolean;
+  options?: readonly string[];
 }
 
 /** Adds current values to enumerated fields. EEO fields are not even read. */
@@ -68,6 +69,7 @@ export async function withValues(page: PageLike, fields: readonly LocatedField[]
     const value = Array.isArray(values) ? values[i] : undefined;
     return {
       label: f.label, kind: f.kind, required: f.required, filled: f.filled, eeo: eeo[i] ?? false,
+      ...(f.options ? { options: f.options } : {}),
       ...(value && value.length > 0 ? { value: value.length === 1 ? value[0] : value } : {}),
     };
   });

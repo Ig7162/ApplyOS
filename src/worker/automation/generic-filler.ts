@@ -2,6 +2,7 @@ import { isBesideSignature } from "@/domain/acknowledgments";
 import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind } from "@/domain/ai-answer";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, matchLanguageOptions, normalizeLabel, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
+import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
@@ -144,7 +145,7 @@ function mapGeneric(f: GenericField, ctx: FillerContext, besideSignature: boolea
 interface Done {
   field: GenericField;
   outcome: string;
-  source: "rules" | "ai" | "eeo" | "resume" | "page" | "none";
+  source: "rules" | "past" | "ai" | "eeo" | "resume" | "page" | "none";
   value?: string | readonly string[];
 }
 
@@ -246,6 +247,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const visited = new Set<string>([jobUrl]);
       const used = new Set<string>();
       const added = { education: 0, experience: 0 };
+      /** Fields filled from the user's past answer (field key -> answer id). */
+      const fromPast = new Map<string, string>();
       const entries = { education: ai?.context.candidate.education.length ?? 0, experience: ai?.context.candidate.experience.length ?? 0 };
       /** Fields an "Add" click revealed: the rules only know the latest entry, so these are the model's. */
       let addedFields: Set<string> | null = null;
@@ -503,6 +506,14 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           }
           if (result.kind !== "VALUE") throw new ActionError("REFUSED");
           const values = Array.isArray(result.value) ? result.value : [result.value];
+          // A past answer picks exactly the option it names, never a near match.
+          if (f.kind === "combobox" && fromPast.has(keyOf(f))) {
+            for (const value of values) {
+              if (typeof value !== "string") throw new ActionError("REFUSED");
+              await actor.pickComboboxBy(f.selector, value, (texts) => exactOptionIndex(texts, value), f.multi);
+            }
+            return;
+          }
           const optionAt = (value: unknown): string => {
             const selector = f.optionSelectors?.[(f.options ?? []).indexOf(String(value))];
             if (!selector) throw new ActionError("NO_OPTION");
@@ -611,15 +622,22 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           for (const f of fresh) {
             signal.throwIfAborted();
             const eeo = f.eeoSection === true || isEeoLabel(f.label);
-            const result: MappingResult = modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f)));
+            let result: MappingResult = modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f)));
             // A value that appeared with the upload is the site's guess from the resume: our saved answer beats it.
             const parsed = uploaded && f.filled && emptyBefore.has(keyOf(f)) && result.kind === "VALUE";
             if (f.filled && !parsed) {
               record(f, "ALREADY_FILLED", "page");
               continue;
             }
+            if ((result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") && !eeo && !modelOnly.has(keyOf(f))) {
+              const hit = findLearned(f, ctx.learned?.answers ?? []);
+              if (hit) {
+                fromPast.set(keyOf(f), hit.id);
+                result = { kind: "VALUE", value: hit.value };
+              }
+            }
             if (result.kind === "VALUE" || result.kind === "EEO_PICKS") {
-              const source = eeo ? "eeo" : "rules";
+              const source = eeo ? "eeo" : fromPast.has(keyOf(f)) ? "past" : "rules";
               try {
                 await apply(f, result);
                 results.set(keyOf(f), result);
@@ -795,6 +813,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (reported.has(seen)) continue;
           reported.add(seen);
           counts[d.outcome] = (counts[d.outcome] ?? 0) + 1;
+          const pastId = d.outcome === "FILLED" ? fromPast.get(key) : undefined;
+          if (pastId) ctx.learned?.used(pastId);
           log("generic.field", { label: labelForLog(d.field.label), kind: d.field.kind, required: d.field.required, filled: FILLED_OUTCOMES.has(d.outcome), outcome: d.outcome, source: d.source });
           // The model's answers were reported as they stuck.
           if (report && d.outcome !== "AI_ANSWERED") report(reportEntry({ label: d.field.label, kind: d.field.kind, required: d.field.required, ...reviewOf(d) }));
@@ -931,7 +951,7 @@ function reviewOf(d: Done): { outcome: FillOutcome; source: FillSource; value?: 
   const source = (s: FillSource): FillSource => (eeo ? "eeo" : s);
   if (d.outcome === "ALREADY_FILLED") return { outcome: "FILLED", source: source("page") };
   if (d.outcome === "FILLED" || d.outcome === "RESUME_UPLOADED") {
-    return { outcome: "FILLED", source: source(d.source === "resume" ? "profile" : ruleSource(d.field.label)), ...(d.value !== undefined && !eeo ? { value: d.value } : {}) };
+    return { outcome: "FILLED", source: source(d.source === "resume" ? "profile" : d.source === "past" ? "past_answer" : ruleSource(d.field.label)), ...(d.value !== undefined && !eeo ? { value: d.value } : {}) };
   }
   if (d.outcome.startsWith("DEGRADED:")) return { outcome: "FAILED", source: source("none") };
   return { outcome: unfilledOutcome(d.field.required), source: source("none") };

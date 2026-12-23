@@ -78,6 +78,13 @@
       "when": 1797963694222,
       "tag": "0010_minor_the_fury",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798043417302,
+      "tag": "0011_good_cable",
+      "breakpoints": true
     }
   ]
 }

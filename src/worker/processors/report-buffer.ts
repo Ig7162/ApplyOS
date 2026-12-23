@@ -1,8 +1,10 @@
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
+import { saveLearnedAnswers } from "@/db/learned-answers";
 import { saveRunReport } from "@/db/run-reports";
-import { applyRecheck, type RecheckField } from "@/domain/fill-recheck";
+import { applyRecheck, openToUser, type RecheckField } from "@/domain/fill-recheck";
 import { REPORT_MAX_ENTRIES, type FillReportEntry } from "@/domain/fill-report";
+import { collectLearned, type CapturedAnswer } from "@/domain/learned-answers";
 import { loadEeoKeyring, type EeoKeyring } from "@/lib/eeo-crypto";
 
 /** Holds one run's review entries and writes them out. A failed write is logged (name only) and never fails the run. */
@@ -15,6 +17,8 @@ export function createReportBuffer(o: {
   keyring?: () => EeoKeyring | null;
 }) {
   const entries: FillReportEntry[] = [];
+  /** What the user has typed into fields left to them, as of the latest read. */
+  const captured = new Map<string, CapturedAnswer>();
   const errName = (e: unknown) => (e instanceof Error ? e.name : "unknown");
 
   const readKeyring = (): EeoKeyring | null => {
@@ -39,7 +43,17 @@ export function createReportBuffer(o: {
     recheck(fields: readonly RecheckField[]): boolean {
       const result = applyRecheck(entries, fields);
       if (result.changed) entries.splice(0, entries.length, ...result.entries);
+      collectLearned(captured, new Set(entries.filter(openToUser).map((e) => e.label)), fields);
       return result.changed;
+    },
+    /** Saves the user's own answers for next time. Called when a human wait ends with "resume" or a resolved page. */
+    async learn(): Promise<void> {
+      if (captured.size === 0) return;
+      try {
+        await saveLearnedAnswers(o.db, o.userId, o.applicationId, [...captured.values()]);
+      } catch (e) {
+        o.log.warn({ errName: errName(e) }, "could not save learned answers");
+      }
     },
     /** Writes everything so far (idempotent upsert). */
     async flush(): Promise<void> {

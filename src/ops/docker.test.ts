@@ -5,7 +5,7 @@ import { createOpsDocker, decodeDockerLogs } from "./docker";
 
 /**
  * ops-docker-proxy (docker-compose.yml) is read-only apart from restarts: CONTAINERS=1, IMAGES=1, POST=0,
- * ALLOW_RESTARTS=1. If the ops client starts using anything else, this fails and the proxy settings must be reviewed.
+ * ALLOW_RESTARTS=1, ALLOW_LOGS=1. If the ops client starts using anything else, this fails and the proxy settings must be reviewed.
  */
 let server: Server;
 const seen: string[] = [];

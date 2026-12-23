@@ -4,6 +4,7 @@ import { isBesideSignature } from "@/domain/acknowledgments";
 import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, matchLanguageOptions, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
 import type { EeoPick } from "@/domain/eeo-mapping";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
+import { exactOptionIndex, findLearned, type LearnedHit } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
@@ -228,7 +229,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
       const actor = new GuardedActor(page, actorConfig);
@@ -326,6 +327,11 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       // Per-field diagnostics, keyed by selector: label, kind and outcome only, never any value.
       const outcomes = new Map<string, FieldOutcome>();
 
+      /** Fields filled (or being filled) from the user's past answer, by selector -> answer id. */
+      const fromPast = new Map<string, string>();
+      const pastAnswer = (f: RawField): LearnedHit | null =>
+        f.eeoSection ? null : findLearned(f, learned?.answers ?? []);
+
       /** Fields answered from EEO data: their diagnostics never carry option texts. */
       const eeoFields = new Set<string>();
 
@@ -397,6 +403,14 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         }
         if (result.kind !== "VALUE") throw new ActionError("REFUSED");
         const v = result.value;
+        // A past answer picks exactly the option it names, never a near match.
+        if (f.kind === "combobox" && fromPast.has(f.selector)) {
+          for (const value of Array.isArray(v) ? v : [v]) {
+            if (typeof value !== "string") throw new ActionError("REFUSED");
+            await actor.pickComboboxBy(f.selector, value, (texts) => exactOptionIndex(texts, value), f.multi);
+          }
+          return;
+        }
         if (Array.isArray(v)) {
           await applySeveral(f, v);
           return;
@@ -451,10 +465,17 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
           continue; // never overwrite something already there
         }
-        const result: MappingResult = hasKind(f)
+        let result: MappingResult = hasKind(f)
           ? mapField({ ...toDescriptor(f), besideSignature: isBesideSignature(labels, index) }, profile.answers, eeo ?? null)
           : mapCheckboxGroup(f, profile.answers);
         if (f.eeoSection || isEeoLabel(f.label)) eeoFields.add(f.selector);
+        if (result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") {
+          const hit = pastAnswer(f);
+          if (hit) {
+            fromPast.set(f.selector, hit.id);
+            result = { kind: "VALUE", value: hit.value };
+          }
+        }
         if (result.kind === "SKIP") {
           outcomes.set(f.selector, { outcome: "SKIPPED" });
           continue;
@@ -475,6 +496,22 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         } catch (e) {
           signal.throwIfAborted();
           if (!(e instanceof ActionError)) throw e;
+          // The saved preference is not on this list: the user's past answer to this question may be.
+          const hit = e.code === "NO_OPTION" && !fromPast.has(f.selector) ? pastAnswer(f) : null;
+          if (hit) {
+            fromPast.set(f.selector, hit.id);
+            const retry: MappingResult = { kind: "VALUE", value: hit.value };
+            try {
+              await applyValue(f, retry);
+              outcomes.set(f.selector, { outcome: "FILLED" });
+              filledNow.set(f.selector, { field: f, result: retry });
+              continue;
+            } catch (again) {
+              signal.throwIfAborted();
+              if (!(again instanceof ActionError)) throw again;
+            }
+          }
+          fromPast.delete(f.selector);
           log("greenhouse.field_degraded", { code: e.code, kind: f.kind, required: f.required });
           outcomes.set(f.selector, eeoFields.has(f.selector) ? { outcome: `DEGRADED:${e.code}` } : degraded(e));
           flagHuman(f);
@@ -614,7 +651,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         if (outcome !== "FILLED" || !result) return [unfilledOutcome(f.required), "none", undefined];
         if (result.kind !== "VALUE") return ["FILLED", "eeo", undefined];
         const v = result.value;
-        return ["FILLED", ruleSource(f.label), typeof v === "string" || Array.isArray(v) ? v : undefined];
+        return ["FILLED", fromPast.has(f.selector) ? "past_answer" : ruleSource(f.label), typeof v === "string" || Array.isArray(v) ? v : undefined];
       }
 
       // ---- per-field diagnostics: one event per enumerated field, then a summary ----
@@ -642,6 +679,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         if (o.via !== undefined && o.diag !== undefined) log("greenhouse.menu_probe", { label: labelForLog(f.label), via: o.via, ...o.diag, expanded: o.diag.expanded ?? "absent" });
       }
       log("greenhouse.summary", counts);
+      for (const [selector, answerId] of fromPast) if (outcomes.get(selector)?.outcome === "FILLED") learned?.used(answerId);
       if (resumeFields.length > 0) yield { kind: "CONTINUE" };
 
       // ---- unknown / unfillable required fields: one handoff ----

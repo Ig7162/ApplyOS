@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { applications, candidateProfiles } from "@/db/schema";
+import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
 import { TransitionConflictError, transitionApplication, updateLiveRunnerFields, type Db } from "@/db/application-transitions";
 import { FAILURE_CODES, type FailureCode } from "@/domain/application-transition";
 import { isLive } from "@/domain/application-status";
@@ -14,6 +15,7 @@ import type { RunTailoring } from "./resume-tailor";
 import { eeoForFill } from "./eeo-for-fill";
 import { createReportBuffer } from "./report-buffer";
 import { swapResume } from "./resume-swap";
+import { CAPACITY_RECHECK_MS, claimIfFree, hasFreeSlot } from "./run-capacity";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { applicationRunPayload } from "@/queue/payloads";
 import { classifyRunFailure, networkFailureMessage } from "@/domain/run-failure";
@@ -89,7 +91,7 @@ const TEARDOWN_TIMEOUT_MS = 5000;
 /** How often the watcher looks for CANCEL (blocking read) and for a status change made elsewhere. */
 const WATCH_INTERVAL_MS = 1000;
 /** How often the form is re-read while a human works on it, and the longest one read may take. */
-const RECHECK_INTERVAL_MS = 5000;
+const RECHECK_INTERVAL_MS = 2000;
 const RECHECK_TIMEOUT_MS = 2000;
 
 /** RUN_TIMEOUT budget that only ticks while RUNNING (paused while a human is acting). */
@@ -142,12 +144,12 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     return;
   }
 
-  // Capacity: leave the job queued and look again shortly.
-  const running = (await d.docker.listManaged(d.env.WORKER_HOST_ID)).filter((c) => c.state === "running");
-  if (running.length >= d.env.MAX_RUNNERS) {
-    await job.moveToDelayed(Date.now() + 15_000, token);
+  // Capacity: the application stays QUEUED and the job looks again shortly (checked again, atomically, at the claim).
+  const waitForSlot = async (): Promise<never> => {
+    await job.moveToDelayed(Date.now() + CAPACITY_RECHECK_MS, token);
     throw new DelayedError();
-  }
+  };
+  if (!(await hasFreeSlot(d))) await waitForSlot();
 
   const publish = (a: { id: string; status: string; attemptCount: number }) =>
     void d.redis.publish(APP_STATUS_CHANNEL, JSON.stringify({ id: a.id, status: a.status, attempt: a.attemptCount }));
@@ -181,10 +183,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   await beat();
   const heartbeat = setInterval(() => void beat().catch(() => {}), 10_000);
 
+  let claimed: boolean;
   try {
-    await transitionApplication(d.db, {
-      id, from: "QUEUED", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
-    });
+    claimed = await claimIfFree(d, () =>
+      transitionApplication(d.db, { id, from: "QUEUED", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish }),
+    );
   } catch (e) {
     clearInterval(heartbeat);
     await d.redis.del(heartbeatKey(id));
@@ -193,6 +196,12 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       return;
     }
     throw e;
+  }
+  if (!claimed) {
+    // Another job took the last slot during the preflight.
+    clearInterval(heartbeat);
+    await d.redis.del(heartbeatKey(id));
+    await waitForSlot();
   }
 
   // Written before each status change the user sees, so the review panel is there when it refreshes.
@@ -448,6 +457,15 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       knownFacts(answers),
     );
 
+    const pastAnswers = await listLearnedAnswers(d.db, app.userId).catch((e: unknown) => {
+      log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load learned answers");
+      return [];
+    });
+    const learned = {
+      answers: pastAnswers,
+      used: (answerId: string) => void markLearnedAnswerUsed(d.db, app.userId, answerId).catch(() => log.warn("could not count a learned answer")),
+    };
+
     ac.signal.throwIfAborted();
     clock.start();
 
@@ -455,6 +473,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog, report: report.add,
       profile: { fullName: basics.fullName, email: basics.email, answers, resume: resumeFile },
       eeo: eeoRead.eeo,
+      learned,
       ...(ai ? { ai } : {}),
       onDescription: (text) => void d.tailoring?.captured(app.userId, id, text).catch(tailorFailed),
     });
@@ -512,6 +531,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       if (res === "ABORTED") ac.signal.throwIfAborted();
       // "I'm done, resume" (or the page resolving) gets one fresh look before automation carries on.
       await untilAborted(rechecks.now(), ac.signal);
+      await report.learn();
 
       await transitionApplication(d.db, {
         id, from: "AWAITING_HUMAN", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
