@@ -15,6 +15,7 @@ import { reportKeyring } from "@/lib/report-keyring";
 import { LiveViewer } from "@/components/live/live-viewer";
 import { SubmissionEvidence } from "@/components/live/submission-evidence";
 import { TailoredResumeCard } from "@/components/resume/tailored-section";
+import { ReferralPanel } from "@/components/network/referral-panel";
 import { verifySession } from "@/lib/session";
 
 async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
@@ -51,6 +52,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
       <SubmissionEvidence userId={userId} applicationId={app.id} />
       <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} />
       <TailoredResumeCard userId={userId} applicationId={app.id} awaiting={app.status === "AWAITING_HUMAN"} />
+      <ReferralPanel userId={userId} company={app.company} role={app.role} />
       <CopyDiagnostics applicationId={app.id} />
     </main>
   );

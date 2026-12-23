@@ -105,6 +105,13 @@ services:
       AUTO_UPDATE_INTERVAL_MIN: ${AUTO_UPDATE_INTERVAL_MIN:-}
       # Read-only token for fetching a private repo. Contents: read, this repository only.
       GIT_UPDATE_TOKEN: ${GIT_UPDATE_TOKEN:-}
+      # Self-improvement (docs/self-improving.md), off by default. The token may only read and write Issues.
+      IMPROVE_DIGEST_ENABLED: ${IMPROVE_DIGEST_ENABLED:-false}
+      IMPROVE_DIGEST_HOUR: ${IMPROVE_DIGEST_HOUR:-}
+      GITHUB_ISSUES_TOKEN: ${GITHUB_ISSUES_TOKEN:-}
+      GITHUB_REPO: ${GITHUB_REPO:-}
+      # Time zone of the digest hour.
+      TZ: ${TZ:-UTC}
     volumes:
       - .:/app
       - ops_node_modules:/app/node_modules

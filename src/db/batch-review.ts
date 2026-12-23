@@ -1,0 +1,92 @@
+/** Owner-scoped reads for batch review mode (/review/batch). Report entries hold personal data: never log them. */
+import { and, desc, eq, inArray } from "drizzle-orm";
+import { getOwnedLiveSummary } from "@/db/application-queries";
+import type { Db } from "@/db/application-transitions";
+import { getFitProfile, getJobCriteria } from "@/db/jobs";
+import { listPrepared, type PreparedItem } from "@/db/prepared";
+import { getReviewQueue } from "@/db/review-queue";
+import { getRunReport, type RunReport } from "@/db/run-reports";
+import { applications, jobPostings, tailoredResumes } from "@/db/schema";
+import { mergeBatch, type BatchEntry } from "@/domain/batch-review";
+import { scoreFit } from "@/domain/job-match";
+import { jobSignalsSchema } from "@/domain/job-signals";
+import { detectAts } from "@/domain/job-url";
+import type { EeoKeyring } from "@/lib/eeo-crypto";
+
+/** Cards loaded at once, oldest first. The rest move up as these are dealt with. */
+export const BATCH_LIMIT = 50;
+
+export interface BatchCard extends BatchEntry {
+  ats: string | null;
+  /** Null when the job feed does not know the posting. */
+  fit: number | null;
+  report: RunReport | null;
+  tailored: "DRAFT" | "APPROVED" | "REJECTED" | null;
+  /** The worker's handoff note, including why it was not submitted automatically. Waiting cards only. */
+  detail: string | null;
+  prepared: PreparedItem | null;
+}
+
+export interface Batch {
+  cards: BatchCard[];
+  total: number;
+}
+
+async function entries(db: Db, userId: string): Promise<{ all: BatchEntry[]; prepared: PreparedItem[] }> {
+  const [queue, prepared] = await Promise.all([getReviewQueue(db, userId), listPrepared(db, userId)]);
+  return { all: mergeBatch(queue.awaiting, prepared), prepared };
+}
+
+/** EEO values are never sanitized into a report; this drops them again in case an old row holds one. */
+function withoutEeoValues(report: RunReport | null): RunReport | null {
+  if (!report?.readable) return report;
+  const strip = <T extends { source: string; value?: string | undefined }>(list: T[]): T[] =>
+    list.map((e) => (e.source === "eeo" ? { ...e, value: undefined } : e));
+  const v = report.view;
+  return { ...report, view: { ...v, needsYou: strip(v.needsYou), ai: strip(v.ai), filled: strip(v.filled), autoAck: strip(v.autoAck), skipped: strip(v.skipped) } };
+}
+
+export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | null, now = new Date()): Promise<Batch> {
+  const { all, prepared } = await entries(db, userId);
+  const shown = all.slice(0, BATCH_LIMIT);
+  if (shown.length === 0) return { cards: [], total: 0 };
+  const ids = shown.map((e) => e.id);
+
+  const apps = await db
+    .select({ id: applications.id, jobUrl: applications.jobUrl, key: applications.jobUrlNormalized })
+    .from(applications)
+    .where(and(eq(applications.userId, userId), inArray(applications.id, ids)));
+  const postings = await db
+    .select()
+    .from(jobPostings)
+    .where(inArray(jobPostings.urlNormalized, apps.map((a) => a.key)));
+  const tailored = await db
+    .select({ applicationId: tailoredResumes.applicationId, status: tailoredResumes.status })
+    .from(tailoredResumes)
+    .where(and(eq(tailoredResumes.userId, userId), inArray(tailoredResumes.applicationId, ids)))
+    .orderBy(desc(tailoredResumes.createdAt));
+  const [criteria, profile] = postings.length > 0 ? await Promise.all([getJobCriteria(db, userId), getFitProfile(db, userId, now)]) : [null, null];
+
+  const cards: BatchCard[] = [];
+  for (const entry of shown) {
+    const app = apps.find((a) => a.id === entry.id);
+    if (!app) continue;
+    const posting = postings.find((p) => p.urlNormalized === app.key);
+    let fit: number | null = null;
+    if (posting && criteria && profile) {
+      const signals = jobSignalsSchema.safeParse(posting.signals);
+      fit = scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile).score;
+    }
+    const summary = entry.kind === "waiting" ? await getOwnedLiveSummary(db, userId, entry.id) : null;
+    cards.push({
+      ...entry,
+      ats: URL.canParse(app.jobUrl) ? detectAts(new URL(app.jobUrl)) : null,
+      fit,
+      report: withoutEeoValues(await getRunReport(db, userId, entry.id, keyring)),
+      tailored: tailored.find((t) => t.applicationId === entry.id)?.status ?? null,
+      detail: summary?.humanActionDetail ?? null,
+      prepared: prepared.find((p) => p.id === entry.id) ?? null,
+    });
+  }
+  return { cards, total: all.length };
+}

@@ -21,3 +21,5 @@ export type JobSyncPayload = z.infer<typeof jobSyncPayload>;
 
 export const resumeTailorPayload = z.object({ userId: z.string().uuid(), applicationId: z.string().uuid() });
 export type ResumeTailorPayload = z.infer<typeof resumeTailorPayload>;
+
+export const referralDraftPayload = z.object({ userId: z.string().uuid(), referralAskId: z.string().uuid() });

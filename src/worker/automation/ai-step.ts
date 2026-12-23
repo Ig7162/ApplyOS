@@ -1,17 +1,23 @@
 import {
   aiBlockReason,
   buildChoiceMessages,
+  buildDraftBatchMessages,
   buildWriteMessages,
+  chunkByBudget,
   isTextKind,
   MAX_AI_OPTIONS,
   parseChoiceReply,
+  parseDraftBatch,
   parseWriteReply,
   type AiQuestion,
+  type ChatMessage,
+  type WriteReply,
   withPosting,
 } from "@/domain/ai-answer";
 import { reportEntry, type FillReportEntry } from "@/domain/fill-report";
+import { estimateTokens } from "@/domain/ai-pacing";
 import type { AiSession } from "../ai/session";
-import type { ProviderName } from "../ai/providers";
+import type { AiTask, ProviderName } from "../ai/providers";
 import { ActionError } from "./greenhouse/actions";
 import type { AutomationLog } from "./types";
 
@@ -39,6 +45,34 @@ type Outcome = "AI_FILLED" | "AI_DRAFT" | "AI_DECLINED" | "AI_BLOCKED" | "AI_ERR
 
 const labelForLog = (label: string): string => label.replace(/\s+/g, " ").trim().slice(0, 90);
 const WRITE_MAX_TOKENS = 1500;
+const TOKENS_PER_EXTRA_DRAFT = 500;
+export const MAX_BATCH_CHOICES = 20;
+/** Fewer than choices: each draft is long, and one reply has to arrive inside the request timeout. */
+export const MAX_BATCH_DRAFTS = 10;
+
+const choiceMaxTokens = (n: number): number => Math.min(2000, 600 + 120 * n);
+const draftMaxTokens = (n: number): number => WRITE_MAX_TOKENS + TOKENS_PER_EXTRA_DRAFT * Math.max(0, n - 1);
+
+type Confidence = "high" | "medium" | "low";
+/** What the model's reply says about one field. */
+type Verdict = { kind: "ANSWER"; values: string[]; confidence?: Confidence } | { kind: "DECLINED" } | { kind: "INVALID" };
+/** A field with the short id it has in the prompt. */
+interface Item {
+  candidate: AiCandidate;
+  question: AiQuestion;
+}
+
+/** How one kind of field is asked in a batch. */
+interface Batch {
+  task: AiTask;
+  maxItems: number;
+  maxTokens: (n: number) => number;
+  messages: (questions: AiQuestion[]) => ChatMessage[];
+  /** By prompt id; null = the whole reply is unreadable. */
+  read: (text: string, questions: AiQuestion[]) => Map<string, Verdict> | null;
+}
+
+const draftVerdict = (r: WriteReply): Verdict => (r.kind === "DRAFT" ? { kind: "ANSWER", values: [r.text] } : r);
 
 /** Which part failed: the model call, or one of the page actions around it. */
 type Stage = "model" | "options" | "apply" | "refill";
@@ -127,37 +161,117 @@ export async function runAiStep(
     choices.push({ ...c, question: q });
   }
 
-  if (choices.length > 0) {
-    // Short ids: selectors are meaningless to the model and waste tokens.
-    const questions = choices.map((c, i) => ({ ...c.question, id: `q${i + 1}` }));
-    const res = await ai.ask("FAST", buildChoiceMessages(ai.context, questions), Math.min(2000, 600 + 120 * questions.length), signal);
-    const confidences = new Map<string, "high" | "medium" | "low">();
-    const accepted = res.ok ? parseChoiceReply(res.text, questions, confidences) : null;
-    for (const [i, c] of choices.entries()) {
+  /** One model call about these fields; accepted answers are written. False = nothing usable came back. */
+  const askChunk = async (batch: Batch, chunk: Item[], onFailure: "report" | "leave") => {
+    const questions = chunk.map((i) => i.question);
+    const res = await ai.ask(batch.task, batch.messages(questions), batch.maxTokens(chunk.length), signal);
+    const verdicts = res.ok ? batch.read(res.text, questions) : null;
+    if (!verdicts) {
+      const code = res.ok ? "INVALID_REPLY" : res.code;
+      if (onFailure === "report") {
+        for (const { candidate } of chunk) {
+          if (res.ok) report(candidate.question, "AI_ERROR", res.provider, code);
+          else modelError(candidate.question, res.provider, code);
+        }
+      }
+      return { ok: false, code, provider: res.provider };
+    }
+    for (const { candidate, question } of chunk) {
       signal.throwIfAborted();
-      if (!res.ok) modelError(c.question, res.provider, res.code);
-      else if (!accepted) report(c.question, "AI_ERROR", res.provider, "INVALID_REPLY");
-      else {
-        const answer = accepted.get(`q${i + 1}`);
-        if (answer) await tryApply(c, answer, res.provider, confidences.get(`q${i + 1}`));
-        else report(c.question, "AI_DECLINED", res.provider);
+      const verdict = verdicts.get(question.id) ?? { kind: "DECLINED" };
+      if (verdict.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence);
+      else if (verdict.kind === "DECLINED") report(candidate.question, "AI_DECLINED", res.provider);
+      else report(candidate.question, "AI_ERROR", res.provider, "INVALID_REPLY");
+    }
+    return { ok: true, code: null, provider: res.provider };
+  };
+
+  /**
+   * All fields of one kind in as few calls as the token budget allows. A chunk that fails as a whole is asked again
+   * field by field while the call caps allow; a lone field has no smaller request to fall back to.
+   */
+  const runBatch = async (batch: Batch, fields: AiCandidate[], prefix: string) => {
+    if (fields.length === 0) return;
+    // Short ids: selectors are meaningless to the model and waste tokens.
+    const items = fields.map((candidate, i): Item => ({ candidate, question: { ...candidate.question, id: `${prefix}${i + 1}` } }));
+    const chunks = chunkByBudget(items, {
+      maxItems: batch.maxItems,
+      budget: ai.tokenBudget?.(batch.task),
+      cost: (chunk) =>
+        estimateTokens(
+          batch.messages(chunk.map((i) => i.question)).reduce((sum, m) => sum + m.content.length, 0),
+          batch.maxTokens(chunk.length),
+        ),
+    });
+    let provider: ProviderName | null = null;
+    let outcome: "OK" | "FALLBACK" | "FAILED" = "OK";
+    let capped = false;
+    for (const chunk of chunks) {
+      signal.throwIfAborted();
+      const single = chunk.length === 1;
+      const res = await askChunk(batch, chunk, single ? "report" : "leave");
+      provider = res.provider ?? provider;
+      if (res.ok) continue;
+      if (single) {
+        outcome = "FAILED";
+        continue;
+      }
+      outcome = "FALLBACK";
+      capped ||= res.code === "CAP";
+      for (const item of chunk) {
+        signal.throwIfAborted();
+        if (capped) report(item.candidate.question, "AI_ERROR", res.provider, "CAP", { stage: "model" });
+        else capped = (await askChunk(batch, [item], "report")).code === "CAP";
       }
     }
-  }
+    log("ai.batch", { fields: items.length, chunks: chunks.length, provider: provider ?? "none", outcome });
+  };
+
+  await runBatch(
+    {
+      task: "FAST",
+      maxItems: MAX_BATCH_CHOICES,
+      maxTokens: choiceMaxTokens,
+      messages: (qs) => buildChoiceMessages(ai.context, qs),
+      read: (text, qs) => {
+        const confidences = new Map<string, Confidence>();
+        const accepted = parseChoiceReply(text, qs, confidences);
+        if (!accepted) return null;
+        return new Map(
+          qs.map((q): [string, Verdict] => {
+            const values = accepted.get(q.id);
+            const confidence = confidences.get(q.id);
+            return [q.id, values ? { kind: "ANSWER", values, ...(confidence ? { confidence } : {}) } : { kind: "DECLINED" }];
+          }),
+        );
+      },
+    },
+    choices,
+    "q",
+  );
 
   const writeContext = withPosting(ai.context, opts.posting);
-  for (const c of texts) {
-    signal.throwIfAborted();
-    const res = await ai.ask("WRITE", buildWriteMessages(writeContext, c.question), WRITE_MAX_TOKENS, signal);
-    if (!res.ok) {
-      modelError(c.question, res.provider, res.code);
-      continue;
-    }
-    const reply = parseWriteReply(res.text, c.question, ai.context);
-    if (reply.kind === "DRAFT") await tryApply(c, [reply.text], res.provider);
-    else if (reply.kind === "DECLINED") report(c.question, "AI_DECLINED", res.provider);
-    else report(c.question, "AI_ERROR", res.provider, "INVALID_REPLY");
-  }
+  await runBatch(
+    {
+      task: "WRITE",
+      maxItems: MAX_BATCH_DRAFTS,
+      maxTokens: draftMaxTokens,
+      // One essay keeps the one-question prompt: the same request, a simpler reply to get right.
+      messages: ([first, ...rest]) =>
+        first && rest.length === 0 ? buildWriteMessages(writeContext, first) : buildDraftBatchMessages(writeContext, first ? [first, ...rest] : []),
+      read: (text, qs) => {
+        const [first, ...rest] = qs;
+        if (first && rest.length === 0) {
+          const reply = parseWriteReply(text, first, ai.context);
+          return new Map([[first.id, draftVerdict(reply)]]);
+        }
+        const replies = parseDraftBatch(text, qs, ai.context);
+        return replies ? new Map([...replies].map(([id, r]): [string, Verdict] => [id, draftVerdict(r)])) : null;
+      },
+    },
+    texts,
+    "d",
+  );
 
   // Same verification as the rule fills: read back, refill a lost value once, read again.
   if (applied.length > 0) {

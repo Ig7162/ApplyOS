@@ -235,17 +235,15 @@ export function buildChoiceMessages(context: AiContext, questions: AiQuestion[])
   ];
 }
 
-export function buildWriteMessages(context: AiContext, q: AiQuestion): ChatMessage[] {
+/** The drafting rules, shared by the one-question and the batch prompt. */
+function writeRules(context: AiContext, shape: string, length: string): string {
   return [
-    {
-      role: "system",
-      content: [
         ...BASE_RULES,
         "Draft the candidate's answer from DATA.candidate. Never invent facts about the candidate (employers, titles, dates, numbers, skills, credentials, projects): use only what DATA.candidate contains.",
         "Motivation and fit questions (why this company or role, what interests you, why you are a good fit) ARE answerable: connect the candidate's real background, skills and projects in DATA.candidate to what the company and role do. Give these confidence \"medium\" or \"high\".",
         "Answer null only when the question asks for a specific fact DATA.candidate does not contain (e.g. a list of tools they have used that is not in DATA, a number, a date, a credential).",
-        'Shape: {"answer":"<text>" | null,"confidence":"high"|"medium"|"low","usedFacts":["<short fact from DATA>"]}',
-        `Write in the first person, plain text, at most ${MAX_DRAFT_WORDS - 30} words${q.maxLength ? ` and at most ${q.maxLength} characters` : ""}.`,
+        shape,
+        `Write in the first person, plain text, at most ${MAX_DRAFT_WORDS - 30} words${length}.`,
         "No placeholders, no contact details, no salary figures, no links that are not in DATA. A human reviews this draft before sending.",
         ...(context.job.posting
           ? [
@@ -253,10 +251,56 @@ export function buildWriteMessages(context: AiContext, q: AiQuestion): ChatMessa
               "It describes the employer, never the candidate: facts about the candidate come only from DATA.candidate, so never claim a skill, experience or interest because the posting asks for it.",
             ]
           : []),
-      ].join("\n"),
-    },
+      ].join("\n");
+}
+
+export function buildWriteMessages(context: AiContext, q: AiQuestion): ChatMessage[] {
+  const shape = 'Shape: {"answer":"<text>" | null,"confidence":"high"|"medium"|"low","usedFacts":["<short fact from DATA>"]}';
+  return [
+    { role: "system", content: writeRules(context, shape, q.maxLength ? ` and at most ${q.maxLength} characters` : "") },
     { role: "user", content: `DATA:\n${JSON.stringify({ ...context, question: { label: q.label, required: q.required } })}` },
   ];
+}
+
+/** Every essay question in one request; the context and job description are sent once. */
+export function buildDraftBatchMessages(context: AiContext, questions: AiQuestion[]): ChatMessage[] {
+  const shape = [
+    'Shape: {"answers":[{"id":"<question id>","answer":"<text>" | null,"confidence":"high"|"medium"|"low","usedFacts":["<short fact from DATA>"]}]}',
+    "One entry per question in DATA.questions, each judged on its own. Keep the answers consistent with each other without repeating the same text.",
+  ].join("\n");
+  return [
+    { role: "system", content: writeRules(context, shape, " per answer, and within that question's maxLength (characters) when given") },
+    {
+      role: "user",
+      content: `DATA:\n${JSON.stringify({
+        ...context,
+        questions: questions.map((q) => ({ id: q.id, label: q.label, required: q.required, ...(q.maxLength ? { maxLength: q.maxLength } : {}) })),
+      })}`,
+    },
+  ];
+}
+
+// ---------- batching ----------
+
+/**
+ * The fewest consecutive chunks of at most `maxItems` whose estimated `cost` (tokens) fits `budget`. An item too big on
+ * its own goes alone. When not even the smallest item fits (the context alone is over budget), splitting cannot help,
+ * so only `maxItems` applies.
+ */
+export function chunkByBudget<T>(items: readonly T[], opts: { maxItems: number; budget?: number | undefined; cost: (chunk: T[]) => number }): T[][] {
+  const { maxItems, cost } = opts;
+  const budget = opts.budget !== undefined && items.some((i) => cost([i]) <= (opts.budget ?? 0)) ? opts.budget : undefined;
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  for (const item of items) {
+    if (current.length > 0 && (current.length >= maxItems || (budget !== undefined && cost([...current, item]) > budget))) {
+      chunks.push(current);
+      current = [];
+    }
+    current.push(item);
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
 }
 
 // ---------- reply validation ----------
@@ -268,14 +312,16 @@ const choiceItemSchema = z.strictObject({
   confidence,
   reason: z.string().max(2000),
 });
-const choiceReplySchema = z.strictObject({ answers: z.array(z.unknown()).max(100) });
+const batchReplySchema = z.strictObject({ answers: z.array(z.unknown()).max(100) });
+const batchItemSchema = z.looseObject({ id: z.string() });
 const writeReplySchema = z.strictObject({
   answer: z.string().max(5000).nullable(),
   confidence,
   usedFacts: z.array(z.string().max(1000)).max(50),
 });
 
-function parseJson(raw: string): unknown {
+/** The JSON of a model reply, a code fence tolerated; undefined when unreadable. */
+export function parseModelJson(raw: string): unknown {
   const body = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   try {
     const value: unknown = JSON.parse(body);
@@ -286,6 +332,18 @@ function parseJson(raw: string): unknown {
   }
 }
 
+/** The items of a batch reply by question id; null for an id answered twice (trust neither). Null = unreadable reply. */
+function batchItems(raw: string): Map<string, Record<string, unknown> | null> | null {
+  const reply = batchReplySchema.safeParse(parseModelJson(raw));
+  if (!reply.success) return null;
+  const items = new Map<string, Record<string, unknown> | null>();
+  for (const item of reply.data.answers) {
+    const parsed = batchItemSchema.safeParse(item);
+    if (parsed.success) items.set(parsed.data.id, items.has(parsed.data.id) ? null : parsed.data);
+  }
+  return items;
+}
+
 /** Accepted option texts per question id. A question missing from the map goes to the human. Null = unreadable reply. */
 export function parseChoiceReply(
   raw: string,
@@ -293,27 +351,20 @@ export function parseChoiceReply(
   /** Filled with the confidence of each accepted answer. */
   confidences?: Map<string, "high" | "medium" | "low">,
 ): Map<string, string[]> | null {
-  const reply = choiceReplySchema.safeParse(parseJson(raw));
-  if (!reply.success) return null;
+  const items = batchItems(raw);
+  if (!items) return null;
   const accepted = new Map<string, string[]>();
-  const seen = new Set<string>();
-  for (const item of reply.data.answers) {
-    const parsed = choiceItemSchema.safeParse(item);
+  for (const q of questions) {
+    const parsed = choiceItemSchema.safeParse(items.get(q.id));
     if (!parsed.success) continue;
-    const { id, answer, confidence: c } = parsed.data;
-    const q = questions.find((x) => x.id === id);
-    if (!q || seen.has(id)) {
-      accepted.delete(id); // two answers for one question: trust neither
-      continue;
-    }
-    seen.add(id);
+    const { answer, confidence: c } = parsed.data;
     if (answer === null || c === "low") continue;
     const wanted = [...new Set((Array.isArray(answer) ? answer : [answer]).map((a) => a.trim()))];
     if (!q.multi && wanted.length !== 1) continue;
     const chosen = wanted.map((w) => q.options?.find((o) => o.trim() === w));
     if (chosen.every((o): o is string => o !== undefined)) {
-      accepted.set(id, chosen);
-      confidences?.set(id, c);
+      accepted.set(q.id, chosen);
+      confidences?.set(q.id, c);
     }
   }
   return accepted;
@@ -325,7 +376,26 @@ const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
 export type WriteReply = { kind: "DRAFT"; text: string } | { kind: "DECLINED" } | { kind: "INVALID" };
 
 export function parseWriteReply(raw: string, q: AiQuestion, context: AiContext): WriteReply {
-  const parsed = writeReplySchema.safeParse(parseJson(raw));
+  return checkDraft(parseModelJson(raw), q, context);
+}
+
+/** One verdict per question, each draft judged on its own; a question left out is declined. Null = unreadable reply. */
+export function parseDraftBatch(raw: string, questions: AiQuestion[], context: AiContext): Map<string, WriteReply> | null {
+  const items = batchItems(raw);
+  if (!items) return null;
+  return new Map(
+    questions.map((q): [string, WriteReply] => {
+      const item = items.get(q.id);
+      if (item === undefined) return [q.id, { kind: "DECLINED" }];
+      if (item === null) return [q.id, { kind: "INVALID" }];
+      const draft = Object.fromEntries(Object.entries(item).filter(([k]) => k !== "id"));
+      return [q.id, checkDraft(draft, q, context)];
+    }),
+  );
+}
+
+function checkDraft(value: unknown, q: AiQuestion, context: AiContext): WriteReply {
+  const parsed = writeReplySchema.safeParse(value);
   if (!parsed.success) return { kind: "INVALID" };
   const { answer, confidence: c } = parsed.data;
   if (answer === null || answer.trim() === "" || c === "low") return { kind: "DECLINED" };

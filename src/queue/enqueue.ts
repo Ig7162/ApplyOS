@@ -4,8 +4,8 @@ import type { Redis } from "ioredis";
 import { applications } from "@/db/schema";
 import type { Db } from "@/db/application-transitions";
 import { signalsStreamKey } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND, QUEUE_RESUME_TAILOR } from "./names";
-import { applicationRunPayload, jobSyncPayload, outreachSendPayload, resumeTailorPayload } from "./payloads";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR } from "./names";
+import { applicationRunPayload, jobSyncPayload, outreachSendPayload, referralDraftPayload, resumeTailorPayload } from "./payloads";
 import { runSignal, SIGNAL_STREAM_MAXLEN, SIGNAL_STREAM_TTL_SECONDS, type RunSignal } from "./signals";
 
 export function createRunQueue(connection: Redis) {
@@ -100,4 +100,18 @@ export function createJobFeedQueue(connection: Redis) {
 /** Poll the watchlist right away (after adding a company). One job id, so repeats add nothing. */
 export async function enqueueJobFeedNow(queue: Queue) {
   return queue.add("poll", {}, { jobId: "job-feed-now", attempts: 1, removeOnComplete: true, removeOnFail: true });
+}
+
+export function createReferralDraftQueue(connection: Redis) {
+  return new Queue(QUEUE_REFERRAL_DRAFT, { connection });
+}
+
+/** Asks the worker to replace a template referral ask with a model draft. attempts: 1; the template stays on failure. */
+export async function enqueueReferralDraft(queue: Queue, userId: string, referralAskId: string) {
+  return queue.add("draft", referralDraftPayload.parse({ userId, referralAskId }), {
+    jobId: `referral-${referralAskId}`,
+    attempts: 1,
+    removeOnComplete: true,
+    removeOnFail: true,
+  });
 }

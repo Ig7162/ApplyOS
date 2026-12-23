@@ -2,6 +2,7 @@
 
 import { useActionState, useState } from "react";
 import { jobMatchesAction, type JobsFormState } from "@/app/jobs/actions";
+import { KnownLink } from "@/components/network/known-link";
 import type { FitReason } from "@/domain/job-match";
 
 export interface MatchItem {
@@ -11,6 +12,8 @@ export interface MatchItem {
   location: string;
   url: string;
   meta: string;
+  /** Contacts the user has at this company. */
+  known: number;
   score: number;
   reasons: readonly FitReason[];
   /** Not seen before. */
@@ -93,6 +96,7 @@ export function MatchList({ items }: { items: readonly MatchItem[] }) {
                 </span>
                 <span className="text-sm text-zinc-600 dark:text-zinc-400">{m.company}{m.location ? ` · ${m.location}` : ""}</span>
                 <span className="text-xs text-zinc-500">{m.meta}</span>
+                {m.known > 0 ? <KnownLink count={m.known} company={m.company} role={m.title} /> : null}
                 <span className="flex flex-wrap gap-1 pt-1">
                   {m.reasons.map((r) => (
                     <span key={r.text} className={`rounded-full px-2 py-0.5 text-xs ${tones[r.tone]}`}>{r.text}</span>

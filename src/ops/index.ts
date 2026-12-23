@@ -34,6 +34,7 @@ import { createDockerClient } from "@/worker/docker/client";
 import { recoverStuckRuns } from "@/worker/processors/recover-startup";
 import { createOpsDocker } from "./docker";
 import { createGit } from "./git";
+import { createNightlyImprove } from "./improve-wiring";
 import { STUCK_RUN_MS } from "./policy";
 import { createOpsService } from "./service";
 import { HOLD_FILE, OPS_HOLD_FILE } from "./supervisor";
@@ -177,6 +178,10 @@ async function main() {
     nextUpdateAt = Date.now() + (updater.isWaiting() ? 60_000 : opsEnv.AUTO_UPDATE_INTERVAL_MIN * 60_000);
   };
 
+  // Off unless IMPROVE_DIGEST_ENABLED=true. Outside the chain: GitHub must not stall the healing loops.
+  const improve = createNightlyImprove({ db, redis, docker: createOpsDocker(), log: logger });
+  setInterval(() => void improve.tick(), 60_000);
+  void improve.tick();
   setInterval(() => void serially("heal", ops.healCycle), 30_000);
   setInterval(() => void serially("fix", ops.fixCycle), 60_000);
   setInterval(() => void serially("retention", () => deleteOldOpsEvents(db)), 24 * 60 * 60_000);

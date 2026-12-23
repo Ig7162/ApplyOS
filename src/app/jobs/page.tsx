@@ -3,6 +3,7 @@ import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { z } from "zod";
 import { db } from "@/db";
+import { countContactsByCompany } from "@/db/contacts";
 import { getFitProfile, getJobCriteria, listJobMatches, summarizeSources } from "@/db/jobs";
 import { ensureWatchlistSeeded } from "@/db/watchlist";
 import { getDailyRunCap, getRunsUsedToday } from "@/db/run-quota";
@@ -66,6 +67,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
   });
   const visible = hide ? scored.filter((x) => x.fit.score >= POOR_FIT_BELOW) : scored;
   const hidden = scored.length - visible.length;
+  const known = await countContactsByCompany(db, userId, matches.map((m) => m.company));
   const posted = (m: (typeof matches)[number]) => freshnessOf(m, now).at.getTime();
   const items: MatchItem[] = [...(fresh ? scored : visible)]
     .sort((a, b) =>
@@ -78,6 +80,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       id: m.matchId,
       title: m.title,
       company: m.company,
+      known: known.get(m.company) ?? 0,
       location: m.location,
       url: m.url,
       score: fit.score,

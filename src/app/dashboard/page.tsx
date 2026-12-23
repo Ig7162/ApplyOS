@@ -18,6 +18,7 @@ async function DashboardContent() {
         <Link href="/applications" className="tap underline">Applications</Link>
         <ReviewNavLink />
         <Link href="/outreach" className="tap underline">Outreach</Link>
+        <Link href="/network" className="tap underline">Network</Link>
         <Link href="/profile" className="tap underline">Profile &amp; resume</Link>
         <Link href="/system" className="tap underline">System</Link>
       </nav>

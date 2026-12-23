@@ -13,6 +13,7 @@ import { LearnedAnswers } from "@/components/profile/learned-answers";
 import { PhoneApp } from "@/components/profile/phone-app";
 import { getPushEnabled } from "@/db/push-subscriptions";
 import { loadPushEnv } from "@/lib/push-env";
+import { PortfolioSection } from "@/components/profile/portfolio-section";
 import { ProfileForm } from "@/components/profile/profile-form";
 import { ResumeUpload } from "@/components/profile/resume-upload";
 import { ProfileTailoring } from "@/components/resume/profile-tailoring";
@@ -62,6 +63,7 @@ async function ProfileContent() {
       />
       <ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />
       <ProfileTailoring userId={session.userId} />
+      <PortfolioSection />
       <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
       <ParkAfterForm minutes={parkAfter} />
       <LearnedAnswers userId={session.userId} />

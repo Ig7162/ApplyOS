@@ -10,8 +10,9 @@ export type PostingTargetResult =
 
 /** LinkedIn and Indeed forbid automated reading. The user pastes the description for those instead. */
 export function isBlockedSite(host: string): boolean {
-  const labels = host.toLowerCase().split(".");
-  return host === "linkedin.com" || host.endsWith(".linkedin.com") || labels.includes("indeed");
+  const name = host.toLowerCase().replace(/\.+$/, ""); // "linkedin.com." is the same site
+  // lnkd.in is LinkedIn's link shortener: opening it lands on LinkedIn.
+  return name === "linkedin.com" || name.endsWith(".linkedin.com") || name === "lnkd.in" || name.split(".").includes("indeed");
 }
 
 /**

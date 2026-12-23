@@ -7,6 +7,7 @@ import { ReviewNotifier } from "@/components/review/review-notifier";
 import { db } from "@/db";
 import { getReviewQueue } from "@/db/review-queue";
 import { listPrepared } from "@/db/prepared";
+import { mergeBatch } from "@/domain/batch-review";
 import { PreparedList } from "@/components/review/prepared-list";
 import { verifySession } from "@/lib/session";
 
@@ -17,6 +18,7 @@ async function ReviewContent() {
   const queue = await getReviewQueue(db, userId);
   const prepared = await listPrepared(db, userId);
   const now = new Date();
+  const batch = mergeBatch(queue.awaiting, prepared).length;
   const notify = queue.awaiting.map((a) => ({ key: `${a.id}:${a.waitingSince?.getTime() ?? 0}`, title: `${a.role} at ${a.company}` }));
 
   return (
@@ -31,6 +33,11 @@ async function ReviewContent() {
       </header>
       <AutoRefresh active intervalMs={10_000} />
       <ReviewNotifier items={notify} />
+      {batch > 0 ? (
+        <Link href="/review/batch" className="tap self-start rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white dark:bg-zinc-50 dark:text-black">
+          Review all ({batch})
+        </Link>
+      ) : null}
       <PreparedList items={prepared} now={now} />
       <ReviewLists queue={queue} now={now} />
     </main>

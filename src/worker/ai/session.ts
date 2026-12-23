@@ -13,6 +13,8 @@ export interface AiSession {
   context: AiContext;
   facts: KnownFacts;
   ask(task: AiTask, messages: ChatMessage[], maxTokens: number, signal: AbortSignal): Promise<AskResult>;
+  /** Tokens per minute of the provider tried first for `task`; undefined = no token budget. Batches are cut to fit it. */
+  tokenBudget?(task: AiTask): number | undefined;
   usage(): { calls: number; byProvider: Partial<Record<ProviderName, number>> };
 }
 
@@ -45,6 +47,7 @@ export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: Cou
         context,
         facts,
         usage: () => ({ calls, byProvider: { ...byProvider } }),
+        tokenBudget: (task) => (providersFor(env, task)[0]?.name === "groq" ? env.GROQ_TPM : undefined),
         async ask(task, messages, maxTokens, signal) {
           const tokens = estimateTokens(messages.reduce((sum, m) => sum + m.content.length, 0), maxTokens);
           let last: AskResult = { ok: false, code: "CAP", provider: null };

@@ -14,7 +14,7 @@ import { loadPushEnv } from "@/lib/push-env";
 import { startHeartbeat, touchFile, WORKER_HEARTBEAT_FILE } from "@/lib/heartbeat";
 import { WORKER_BEAT_MS, WORKER_STATUS_KEY, type WorkerStatus } from "@/lib/ops-protocol";
 import { createRedis } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_RESUME_TAILOR } from "@/queue/names";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR } from "@/queue/names";
 import { createJobFeedQueue, createJobSyncQueue, createOutreachQueue, createResumeTailorQueue, createRunQueue } from "@/queue/enqueue";
 import { jobSyncPayload } from "@/queue/payloads";
 import { FORCED_SYNC_MIN_AGE_MS, runJobSync } from "./processors/job-sync";
@@ -31,9 +31,12 @@ import { loadResumeFile } from "./automation/resume-loader";
 import type { PageLike } from "./automation/types";
 import { createJinaFetcher } from "@/lib/job-posting-fetcher";
 import { createRunTailoring, processResumeTailor } from "./processors/resume-tailor";
+import { processPortfolioPolish } from "./processors/portfolio-polish";
+import { PORTFOLIO_POLISH_JOB } from "@/queue/portfolio";
 import { LocalDiskStorage } from "@/lib/storage";
 import { createDockerClient } from "./docker/client";
 import { loadWorkerEnv } from "./env";
+import { processReferralDraft } from "./processors/referral-draft";
 import { abortAllRuns, processApplicationRun, type BrowserHandle } from "./processors/application-run";
 import { closeWithin } from "./shutdown";
 import { createSmtpMailer } from "./mail/mailer";
@@ -99,13 +102,23 @@ async function main() {
   const tailorWorker = new Worker(
     QUEUE_RESUME_TAILOR,
     (job) =>
-      processResumeTailor(job, {
+      job.name === PORTFOLIO_POLISH_JOB
+        ? processPortfolioPolish(job, { db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal })
+        : processResumeTailor(job, {
         db, storage, ai: tailorAi, log: logger, signal: stopSignal.signal,
         fetcher: env.JOB_POSTING_FETCH ? createJinaFetcher({ apiKey: env.JINA_API_KEY }) : null,
       }),
     { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 1, lockDuration: 5 * 60_000, maxStalledCount: 0 },
   );
   tailorWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, errName: err.name }, "resume tailor job failed"));
+
+  // Referral asks already hold a template; this only rewrites them when a provider is configured.
+  const referralWorker = new Worker(
+    QUEUE_REFERRAL_DRAFT,
+    (job) => processReferralDraft(job, { db, ai, log: logger, signal: stopSignal.signal }),
+    { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 1, lockDuration: 5 * 60_000, maxStalledCount: 0 },
+  );
+  referralWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, errName: err.name }, "referral draft job failed"));
 
   const runWorker = new Worker(
     QUEUE_APPLICATION_RUN,
@@ -234,7 +247,7 @@ async function main() {
     logger.info({ sig }, "shutting down");
     stopSignal.abort();
     abortAllRuns(active); // runs fail as WORKER_SHUTDOWN and their browsers and containers are removed at once
-    const clean = await closeWithin([runWorker.close(), maintWorker.close(), outreachWorker?.close(), jobSyncWorker?.close(), feedWorker?.close(), tailorWorker.close()]);
+    const clean = await closeWithin([runWorker.close(), maintWorker.close(), outreachWorker?.close(), jobSyncWorker?.close(), feedWorker?.close(), tailorWorker.close(), referralWorker.close()]);
     if (!clean) logger.warn("shutdown cap reached; exiting with work still in flight");
     process.exit(0);
   };

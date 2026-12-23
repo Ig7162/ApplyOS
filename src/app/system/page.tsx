@@ -24,6 +24,7 @@ import { getRedis } from "@/lib/queue-server";
 import { heartbeatKey } from "@/lib/redis";
 import { verifySession } from "@/lib/session";
 import { fixAction, runChecksAction, setAutoUpdateAction } from "./actions";
+import { SelfImprovement } from "./self-improvement";
 
 const list = "flex flex-col divide-y divide-zinc-200 rounded-lg border border-zinc-200 text-sm dark:divide-zinc-800 dark:border-zinc-800";
 const button = "rounded-md border border-zinc-300 px-3 py-1 text-xs dark:border-zinc-700";
@@ -152,6 +153,8 @@ async function SystemContent() {
           <button type="submit" className={button}>Turn auto-update {autoOn ? "off" : "on"}</button>
         </form>
       </section>
+
+      <SelfImprovement />
 
       <section aria-labelledby="events-title" className="flex flex-col gap-2">
         <h2 id="events-title" className="text-sm font-semibold">Recent activity</h2>

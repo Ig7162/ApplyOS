@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_AI_OPTIONS, MAX_DRAFT_WORDS, parseWriteReply, scrubContact, type AiContext, type AiQuestion, type ChatMessage } from "@/domain/ai-answer";
+import { MAX_AI_OPTIONS, MAX_DRAFT_WORDS, parseModelJson, parseWriteReply, scrubContact, type AiContext, type AiQuestion, type ChatMessage } from "@/domain/ai-answer";
 import type { PageControl } from "./scan";
 
 /**
@@ -104,15 +104,7 @@ export interface AgentReply {
 
 /** Null when unreadable. A malformed action is dropped on its own. */
 export function parseAgentReply(raw: string): AgentReply | null {
-  const body = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  let json: unknown;
-  try {
-    json = JSON.parse(body);
-  } catch (e) {
-    if (e instanceof SyntaxError) return null;
-    throw e;
-  }
-  const reply = replySchema.safeParse(json);
+  const reply = replySchema.safeParse(parseModelJson(raw));
   if (!reply.success) return null;
   const actions = reply.data.actions.flatMap((a) => {
     const parsed = actionSchema.safeParse(a);

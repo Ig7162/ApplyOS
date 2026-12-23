@@ -934,3 +934,73 @@ export const opsEvents = pgTable(
   },
   (t) => [index("ops_events_time_idx").on(t.time)],
 );
+
+/* -------------------------------------------------------------------------- */
+/* Warm-intro engine                                                          */
+/* -------------------------------------------------------------------------- */
+
+export const contactRelationship = pgEnum("contact_relationship", ["coworker", "classmate", "alumni", "friend", "recruiter", "other"]);
+export const contactSource = pgEnum("contact_source", ["csv", "manual"]);
+export const referralStatus = pgEnum("referral_status", ["DRAFT", "SENT_BY_USER", "REPLIED", "REFERRED"]);
+
+/** People the user knows, from their own export or typed in. Personal data: never log. */
+export const contacts = pgTable(
+  "contacts",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    firstName: text("first_name").notNull(),
+    lastName: text("last_name").notNull(),
+    company: text("company").notNull(),
+    /** companyKey(company) from domain/company-match.ts. */
+    companyKey: text("company_key").notNull(),
+    title: text("title").notNull().default(""),
+    profileUrl: text("profile_url"),
+    email: text("email"),
+    relationship: contactRelationship("relationship").notNull().default("other"),
+    uncwAlum: boolean("uncw_alum").notNull().default(false),
+    source: contactSource("source").notNull(),
+    connectedOn: date("connected_on"),
+    notes: text("notes").notNull().default(""),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("contacts_user_profile_url_uq").on(t.userId, t.profileUrl).where(sql`${t.profileUrl} is not null`),
+    index("contacts_user_company_idx").on(t.userId, t.companyKey),
+    check("contacts_profile_url_linkedin", sql`${t.profileUrl} is null or ${t.profileUrl} like 'https://www.linkedin.com/in/%'`),
+  ],
+);
+
+/** A referral ask the user sends themselves. Deliberately separate from outreach_drafts, which has a send pipeline. */
+export const referralAsks = pgTable(
+  "referral_asks",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    contactId: uuid("contact_id")
+      .notNull()
+      .references(() => contacts.id, { onDelete: "cascade" }),
+    company: text("company").notNull(),
+    role: text("role").notNull(),
+    channel: outreachChannel("channel").notNull(),
+    subject: text("subject"),
+    message: text("message").notNull(),
+    /** "template" until the worker replaces it with a model draft ("ai"). */
+    source: text("source").notNull().default("template"),
+    status: referralStatus("status").notNull().default("DRAFT"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("referral_asks_contact_job_uq").on(t.contactId, t.company, t.role, t.channel),
+    index("referral_asks_user_idx").on(t.userId),
+  ],
+);
+
+export type Contact = typeof contacts.$inferSelect;
+export type ReferralAsk = typeof referralAsks.$inferSelect;

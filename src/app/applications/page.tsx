@@ -2,6 +2,8 @@ import { Suspense } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { db } from "@/db";
+import { countContactsByCompany } from "@/db/contacts";
+import { KnownLink } from "@/components/network/known-link";
 import { listApplications } from "@/db/applications";
 import { listReportCounts } from "@/db/run-reports";
 import { listSubmissions } from "@/db/submissions";
@@ -32,6 +34,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const rows = await listApplications(db, userId);
   const reports = await listReportCounts(db, userId, rows.map((r) => r.id));
   const submitted = await listSubmissions(db, userId, rows.map((r) => r.id));
+  const known = await countContactsByCompany(db, userId, rows.map((r) => r.company));
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
       <header className="flex flex-wrap items-center justify-between gap-2">
@@ -55,6 +58,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
               <div className="flex min-w-0 flex-col">
                 <span className="font-medium">{r.role} at {r.company}</span>
                 <a href={r.jobUrl} target="_blank" rel="noopener noreferrer" className="truncate text-xs text-zinc-500 underline">{r.jobUrl}</a>
+                {known.has(r.company) ? <KnownLink count={known.get(r.company)!} company={r.company} role={r.role} /> : null}
               </div>
               <div className="flex items-center gap-4">
                 {counts ? (
