@@ -754,6 +754,8 @@ export const userSettings = pgTable(
     autoSubmitAllowAiEssays: boolean("auto_submit_allow_ai_essays").notNull().default(true),
     /** Lower-cased company names or board slugs that are never submitted automatically. */
     autoSubmitBlockedCompanies: text("auto_submit_blocked_companies").array().notNull().default(sql`'{}'::text[]`),
+    /** Web Push on the user's subscribed devices. Without a subscription nothing is sent either way. */
+    pushEnabled: boolean("push_enabled").notNull().default(true),
     updatedAt: updatedAt(),
   },
   (t) => [
@@ -762,6 +764,26 @@ export const userSettings = pgTable(
     check("user_settings_auto_submit_cap_range", sql`${t.autoSubmitDailyCap} between 1 and 50`),
     check("user_settings_auto_submit_blocked_max", sql`cardinality(${t.autoSubmitBlockedCompanies}) <= 100`),
   ],
+);
+
+/** One row per browser or phone that asked for Web Push. The endpoint and keys are secrets: never log them. */
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    endpoint: text("endpoint").notNull(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    /** A short device label, e.g. "iPhone". */
+    userAgent: text("user_agent"),
+    createdAt: createdAt(),
+    lastSuccessAt: tstz("last_success_at"),
+    failureCount: integer("failure_count").notNull().default(0),
+  },
+  (t) => [uniqueIndex("push_subscriptions_endpoint_uq").on(t.endpoint), index("push_subscriptions_user_idx").on(t.userId)],
 );
 
 /** Runs the user started per UTC day, so the daily cap can be reserved atomically. */

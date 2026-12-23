@@ -18,7 +18,7 @@ import { ReviewNavLink } from "@/components/review/review-nav-link";
 import { verifySession } from "@/lib/session";
 import { refreshJobsAction } from "./actions";
 
-const small = "text-sm underline";
+const small = "tap text-sm underline";
 
 function ago(d: Date | null): string {
   if (!d) return "never";
@@ -94,10 +94,10 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
   const links = buildSearchLinks(criteria);
 
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
-      <header className="flex items-center justify-between">
+    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
+      <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-semibold">Jobs</h1>
-        <nav className="flex gap-4">
+        <nav className="flex flex-wrap gap-x-4">
           <ReviewNavLink />
           <Link href="/jobs/watchlist" className={small}>Watchlist &amp; alerts</Link>
           <Link href="/applications" className={small}>Applications</Link>
@@ -130,7 +130,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
           {links.map((l) => (
             <li key={`${l.site}-${l.label}`}>
-              <a href={l.url} target="_blank" rel="noopener noreferrer" className="underline">{l.site}: {l.label}</a>
+              <a href={l.url} target="_blank" rel="noopener noreferrer" className="tap break-all underline">{l.site}: {l.label}</a>
             </li>
           ))}
         </ul>
@@ -140,18 +140,18 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
 
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-4 text-sm">
-          <Link href="/jobs?tab=fresh" className={fresh ? "font-semibold" : "underline"}>Fresh (last 24h)</Link>
-          <Link href="/jobs?tab=all" className={fresh ? "underline" : "font-semibold"}>All matches</Link>
+          <Link href="/jobs?tab=fresh" className={fresh ? "tap font-semibold" : "tap underline"}>Fresh (last 24h)</Link>
+          <Link href="/jobs?tab=all" className={fresh ? "tap underline" : "tap font-semibold"}>All matches</Link>
         </div>
         {fresh ? null : (
           <div className="flex flex-wrap items-center gap-4 text-sm">
             <span>Sort:</span>
-            <Link href={jobsHref("fit", hide, showStale)} className={sort === "fit" ? "font-semibold" : "underline"}>Best fit</Link>
-            <Link href={jobsHref("newest", hide, showStale)} className={sort === "newest" ? "font-semibold" : "underline"}>Newest</Link>
-            <Link href={jobsHref(sort, !hide, showStale)} className="underline">
+            <Link href={jobsHref("fit", hide, showStale)} className={sort === "fit" ? "tap font-semibold" : "tap underline"}>Best fit</Link>
+            <Link href={jobsHref("newest", hide, showStale)} className={sort === "newest" ? "tap font-semibold" : "tap underline"}>Newest</Link>
+            <Link href={jobsHref(sort, !hide, showStale)} className="tap underline">
               {hide ? `Show poor fits (${hidden} hidden)` : `Hide poor fits (<${POOR_FIT_BELOW})`}
             </Link>
-            <Link href={jobsHref(sort, hide, !showStale)} className="underline">
+            <Link href={jobsHref(sort, hide, !showStale)} className="tap underline">
               {showStale ? "Hide jobs older than 30 days" : "Show jobs older than 30 days"}
             </Link>
           </div>

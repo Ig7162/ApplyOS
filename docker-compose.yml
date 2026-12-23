@@ -187,6 +187,10 @@ services:
       AI_DAILY_CALL_CAP: ${AI_DAILY_CALL_CAP:-}
       JINA_API_KEY: ${JINA_API_KEY:-}
       JOB_POSTING_FETCH: ${JOB_POSTING_FETCH:-true}
+      # Web Push to the phone app (optional). The web app reads the same values from .env.
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
       # Real-time job feed. Empty values fall back to the defaults in src/worker/env.ts.
       JOB_FEED_ENABLED: ${JOB_FEED_ENABLED:-true}
       JOB_FEED_INTERVAL_MIN: ${JOB_FEED_INTERVAL_MIN:-}

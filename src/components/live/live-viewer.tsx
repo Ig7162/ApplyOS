@@ -1,7 +1,7 @@
 "use client";
 
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import type RFBType from "@novnc/novnc";
 import {
@@ -10,6 +10,7 @@ import {
   sendRunSignalAction,
   type LiveStatus,
 } from "@/app/applications/[id]/live/actions";
+import { RemoteKeyboard } from "@/components/live/remote-keyboard";
 import { canDisconnect, cancelButton, dropConnection, handoffLine } from "@/lib/live-controls";
 import { isLiveStatus, reconnectDelayMs, shouldAutoConnect, type LiveConn } from "@/lib/live-reconnect";
 
@@ -26,7 +27,12 @@ const REASONS: Record<string, string> = {
 const EXHAUSTED = "Could not reach the live view. Click Reconnect to try again.";
 const UNEXPECTED_CLOSE = "Connection closed by the server (the run may have changed state).";
 
-export function LiveViewer({ applicationId, initial }: { applicationId: string; initial: LiveStatus }) {
+export function LiveViewer({ applicationId, initial, preparedAction }: {
+  applicationId: string;
+  initial: LiveStatus;
+  /** "Open & finish" for a prepared application, shown in the phone's action bar. */
+  preparedAction?: ReactNode;
+}) {
   const router = useRouter();
   const screen = useRef<HTMLDivElement>(null);
   const rfb = useRef<RFBType | null>(null);
@@ -338,18 +344,27 @@ export function LiveViewer({ applicationId, initial }: { applicationId: string; 
         <button className={btn} disabled={!live || busy || conn === "connecting"} onClick={() => userConnect("VIEW")}>
           {conn === "connected" ? "Reconnect (view)" : "Watch"}
         </button>
-        <button className={btn} disabled={!awaiting || busy || conn === "connecting"} onClick={() => userConnect("CONTROL")}>
-          Take control
-        </button>
-        <button className={btn} disabled={!awaiting || busy} onClick={resume}>
-          I&apos;m done, resume
-        </button>
-        <button className={btn} disabled={cancel.disabled} onClick={cancelRun}>
-          {cancel.label}
-        </button>
         {canDisconnect(conn, autoPending) ? (
           <button className={btn} onClick={userDisconnect}>Disconnect</button>
         ) : null}
+      </div>
+
+      {/* On a phone this is a bar fixed to the bottom of the screen; the page leaves room for it. */}
+      <div
+        role="group"
+        aria-label="Run actions"
+        className={`flex flex-wrap gap-2 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-40 max-sm:border-t max-sm:border-zinc-200 max-sm:bg-(--background) max-sm:p-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] max-sm:*:flex-1 dark:max-sm:border-zinc-800 ${!live && !preparedAction ? "max-sm:hidden" : ""}`}
+      >
+        {preparedAction ? <div className="sm:hidden">{preparedAction}</div> : null}
+        <button className={`${btn} ${live ? "" : "max-sm:hidden"}`} disabled={!awaiting || busy || conn === "connecting"} onClick={() => userConnect("CONTROL")}>
+          Take control
+        </button>
+        <button className={`${btn} ${live ? "" : "max-sm:hidden"}`} disabled={!awaiting || busy} onClick={resume}>
+          I&apos;m done, resume
+        </button>
+        <button className={`${btn} ${live ? "" : "max-sm:hidden"}`} disabled={cancel.disabled} onClick={cancelRun}>
+          {cancel.label}
+        </button>
       </div>
 
       {autoPending && !message && conn !== "connected" && live ? (
@@ -359,9 +374,12 @@ export function LiveViewer({ applicationId, initial }: { applicationId: string; 
 
       <div
         ref={screen}
-        className="aspect-video w-full overflow-hidden rounded-lg border border-zinc-300 bg-zinc-900 dark:border-zinc-700"
+        className="aspect-[16/10] w-full overflow-hidden rounded-lg border border-zinc-300 bg-zinc-900 dark:border-zinc-700"
         aria-label="Live browser"
       />
+      {awaiting && conn === "connected" && scope === "CONTROL" ? (
+        <RemoteKeyboard send={(keysym) => rfb.current?.sendKey(keysym, null)} />
+      ) : null}
       <p className="text-xs text-zinc-500">
         Automation pauses while you act, and CAPTCHAs are never solved for you. Click “I&apos;m done, resume” when finished.
       </p>

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { vi, afterAll, beforeEach, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import pino from "pino";
 import { listNotifications, saveFeedSettings } from "@/db/feed";
@@ -67,6 +67,15 @@ describe("runJobFeed", () => {
     // Another user sees nothing.
     const other = (await seedApplication(db)).user.id;
     expect((await listNotifications(db, other)).unread).toBe(0);
+  });
+
+  it("pushes one notification per poll that found new matches", async () => {
+    const push = vi.fn<NonNullable<JobFeedDeps["push"]>>(async () => ({ sent: 1, removed: 0, failed: 0 }));
+    const { d } = deps(() => [job(1)], { push });
+    await runJobFeed(d);
+    await runJobFeed(d);
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(push.mock.calls[0]?.[1]).toMatchObject({ title: "New job match", url: "/jobs" });
   });
 
   it("does not alert below the alert score", async () => {

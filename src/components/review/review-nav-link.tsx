@@ -14,7 +14,7 @@ async function Count() {
 /** "Review (N)" for page headers. Server component. */
 export function ReviewNavLink() {
   return (
-    <Link href="/review" className="text-sm underline">
+    <Link href="/review" className="tap text-sm underline">
       Review
       <Suspense fallback={null}>
         <Count />

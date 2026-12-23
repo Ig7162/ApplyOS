@@ -32,7 +32,7 @@ export function PdfPreview({ rowId, version, children }: { rowId: string; versio
             <a className="underline" href={src} target="_blank" rel="noopener noreferrer">Open in new tab</a>
             <button type="button" className="underline" onClick={() => setOpen(false)}>Close</button>
           </div>
-          <iframe key={src} src={src} title="Resume PDF preview" className="h-[800px] w-full rounded-md border border-zinc-300 dark:border-zinc-700" />
+          <iframe key={src} src={src} title="Resume PDF preview" className="h-[800px] w-full max-sm:h-[60vh] rounded-md border border-zinc-300 dark:border-zinc-700" />
         </div>
       ) : null}
       <PreviewedContext value={previewed}>{children}</PreviewedContext>

@@ -125,9 +125,9 @@ async function SystemContent() {
   const websiteRestart = update?.websiteRestartSince != null && update.websiteRestartSince > websiteStartedAt;
 
   return (
-    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 p-8">
+    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
       <AutoRefresh active />
-      <header className="flex items-center justify-between">
+      <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-semibold">System</h1>
         <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
       </header>

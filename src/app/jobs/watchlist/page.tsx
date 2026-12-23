@@ -9,7 +9,7 @@ import { relativeTime } from "@/domain/freshness";
 import { verifySession } from "@/lib/session";
 import { watchRowAction } from "./actions";
 
-const small = "text-sm underline";
+const small = "tap text-sm underline";
 const card = "flex flex-col gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800";
 
 function RowButton({ id, intent, label }: { id: string; intent: "enable" | "disable" | "remove" | "accept"; label: string }) {
@@ -30,8 +30,8 @@ async function WatchlistContent() {
   const suggested = rows.filter((r) => r.suggested);
 
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
-      <header className="flex items-center justify-between">
+    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
+      <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-semibold">Watchlist &amp; alerts</h1>
         <nav className="flex gap-4">
           <Link href="/jobs" className={small}>Jobs</Link>

@@ -56,7 +56,7 @@ export function ReviewPanel({ report, awaiting }: { report: RunReport | null; aw
           </p>
           <Section title="Needs you" entries={sections.needsYou} danger>
             {(e) => (
-              <p className={e.required ? "text-red-600" : ""}>
+              <p className={`break-words ${e.required ? "text-red-600" : ""}`}>
                 {e.label}
                 <span className={muted}>
                   {" "}

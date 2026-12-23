@@ -128,16 +128,16 @@ export async function matchFreshPostings(db: Db, userId: string, now: Date): Pro
 
 /* ------------------------------ notifications ----------------------------- */
 
-/** One alert per (user, posting), ever. Returns how many were new. */
-export async function createAlerts(db: Db, userId: string, matches: readonly FreshMatch[], minScore: number): Promise<number> {
+/** One alert per (user, posting), ever. Returns the new ones. */
+export async function createAlerts(db: Db, userId: string, matches: readonly FreshMatch[], minScore: number): Promise<{ title: string; company: string }[]> {
   const wanted = matches.filter((m) => m.fit >= minScore && m.freshness.fromAts && (m.status === "NEW" || m.status === "SAVED"));
-  if (wanted.length === 0) return 0;
+  if (wanted.length === 0) return [];
   const rows = await db
     .insert(notifications)
     .values(wanted.map((m) => ({ userId, postingId: m.postingId, title: m.title, company: m.company, url: m.url, score: m.fit })))
     .onConflictDoNothing({ target: [notifications.userId, notifications.postingId] })
-    .returning({ id: notifications.id });
-  return rows.length;
+    .returning({ title: notifications.title, company: notifications.company });
+  return rows;
 }
 
 export async function listNotifications(db: Db, userId: string, limit = 20) {

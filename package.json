@@ -20,6 +20,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "doctor": "tsx scripts/ops/doctor.ts",
+    "push:keys": "tsx scripts/ops/push-keys.ts",
     "ops:verify-egress": "bash scripts/ops/verify-egress.sh",
     "runner:build": "docker build --build-arg PW_VERSION=$(node -p \"require('./package.json').dependencies['playwright-core']\") -t applyos-runner:dev docker/browser-runner",
     "runtime:up": "docker compose --profile runtime up -d --build --wait",
@@ -50,6 +51,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "^0.0.1",
+    "web-push": "^3.6.7",
     "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
@@ -61,6 +63,7 @@
     "@types/nodemailer": "^8.0.2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.2",
     "dotenv": "^18.0.10",
     "drizzle-kit": "^0.31.11",

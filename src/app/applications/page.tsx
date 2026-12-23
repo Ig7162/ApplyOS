@@ -33,8 +33,8 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const reports = await listReportCounts(db, userId, rows.map((r) => r.id));
   const submitted = await listSubmissions(db, userId, rows.map((r) => r.id));
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
-      <header className="flex items-center justify-between">
+    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
+      <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-semibold">Applications</h1>
         <nav className="flex gap-4">
           <ReviewNavLink />

@@ -9,6 +9,8 @@ import { deleteOldScreenshots } from "@/db/submissions";
 import { realClock } from "./ai/pacer";
 import { createAiRuntime } from "./ai/session";
 import { logger } from "@/lib/logger";
+import { createPushSender } from "@/lib/push";
+import { loadPushEnv } from "@/lib/push-env";
 import { startHeartbeat, touchFile, WORKER_HEARTBEAT_FILE } from "@/lib/heartbeat";
 import { WORKER_BEAT_MS, WORKER_STATUS_KEY, type WorkerStatus } from "@/lib/ops-protocol";
 import { createRedis } from "@/lib/redis";
@@ -86,6 +88,10 @@ async function main() {
   const ai = createAiRuntime(env, { fetch: (url, init) => fetch(url, init), redis, clock: realClock });
   if (!ai) logger.info("no AI provider configured; the AI step is off");
 
+  const pushEnv = loadPushEnv();
+  if (!pushEnv.vapid && pushEnv.problem) logger.warn({ problem: pushEnv.problem }, "push notifications are off");
+  const push = createPushSender({ db, vapid: pushEnv.vapid, log: logger });
+
   // Tailoring writes a whole resume, so it gets a longer model timeout than a form answer.
   const tailorAi = createAiRuntime(env, { fetch: (url, init) => fetch(url, init), redis, clock: realClock, timeoutMs: 90_000 });
   const tailorQueue = createResumeTailorQueue(createRedis(env.REDIS_URL, { blocking: true }));
@@ -106,7 +112,7 @@ async function main() {
     (job, token) =>
       processApplicationRun(job, token, {
         db, redis, createBlockingRedis: () => createRedis(env.REDIS_URL, { blocking: true }), docker, env, seccompProfileJson,
-        filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, storage,
+        filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, storage, push,
       }),
     { connection: bullConn, concurrency: env.MAX_RUNNERS, lockDuration: 60_000, maxStalledCount: 0 },
   );
@@ -190,7 +196,7 @@ async function main() {
             intervalMs: feedIntervalMs, jitterMs: 1500, requestBudget: env.FEED_REQUEST_BUDGET,
             alertScore: env.FEED_ALERT_SCORE, autoQueueScore: env.AUTO_QUEUE_SCORE,
             enqueueRun: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
-            mailer, mailFrom: env.MAIL_FROM_ADDRESS,
+            mailer, mailFrom: env.MAIL_FROM_ADDRESS, push,
           });
         },
         { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 1, lockDuration: 10 * 60_000, maxStalledCount: 0 },

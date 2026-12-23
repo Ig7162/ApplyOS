@@ -379,3 +379,16 @@ The `ops` compose service (`src/ops`, profile `runtime`) fixes the stack so nobo
 Security:
 - `ops-docker-proxy` (`CONTAINERS=1 IMAGES=1 POST=0 ALLOW_RESTARTS=1 ALLOW_LOGS=1`, so container logs are readable) is separate from the worker's proxy so ops cannot create, start or exec. It CAN read every container's environment and logs, and restart/stop/kill any container on the host. `src/ops/docker.test.ts` pins the calls.
 - Auto-update means: whoever can push to `claude/updates` can run code on this computer (the pulled worker code drives Docker with create rights). Protect the branch, keep `GIT_UPDATE_TOKEN` read-only, and switch it off (`/system` or `AUTO_UPDATE_ENABLED=false`) where that is not acceptable.
+
+## Phone app (PWA + Web Push)
+
+Home Screen app for iPhone (iOS 16.4+) with push notifications.
+
+- PWA: `src/app/manifest.ts` (standalone, starts at `/review`), icons in `public/icons` (source `mark.svg`), Apple meta and `viewport-fit=cover` in the root layout. `public/sw.js` handles only `push` and `notificationclick` (same-origin paths). It has no fetch handler: never cache pages or API responses.
+- Config: optional `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` (`src/lib/push-env.ts`; `pnpm push:keys`). Missing or malformed = push off, nothing else changes. The web app reads them from `.env`, the worker from compose.
+- Data: `push_subscriptions` (owner-scoped, `src/db/push-subscriptions.ts`, at most 10 per user), `user_settings.push_enabled` (default true, set on subscribing). Endpoints must be https on a known push service (`domain/push-subscription.ts`, SSRF guard, checked on save and again on send). Never log endpoints or keys.
+- Sending: `createPushSender` (`src/lib/push.ts`), used by worker and web; never throws; deletes on 404/410. The run processor never awaits it.
+- Payloads come only from `domain/push-messages.ts`: company, role or posting title, counts, a relative path. Add new notifications there, never with field values or other personal data.
+- When: handoff to the user ("<Company> needs you"), confirmed automatic submission, prepared park (count), new job-feed alerts (one per poll), and the test button. The reaper's and startup recovery's transitions do not notify.
+- Phone UI: `tap` utility and coarse-pointer rules in `globals.css`; the live page's actions are a fixed bottom bar below `sm`; `RemoteKeyboard` types into the noVNC view (the gateway filter still decides).
+- HTTPS is required: `scripts/server/configure-env.sh` runs `tailscale serve` (:443 -> web, :8443 -> gateway) and sets the https/wss URLs; without tailnet certificates it stays on http.

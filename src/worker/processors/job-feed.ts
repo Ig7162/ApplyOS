@@ -18,6 +18,8 @@ import {
 import { closeUnseenPostings, listUsersWithSearch, upsertPostings } from "@/db/jobs";
 import { ensureWatchlistSeeded, suggestCompanies } from "@/db/watchlist";
 import { extractBoards } from "@/domain/feed-discovery";
+import { jobAlertMessage } from "@/domain/push-messages";
+import type { SendPush } from "@/lib/push";
 import type { WatchAts } from "@/domain/watch-url";
 import type { SeedCompany } from "@/domain/watchlist-seed";
 import type { FetchLike, FetcherDeps } from "@/lib/ats-fetchers";
@@ -42,6 +44,8 @@ export interface JobFeedDeps {
   readonly mailer: Mailer | null;
   readonly mailFrom: string;
   readonly seed?: readonly SeedCompany[];
+  /** Web Push for new alerts. Absent = none. Never throws. */
+  readonly push?: SendPush;
 }
 
 export const HOST_CONCURRENCY = 2;
@@ -134,7 +138,10 @@ export function digestMail(digest: Digest, from: string) {
 
 async function actForUser(deps: JobFeedDeps, userId: string, report: JobFeedReport): Promise<void> {
   const matches = await matchFreshPostings(deps.db, userId, deps.now());
-  report.alerts += await createAlerts(deps.db, userId, matches, deps.alertScore);
+  const alerts = await createAlerts(deps.db, userId, matches, deps.alertScore);
+  report.alerts += alerts.length;
+  // One notification per poll, however many are new.
+  if (alerts.length > 0) await deps.push?.(userId, jobAlertMessage(alerts));
 
   for (const q of await autoQueueMatches(deps.db, userId, matches, deps.autoQueueScore, deps.now())) {
     report.autoQueued += 1;

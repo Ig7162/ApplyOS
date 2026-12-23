@@ -47,6 +47,16 @@ set_env() {
   printf '%s=%s\n' "$1" "$2" >>"$ENV_FILE"
 }
 
+# Web Push and service workers need https. tailscale serve ends TLS with the tailnet's certificate and forwards to
+# localhost, reachable only from the tailnet. Fails (and the site stays on http) when HTTPS certificates are off.
+setup_https() {
+  local certs
+  certs="$(tailscale status --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String((JSON.parse(s).CertDomains||[]).length)))')"
+  [ "$certs" != "0" ] || return 1
+  timeout 60 sudo tailscale serve --bg --https=443 http://127.0.0.1:3000 >/dev/null &&
+    timeout 60 sudo tailscale serve --bg --https=8443 http://127.0.0.1:8081 >/dev/null
+}
+
 main() {
   [ -f "$ENV_FILE" ] || die "$ENV_FILE is missing"
   chmod 600 "$ENV_FILE"
@@ -81,14 +91,24 @@ main() {
   set_env REDIS_URL redis://localhost:6379
   set_env STORAGE_DIR .data/uploads
   set_env TAILSCALE_IP "$ip"
-  set_env BETTER_AUTH_URL "http://$name:3000"
-  set_env GATEWAY_ALLOWED_ORIGINS "http://$name:3000"
-  set_env GATEWAY_PUBLIC_URL "ws://$name:8081"
+  local site gateway
+  if setup_https; then
+    site="https://$name"
+    gateway="wss://$name:8443"
+  else
+    site="http://$name:3000"
+    gateway="ws://$name:8081"
+    echo "WARNING: no HTTPS, so the phone app and its notifications will not work. Turn on MagicDNS and HTTPS"
+    echo "         Certificates at https://login.tailscale.com/admin/dns and run this again."
+  fi
+  set_env BETTER_AUTH_URL "$site"
+  set_env GATEWAY_ALLOWED_ORIGINS "$site"
+  set_env GATEWAY_PUBLIC_URL "$gateway"
   set_env GATEWAY_REQUIRE_SESSION true
   # Off by default when NODE_ENV=production.
   set_env AUTO_UPDATE_ENABLED true
   if [ -n "${GIT_UPDATE_TOKEN:-}" ]; then set_env GIT_UPDATE_TOKEN "$GIT_UPDATE_TOKEN"; fi
-  echo "Server settings written to .env (URL: http://$name:3000)"
+  echo "Server settings written to .env (URL: $site)"
 }
 
 main "$@"

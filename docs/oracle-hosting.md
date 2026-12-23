@@ -28,7 +28,8 @@ ssh -t ubuntu@SERVER_IP 'bash setup-server.sh'
 ```
 
 It asks for the GitHub token, then prints a Tailscale login link: open it and approve the machine. The first run takes
-a while. It ends with your address, `http://applyos.<your-tailnet>.ts.net:3000`. It is safe to run again.
+a while. It ends with your address, `https://applyos.<your-tailnet>.ts.net` (see [HTTPS and the phone app](#https-and-the-phone-app);
+`http://...:3000` if HTTPS certificates are still off). It is safe to run again.
 
 Then:
 
@@ -62,6 +63,27 @@ sudo sed -i 's/^ALLOW_SSH=1/ALLOW_SSH=0/' /etc/applyos-firewall.conf && sudo sys
 Also delete the port 22 ingress rule in Oracle (Networking -> VCN -> Security List). That list filters traffic before
 it reaches the VM. Nothing else ever needs to be opened there.
 
+## HTTPS and the phone app
+
+The iPhone app (Add to Home Screen) and its push notifications need HTTPS. Once:
+
+1. https://login.tailscale.com/admin/dns -> turn on **MagicDNS** and **HTTPS Certificates**. (The machine's full name
+   then appears in public certificate logs; it is still reachable only from your tailnet.)
+2. On the server, run setup again: `cd ~/applyos && bash scripts/server/setup-server.sh`. It runs
+   `tailscale serve --bg --https=443 http://127.0.0.1:3000` (site) and
+   `tailscale serve --bg --https=8443 http://127.0.0.1:8081` (live view), and switches `.env` to the `https://` address.
+   Sign in again at the new address; the old `:3000` one no longer signs in. `tailscale serve status` shows the mapping.
+3. Push keys, on the server in `~/applyos`: `pnpm -s push:keys >> .env`, then edit `.env` and put your own address in
+   `VAPID_SUBJECT=mailto:...`. Then `pnpm runtime:up` and `docker compose --profile runtime restart web`.
+   Keep the keys: new ones mean turning notifications on again on each device.
+4. On the iPhone (iOS 16.4 or later): connect the **Tailscale app** (the site and its live view are unreachable
+   without it), open the `https://` address in **Safari**, tap **Share -> Add to Home Screen**, open ApplyOS from the
+   Home Screen, sign in (it does not share Safari's sign-in), then Profile -> **Phone app** -> **Turn on notifications**
+   and **Send test notification**.
+
+Notifications go through Apple's push service, so they arrive even while Tailscale is off; opening one needs Tailscale.
+They carry only company, role, counts and a path.
+
 ## Good to know
 
 - **Updates** arrive on their own (every 5 minutes, when no run is active or waiting for you). The website is down for a
@@ -69,8 +91,8 @@ it reaches the VM. Nothing else ever needs to be opened there.
   `pnpm install && pnpm runtime:up` (and `pnpm runner:build` if it says so).
 - Changes to `docker-compose.server.yml` are not detected: run `pnpm runtime:up` after one. Changes to
   `scripts/server/firewall.sh` need `bash scripts/server/setup-server.sh` again.
-- The address is plain `http` inside Tailscale's encrypted tunnel. Browsers therefore block the **copy** buttons and
-  **desktop notifications** on it.
+- Without HTTPS certificates the address is plain `http` inside Tailscale's encrypted tunnel. Browsers then block the
+  **copy** buttons, **notifications** and the phone app.
 - **Outreach email** is not sent from the server until you set `SERVER_MAIL_SMTP_URL` and `MAIL_FROM_ADDRESS` in `.env`,
   then run `pnpm runtime:up`.
 - Oracle may reclaim a free VM that stays idle for 7 days (CPU, network and memory all under 20%). Upgrading the account

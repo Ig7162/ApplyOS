@@ -7,7 +7,7 @@ import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { getRunReport } from "@/db/run-reports";
 import { listPrepared } from "@/db/prepared";
-import { PreparedActions, PreparedDetails } from "@/components/review/prepared-list";
+import { OpenPreparedForm, PreparedActions, PreparedDetails } from "@/components/review/prepared-list";
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { CopyDiagnostics } from "@/components/live/copy-diagnostics";
 import { ReviewPanel } from "@/components/live/review-panel";
@@ -27,10 +27,13 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const prepared = app.failureCode === "PREPARED" ? (await listPrepared(db, userId, app.id))[0] : undefined;
 
   return (
-    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-8">
-      <header className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">{app.role} at {app.company}</h1>
-        <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
+    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-4 pt-14 max-sm:pb-44 sm:p-8">
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="min-w-0 break-words text-xl font-semibold sm:text-2xl">{app.role} at {app.company}</h1>
+        <nav className="flex gap-4">
+          <Link href="/review" className="tap text-sm underline">Review</Link>
+          <Link href="/dashboard" className="tap text-sm underline">Dashboard</Link>
+        </nav>
       </header>
       {prepared ? (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
@@ -41,6 +44,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
       <LiveViewer
         key={app.attemptCount}
         applicationId={app.id}
+        {...(prepared ? { preparedAction: <OpenPreparedForm id={app.id} /> } : {})}
         initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
       />
       {app.failureCode === "SUBMIT_UNKNOWN" ? <p role="alert" className="text-sm text-red-600">{SUBMIT_UNKNOWN_MESSAGE}</p> : null}

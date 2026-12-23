@@ -41,7 +41,7 @@ bash scripts/server/migrate-from-mac.sh applyos
 ```
 
 The row counts printed for both sides should match. Open the address the setup printed
-(`http://applyos.<your-tailnet>.ts.net:3000`) and sign in, then turn the Mac stack off (running both applies twice):
+(`https://applyos.<your-tailnet>.ts.net`, or `http://...:3000` without HTTPS certificates) and sign in, then turn the Mac stack off (running both applies twice):
 
 ```bash
 docker compose --profile runtime down
@@ -60,6 +60,11 @@ sudo sed -i 's/^ALLOW_SSH=1/ALLOW_SSH=0/' /etc/applyos-firewall.conf && sudo sys
 
 Then delete the SSH inbound rule in the portal (VM -> Networking). The network security group filters traffic before it
 reaches the VM. If you ever get locked out, use the portal's **Run command** to set `ALLOW_SSH=1` again.
+
+## Phone app (iPhone)
+
+Follow [HTTPS and the phone app](oracle-hosting.md#https-and-the-phone-app): it is the same on Azure. Nothing needs to be
+opened in the Azure portal; `tailscale serve` is reachable only from your tailnet.
 
 ## Cost
 

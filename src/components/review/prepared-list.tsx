@@ -4,6 +4,18 @@ import { formatWait } from "@/domain/wait-time";
 
 const muted = "text-sm text-zinc-600 dark:text-zinc-400";
 
+/** The "Open & finish" button on its own, for the phone action bar on the live page. */
+export function OpenPreparedForm({ id }: { id: string }) {
+  return (
+    <form action={openPreparedAction} className="flex">
+      <input type="hidden" name="id" value={id} />
+      <button type="submit" className="w-full rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white dark:bg-zinc-50 dark:text-black">
+        Open &amp; finish
+      </button>
+    </form>
+  );
+}
+
 export function PreparedActions({ id }: { id: string }) {
   return (
     <div className="flex items-center gap-3">
@@ -15,7 +27,7 @@ export function PreparedActions({ id }: { id: string }) {
       </form>
       <form action={discardPreparedAction}>
         <input type="hidden" name="id" value={id} />
-        <button type="submit" className="text-sm underline">Discard</button>
+        <button type="submit" className="tap text-sm underline">Discard</button>
       </form>
     </div>
   );

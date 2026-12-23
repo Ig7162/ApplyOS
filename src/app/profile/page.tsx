@@ -10,6 +10,9 @@ import { ParkAfterForm } from "@/components/profile/park-after-form";
 import { NEVER_AUTO_SUBMITTED } from "@/domain/auto-submit-gate";
 import { AutoSubmitForm } from "@/components/profile/auto-submit-form";
 import { LearnedAnswers } from "@/components/profile/learned-answers";
+import { PhoneApp } from "@/components/profile/phone-app";
+import { getPushEnabled } from "@/db/push-subscriptions";
+import { loadPushEnv } from "@/lib/push-env";
 import { ProfileForm } from "@/components/profile/profile-form";
 import { ResumeUpload } from "@/components/profile/resume-upload";
 import { ProfileTailoring } from "@/components/resume/profile-tailoring";
@@ -36,15 +39,19 @@ async function ProfileContent() {
   }
   const autoSubmit = await getAutoSubmitSettings(db, session.userId);
   const parkAfter = await getParkAfterMinutes(db, session.userId);
+  const pushEnabled = await getPushEnabled(db, session.userId);
   const resumeUrl = profile?.baseResumeKey
     ? `/api/files/${signStorageKey(storageSigningSecret(), profile.baseResumeKey, 300)}`
     : null;
 
   return (
-    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 p-8">
-      <header className="flex items-center justify-between">
+    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 p-4 pt-14 sm:p-8">
+      <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-semibold">Profile &amp; resume</h1>
-        <Link href="/dashboard" className="text-sm underline">Back to dashboard</Link>
+        <nav className="flex gap-4">
+          <a href="#phone" className="tap text-sm underline">Phone app</a>
+          <Link href="/dashboard" className="tap text-sm underline">Back to dashboard</Link>
+        </nav>
       </header>
       <ProfileForm
         defaults={{
@@ -58,6 +65,7 @@ async function ProfileContent() {
       <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
       <ParkAfterForm minutes={parkAfter} />
       <LearnedAnswers userId={session.userId} />
+      <PhoneApp vapidPublicKey={loadPushEnv().vapid?.publicKey ?? null} enabled={pushEnabled} />
     </main>
   );
 }

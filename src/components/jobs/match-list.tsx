@@ -51,8 +51,8 @@ export function MatchList({ items }: { items: readonly MatchItem[] }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-medium">Matches ({items.length})</h2>
         {items.length > 0 ? (
-          <div className="flex items-center gap-3">
-            <label className="flex items-center gap-2 text-sm">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="tap flex items-center gap-2 text-sm">
               <input type="checkbox" checked={allChosen} onChange={(e) => setSelected(new Set(e.target.checked ? selectable.map((i) => i.id) : []))} />
               Select all
             </label>
@@ -84,10 +84,10 @@ export function MatchList({ items }: { items: readonly MatchItem[] }) {
         <ul className="flex flex-col divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
           {items.map((m) => (
             <li key={m.id} className="flex items-start gap-3 p-4">
-              <input type="checkbox" name="ids" value={m.id} checked={selected.has(m.id)} disabled={m.queued} onChange={(e) => toggle(m.id, e.target.checked)} aria-label={`Select ${m.title} at ${m.company}`} className="mt-1" />
+              <label className="-m-3 shrink-0 p-3"><input type="checkbox" name="ids" value={m.id} checked={selected.has(m.id)} disabled={m.queued} onChange={(e) => toggle(m.id, e.target.checked)} aria-label={`Select ${m.title} at ${m.company}`} className="mt-1" /></label>
               <div className="flex min-w-0 flex-col gap-0.5">
                 <span className="flex flex-wrap items-center gap-2">
-                  <a href={m.url} target="_blank" rel="noopener noreferrer" className="font-medium underline">{m.title}</a>
+                  <a href={m.url} target="_blank" rel="noopener noreferrer" className="tap break-words font-medium underline">{m.title}</a>
                   {m.isNew ? <span className="rounded bg-blue-600 px-1.5 text-xs font-semibold text-white">NEW</span> : null}
                   {m.autoQueued ? <span className="rounded bg-amber-100 px-1.5 text-xs font-medium text-amber-900">Auto-queued</span> : m.queued ? <span className="text-xs text-zinc-500">Queued</span> : null}
                 </span>

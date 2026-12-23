@@ -10,7 +10,7 @@ import { listPrepared } from "@/db/prepared";
 import { PreparedList } from "@/components/review/prepared-list";
 import { verifySession } from "@/lib/session";
 
-const small = "text-sm underline";
+const small = "tap text-sm underline";
 
 async function ReviewContent() {
   const { userId } = await verifySession();
@@ -20,10 +20,10 @@ async function ReviewContent() {
   const notify = queue.awaiting.map((a) => ({ key: `${a.id}:${a.waitingSince?.getTime() ?? 0}`, title: `${a.role} at ${a.company}` }));
 
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
-      <header className="flex items-center justify-between">
+    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
+      <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-semibold">Review ({queue.awaiting.length + prepared.length})</h1>
-        <nav className="flex gap-4">
+        <nav className="flex flex-wrap gap-4">
           <Link href="/jobs" className={small}>Jobs</Link>
           <Link href="/applications" className={small}>Applications</Link>
           <Link href="/dashboard" className={small}>Dashboard</Link>

@@ -19,6 +19,8 @@ import { isLive } from "@/domain/application-status";
 import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, type ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
+import { needsYouMessage, preparedMessage, submittedMessage, type PushMessage } from "@/domain/push-messages";
+import type { SendPush } from "@/lib/push";
 import type { AiRuntime } from "../ai/session";
 import type { RunTailoring } from "./resume-tailor";
 import { eeoForFill } from "./eeo-for-fill";
@@ -74,6 +76,8 @@ export interface RunDeps {
   /** Aborted on SIGTERM so in-flight runs fail as WORKER_SHUTDOWN. */
   active: Map<string, AbortController>;
   recheckIntervalMs?: number;
+  /** Phone notifications (lib/push.ts). Absent = none. Never awaited: a run must not wait on a push service. */
+  push?: SendPush;
   /** Aborted once shutdown starts, to catch a run claimed after abortAllRuns() already ran. */
   shutdown?: AbortSignal;
 }
@@ -163,6 +167,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     throw new DelayedError();
   };
   if (!(await hasFreeSlot(d))) await waitForSlot();
+
+  const notify = (message: PushMessage) => void d.push?.(app.userId, message).catch(() => log.warn("push notification failed"));
+  const pushRef = { applicationId: id, company: app.company, role: app.role };
 
   const publish = (a: { id: string; status: string; attemptCount: number }) =>
     void d.redis.publish(APP_STATUS_CHANNEL, JSON.stringify({ id: a.id, status: a.status, attempt: a.attemptCount }));
@@ -630,6 +637,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       });
       current = "AWAITING_HUMAN";
       everAwaited = true;
+      notify(needsYouMessage(pushRef));
 
       const onSwapResume = async (tailoredResumeId: string) => {
         activeAt = Date.now();
@@ -731,6 +739,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           id, from: current, to: "SUBMITTED", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
           ...(autoConfirmed ? { message: "Submitted automatically" } : {}),
         });
+        if (autoConfirmed) notify(submittedMessage(pushRef));
       } else {
         await transitionApplication(d.db, {
           id, from: current, to: "FAILED", actor: ac.signal.reason instanceof RunAbort && ac.signal.reason.code === "CANCELLED" ? "USER" : "WORKER",
@@ -751,7 +760,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     }
     // After teardown, so "Open & finish" does not meet the old runner.
     if (outcome.to === "FAILED" && outcome.code === "PREPARED") {
-      await announcePrepared(d.db, app.userId).catch((e: unknown) => log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not announce a prepared application"));
+      const ready = await announcePrepared(d.db, app.userId).catch((e: unknown) => {
+        log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not announce a prepared application");
+        return 0;
+      });
+      if (ready > 0) notify(preparedMessage(ready));
     }
     clearInterval(heartbeat);
     await d.redis.del(heartbeatKey(id)).catch((e: unknown) => log.warn({ err: e }, "could not clear the heartbeat"));

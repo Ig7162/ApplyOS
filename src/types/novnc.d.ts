@@ -15,5 +15,7 @@ declare module "@novnc/novnc" {
     disconnect(): void;
     focus(): void;
     blur(): void;
+    /** Without `down`, a press and a release. Ignored while viewOnly. */
+    sendKey(keysym: number, code: string | null, down?: boolean): void;
   }
 }

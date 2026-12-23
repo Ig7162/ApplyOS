@@ -1,6 +1,7 @@
 # Always-on server only (docs/azure-hosting.md, docs/oracle-hosting.md). scripts/server/configure-env.sh selects it with
 # COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml in .env, so a laptop is not affected.
-# The only ports published beyond localhost are bound to the Tailscale address.
+# The only ports published beyond localhost are bound to the Tailscale address. With HTTPS on, `tailscale serve`
+# (scripts/server/configure-env.sh) forwards https :443 -> 127.0.0.1:3000 and :8443 -> 127.0.0.1:8081.
 services:
   # Memory limits for small machines (set by configure-env.sh). Unset = Postgres/Redis defaults and no limit.
   postgres:
@@ -35,6 +36,8 @@ services:
       - web_next:/app/.next
     ports:
       - "${TAILSCALE_IP:?run scripts/server/configure-env.sh}:3000:3000"
+      # For tailscale serve, which ends TLS on the host and connects over localhost.
+      - "127.0.0.1:3000:3000"
     networks: [default]
     depends_on:
       postgres: { condition: service_healthy }

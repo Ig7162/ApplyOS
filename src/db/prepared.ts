@@ -197,14 +197,15 @@ export async function expirePreparedAnswers(db: Db, now = new Date()): Promise<n
 const unreadPrepared = (userId: string) =>
   and(eq(notifications.userId, userId), eq(notifications.kind, "prepared"), isNull(notifications.readAt));
 
-/** Something was just parked: one unread alert with the current count (a new row, so the bell announces it). */
-export async function announcePrepared(db: Db, userId: string): Promise<void> {
+/** Something was just parked: one unread alert with the current count (a new row, so the bell announces it). Returns it. */
+export async function announcePrepared(db: Db, userId: string): Promise<number> {
   const n = await countPrepared(db, userId);
   await db.transaction(async (tx) => {
     await tx.delete(notifications).where(unreadPrepared(userId));
     if (n === 0) return;
     await tx.insert(notifications).values({ userId, kind: "prepared", title: preparedTitle(n), company: "", url: "/review", score: 0 });
   });
+  return n;
 }
 
 /** One was opened or discarded: correct the unread alert without announcing anything. */

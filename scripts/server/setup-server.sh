@@ -298,6 +298,7 @@ Still to do:
   3. Once "ssh ubuntu@$TS_HOSTNAME" works, close public SSH:
        sudo sed -i 's/^ALLOW_SSH=1/ALLOW_SSH=0/' /etc/applyos-firewall.conf && sudo systemctl restart applyos-firewall
      and, only after Tailscale SSH works, $ingress
+  4. Phone app and notifications (needs an https:// address above): docs/oracle-hosting.md, "HTTPS and the phone app".
   Log out and back in before running docker yourself.
 SUMMARY
   [ -n "$healthy" ]

@@ -1,0 +1,53 @@
+/**
+ * Everything a push notification may say. It is shown on a locked phone and passes through Apple's or Google's
+ * servers (encrypted), so it holds only a company, a role or posting title, a count and a path inside the app.
+ */
+export interface PushMessage {
+  title: string;
+  body: string;
+  /** A path in this app, never a full URL. */
+  url: string;
+}
+
+const MAX_NAME = 80;
+const clip = (value: string): string => {
+  const clean = value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim();
+  return clean.length > MAX_NAME ? `${clean.slice(0, MAX_NAME - 1)}…` : clean;
+};
+
+/** Relative paths only: one leading slash, no backslashes or whitespace a browser would reinterpret. */
+export const isAppPath = (url: string): boolean => url.length <= 200 && /^\/(?!\/)[^\\\s]*$/.test(url);
+
+const livePath = (applicationId: string) => `/applications/${encodeURIComponent(applicationId)}/live`;
+
+export interface ApplicationRef {
+  applicationId: string;
+  company: string;
+  role: string;
+}
+
+export function preparedMessage(count: number): PushMessage {
+  const what = count === 1 ? "1 application ready for you" : `${count} applications ready for you`;
+  return { title: "ApplyOS", body: what, url: "/review" };
+}
+
+export function needsYouMessage(app: ApplicationRef): PushMessage {
+  return { title: `${clip(app.company)} needs you`, body: clip(app.role), url: livePath(app.applicationId) };
+}
+
+export function submittedMessage(app: ApplicationRef): PushMessage {
+  return { title: `Submitted to ${clip(app.company)}`, body: clip(app.role), url: livePath(app.applicationId) };
+}
+
+/** `matches` must not be empty. */
+export function jobAlertMessage(matches: readonly { title: string; company: string }[]): PushMessage {
+  const [first] = matches;
+  const one = `${clip(first?.title ?? "")} at ${clip(first?.company ?? "")}`;
+  return matches.length === 1
+    ? { title: "New job match", body: one, url: "/jobs" }
+    : { title: `${matches.length} new job matches`, body: `${one} and ${matches.length - 1} more`, url: "/jobs" };
+}
+
+export function testMessage(): PushMessage {
+  return { title: "ApplyOS", body: "Test notification. Notifications work on this device.", url: "/profile" };
+}

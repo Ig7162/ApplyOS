@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { markNotificationsReadAction } from "@/app/notification-actions";
+import { showBrowserNotification } from "./browser-notification";
 
 const POLL_MS = 30_000;
 
@@ -33,7 +34,7 @@ export function NotificationBell() {
             // The tag stops several open tabs from stacking the same alert.
             if (item.readAt || known.current.has(item.id)) continue;
             const prepared = item.kind === "prepared";
-            new Notification(prepared ? "ApplyOS needs you" : "New job match", { body: prepared ? item.title : `${item.title} at ${item.company}`, tag: item.id });
+            showBrowserNotification(prepared ? "ApplyOS needs you" : "New job match", { body: prepared ? item.title : `${item.title} at ${item.company}`, tag: item.id });
           }
         }
       }
@@ -54,19 +55,19 @@ export function NotificationBell() {
 
   if (!data) return null;
   return (
-    <div className="fixed right-3 top-3 z-50 flex flex-col items-end gap-2 text-sm">
+    <div className="fixed right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.5rem,env(safe-area-inset-top))] z-50 flex flex-col items-end gap-2 text-sm">
       <button
         type="button"
         aria-label={`Notifications, ${data.unread} unread`}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-1 rounded-full border border-zinc-300 bg-white px-3 py-1 text-black shadow dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50"
+        className="tap flex items-center gap-1 rounded-full border border-zinc-300 bg-white px-3 py-1 text-black shadow dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50"
       >
         <span aria-hidden>🔔</span>
         {data.unread > 0 ? <span className="rounded-full bg-red-600 px-1.5 text-xs font-medium text-white">{data.unread}</span> : null}
       </button>
       {open ? (
-        <div className="flex max-h-96 w-80 flex-col gap-2 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-3 text-black shadow-lg dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-50">
+        <div className="flex max-h-96 w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-2 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-3 text-black shadow-lg dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-50">
           {permission === "default" ? (
             <button type="button" className="self-start underline" onClick={() => void Notification.requestPermission().then(setPermission)}>
               Turn on browser notifications

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { showBrowserNotification } from "@/components/notifications/browser-notification";
 
 export interface NotifyItem {
   /** Changes each time an application starts waiting again. */
@@ -24,12 +25,12 @@ export function ReviewNotifier({ items }: { items: readonly NotifyItem[] }) {
     const fresh = seen.current ? items.filter((i) => !seen.current?.has(i.key)) : [];
     seen.current = new Set([...(seen.current ?? []), ...items.map((i) => i.key)]);
     if (permission !== "granted") return;
-    for (const item of fresh) new Notification("ApplyOS needs you", { body: item.title, tag: item.key });
+    for (const item of fresh) showBrowserNotification("ApplyOS needs you", { body: item.title, tag: item.key });
   }, [items, permission]);
 
   if (permission === "default") {
     return (
-      <button type="button" className="self-start text-sm underline" onClick={() => void Notification.requestPermission().then(setAsked)}>
+      <button type="button" className="tap self-start text-sm underline" onClick={() => void Notification.requestPermission().then(setAsked)}>
         Notify me when something needs review
       </button>
     );

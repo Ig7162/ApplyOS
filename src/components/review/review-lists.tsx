@@ -34,7 +34,7 @@ export function ReviewLists({ queue, now }: { queue: ReviewQueue; now: Date }) {
                   <span className={muted}>{a.reason ? REASON[a.reason] : "Waiting"}{a.waitingSince ? ` · waiting ${formatWait(a.waitingSince, now)}` : ""}</span>
                   <span className="text-xs text-zinc-500">{a.counts ? formatReportCounts(a.counts) : "No fill report"}</span>
                 </div>
-                <Link href={`/applications/${a.id}/live`} className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white dark:bg-zinc-50 dark:text-black">Open</Link>
+                <Link href={`/applications/${a.id}/live`} className="tap rounded-md bg-zinc-900 px-3 py-2 text-center text-sm font-medium text-white max-sm:w-full max-sm:justify-center dark:bg-zinc-50 dark:text-black">Open</Link>
               </li>
             ))}
           </ul>
@@ -48,7 +48,7 @@ export function ReviewLists({ queue, now }: { queue: ReviewQueue; now: Date }) {
             {running.map((r) => (
               <li key={r.id} className="flex items-center justify-between gap-3 p-4">
                 <Name item={r} />
-                <Link href={`/applications/${r.id}/live`} className="text-sm underline">Watch</Link>
+                <Link href={`/applications/${r.id}/live`} className="tap text-sm underline">Watch</Link>
               </li>
             ))}
           </ul>
