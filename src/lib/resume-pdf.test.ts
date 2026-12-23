@@ -55,13 +55,20 @@ describe("resume PDF layout", () => {
     expect(l.texts.some((t) => t.text.includes("A summary"))).toBe(false);
   });
 
-  it("puts dates and locations flush right", async () => {
+  it("puts dates flush right", async () => {
     const l = await layoutResume(resume, basics, now);
-    for (const text of ["Expected December 2026", "Jun 2026 – Present", "Wilmington, NC"]) {
+    for (const text of ["Expected December 2026", "Jun 2026 – Present"]) {
       const t = find(l, text);
       expect(t.x + t.width).toBeCloseTo(PAGE.width - PAGE.margin, 5);
     }
     for (const t of l.texts) expect(t.x + t.width).toBeLessThanOrEqual(PAGE.width - PAGE.margin + 0.001);
+  });
+
+  it("prints no location anywhere", async () => {
+    const l = await layoutResume(resume, { ...basics, location: { city: "Raleigh", region: "NC", country: "US" } }, now);
+    const lines = l.texts.map((t) => lineAt(l, t.y, t.page)).join("\n");
+    expect(lines).toContain("Software Engineer Intern");
+    expect(lines).not.toMatch(/Wilmington, NC|Raleigh|\bNC\b/);
   });
 
   it("writes the education, project and skill lines", async () => {

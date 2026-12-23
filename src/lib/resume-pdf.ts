@@ -6,7 +6,7 @@ import type { TailoredResume } from "@/domain/resume-tailor";
  * The layout of the Overleaf "SWE Resume Template" (Jake's-resume style, the one the user's own resume uses): centred
  * name and contact line, then Education, Experience, Projects and Technical Skills under ruled headings. Single column
  * of real text in the standard Times family, so characters outside WinAnsi are dropped (accented Latin letters are kept).
- * The template has no summary section, so `summary` is not printed.
+ * The template has no summary section, so `summary` is not printed. No location (the candidate's or a job's) is printed.
  *
  * `layoutResume` decides where everything goes; `renderResumePdf` only draws it.
  */
@@ -259,7 +259,7 @@ function layout(tailored: TailoredResume, basics: SourceResume["basics"], fonts:
     tailored.experience.forEach((e, i) => {
       entry(i);
       row([run(e.company, "bold")], run(e.dates.replace(" - ", " – ")));
-      row([run(e.title, "italic")], run(e.location ?? "", "italic"));
+      row([run(e.title, "italic")]);
       for (const b of e.bullets) bullet([run(b.text)]);
     });
   }
