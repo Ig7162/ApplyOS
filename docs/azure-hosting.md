@@ -61,6 +61,67 @@ sudo sed -i 's/^ALLOW_SSH=1/ALLOW_SSH=0/' /etc/applyos-firewall.conf && sudo sys
 Then delete the SSH inbound rule in the portal (VM -> Networking). The network security group filters traffic before it
 reaches the VM. If you ever get locked out, use the portal's **Run command** to set `ALLOW_SSH=1` again.
 
+## Backups
+
+Every night around 04:15 (server time, UTC on Azure by default) the server saves its database and uploaded files to
+`/var/backups/applyos/<UTC time>/` (root only). It keeps the newest copy of each of the last 7 days and of the last 4
+Sundays. `setup-server.sh` installs this; on a server that was set up earlier:
+
+```bash
+cd ~/applyos && git log -1 --oneline       # must include scripts/server/install-backup.sh
+bash scripts/server/install-backup.sh
+sudo systemctl start applyos-backup        # first backup now
+journalctl -u applyos-backup -n 30         # log
+cat /var/backups/applyos/last-status.json  # also checked by `pnpm doctor` (warns after 36 hours)
+```
+
+The job runs a root-owned copy of `backup.sh`, so run `install-backup.sh` again after that script changes.
+
+**Keep your own copy of `.env`.** Backups never include it, because it holds your secrets. Without
+`EEO_ENCRYPTION_KEY`, saved EEO answers and reports in a backup cannot be read. The `.env` on your Mac is that copy;
+if you add or change a secret on the server, copy it there too.
+
+### Copy backups to your Mac
+
+A backup on the server's own disk is lost with the VM. On your Mac, in the applyos folder:
+
+```bash
+bash scripts/server/pull-backup.sh         # ssh host "applyos", key ~/.ssh/oracle_applyos
+```
+
+It copies the latest backup to `~/ApplyOS-backups/`, checks it, and keeps the newest 7. Run it often (at least weekly);
+it fails if the server's newest backup is over 36 hours old. The server keeps a second copy of the latest backup in
+`/home/ubuntu/applyos-backup-latest/` (readable by `ubuntu` only) so no sudo is needed. `ubuntu` can already control
+Docker, so this gives that account nothing new.
+
+### Optional: an rclone remote (off by default)
+
+For a copy that does not depend on your Mac: `sudo apt-get install rclone`, `sudo rclone config` (use a `crypt` remote,
+since backups hold personal data), then set `RCLONE_REMOTE=yourremote:applyos` in `/etc/applyos-backup.conf`. The
+credentials stay in root's rclone config, never in the repository. Old copies on the remote are not pruned.
+
+### Restore
+
+```bash
+sudo ls /var/backups/applyos
+cd ~/applyos && bash scripts/server/restore-backup.sh /var/backups/applyos/<time>
+```
+
+It checks the checksums, asks you to type `yes`, saves what is there now as `pre-restore-<time>/` (kept 14 days),
+replaces the database and uploads, runs migrations and restarts the app. If it stops half way, run it again.
+Applications submitted after the backup are forgotten, so it switches automatic submission off.
+
+After losing the VM: set up a new one (step 1), then copy a backup up and restore it:
+
+```bash
+scp -r -i ~/.ssh/oracle_applyos ~/ApplyOS-backups/<time> ubuntu@applyos:restore-me
+ssh -t -i ~/.ssh/oracle_applyos ubuntu@applyos 'cd applyos && bash scripts/server/restore-backup.sh ~/restore-me'
+```
+
+**Test a restore** once after setting this up, and every few months: restore the latest backup on the server when
+nothing is running, then sign in and open an application and your resume. A backup you have never restored is not
+proven. Deleted data (for example old screenshots) stays in backups until they are pruned.
+
 ## Phone app (iPhone)
 
 Follow [HTTPS and the phone app](oracle-hosting.md#https-and-the-phone-app): it is the same on Azure. Nothing needs to be

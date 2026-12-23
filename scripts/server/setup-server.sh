@@ -265,6 +265,9 @@ main() {
   setup_firewall
   start_stack
 
+  say "Nightly backup"
+  bash "$APP_DIR/scripts/server/install-backup.sh"
+
   say "Health check"
   local healthy=1
   with_docker "pnpm doctor" || healthy=""
@@ -299,6 +302,8 @@ Still to do:
        sudo sed -i 's/^ALLOW_SSH=1/ALLOW_SSH=0/' /etc/applyos-firewall.conf && sudo systemctl restart applyos-firewall
      and, only after Tailscale SSH works, $ingress
   4. Phone app and notifications (needs an https:// address above): docs/oracle-hosting.md, "HTTPS and the phone app".
+  5. Backups run nightly on this machine. Copy them off it from your Mac: bash scripts/server/pull-backup.sh
+     (docs/azure-hosting.md, "Backups"). Keep your own copy of .env: backups do not include it.
   Log out and back in before running docker yourself.
 SUMMARY
   [ -n "$healthy" ]

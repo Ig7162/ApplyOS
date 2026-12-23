@@ -440,3 +440,13 @@ A portfolio page and GitHub profile README built on demand from the default prof
 - Pure `src/domain/portfolio.ts`: `buildPortfolio` is an allowlist (never phone, location, preferences or EEO; email and GPA only on opt-in, carried as query params and not stored; the README never has the email). Free text holding contact details or a street address is dropped, as are summary sentences naming the home city. Links are http(s) only. All user text is HTML- and Markdown-escaped; the export has no scripts and a `default-src 'none'` CSP. It also returns a gap checklist (owner only).
 - UI: "Portfolio" on `/profile`, private preview at `/portfolio`, downloads at `/portfolio/download`. All call `verifySession()`; there is no public route.
 - "Polish with AI" is opt-in: job `portfolio-polish` on the `resume-tailor` queue (WRITE provider, daily AI cap, 10 per hour). Only the About changes, and `domain/portfolio-polish.ts` rejects unsupported numbers or technologies with the tailored-resume linter. The result lives in Redis (90 days), is bound to a hash of the resume data and re-checked before display. No table.
+
+## Backups
+
+Nightly backup of the always-on server (`docs/azure-hosting.md`, "Backups").
+
+- `scripts/server/backup.sh` (root): `pg_dump -Fc` through `docker exec` (container found by compose labels, no compose file read) and a tar.gz of `.data/uploads` into `/var/backups/applyos/<UTC stamp>/` (700/600) with `manifest` and `SHA256SUMS`. Keeps the newest of the last 7 days and of the last 4 Sundays. Never includes `.env`; the user keeps their own copy (above all `EEO_ENCRYPTION_KEY`).
+- `install-backup.sh` (called by `setup-server.sh`) installs a ROOT-OWNED copy at `/usr/local/sbin/applyos-backup`, `/etc/applyos-backup.conf` and `applyos-backup.timer` (04:15, Persistent, idle priority, flock). Never make the unit run the checkout's script: the checkout auto-updates. Changes to `backup.sh` need `install-backup.sh` again.
+- `restore-backup.sh <dir>` (ubuntu user): checksums, typed `yes`, pre-restore copy, drop/create + restore + migrate, replace uploads, restart. It turns automatic submission off, because the `submissions` double-submit guard went back in time too.
+- Off the server: the latest backup is also in `/home/ubuntu/applyos-backup-latest/` (600) for `pull-backup.sh` on the Mac (bash 3.2 compatible; keeps 7). Optional `RCLONE_REMOTE` in the conf, off by default; never store its credentials in the repo.
+- `/var/backups/applyos/last-status.json` (no secrets) is read by `pnpm doctor` (`src/ops/backup-status.ts`), which warns after 36 h. Nothing on `/system` yet (ops has no mount of that directory).
