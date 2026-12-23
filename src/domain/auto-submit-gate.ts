@@ -74,6 +74,8 @@ export interface GateInput {
   /** ApplyOS pressed Submit on this application before. */
   alreadyPressed: boolean;
   eeoConsented: boolean;
+  /** A replayed prepared application the user is meant to look at. */
+  preparedHold?: boolean;
 }
 
 export type Verification = { status: "passed" } | { status: "failed"; labels: string[] } | { status: "unavailable" };
@@ -84,6 +86,21 @@ export interface GateSnapshot {
 }
 
 export type GateResult = { ok: true } | { ok: false; reasons: string[] };
+
+const REASON_ALREADY_PRESSED = "ApplyOS already pressed Submit";
+const REASON_HELPED = "You helped with this application, so submitting it is yours";
+const REASON_PREPARED_HOLD = "This application was prepared for you to check, so submitting it is yours";
+const REASON_UNREADABLE = "Couldn't re-read the form";
+const REASON_UNCHECKED = "Couldn't double-check the answers";
+
+/**
+ * Is every reason something only the user can deal with (a missing answer, an unsure one, a CAPTCHA, a limit)? Then an
+ * absent user's form can be parked at once. False for our own trouble reading or checking, and after an earlier press.
+ */
+export function onlyTheUserCanFix(reasons: readonly string[]): boolean {
+  const not = [REASON_ALREADY_PRESSED, REASON_HELPED, REASON_PREPARED_HOLD, REASON_UNREADABLE, REASON_UNCHECKED, "Automatic submission is off", "LinkedIn and Indeed"];
+  return reasons.length > 0 && !reasons.some((r) => not.some((n) => r.startsWith(n)));
+}
 
 const FORBIDDEN_HOSTS = ["linkedin.com", "indeed.com"];
 const GENERIC_HOST_PARTS = new Set(["www", "com", "co", "io", "org", "net", "eu", "careers", "jobs", "boards", "job-boards", "apply", "greenhouse", "lever", "ashbyhq"]);
@@ -142,15 +159,16 @@ export function gateReasons(input: GateInput): string[] {
   const { settings, entries, page } = input;
   if (!settings.enabled) return ["Automatic submission is off"];
   const reasons: string[] = [];
-  if (input.alreadyPressed) reasons.push("ApplyOS already pressed Submit on this application once. Check your email before submitting again");
-  if (input.humanTouched) reasons.push("You helped with this application, so submitting it is yours");
+  if (input.alreadyPressed) reasons.push(`${REASON_ALREADY_PRESSED} on this application once. Check your email before submitting again`);
+  if (input.humanTouched) reasons.push(REASON_HELPED);
+  if (input.preparedHold) reasons.push(REASON_PREPARED_HOLD);
   if (input.urls.some(isForbiddenSite)) reasons.push("LinkedIn and Indeed are never submitted automatically");
   if (isBlockedCompany(settings.blockedCompanies, input.company, input.urls)) reasons.push("This company is on your blocked list");
   if (input.submittedToday >= settings.dailyCap) reasons.push(`Today's limit of ${settings.dailyCap} automatic submissions is reached`);
   if (page.captcha) reasons.push("The page shows a CAPTCHA");
   if (page.loginWall) reasons.push("The page asks for a sign-in");
   if (page.validationErrors) reasons.push("The form shows a validation error");
-  if (page.fields === null || (page.expectFields && page.fields.length === 0)) reasons.push("Couldn't re-read the form");
+  if (page.fields === null || (page.expectFields && page.fields.length === 0)) reasons.push(REASON_UNREADABLE);
 
   const unfilled = [
     ...entries.filter((e) => e.required && !FILLED.has(e.outcome)).map((e) => e.label),
@@ -174,7 +192,7 @@ export function gateReasons(input: GateInput): string[] {
 
 export function evaluateAutoSubmit(input: GateInput, verification: Verification): GateResult {
   const reasons = gateReasons(input);
-  if (verification.status === "unavailable") reasons.push("Couldn't double-check the answers");
+  if (verification.status === "unavailable") reasons.push(REASON_UNCHECKED);
   if (verification.status === "failed") {
     reasons.push(verification.labels.length > 0 ? `The double-check flagged: ${names(verification.labels)}` : "The double-check found a problem");
   }

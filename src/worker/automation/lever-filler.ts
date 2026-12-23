@@ -4,7 +4,7 @@ import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo
 import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, matchLanguageOptions, matchOption, pronounCandidates, type FieldKind } from "@/domain/form-field-mapping";
 import type { Place } from "@/domain/location-suggestions";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
-import { findLearned, type LearnedAnswer } from "@/domain/learned-answers";
+import { findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { ActionError } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
@@ -195,9 +195,18 @@ export function planLeverField(f: LeverField, profile: FillerContext["profile"],
 function planFromPast(f: LeverField, answers: readonly LearnedAnswer[]): { plan: Plan; id: string } | null {
   if (isEeoName(f.name) || f.name === "location") return null;
   const hit = findLearned({ ...f, label: FIXED_LABELS[f.name] ?? f.label }, answers);
-  if (!hit) return null;
+  return hit ? planFromHit(f, hit) : null;
+}
+
+/** The plan that writes a saved answer. */
+function planFromHit(f: LeverField, hit: LearnedHit): { plan: Plan; id: string } | null {
+  if (isEeoName(f.name)) return null;
   const values = Array.isArray(hit.value) ? hit.value : [hit.value];
   const first = values[0] ?? "";
+  if (f.name === "location") {
+    const [city = "", region] = first.split(",").map((part) => part.trim());
+    return city ? { plan: { kind: "LOCATION", place: { city, ...(region ? { region } : {}) } }, id: hit.id } : null;
+  }
   if (f.kind === "text" || f.kind === "textarea" || f.kind === "url") return { plan: { kind: "TEXT", value: first }, id: hit.id };
   if (f.kind === "select") return { plan: { kind: "SELECT", value: first }, id: hit.id };
   const selectors = values.flatMap((v) => f.optionSelectors?.[(f.options ?? []).indexOf(v)] ?? []);
@@ -234,7 +243,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
     run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
 
@@ -373,7 +382,13 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           continue;
         }
         let plan: Plan = f.kind === "file" ? (f.required ? { kind: "HUMAN" } : { kind: "SKIP" }) : planLeverField(f, profile, eeo ?? null, isBesideSignature(fields.map((x) => x.label), fields.indexOf(f)));
-        if ((plan.kind === "HUMAN" || plan.kind === "SKIP") && !f.filled) {
+        // A parked form's own answer beats the rules.
+        const hit = f.kind === "file" ? null : (prepared?.({ ...f, label: FIXED_LABELS[f.name] ?? f.label }) ?? null);
+        const saved = hit ? planFromHit(f, hit) : null;
+        if (saved) {
+          fromPast.set(f.selector, saved.id);
+          plan = saved.plan;
+        } else if ((plan.kind === "HUMAN" || plan.kind === "SKIP") && !f.filled) {
           const past = planFromPast(f, learned?.answers ?? []);
           if (past) {
             fromPast.set(f.selector, past.id);

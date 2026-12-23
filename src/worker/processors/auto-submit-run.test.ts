@@ -136,7 +136,7 @@ describe("a run at the page to review", () => {
     expect(r.clicks).toBe(0);
     expect(handoffMessage(r.events)).toBe("Review it.");
     expect(r.rows).toEqual([]);
-    expect(r.after.failureCode).toBe("HUMAN_TIMEOUT");
+    expect(r.after.failureCode).toBe("PREPARED");
   });
 
   it("submits once and records it when the site confirms", async () => {

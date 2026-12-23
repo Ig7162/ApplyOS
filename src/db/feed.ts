@@ -142,7 +142,7 @@ export async function createAlerts(db: Db, userId: string, matches: readonly Fre
 
 export async function listNotifications(db: Db, userId: string, limit = 20) {
   const items = await db
-    .select({ id: notifications.id, title: notifications.title, company: notifications.company, url: notifications.url, score: notifications.score, readAt: notifications.readAt, createdAt: notifications.createdAt })
+    .select({ id: notifications.id, kind: notifications.kind, title: notifications.title, company: notifications.company, url: notifications.url, score: notifications.score, readAt: notifications.readAt, createdAt: notifications.createdAt })
     .from(notifications)
     .where(eq(notifications.userId, userId))
     .orderBy(desc(notifications.createdAt), asc(notifications.id))
@@ -201,7 +201,7 @@ export interface Digest {
  * and the alerts are marked before sending, so two runs can never both send them.
  */
 export async function claimDigest(db: Db, userId: string, now: Date): Promise<Digest | null> {
-  const unsent = and(eq(notifications.userId, userId), isNull(notifications.emailedAt), sql`${notifications.createdAt} >= ${new Date(now.getTime() - FRESH_WINDOW_MS).toISOString()}::timestamptz`);
+  const unsent = and(eq(notifications.userId, userId), eq(notifications.kind, "job"), isNull(notifications.emailedAt), sql`${notifications.createdAt} >= ${new Date(now.getTime() - FRESH_WINDOW_MS).toISOString()}::timestamptz`);
   const [pending] = await db.select({ id: notifications.id }).from(notifications).where(unsent).limit(1);
   if (!pending) return null;
   const claimed = await db

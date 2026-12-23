@@ -1,6 +1,6 @@
 import type { Db } from "@/db/application-transitions";
 import { claimSubmit, countAutoSubmitsToday, getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome, releaseSubmitClaim } from "@/db/submissions";
-import { evaluateAutoSubmit, gateReasons, type GateInput, type GatePage, type Verification } from "@/domain/auto-submit-gate";
+import { evaluateAutoSubmit, gateReasons, onlyTheUserCanFix, type GateInput, type GatePage, type Verification } from "@/domain/auto-submit-gate";
 import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
 import { newSubmissionKey, type ObjectStorage } from "@/lib/storage";
@@ -42,6 +42,8 @@ export interface AutoSubmitDeps {
   ai: AiSession | undefined;
   eeoConsented: boolean;
   humanTouched: boolean;
+  /** A replayed prepared application that must be looked at first. */
+  preparedHold?: boolean;
   signal: AbortSignal;
   log: AutomationLog;
   /** Called just before the click, and again if the site confirms: the run must know both even if it is then aborted. */
@@ -54,8 +56,8 @@ export interface AutoSubmitDeps {
 export type AutoSubmitResult =
   | { kind: "OFF" }
   | { kind: "SUBMITTED" }
-  /** Hand the page to the user, with this note. */
-  | { kind: "HANDOFF"; message: string };
+  /** Hand the page to the user, with this note. `parkable`: every reason is the user's to deal with. */
+  | { kind: "HANDOFF"; message: string; reasons: string[]; parkable: boolean };
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const errName = (e: unknown) => (e instanceof Error ? e.name : "unknown");
@@ -131,14 +133,18 @@ const locate = (ats: SubmitTarget["ats"], page: PageLike): Promise<SubmitControl
   }
 };
 
-const notSubmitted = (reasons: readonly string[]): AutoSubmitResult => ({
+const notSubmitted = (reasons: readonly string[], fromGate = false): AutoSubmitResult => ({
   kind: "HANDOFF",
   message: `Not submitted automatically: ${reasons.join("; ")}.`.slice(0, MESSAGE_MAX),
+  reasons: [...reasons],
+  parkable: fromGate && onlyTheUserCanFix(reasons),
 });
 
 const needsYou = (reason: string): AutoSubmitResult => ({
   kind: "HANDOFF",
   message: `Tried to submit automatically but the site needs you: ${reason}. It may already have gone through, so check your email before pressing Submit.`,
+  reasons: [reason],
+  parkable: false,
 });
 
 type Confirmation = { confirmed: true } | { confirmed: false; reason: string };
@@ -180,13 +186,14 @@ async function attempt(d: AutoSubmitDeps): Promise<AutoSubmitResult> {
     humanTouched: d.humanTouched,
     alreadyPressed: (await getAutoSubmitAttempt(d.db, d.applicationId)) !== null,
     eeoConsented: d.eeoConsented,
+    ...(d.preparedHold ? { preparedHold: true } : {}),
   };
   // The second AI check costs a model call, so it only runs when everything else passes.
   const early = gateReasons(input);
-  if (early.length > 0) return notSubmitted(early);
+  if (early.length > 0) return notSubmitted(early, true);
   const verification: Verification = await verifyForm(d.ai, d.entries, fields, d.signal);
   const verdict = evaluateAutoSubmit(input, verification);
-  if (!verdict.ok) return notSubmitted(verdict.reasons);
+  if (!verdict.ok) return notSubmitted(verdict.reasons, true);
   d.signal.throwIfAborted();
 
   // With a confirmation already on screen, a click could not be told from nothing happening.

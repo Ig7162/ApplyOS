@@ -4,6 +4,7 @@ import { Worker } from "bullmq";
 import { chromium } from "playwright-core";
 import { db } from "@/db";
 import { deleteOldRunReports } from "@/db/run-reports";
+import { expirePreparedAnswers } from "@/db/prepared";
 import { deleteOldScreenshots } from "@/db/submissions";
 import { realClock } from "./ai/pacer";
 import { createAiRuntime } from "./ai/session";
@@ -115,6 +116,7 @@ async function main() {
     async () => {
       await runReconcile({ db, redis, runQueue, docker, env, log: logger }).catch((e) => logger.error({ err: e }, "reconcile failed"));
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));
+      await expirePreparedAnswers(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "prepared answer retention failed"));
       await deleteOldScreenshots(db, (key) => storage.delete(key)).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "screenshot retention failed"));
       await runOutreachReconcile({
         db, outreachQueue, log: logger,

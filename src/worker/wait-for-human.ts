@@ -10,6 +10,8 @@ export interface WaitDeps {
   page: PageLike;
   attempt: number;
   timeoutMs: number;
+  /** Ends the wait (TIMEOUT) sooner once this long has passed with no activity. `timeoutMs` stays the hard limit. */
+  idle?: { ms: number; lastActivityAt(): number };
   signal: AbortSignal;
   startId: string;
   pollMs?: number;
@@ -25,11 +27,13 @@ export interface WaitDeps {
  */
 export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
   const now = d.now ?? Date.now;
-  const deadline = now() + d.timeoutMs;
+  const startedAt = now();
+  const deadline = startedAt + d.timeoutMs;
+  const idleOver = () => d.idle !== undefined && now() - Math.max(startedAt, d.idle.lastActivityAt()) >= d.idle.ms;
   let lastId = d.startId;
   const pollMs = d.pollMs ?? 2000;
 
-  while (now() < deadline) {
+  while (now() < deadline && !idleOver()) {
     if (d.signal.aborted) return "ABORTED";
     const read = await d.readSignals(lastId, pollMs);
     lastId = read.lastId;

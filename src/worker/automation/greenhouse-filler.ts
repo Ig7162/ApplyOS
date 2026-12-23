@@ -229,7 +229,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
       const actor = new GuardedActor(page, actorConfig);
@@ -469,7 +469,13 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           ? mapField({ ...toDescriptor(f), besideSignature: isBesideSignature(labels, index) }, profile.answers, eeo ?? null)
           : mapCheckboxGroup(f, profile.answers);
         if (f.eeoSection || isEeoLabel(f.label)) eeoFields.add(f.selector);
-        if (result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") {
+        // What this form held when it was parked beats the rules; the rule answer is the fallback if it will not go in.
+        const ruled = result;
+        const saved = result.kind === "FILE" || f.eeoSection ? null : (prepared?.(f) ?? null);
+        if (saved) {
+          fromPast.set(f.selector, saved.id);
+          result = { kind: "VALUE", value: saved.value };
+        } else if (result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") {
           const hit = pastAnswer(f);
           if (hit) {
             fromPast.set(f.selector, hit.id);
@@ -496,6 +502,18 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         } catch (e) {
           signal.throwIfAborted();
           if (!(e instanceof ActionError)) throw e;
+          if (saved && ruled.kind === "VALUE") {
+            fromPast.delete(f.selector);
+            try {
+              await applyValue(f, ruled);
+              outcomes.set(f.selector, { outcome: "FILLED" });
+              filledNow.set(f.selector, { field: f, result: ruled });
+              continue;
+            } catch (again) {
+              signal.throwIfAborted();
+              if (!(again instanceof ActionError)) throw again;
+            }
+          }
           // The saved preference is not on this list: the user's past answer to this question may be.
           const hit = e.code === "NO_OPTION" && !fromPast.has(f.selector) ? pastAnswer(f) : null;
           if (hit) {

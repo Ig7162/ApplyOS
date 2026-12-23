@@ -19,7 +19,7 @@ import { formatSignatureDate, isBesideSignature, isSignatureDateLabel, type AckC
 import { mapCombinedRaceOption, type EeoAnswers } from "@/domain/eeo-mapping";
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
-import { findLearned, type LearnedAnswer } from "@/domain/learned-answers";
+import { findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { AshbyActor } from "./ashby/actions";
 import { ashbyConfirmation, ashbyFieldsSchema, enumerateAshbyFields, FIELD_ENTRY_SELECTOR, type AshbyField } from "./ashby/enumerate";
@@ -214,7 +214,12 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
 function planFromPast(f: AshbyField, answers: readonly LearnedAnswer[]): { plan: Plan; id: string } | null {
   if (f.kind === "combobox" || f.eeoSection) return null;
   const hit = findLearned(f, answers);
-  if (!hit) return null;
+  return hit ? planFromHit(f, hit) : null;
+}
+
+/** The plan that writes a saved answer. Comboboxes (location, school) stay with the rules. */
+function planFromHit(f: AshbyField, hit: LearnedHit): { plan: Plan; id: string } | null {
+  if (f.kind === "combobox" || f.eeoSection) return null;
   const values = Array.isArray(hit.value) ? hit.value : [hit.value];
   const first = values[0] ?? "";
   if (f.kind === "text" || f.kind === "textarea" || f.kind === "url") return { plan: { do: "text", value: first }, id: hit.id };
@@ -251,7 +256,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
       const actor = new AshbyActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("ashby.actor_stuck") });
@@ -349,7 +354,10 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       const fromPast = new Map<string, string>();
       const plans = fields.map((field, i) => {
         const plan = planAshbyField(field, profile.answers, eeo, isBesideSignature(labels, i));
-        const past = plan.do === "human" || plan.do === "skip" ? planFromPast(field, learned?.answers ?? []) : null;
+        // A parked form's own answer beats the rules.
+        const hit = plan.do === "resume" ? null : (prepared?.(field) ?? null);
+        const saved = hit ? planFromHit(field, hit) : null;
+        const past = saved ?? (plan.do === "human" || plan.do === "skip" ? planFromPast(field, learned?.answers ?? []) : null);
         if (past) fromPast.set(field.id, past.id);
         return { field, plan: past?.plan ?? plan };
       });

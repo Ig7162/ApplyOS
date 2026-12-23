@@ -2,7 +2,7 @@ import type { CandidateAnswers } from "@/domain/candidate-answers";
 import type { EeoAnswers } from "@/domain/eeo-mapping";
 import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
-import type { LearnedAnswer } from "@/domain/learned-answers";
+import type { LearnedAnswer, LearnedHit, LearnedQuestion } from "@/domain/learned-answers";
 import type { AiSession } from "../ai/session";
 
 /** A file held in memory, handed to the browser as a payload (no path needs to exist inside the runner). */
@@ -98,6 +98,11 @@ export interface FillerContext {
   eeo?: EeoAnswers | null;
   /** The user's past answers (learned-answers.ts), used when the rules have none. Never logged or sent to the AI. */
   learned?: { answers: readonly LearnedAnswer[]; used(id: string): void };
+  /**
+   * The answer this same application held when it was parked. Comes BEFORE the rules; choices are already matched to the
+   * question's current options. Ids start with "prepared:" and are not learned-answer ids.
+   */
+  prepared?: (question: LearnedQuestion & { multi?: boolean | undefined; maxLength?: number | undefined }) => LearnedHit | null;
   log?: AutomationLog;
   /** Called with the job description once it has been read (used to tailor the resume). */
   onDescription?: (text: string) => void;

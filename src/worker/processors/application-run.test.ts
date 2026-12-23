@@ -168,14 +168,14 @@ describe("processApplicationRun", () => {
     expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "CANCELLED" });
   });
 
-  it("times out waiting for a human", async () => {
+  it("parks the work instead of failing when the human wait times out", async () => {
     const { app } = await seedApplication(db);
     const { docker, removed } = makeDocker();
     await processApplicationRun(
       job(app.id), "t",
       makeDeps(scripted([{ kind: "NEEDS_HUMAN", reason: "CAPTCHA", isResolved: neverResolved }]), docker, { HUMAN_WAIT_TIMEOUT_MS: "1500" }),
     );
-    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "HUMAN_TIMEOUT" });
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED", containerId: null, vncWsPort: null });
     expect(removed).toEqual(["cid-1"]);
   });
 

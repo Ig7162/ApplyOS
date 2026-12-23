@@ -5,10 +5,16 @@ import type { Logger } from "pino";
 import { applications, candidateProfiles } from "@/db/schema";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
 import { getAutoSubmitAttempt, getAutoSubmitSettings } from "@/db/submissions";
+import { announcePrepared, getParkAfterMinutes, loadPrepared, savePrepared, type PriorPrepared } from "@/db/prepared";
+import { getApprovedTailoredId, getTailoringState } from "@/db/tailored-resumes";
+import { loadEeoKeyring } from "@/lib/eeo-crypto";
+import { createPreparedCapture, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedOrigin } from "@/domain/prepared";
+import { reportLabelKey, type RecheckField } from "@/domain/fill-recheck";
+import type { HumanReason } from "@/domain/application-transition";
 import type { ObjectStorage } from "@/lib/storage";
 import { autoSubmit } from "../automation/auto-submit";
 import { TransitionConflictError, transitionApplication, updateLiveRunnerFields, type Db } from "@/db/application-transitions";
-import { FAILURE_CODES, type FailureCode } from "@/domain/application-transition";
+import { FAILURE_CODES, PREPARED_MESSAGE, type FailureCode } from "@/domain/application-transition";
 import { isLive } from "@/domain/application-status";
 import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, type ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
@@ -215,6 +221,55 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   const report = createReportBuffer({
     db: d.db, userId: app.userId, applicationId: id, attempt, log, ...(d.eeoKeyring ? { keyring: d.eeoKeyring } : {}),
   });
+  const readKeyring = (): EeoKeyring | null => {
+    try {
+      return (d.eeoKeyring ?? loadEeoKeyring)();
+    } catch {
+      return null;
+    }
+  };
+  // Parked answers (domain/prepared.ts): what an earlier park left, and what this run would leave.
+  let prior: PriorPrepared | null = null;
+  let capture = createPreparedCapture();
+  let tailoredOnForm: string | null = null;
+  let gateNotes: string[] = [];
+  /** When the user last changed something on the form (a parked run waits for them to be idle). */
+  let activeAt = 0;
+  let formSeen: string | undefined;
+  const seeForm = (fields: readonly RecheckField[]) => {
+    capture.observe(fields);
+    const now = JSON.stringify(fields.map((f) => [f.label, f.filled, f.value ?? null]));
+    if (formSeen !== undefined && now !== formSeen) activeAt = Date.now();
+    formSeen = now;
+  };
+
+  /**
+   * Saves the filled state so the attempt can end as PREPARED. False (the attempt ends as before) when Submit may have
+   * been pressed or nothing could be written.
+   */
+  const park = async (page: PageLike, reason: HumanReason, humanTouched: boolean): Promise<boolean> => {
+    try {
+      if (pressedSubmit || (await getAutoSubmitAttempt(d.db, id)) !== null) return false;
+      if (d.filler.recheck) {
+        await withTimeout(d.filler.recheck(page, app.jobUrl), RECHECK_TIMEOUT_MS, "form recheck")
+          .then(seeForm)
+          .catch((e: unknown) => log.debug({ errName: e instanceof Error ? e.name : "unknown" }, "form recheck skipped"));
+      }
+      const entries = report.entries();
+      return await savePrepared(
+        d.db,
+        {
+          userId: app.userId, applicationId: id, attempt, reason, humanTouched, tailoredResumeId: tailoredOnForm,
+          answers: capture.answers(entries), needs: neededLabels(entries), notes: gateNotes,
+        },
+        readKeyring(),
+      );
+    } catch (e) {
+      // Never the error itself: a database error can quote the query parameters.
+      log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not park the application");
+      return false;
+    }
+  };
   const ac = new AbortController();
   d.active.set(id, ac);
   const abortWith = (code: FailureCode, msg: string) => ac.abort(new RunAbort(code, msg));
@@ -280,7 +335,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       void read.then(done, done);
       last = withTimeout(read, RECHECK_TIMEOUT_MS, "form recheck")
         .then(async (fields) => {
-          if (!ac.signal.aborted && report.recheck(fields)) await report.flush();
+          if (ac.signal.aborted) return;
+          seeForm(fields);
+          if (report.recheck(fields)) await report.flush();
         })
         .catch((e: unknown) => log.debug({ errName: e instanceof Error ? e.name : "unknown" }, "form recheck skipped"));
       return last;
@@ -449,6 +506,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         return null;
       });
     }
+    const tailoredUsed = resumeFile !== null;
     if (!resumeFile && prof.baseResumeKey) {
       try {
         resumeFile = await d.loadResume(prof.baseResumeKey);
@@ -456,7 +514,16 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load the stored resume; continuing without it");
       }
     }
+    if (tailoredUsed) tailoredOnForm = await getApprovedTailoredId(d.db, app.userId, id).catch(() => null);
     const autoLog: AutomationLog = (event, data) => log.info({ event, ...data }, "automation");
+
+    prior = await loadPrepared(d.db, app.userId, id, readKeyring()).catch((e: unknown) => {
+      log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load the prepared answers");
+      return null;
+    });
+    capture = createPreparedCapture(prior?.answers);
+    /** Who wrote each replayed answer, by report label. */
+    const replayed = new Map<string, PreparedOrigin>();
 
     // The app stores no job posting text for an application, so only the company and title are sent.
     const ai = d.ai?.createSession(
@@ -474,7 +541,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     });
     const learned = {
       answers: pastAnswers,
-      used: (answerId: string) => void markLearnedAnswerUsed(d.db, app.userId, answerId).catch(() => log.warn("could not count a learned answer")),
+      used: (answerId: string) => {
+        if (answerId.startsWith(PREPARED_ID_PREFIX)) return;
+        void markLearnedAnswerUsed(d.db, app.userId, answerId).catch(() => log.warn("could not count a learned answer"));
+      },
     };
 
     const autoSubmitOn = d.storage
@@ -485,7 +555,16 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     clock.start();
 
     steps = d.filler.run({
-      page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog, report: report.add,
+      page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
+      report: (entry) => {
+        const origin = entry.source === "past_answer" ? replayed.get(entry.label) : undefined;
+        report.add(origin ? relabelReplayed(entry, origin) : entry);
+      },
+      prepared: (question) => {
+        const hit = findPrepared(question, prior?.answers ?? []);
+        if (hit) replayed.set(reportLabelKey(question.label), hit.origin);
+        return hit;
+      },
       profile: { fullName: basics.fullName, email: basics.email, answers, resume: resumeFile },
       eeo: eeoRead.eeo,
       learned,
@@ -517,6 +596,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
             db: d.db, storage: d.storage, userId: app.userId, applicationId: id, attempt, company: app.company, jobUrl: app.jobUrl,
             page, target: step.submit, isConfirmed: step.isResolved, entries: report.entries(), ai, eeoConsented: eeoRead.eeo !== null,
             humanTouched: everAwaited, signal: ac.signal, log: autoLog,
+            ...(prior && !prior.autoEligible ? { preparedHold: true } : {}),
             onPressed: () => { pressedSubmit = true; },
             onConfirmed: () => { autoConfirmed = true; },
             ...(d.confirmTimeoutMs !== undefined ? { confirmTimeoutMs: d.confirmTimeoutMs } : {}),
@@ -527,7 +607,19 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           outcome = { to: "SUBMITTED" };
           break;
         }
-        if (auto.kind === "HANDOFF") detail = [auto.message, step.detail].filter(Boolean).join(" ").slice(0, 1500);
+        if (auto.kind === "HANDOFF") {
+          detail = [auto.message, step.detail].filter(Boolean).join(" ").slice(0, 1500);
+          gateNotes = auto.reasons;
+          // Only the user can finish this and nobody is here: park it now rather than hold a runner. Not for a run the
+          // user opened themselves, and not without a key (the filled form would simply be lost).
+          if (auto.parkable && !everAwaited && !prior && readKeyring()) {
+            await report.flush();
+            if (await park(page, step.reason, false)) {
+              outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
+              break;
+            }
+          }
+        }
       }
 
       const startId = await streamTip();
@@ -539,11 +631,15 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       current = "AWAITING_HUMAN";
       everAwaited = true;
 
-      const onSwapResume = (tailoredResumeId: string) =>
-        swapResume({
+      const onSwapResume = async (tailoredResumeId: string) => {
+        activeAt = Date.now();
+        await swapResume({
           db: d.db, userId: app.userId, applicationId: id, tailoredResumeId, loadResume: d.loadResume,
           ...(step.replaceResume ? { replace: step.replaceResume } : {}), report, signal: ac.signal, log,
         });
+        const state = await getTailoringState(d.db, app.userId, id).catch(() => null);
+        if (state?.resumeUsed === "SWAPPED") tailoredOnForm = tailoredResumeId;
+      };
       // A swap approved just as the previous wait ended (other old signals stay ignored).
       const missed = parseSignalEntries((await d.redis.xrange(key, `(${swapCursor}`, startId)) as Array<[string, string[]]>);
       for (const s of missed.signals) {
@@ -551,6 +647,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
       swapCursor = startId;
 
+      const parkAfterMs = (await getParkAfterMinutes(d.db, app.userId)) * 60_000;
+      activeAt = Date.now();
+      formSeen = undefined;
       const rechecks = startRechecks(page);
       const res = await untilAborted(
         waitForHuman({
@@ -560,13 +659,21 @@ export async function processApplicationRun(job: Job, token: string | undefined,
             return read;
           },
           onSwapResume,
+          idle: { ms: parkAfterMs, lastActivityAt: () => activeAt },
           isResolved: step.isResolved, page, attempt, timeoutMs: d.env.HUMAN_WAIT_TIMEOUT_MS, signal: ac.signal, startId,
         }),
         ac.signal,
       ).finally(rechecks.stop);
       if (res === "CANCEL") abortWith("CANCELLED", "Cancelled by user");
       ac.signal.throwIfAborted();
-      if (res === "TIMEOUT") throw new RunAbort("HUMAN_TIMEOUT", "Timed out waiting for a human");
+      if (res === "TIMEOUT") {
+        // The user is away: keep the work as a prepared application instead of losing it.
+        if (await untilAborted(park(page, step.reason, true), ac.signal)) {
+          outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
+          break;
+        }
+        throw new RunAbort("HUMAN_TIMEOUT", "Timed out waiting for a human");
+      }
       if (res === "ABORTED") ac.signal.throwIfAborted();
       // "I'm done, resume" (or the page resolving) gets one fresh look before automation carries on.
       await untilAborted(rechecks.now(), ac.signal);
@@ -641,6 +748,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     if (containerId) {
       await withTimeout(d.docker.stopAndRemove(containerId), 2 * TEARDOWN_TIMEOUT_MS, "container teardown")
         .catch((e: unknown) => log.error({ err: e }, "container teardown failed"));
+    }
+    // After teardown, so "Open & finish" does not meet the old runner.
+    if (outcome.to === "FAILED" && outcome.code === "PREPARED") {
+      await announcePrepared(d.db, app.userId).catch((e: unknown) => log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not announce a prepared application"));
     }
     clearInterval(heartbeat);
     await d.redis.del(heartbeatKey(id)).catch((e: unknown) => log.warn({ err: e }, "could not clear the heartbeat"));

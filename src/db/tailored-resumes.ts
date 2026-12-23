@@ -221,3 +221,12 @@ export async function listTailored(db: Db, userId: string, limit = 20) {
     .orderBy(desc(tailoredResumes.updatedAt))
     .limit(limit);
 }
+
+export async function getApprovedTailoredId(db: Db, userId: string, applicationId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ id: tailoredResumes.id })
+    .from(tailoredResumes)
+    .where(and(owned(userId, applicationId), eq(tailoredResumes.status, "APPROVED")))
+    .limit(1);
+  return row?.id ?? null;
+}

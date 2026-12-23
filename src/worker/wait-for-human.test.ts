@@ -72,3 +72,29 @@ describe("waitForHuman resume swap", () => {
     expect(seen).toEqual(["a", "b"]);
   });
 });
+
+describe("waitForHuman idle limit", () => {
+  const counting = (lastActivityAt: (reads: number) => number) => {
+    let t = 0;
+    let reads = 0;
+    const d = deps({
+      timeoutMs: 100_000,
+      now: () => t,
+      readSignals: async (lastId) => { t += 1000; reads += 1; return { signals: [], lastId }; },
+      idle: { ms: 3000, lastActivityAt: () => lastActivityAt(reads) },
+    });
+    return { d, reads: () => reads };
+  };
+
+  it("times out once the user has been idle long enough", async () => {
+    const w = counting(() => 0);
+    expect(await waitForHuman(w.d)).toBe("TIMEOUT");
+    expect(w.reads()).toBe(3);
+  });
+
+  it("waits longer while the user keeps working", async () => {
+    const w = counting((reads) => Math.min(reads, 10) * 1000);
+    expect(await waitForHuman(w.d)).toBe("TIMEOUT");
+    expect(w.reads()).toBe(13);
+  });
+});

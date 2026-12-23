@@ -319,7 +319,7 @@ export function LiveViewer({ applicationId, initial }: { applicationId: string; 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 font-medium dark:bg-zinc-800">{status.status}</span>
+        <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 font-medium dark:bg-zinc-800">{status.failureCode === "PREPARED" ? "Prepared — ready for you" : status.status}</span>
         {awaiting ? (
           <span>
             {handoffLine({
@@ -330,7 +330,7 @@ export function LiveViewer({ applicationId, initial }: { applicationId: string; 
             })}
           </span>
         ) : null}
-        {status.status === "FAILED" ? <span>Failed: {status.failureCode === "SUBMIT_UNKNOWN" ? SUBMIT_UNKNOWN_MESSAGE : (status.failureCode ?? "unknown")}</span> : null}
+        {status.status === "FAILED" && status.failureCode !== "PREPARED" ? <span>Failed: {status.failureCode === "SUBMIT_UNKNOWN" ? SUBMIT_UNKNOWN_MESSAGE : (status.failureCode ?? "unknown")}</span> : null}
         {conn === "connected" ? <span className="text-green-700">Live ({scope === "CONTROL" ? "you are in control" : "view only"})</span> : null}
       </div>
 

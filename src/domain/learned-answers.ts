@@ -125,7 +125,7 @@ export function exactOptionIndex(options: readonly string[], value: string): num
 const SINGLE: ReadonlySet<string> = new Set(["select", "radio", "yesno", "combobox"]);
 const MULTI: ReadonlySet<string> = new Set(["checkboxes", "combobox"]);
 
-function compatible(a: string, b: string): boolean {
+export function compatible(a: string, b: string): boolean {
   return a === b || (TEXT_LIKE.has(a as LearnedKind) && TEXT_LIKE.has(b as LearnedKind)) || (SINGLE.has(a) && SINGLE.has(b)) || (MULTI.has(a) && MULTI.has(b));
 }
 
@@ -145,15 +145,27 @@ export function findLearned(
   const candidates = answers
     .filter((a) => a.labelKey === key && compatible(a.kind, q.kind))
     .sort((a, b) => Number(b.kind === q.kind) - Number(a.kind === q.kind) || (b.updatedAt?.getTime() ?? 0) - (a.updatedAt?.getTime() ?? 0));
+  return resolveStored(q, candidates, TEXT_LIKE.has(q.kind as LearnedKind) ? Math.min(MAX_LEARNED_TEXT, q.maxLength ?? MAX_LEARNED_TEXT) : null);
+}
+
+/**
+ * The first candidate this question can take, in the order given. `textLimit` is set for typed answers; choices (null)
+ * must all be options the form offers now.
+ */
+export function resolveStored(
+  q: LearnedQuestion & { multi?: boolean | undefined },
+  candidates: readonly { id: string; values: string[] }[],
+  textLimit: number | null,
+): LearnedHit | null {
   const many = q.kind === "checkboxes" || q.multi === true;
   const options = q.options ?? [];
 
   for (const a of candidates) {
     if (!many && a.values.length !== 1) continue;
     let values: string[];
-    if (TEXT_LIKE.has(q.kind as LearnedKind)) {
+    if (textLimit !== null) {
       values = a.values;
-      if ((values[0]?.length ?? 0) > Math.min(MAX_LEARNED_TEXT, q.maxLength ?? MAX_LEARNED_TEXT)) continue;
+      if ((values[0]?.length ?? 0) > textLimit) continue;
     } else if (options.length > 0) {
       values = a.values.flatMap((v) => {
         const i = exactOptionIndex(options, v);

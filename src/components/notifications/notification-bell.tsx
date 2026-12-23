@@ -8,7 +8,7 @@ const POLL_MS = 30_000;
 
 const feed = z.object({
   unread: z.number().int().nonnegative(),
-  items: z.array(z.object({ id: z.string(), title: z.string(), company: z.string(), url: z.string().url(), score: z.number(), readAt: z.string().nullable() })),
+  items: z.array(z.object({ id: z.string(), kind: z.string(), title: z.string(), company: z.string(), url: z.union([z.string().url(), z.literal("/review")]), score: z.number(), readAt: z.string().nullable() })),
 });
 type Feed = z.infer<typeof feed>;
 
@@ -31,7 +31,9 @@ export function NotificationBell() {
         if (known.current && Notification.permission === "granted") {
           for (const item of next.items) {
             // The tag stops several open tabs from stacking the same alert.
-            if (!item.readAt && !known.current.has(item.id)) new Notification("New job match", { body: `${item.title} at ${item.company}`, tag: item.id });
+            if (item.readAt || known.current.has(item.id)) continue;
+            const prepared = item.kind === "prepared";
+            new Notification(prepared ? "ApplyOS needs you" : "New job match", { body: prepared ? item.title : `${item.title} at ${item.company}`, tag: item.id });
           }
         }
       }
@@ -77,8 +79,8 @@ export function NotificationBell() {
           ) : null}
           {data.items.length === 0 ? <p>No alerts yet.</p> : null}
           {data.items.map((i) => (
-            <a key={i.id} href={i.url} target="_blank" rel="noopener noreferrer" className={i.readAt ? "text-zinc-500" : "font-medium"}>
-              {i.title} at {i.company} ({i.score})
+            <a key={i.id} href={i.url} {...(i.kind === "prepared" ? {} : { target: "_blank", rel: "noopener noreferrer" })} className={i.readAt ? "text-zinc-500" : "font-medium"}>
+              {i.kind === "prepared" ? i.title : `${i.title} at ${i.company} (${i.score})`}
             </a>
           ))}
         </div>

@@ -92,6 +92,13 @@
       "when": 1798045291825,
       "tag": "0012_needy_psynapse",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798046765427,
+      "tag": "0013_strong_kid_colt",
+      "breakpoints": true
     }
   ]
 }

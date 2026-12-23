@@ -31,6 +31,7 @@ import type { JobSignals } from "@/domain/job-signals";
 import type { ResumeFacts } from "@/domain/resume-facts";
 import type { LintReport } from "@/domain/resume-lint";
 import type { TailoredResume } from "@/domain/resume-tailor";
+import type { PreparedEnvelope } from "@/lib/prepared-crypto";
 import type { StoredReportEntries } from "@/lib/report-crypto";
 
 /* -------------------------------------------------------------------------- */
@@ -712,9 +713,10 @@ export const notifications = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    postingId: uuid("posting_id")
-      .notNull()
-      .references(() => jobPostings.id, { onDelete: "cascade" }),
+    /** Null for alerts that are not about a posting (kind "prepared"). */
+    postingId: uuid("posting_id").references(() => jobPostings.id, { onDelete: "cascade" }),
+    /** "job" = a posting that fits; "prepared" = applications are waiting on /review. */
+    kind: text("kind").notNull().default("job"),
     title: text("title").notNull(),
     company: text("company").notNull(),
     url: text("url").notNull(),
@@ -743,6 +745,8 @@ export const userSettings = pgTable(
     feedEmailAlerts: boolean("feed_email_alerts").notNull().default(false),
     autoQueue: boolean("auto_queue").notNull().default(false),
     feedDigestAt: tstz("feed_digest_at"),
+    /** How long a run waits for an absent user before the filled form is parked (domain/prepared.ts). */
+    parkAfterMinutes: integer("park_after_minutes").notNull().default(10),
     watchlistSeededAt: tstz("watchlist_seeded_at"),
     /** Automatic submission: opt-in, off by default (domain/auto-submit-gate.ts). */
     autoSubmitEnabled: boolean("auto_submit_enabled").notNull().default(false),
@@ -753,6 +757,7 @@ export const userSettings = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    check("user_settings_park_after_range", sql`${t.parkAfterMinutes} between 2 and 60`),
     check("user_settings_daily_run_cap_range", sql`${t.dailyRunCap} between 1 and 100`),
     check("user_settings_auto_submit_cap_range", sql`${t.autoSubmitDailyCap} between 1 and 50`),
     check("user_settings_auto_submit_blocked_max", sql`cardinality(${t.autoSubmitBlockedCompanies}) <= 100`),
@@ -864,6 +869,36 @@ export const applicationTailoring = pgTable("application_tailoring", {
   resumeUsed: text("resume_used"),
   updatedAt: updatedAt(),
 });
+
+/**
+ * A filled form parked for the user (the application is FAILED with failure_code PREPARED). `answers` is personal data:
+ * AES-256-GCM, never logged, dropped after 30 days, and the row is deleted on submit or discard.
+ */
+export const preparedApplications = pgTable(
+  "prepared_applications",
+  {
+    applicationId: uuid("application_id")
+      .primaryKey()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    attempt: integer("attempt").notNull(),
+    /** Null without an encryption key, or once expired: the next run then fills from the profile alone. */
+    answers: jsonb("answers").$type<PreparedEnvelope>(),
+    /** Field labels still needed, and gate reasons. Never values. */
+    needs: jsonb("needs").$type<string[]>().notNull(),
+    notes: jsonb("notes").$type<string[]>().notNull(),
+    reason: humanActionReason("reason").notNull(),
+    /** The run had been handed to the user. Sticky across re-parks. */
+    humanTouched: boolean("human_touched").notNull(),
+    /** False once anything on the form needs the user's eyes: such a form is never submitted automatically. Sticky. */
+    autoEligible: boolean("auto_eligible").notNull(),
+    tailoredResumeId: uuid("tailored_resume_id").references(() => tailoredResumes.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("prepared_applications_user_idx").on(t.userId), index("prepared_applications_created_idx").on(t.createdAt)],
+);
 
 /** What the ops service did (restarts, requeues, updates). System-wide: no user data, ids or values. 30 days. */
 export const opsEvents = pgTable(

@@ -5,6 +5,8 @@ import { db } from "@/db";
 import { EeoKeyMissingError } from "@/db/eeo-storage";
 import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
 import { getAutoSubmitSettings } from "@/db/submissions";
+import { getParkAfterMinutes } from "@/db/prepared";
+import { ParkAfterForm } from "@/components/profile/park-after-form";
 import { NEVER_AUTO_SUBMITTED } from "@/domain/auto-submit-gate";
 import { AutoSubmitForm } from "@/components/profile/auto-submit-form";
 import { LearnedAnswers } from "@/components/profile/learned-answers";
@@ -33,6 +35,7 @@ async function ProfileContent() {
     );
   }
   const autoSubmit = await getAutoSubmitSettings(db, session.userId);
+  const parkAfter = await getParkAfterMinutes(db, session.userId);
   const resumeUrl = profile?.baseResumeKey
     ? `/api/files/${signStorageKey(storageSigningSecret(), profile.baseResumeKey, 300)}`
     : null;
@@ -53,6 +56,7 @@ async function ProfileContent() {
       <ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />
       <ProfileTailoring userId={session.userId} />
       <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
+      <ParkAfterForm minutes={parkAfter} />
       <LearnedAnswers userId={session.userId} />
     </main>
   );

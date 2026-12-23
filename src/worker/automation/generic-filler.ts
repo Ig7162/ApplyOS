@@ -632,7 +632,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               record(f, "ALREADY_FILLED", "page");
               continue;
             }
-            if ((result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") && !eeo && !modelOnly.has(keyOf(f))) {
+            // A parked form's own answer beats the rules.
+            const saved = eeo || modelOnly.has(keyOf(f)) ? null : (ctx.prepared?.(f) ?? null);
+            if (saved) {
+              fromPast.set(keyOf(f), saved.id);
+              result = { kind: "VALUE", value: saved.value };
+            } else if ((result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") && !eeo && !modelOnly.has(keyOf(f))) {
               const hit = findLearned(f, ctx.learned?.answers ?? []);
               if (hit) {
                 fromPast.set(keyOf(f), hit.id);

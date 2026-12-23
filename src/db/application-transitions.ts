@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { applicationEvents, applications, submissions, type Application, type ApplicationStatus } from "./schema";
+import { applicationEvents, applications, preparedApplications, submissions, type Application, type ApplicationStatus } from "./schema";
 import type * as schemaNs from "./schema";
 import { eventMetadataSchema } from "./types";
 import { buildTransitionPatch, SUBMIT_UNKNOWN_MESSAGE, type TransitionInput } from "@/domain/application-transition";
@@ -72,6 +72,9 @@ export async function transitionApplication(db: Db, p: TransitionParams): Promis
         row = marked;
       }
     }
+
+    // A submitted application has no use for its saved answers.
+    if (p.to === "SUBMITTED") await tx.delete(preparedApplications).where(eq(preparedApplications.applicationId, p.id));
 
     await tx.insert(applicationEvents).values({
       applicationId: p.id,

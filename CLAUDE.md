@@ -102,7 +102,7 @@ Env: copy `.env.example` to `.env` (set `RUNNER_SECRET_KEY`, at least 32 chars: 
 |---|---|
 | QUEUED | RUNNING, FAILED (cancel) |
 | RUNNING | AWAITING_HUMAN, SUBMITTED, FAILED |
-| AWAITING_HUMAN | RUNNING, SUBMITTED, FAILED (timeout/abandon) |
+| AWAITING_HUMAN | RUNNING, SUBMITTED, FAILED (parked as prepared, timeout, abandon) |
 | FAILED | QUEUED (retry) |
 | SUBMITTED | none |
 
@@ -112,7 +112,7 @@ Rules:
 - In the same transaction insert an `application_events` row.
 - Leaving RUNNING/AWAITING_HUMAN for a non-live status clears `container_id`, `runner_host`, `vnc_ws_port` and all `vnc_token_*` columns and triggers container teardown.
 - Use `transitionApplication()` (`src/db/application-transitions.ts`); it does the CAS, the event row, and an optional `expectedAttempt` fence against stale jobs. `buildTransitionPatch()` in `src/domain/application-transition.ts` is the pure part.
-- There is no CANCELLED status; cancel is FAILED with `failure_code = 'CANCELLED'`.
+- There is no CANCELLED status; cancel is FAILED with `failure_code = 'CANCELLED'`. There is no PREPARED status either; a parked attempt is FAILED with `failure_code = 'PREPARED'` ("Prepared applications") and is never shown as a failure.
 
 ## Security rules (non-negotiable)
 
@@ -161,6 +161,7 @@ Rules:
 - Two limits (`processors/run-capacity.ts`): `MAX_ACTIVE_RUNS` (default 2) caps RUNNING applications; `MAX_RUNNERS` (default 6) is the hard cap on live runners (RUNNING + AWAITING_HUMAN, plus any other running container). Run-queue concurrency is `MAX_RUNNERS`, since a waiting run keeps its job active. A job claims QUEUED -> RUNNING only when both limits allow (check and claim are serialized within one worker process, not across workers); otherwise the application stays QUEUED and the job is moved to delayed for 15 s (`DelayedError`, which uses up no attempt). Resuming from AWAITING_HUMAN is never gated, so RUNNING may briefly exceed `MAX_ACTIVE_RUNS`.
 - `maxStalledCount: 0`: a crashed worker's job fails instead of re-running.
 - Outreach emails use their own queue (`outreach-send`): the Next app enqueues on approval with `jobId = <draftId>-v<contentVersion>`, a delay (`OUTREACH_SEND_DELAY_MS`, the undo window), `attempts: 1`. The worker claims APPROVED -> SENDING for that exact version BEFORE it contacts the mail server, so an edit, reject or manual send in the meantime makes the job a no-op. A send is never retried automatically; a crash mid-send leaves SENDING and the reaper fails it as delivery unknown. Mail goes From our domain with the user's name, Reply-To the user, Bcc the user (`OUTREACH_BCC_SELF`), and a deterministic Message-ID per (draft, version). Never log addresses or bodies; failure reasons use SMTP codes only.
+- A human wait ends after `park_after_minutes` without activity on the form, and at `HUMAN_WAIT_TIMEOUT_MS` (30 min) at the latest. It then parks the run ("Prepared applications"); `HUMAN_TIMEOUT` remains only when parking is impossible (nothing could be saved, or the reaper found a stuck wait).
 - Human -> worker signals (RESUME, CANCEL) travel on a per-run Redis Stream (`applyos:run:<id>:signals`), not pub/sub, so none are lost. Status changes are also published on `applyos:app-status` for the gateway.
 - While a human acts (AWAITING_HUMAN) automation is read-only: it only polls the page and listens for signals. CAPTCHAs are never solved or bypassed by automation.
 - `SWAP_RESUME` (with `tailoredResumeId`) travels on the same stream. The human wait handles one at a time and keeps waiting; one that arrived between two waits is picked up at the next.
@@ -260,7 +261,7 @@ Fields the rules leave `NEEDS_HUMAN` (required ones only, plus Greenhouse/Ashby 
 
 ## Automatic submission
 
-Opt-in per user (`user_settings.auto_submit_*`: enabled default false, daily cap 10 (1-50), allow AI essays, blocked companies/board slugs, max 100; "Automatic submission" on `/profile`). Flow: `application-run.ts`, at a `FINAL_REVIEW` handoff that carries `submit` (the adapter that filled the form), calls `worker/automation/auto-submit.ts`. With the setting off, or on any failure, it is the ordinary handoff (with the reasons added when on).
+Opt-in per user (`user_settings.auto_submit_*`: enabled default false, daily cap 10 (1-50), allow AI essays, blocked companies/board slugs, max 100; "Automatic submission" on `/profile`). Flow: `application-run.ts`, at a `FINAL_REVIEW` handoff that carries `submit` (the adapter that filled the form), calls `worker/automation/auto-submit.ts`. With the setting off, or on any failure, it is the ordinary handoff (with the reasons added when on), except that a run nobody has touched is parked at once when every gate reason is the user's to deal with.
 
 - Gate (`domain/auto-submit-gate.ts`, pure, fail closed): setting on; no required field left, failed or empty on a re-read of the form; every AI choice at confidence `high`; AI drafts only if allowed; no visible CAPTCHA, login wall or validation error; company/board not blocked; under today's cap (UTC, counts presses, confirmed or not); this attempt never handed to the user (a human-touched form is the human's); no earlier press on this application; resume upload confirmed; self-ID answers only from consented values; never LinkedIn/Indeed. Confidence lives on in-memory report entries only (`reportEntry` drops it). The agent loop asks the model for it only when the setting is on.
 - Verifier (`worker/automation/verify-form.ts`, `domain/verify-form.ts`): one FAST-provider call under the usual caps. Sent: the AI step's candidate facts, company, role, and `{label, value}` of what would be submitted; self-ID and passwords left out; email, phone, address, pay and files as `[filled]`. No model, timeout, unreadable reply or an oversized form = "Couldn't double-check the answers" = no submit. Never log prompts or replies. It needs an AI provider key: without one nothing is submitted.
@@ -268,6 +269,20 @@ Opt-in per user (`user_settings.auto_submit_*`: enabled default false, daily cap
 - Double-submit guard: `claimSubmit` (`db/submissions.ts`) commits a `submissions` row BEFORE the click (run still RUNNING, setting on, cap, unique per application). From then on every move to FAILED (reaper, startup recovery, shutdown, timeout, cancel) is recorded as `SUBMIT_UNKNOWN` ("ApplyOS may have submitted this — check your email before retrying") by `transitionApplication` itself, nothing but the USER can queue it again, the retry needs the "I checked" box, and it is never auto-submitted again. A confirmed press whose status was not written is moved to SUBMITTED by recovery/reaper.
 - Evidence: full-page JPEG (quality 60, max 1.5 MB) before the click and after confirmation, under `submissions/<userId>/<applicationId>/<attempt>-{before,after}.jpg`, served by the owner-checked signed `/api/files` route. No "before" screenshot = no submit. The maintenance job deletes files after 90 days; the rows stay (they are the guard). `gate_snapshot` holds reasons and labels only.
 - With job-feed auto-queue ALSO on, a matching job can be applied to with no human step at all.
+
+## Prepared applications
+
+A filled form waiting for an absent user is parked instead of lost. It never expires.
+
+- State: FAILED + `failure_code = 'PREPARED'` (no new status or enum migration: the CHECKs, the retry edge and the submit guard already fit). `transitionApplication` still turns it into `SUBMIT_UNKNOWN` when a `submissions` row exists, and `park()` in `application-run.ts` refuses first.
+- When: a human wait goes idle for `user_settings.park_after_minutes` (default 10, 2-60; typing on the form resets it) or hits `HUMAN_WAIT_TIMEOUT_MS`. With automatic submission on, also at once when every gate reason is the user's (`onlyTheUserCanFix`), no human was involved, it is not a reopened run and a report key exists. The runner is torn down as for any finished attempt.
+- Table `prepared_applications` (migration 0013), one row per application: field labels still needed, gate reasons, `human_touched`, `auto_eligible`, the tailored resume on the form, and `answers`: AES-256-GCM with the report key ring, bound to user + application. Without `EEO_ENCRYPTION_KEY` no answers are stored and reopening fills from the profile.
+- Capture (`domain/prepared.ts`): the read-only rechecks during the wait, one more read when parking, plus report entries for earlier pages (never a masked or cut value). Never kept: EEO, age, passwords, files, lone checkboxes, consents, attestations, signatures.
+- Replay: "Open & finish" (`resumePrepared`: FAILED -> QUEUED as USER, normal capacity limits, the daily run cap is not charged again). Fillers get `ctx.prepared(question)` and use it BEFORE the rules (choices must match a current option), falling back to the rule answer if it will not go in. It ends at FINAL_REVIEW. New fillers must call it. Replayed answers are reported as whoever wrote them (you, AI, rule).
+- Auto-submit on a reopened run: only if `auto_eligible` (no human ever had the form, every answer rule-made, no AI or double-check reason; once false it stays false), and then the whole gate still applies.
+- UI: "Prepared (N)" on `/review`, buttons on `/applications` and the live page; "Posting closed" when the job feed closed every posting with that URL. One unread `notifications` row (`kind = 'prepared'`, no posting) carries the count; it is not emailed.
+- Retention: the row is deleted on submit and on discard (discard = `CANCELLED`); answers are dropped after 30 days (maintenance job) and the application stays prepared.
+- Not covered: a worker restart during a wait still fails as `WORKER_SHUTDOWN` / `RUNNER_LOST`.
 
 ## Run reports (review screen)
 

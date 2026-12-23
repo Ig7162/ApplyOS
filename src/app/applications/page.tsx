@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { listApplications } from "@/db/applications";
 import { listReportCounts } from "@/db/run-reports";
 import { listSubmissions } from "@/db/submissions";
+import { PreparedActions } from "@/components/review/prepared-list";
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
 import { ReviewNavLink } from "@/components/review/review-nav-link";
@@ -62,14 +63,21 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                   </Link>
                 ) : null}
                 <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-medium dark:bg-zinc-800">
-                  {r.status === "AWAITING_HUMAN" ? "NEEDS YOU" : r.status}
-                  {r.status === "FAILED" && r.failureCode ? ` · ${r.failureCode}` : ""}
+                  {r.failureCode === "PREPARED" && r.status === "FAILED" ? (
+                    "Prepared — ready for you"
+                  ) : (
+                    <>
+                      {r.status === "AWAITING_HUMAN" ? "NEEDS YOU" : r.status}
+                      {r.status === "FAILED" && r.failureCode ? ` · ${r.failureCode}` : ""}
+                    </>
+                  )}
                 </span>
                 {r.status === "RUNNING" || r.status === "AWAITING_HUMAN" ? (
                   <Link href={`/applications/${r.id}/live`} className={small}>{r.status === "AWAITING_HUMAN" ? "Take over" : "Watch"}</Link>
                 ) : null}
                 {r.status === "QUEUED" ? <IdForm id={r.id} action={cancelApplicationAction} danger>Cancel</IdForm> : null}
-                {r.status === "FAILED" && !submission ? <IdForm id={r.id} action={retryApplicationAction}>Retry</IdForm> : null}
+                {r.status === "FAILED" && r.failureCode === "PREPARED" ? <PreparedActions id={r.id} /> : null}
+                {r.status === "FAILED" && r.failureCode !== "PREPARED" && !submission ? <IdForm id={r.id} action={retryApplicationAction}>Retry</IdForm> : null}
               </div>
               {submission?.submittedAt ? (
                 <Link href={`/applications/${r.id}/live`} className="w-full text-xs underline">Submitted automatically · view screenshots</Link>

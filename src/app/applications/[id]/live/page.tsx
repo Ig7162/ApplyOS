@@ -6,6 +6,8 @@ import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { getRunReport } from "@/db/run-reports";
+import { listPrepared } from "@/db/prepared";
+import { PreparedActions, PreparedDetails } from "@/components/review/prepared-list";
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { CopyDiagnostics } from "@/components/live/copy-diagnostics";
 import { ReviewPanel } from "@/components/live/review-panel";
@@ -22,6 +24,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const app = await getOwnedLiveSummary(db, userId, parsed.data);
   if (!app) notFound();
   const report = await getRunReport(db, userId, app.id, reportKeyring());
+  const prepared = app.failureCode === "PREPARED" ? (await listPrepared(db, userId, app.id))[0] : undefined;
 
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-8">
@@ -29,7 +32,14 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
         <h1 className="text-2xl font-semibold">{app.role} at {app.company}</h1>
         <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
       </header>
+      {prepared ? (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+          <PreparedDetails item={prepared} now={new Date()} />
+          <PreparedActions id={app.id} />
+        </section>
+      ) : null}
       <LiveViewer
+        key={app.attemptCount}
         applicationId={app.id}
         initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
       />

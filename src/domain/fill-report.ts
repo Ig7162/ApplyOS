@@ -39,8 +39,8 @@ export interface ReportValueInput {
   value?: string | readonly string[] | undefined;
 }
 
-const DEMOGRAPHIC_RE = /\b(sex|lgbtq?\w*|date of birth|birth date|birthday|age)\b/;
-const SECRET_RE = /\b(password|passcode|ssn|social security)\b/;
+export const DEMOGRAPHIC_RE = /\b(sex|lgbtq?\w*|date of birth|birth date|birthday|age)\b/;
+export const SECRET_RE = /\b(password|passcode|ssn|social security)\b/;
 const PHONE_LABEL_RE = /\b(phone|mobile|telephone|cell)\b/;
 const EMAIL_RE = /([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g;
 const PHONE_SHAPE_RE = /^\+?[\d\s().-]{10,}$/;
