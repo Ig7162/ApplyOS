@@ -3,11 +3,13 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { fieldClass } from "@/components/ui/field";
+import type { BulletCheck } from "@/domain/claim-verification";
 import type { LintIssue } from "@/domain/resume-lint";
 import type { TailoredBullet } from "@/domain/resume-tailor";
 import { lintChip } from "@/domain/lint-copy";
 import { diffWords, type DiffPart } from "@/domain/word-diff";
 import type { Proposal } from "@/lib/rewrite-proposals";
+import { VerifiedChip } from "./verification";
 
 const small = (pressed = false) =>
   `inline-flex min-h-11 items-center rounded-[10px] border px-3 text-sm disabled:opacity-60 ${pressed ? "border-primary bg-soft font-semibold text-link" : "border-line-strong bg-card text-secondary-ink"}`;
@@ -22,7 +24,7 @@ export function Chips({ issues }: { issues: LintIssue[] }) {
         return (
           <li key={i} className="text-xs">
             <details open={error}>
-              <summary className="flex min-h-8 cursor-pointer list-none items-center">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center">
                 <span className={`rounded-full px-2.5 py-1 font-medium ${error ? "bg-danger text-danger-ink" : "bg-warn text-warn-ink"}`}>
                   {error ? "Blocks approval: " : ""}
                   {chip.label}
@@ -80,9 +82,10 @@ export interface BulletActions {
 }
 
 /** One bullet: the original beside what will be printed, with its findings right under it. */
-export function BulletRow({ at, bullet, pending, issues, proposal, busy, actions }: {
+export function BulletRow({ at, bullet, check, pending, issues, proposal, busy, actions }: {
   at: string;
   bullet: TailoredBullet;
+  check: BulletCheck | undefined;
   /** Typed and not saved yet. */
   pending: string | undefined;
   issues: LintIssue[];
@@ -97,9 +100,9 @@ export function BulletRow({ at, bullet, pending, issues, proposal, busy, actions
   const isOriginal = text === bullet.original;
   const writing = proposal?.status === "PENDING";
   return (
-    <li id={`bullet-${at}`} className="flex scroll-mt-4 flex-col gap-2 border-t border-line pt-3">
-      <div className="grid gap-2 md:grid-cols-2 md:gap-4">
-        <div>
+    <li id={`bullet-${at}`} tabIndex={-1} className="flex scroll-mt-4 flex-col gap-2 border-t border-line pt-3">
+      <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
+        <div className="border-l-2 border-line pl-3 sm:border-0 sm:pl-0">
           <p className="text-xs font-semibold text-muted">Original</p>
           <p className="text-sm text-muted">
             <Highlighted parts={diff.before} added={false} />
@@ -117,9 +120,8 @@ export function BulletRow({ at, bullet, pending, issues, proposal, busy, actions
           {!editing && isOriginal && bullet.dropped ? (
             <p className="pt-1 text-xs text-warn-ink">Kept your wording: the rewrite dropped {bullet.dropped.join(", ")}.</p>
           ) : !editing && isOriginal ? (
-            <p className="pt-1 text-xs">
-              <span className="rounded-full bg-neutral-badge px-2.5 py-1 font-medium text-neutral-badge-ink">Unchanged</span>{" "}
-              <span className="text-muted">{bullet.modelText === bullet.original ? "The AI kept your wording. Rewrite this bullet to aim it at the job." : "You chose your original wording."}</span>
+            <p className="pt-1 text-xs text-muted">
+              Unchanged. {bullet.modelText === bullet.original ? "The AI kept your wording. Rewrite this bullet to aim it at the job." : "You chose your original wording."}
             </p>
           ) : null}
           {editing && text.trim() === "" ? <p className="text-xs text-warn-ink">An empty bullet is not saved. Use Remove to drop it.</p> : null}
@@ -155,6 +157,7 @@ export function BulletRow({ at, bullet, pending, issues, proposal, busy, actions
           </button>
         )}
       </div>
+      <VerifiedChip check={check} saving={pending !== undefined} />
       <Chips issues={issues} />
       {proposal?.status === "READY" && proposal.text ? (
         <div role="status" className="flex flex-col gap-2 rounded-[10px] border border-line-strong bg-soft p-3">

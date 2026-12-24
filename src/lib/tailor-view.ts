@@ -1,5 +1,6 @@
 /** What the review screen needs of a draft. Built on the server from the owner's own row and profile. */
 import type { TailoredRow } from "@/db/tailored-resumes";
+import { verifyClaims, type Verification } from "@/domain/claim-verification";
 import { keywordPanel, type KeywordPanel } from "@/domain/keyword-panel";
 import type { SourceResume } from "@/domain/resume-facts";
 import type { LintReport } from "@/domain/resume-lint";
@@ -15,19 +16,23 @@ export interface DraftView {
   content: TailoredResume;
   lint: LintReport;
   panel: KeywordPanel;
+  /** Where each number and technology comes from, checked against the current profile. */
+  verification: Verification;
 }
 
 export function draftView(row: TailoredRow, source: SourceResume, company: string): DraftView {
   const notCompany = (list: string[]) => list.filter((k) => !isCompanyName(k, company));
   const { used, unused, missing } = row.lint.keywords;
+  // Drafts saved before summaries were dropped may carry findings about one: nothing prints it.
+  const issues = row.lint.issues.filter((i) => i.at !== "summary");
   return {
     rowId: row.id,
     version: row.updatedAt.getTime(),
     status: row.status,
     autoApproved: row.autoApproved,
     content: row.content,
-    // Drafts saved before summaries were dropped may carry findings about one: nothing prints it.
-    lint: { ...row.lint, issues: row.lint.issues.filter((i) => i.at !== "summary") },
+    lint: { ...row.lint, issues },
     panel: keywordPanel(row.content, source, { used: notCompany(used), unused: notCompany(unused), missing: notCompany(missing) }),
+    verification: verifyClaims(row.content, source, issues),
   };
 }

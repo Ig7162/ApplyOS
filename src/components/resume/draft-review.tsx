@@ -9,6 +9,7 @@ import type { ApplicationStatus } from "@/db/schema";
 import { BulletRow, Chips } from "./bullet-row";
 import { KeywordPanel } from "./keyword-panel";
 import type { DraftEditor } from "./use-draft";
+import { ClaimSummary } from "./verification";
 
 function Outcome({ state }: { state: TailorActionState }) {
   if (state.error) return <p role="alert" className="text-sm text-danger-ink">{state.error}</p>;
@@ -67,6 +68,7 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
 
   return (
     <div className="flex flex-col gap-4">
+      <ClaimSummary verification={draft.verification} rowId={draft.rowId} saving={unsaved} />
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className={`rounded-full px-2.5 py-1 font-medium ${pages > 1 ? "bg-warn text-warn-ink" : "bg-teal-badge text-teal-badge-ink"}`}>
           {pages > 1 ? `Runs to ${pages} pages` : "Fits on one page"}
@@ -94,7 +96,7 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
           <ul className="flex flex-col gap-3">
             {e.bullets.map((b) => {
               const key = `${e.id}:${b.source}`;
-              return <BulletRow key={key} at={key} bullet={b} pending={pending[key]} issues={at(key)} proposal={proposals[key]} busy={busy} actions={editor.actions} />;
+              return <BulletRow key={key} at={key} bullet={b} check={draft.verification.bullets[key]} pending={pending[key]} issues={at(key)} proposal={proposals[key]} busy={busy} actions={editor.actions} />;
             })}
           </ul>
         </section>
