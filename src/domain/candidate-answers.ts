@@ -74,6 +74,8 @@ export interface CandidateAnswers {
   /** ISO date (YYYY-MM-DD). */
   earliestStartDate?: string;
   salaryMin?: number;
+  /** Every saved job and school, most recent first, for forms that ask for each (Workday). Absent when none. */
+  history?: { work: ResumeData["work"]; education: ResumeData["education"] };
 }
 
 const clean = (v: string | undefined | null): string | undefined => {
@@ -183,5 +185,6 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     eSignatureName: clean(common?.eSignatureName),
     earliestStartDate: prefs.earliestStartDate,
     salaryMin: prefs.salaryExpectation?.min,
+    ...(jobs.length > 0 || schools.length > 0 ? { history: { work: jobs, education: schools } } : {}),
   };
 }

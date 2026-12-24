@@ -44,8 +44,14 @@ import { loadWorkerEnv } from "./env";
 import { processReferralDraft } from "./processors/referral-draft";
 import { abortAllRuns, processApplicationRun, type BrowserHandle } from "./processors/application-run";
 import { closeWithin } from "./shutdown";
+import { createDrain } from "./drain";
+import { createDrainWatch } from "./drain-watch";
+import { recordOpsEvent } from "@/db/ops-events";
+import { pausedForUpdateMessage } from "@/domain/push-messages";
 import { createSmtpMailer } from "./mail/mailer";
 import { runOvernight } from "./processors/overnight";
+import { runHandoffKillerPush } from "./processors/handoff-killer-push";
+import { reportKeyring } from "@/lib/report-keyring";
 import { processOutreachSend } from "./processors/outreach-send";
 import { runOutreachReconcile } from "./processors/reconcile-outreach";
 import { runReconcile } from "./processors/reconcile-run";
@@ -54,6 +60,7 @@ import { enqueueApplicationRun, enqueueOrWakeRun } from "@/queue/enqueue";
 import { Queue } from "bullmq";
 
 async function main() {
+  const bootAt = Date.now();
   const env = loadWorkerEnv();
   if (env.RUNNER_CHROMIUM_NO_SANDBOX) logger.warn("Chromium sandbox disabled (dev only)");
   const seccompProfileJson = JSON.stringify(JSON.parse(readFileSync(env.RUNNER_SECCOMP_PATH, "utf8")));
@@ -133,13 +140,29 @@ async function main() {
   );
   referralWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, errName: err.name }, "referral draft job failed"));
 
+  // A restart parks or re-queues live runs instead of ending them (drain.ts).
+  const drain = createDrain({
+    graceMs: env.DRAIN_RUNNING_GRACE_MS,
+    maxMs: env.DRAIN_MAX_MS,
+    pause: () => runWorker.pause(true),
+    report: async ({ parked, requeued, finished, ended, ms }, parkedByUser) => {
+      logger.info({ parked, requeued, finished, ended, ms }, "worker.drain");
+      if (parked === 0) return;
+      await recordOpsEvent(db, { check: "update-drain", action: "pause", result: `Paused ${parked} waiting application${parked === 1 ? "" : "s"} for the update` });
+      await Promise.all([...parkedByUser].map(([userId, n]) => push(userId, pausedForUpdateMessage(n))));
+    },
+    onError: (step, e) => logger.warn({ step, errName: e instanceof Error ? e.name : "unknown" }, "worker.drain_step_failed"),
+  });
+
   const runWorker = new Worker(
     QUEUE_APPLICATION_RUN,
     (job, token) =>
-      processApplicationRun(job, token, {
-        db, redis, createBlockingRedis: () => createRedis(env.REDIS_URL, { blocking: true }), docker, env, seccompProfileJson,
-        filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, storage, push,
-      }),
+      drain.track(
+        processApplicationRun(job, token, {
+          db, redis, createBlockingRedis: () => createRedis(env.REDIS_URL, { blocking: true }), docker, env, seccompProfileJson,
+          filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, storage, push, drain,
+        }),
+      ),
     { connection: bullConn, concurrency: env.MAX_RUNNERS, lockDuration: 60_000, maxStalledCount: 0 },
   );
 
@@ -147,6 +170,7 @@ async function main() {
     QUEUE_MAINTENANCE,
     async () => {
       await runReconcile({ db, redis, runQueue, docker, env, log: logger }).catch((e) => logger.error({ err: e }, "reconcile failed"));
+      await runHandoffKillerPush({ db, redis, push, keyring: reportKeyring() }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "handoff killer reminder failed"));
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));
       await expirePreparedAnswers(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "prepared answer retention failed"));
       await deleteOldScreenshots(db, (key) => storage.delete(key)).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "screenshot retention failed"));
@@ -241,7 +265,7 @@ async function main() {
               intervalMs: env.SIMPLIFY_FEED_INTERVAL_MIN * 60_000,
               alertScore: env.FEED_ALERT_SCORE, autoQueueScore: env.AUTO_QUEUE_SCORE,
               enqueueRun: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
-              mailer, mailFrom: env.MAIL_FROM_ADDRESS, push,
+              mailer, mailFrom: env.MAIL_FROM_ADDRESS, push, counter: redis,
             });
             return;
           }
@@ -252,7 +276,7 @@ async function main() {
             intervalMs: feedIntervalMs, jitterMs: 1500, requestBudget: env.FEED_REQUEST_BUDGET,
             alertScore: env.FEED_ALERT_SCORE, autoQueueScore: env.AUTO_QUEUE_SCORE,
             enqueueRun: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
-            mailer, mailFrom: env.MAIL_FROM_ADDRESS, push,
+            mailer, mailFrom: env.MAIL_FROM_ADDRESS, push, counter: redis,
           });
         },
         { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 1, lockDuration: 10 * 60_000, maxStalledCount: 0 },
@@ -310,14 +334,18 @@ async function main() {
     if (stopping) return;
     stopping = true;
     logger.info({ sig }, "shutting down");
+    await drain.drain();
     stopSignal.abort();
-    abortAllRuns(active); // runs fail as WORKER_SHUTDOWN and their browsers and containers are removed at once
+    abortAllRuns(active); // whatever the drain could not park fails as WORKER_SHUTDOWN and is torn down
     const clean = await closeWithin([runWorker.close(), maintWorker.close(), outreachWorker?.close(), jobSyncWorker?.close(), feedWorker?.close(), tailorWorker.close(), referralWorker.close(), overnightWorker.close()]);
     if (!clean) logger.warn("shutdown cap reached; exiting with work still in flight");
     process.exit(0);
   };
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
-  process.on("SIGINT", () => void shutdown("SIGINT"));
+  // A second Ctrl+C does not wait for the drain.
+  process.on("SIGINT", () => (stopping ? process.exit(1) : void shutdown("SIGINT")));
+  const watchDrain = createDrainWatch({ redis, bootAt, drain: () => drain.drain(), exit: () => void shutdown("drained") });
+  setInterval(() => void watchDrain().catch((e: unknown) => logger.warn({ errName: e instanceof Error ? e.name : "unknown" }, "drain watch failed")), 1000);
 }
 
 main().catch((e) => {

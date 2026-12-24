@@ -5,11 +5,9 @@ import { rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
-import { count, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { deleteOldOpsEvents, recordOpsEvent } from "@/db/ops-events";
-import { applications } from "@/db/schema";
 import { env } from "@/lib/env";
 import { OPS_HEARTBEAT_FILE, touchFile } from "@/lib/heartbeat";
 import { logger } from "@/lib/logger";
@@ -29,6 +27,8 @@ import {
   workerStatusSchema,
 } from "@/lib/ops-protocol";
 import { createRedis } from "@/lib/redis";
+import { clearWorkerDrain, requestWorkerDrain } from "@/lib/worker-drain";
+import { DRAIN_ACK_SLACK_MS, DRAIN_MAX_MS, drainMs } from "@/domain/drain-plan";
 import { createRunQueue, enqueueApplicationRun } from "@/queue/enqueue";
 import { createDockerClient } from "@/worker/docker/client";
 import { recoverStuckRuns } from "@/worker/processors/recover-startup";
@@ -103,8 +103,15 @@ async function main() {
   const holdFile = (scope: "all" | "ops") => path.join(root, scope === "all" ? HOLD_FILE : OPS_HOLD_FILE);
   const pnpm = async (...args: string[]) => void (await run("pnpm", args, { cwd: root, timeout: 5 * 60_000, maxBuffer: 10 * 1024 * 1024 }));
   const resumeRuns = async () => {
+    await clearWorkerDrain(redis);
     await runQueue.resume();
     await redis.del(PAUSED_FLAG);
+  };
+  /** A worker that is not beating has nothing to park and would never answer. */
+  const drainWorker = async () => {
+    const status = await workerStatus();
+    if (!status || Date.now() - status.at > WORKER_STALE_MS) return true;
+    return requestWorkerDrain(redis, { timeoutMs: drainMs(process.env.DRAIN_MAX_MS, DRAIN_MAX_MS) + DRAIN_ACK_SLACK_MS });
   };
   const updater = createUpdater({
     git: createGit(root),
@@ -113,13 +120,11 @@ async function main() {
       if (toggle) return toggle === "on";
       return opsEnv.AUTO_UPDATE_ENABLED ? opsEnv.AUTO_UPDATE_ENABLED === "true" : opsEnv.NODE_ENV !== "production";
     },
-    // A worker reload ends runs waiting for the user too (WORKER_SHUTDOWN), losing a filled form: wait for those as well.
-    runningApplications: async () =>
-      (await db.select({ n: count() }).from(applications).where(inArray(applications.status, ["RUNNING", "AWAITING_HUMAN"])))[0]?.n ?? 0,
     pauseRuns: async () => {
       await redis.set(PAUSED_FLAG, "1");
       await runQueue.pause();
     },
+    drainWorker,
     resumeRuns,
     hold: async (scope) => writeFile(holdFile(scope), ""),
     release: async (scope) => rm(holdFile(scope), { force: true }),
@@ -175,7 +180,7 @@ async function main() {
     updating = true;
     await updater.tick();
     updating = false;
-    nextUpdateAt = Date.now() + (updater.isWaiting() ? 60_000 : opsEnv.AUTO_UPDATE_INTERVAL_MIN * 60_000);
+    nextUpdateAt = Date.now() + opsEnv.AUTO_UPDATE_INTERVAL_MIN * 60_000;
   };
 
   // Off unless IMPROVE_DIGEST_ENABLED=true. Outside the chain: GitHub must not stall the healing loops.
@@ -213,7 +218,17 @@ async function main() {
         await redis.set(opsLogsReplyKey(request.requestId), JSON.stringify(reply), "EX", 60);
       } else if (request.type === "fix") {
         void serially("action", async () => {
-          await ops.runAction(request.action);
+          if (request.action === "restart_worker") {
+            // Park what it holds first: Docker gives a restart only a few seconds.
+            try {
+              await drainWorker();
+              await ops.runAction(request.action);
+            } finally {
+              await clearWorkerDrain(redis);
+            }
+          } else {
+            await ops.runAction(request.action);
+          }
           await ops.fixCycle();
         });
       } else {

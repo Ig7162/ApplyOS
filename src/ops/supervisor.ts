@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { DRAIN_ACK_SLACK_MS, DRAIN_MAX_MS, drainMs } from "../domain/drain-plan";
 
 export const POLL_MS = 1000;
 /** The tree must be unchanged this long before a reload, so a patch extracting many files reloads once. */
@@ -17,6 +18,21 @@ export const OPS_HOLD_FILE = ".ops-reload-hold";
 /** A forgotten hold file (crashed script) is ignored after this. */
 export const HOLD_MAX_MS = 10 * 60_000;
 const STOP_CAP_MS = 15_000;
+
+/** The worker drains on SIGTERM (worker/drain.ts) and exits when done, so it gets that long before SIGKILL. */
+export function stopCapMs(entry: string, env: Record<string, string | undefined> = process.env): number {
+  return entry.includes("src/worker/") ? drainMs(env.DRAIN_MAX_MS, DRAIN_MAX_MS) + DRAIN_ACK_SLACK_MS : STOP_CAP_MS;
+}
+
+/** SIGTERM is the request and the exit is the answer. SIGKILL only once `capMs` is up. */
+export async function stopProcess(proc: Pick<ChildProcess, "exitCode" | "once" | "kill">, capMs: number): Promise<void> {
+  if (proc.exitCode !== null) return;
+  const exited = new Promise<void>((resolve) => proc.once("exit", () => resolve()));
+  proc.kill("SIGTERM");
+  const kill = setTimeout(() => proc.kill("SIGKILL"), capMs);
+  await exited;
+  clearTimeout(kill);
+}
 
 /** Every source file's size and time, plus the build id. Tests do not count. */
 export function treeSignature(root: string): string {
@@ -92,19 +108,17 @@ function main(entry: string) {
     });
   };
 
-  const stop = async () => {
+  let stopped: Promise<void> = Promise.resolve();
+  /** A second caller (shutdown during a reload) waits for the same child, which may still be draining. */
+  const stop = (): Promise<void> => {
     clearTimeout(retry);
     const proc = child;
     child = null;
-    if (!proc || proc.exitCode !== null) return;
-    const exited = new Promise<void>((resolve) => proc.once("exit", () => resolve()));
-    proc.kill("SIGTERM");
-    const kill = setTimeout(() => proc.kill("SIGKILL"), STOP_CAP_MS);
-    await exited;
-    clearTimeout(kill);
+    if (proc) stopped = stopProcess(proc, stopCapMs(entry));
+    return stopped;
   };
 
-  const gate = createReloadGate(treeSignature(root));
+  let gate = createReloadGate(treeSignature(root));
   start();
   setInterval(() => {
     if (busy || stopping) return;
@@ -119,7 +133,14 @@ function main(entry: string) {
     busy = true;
     say("source changed; restarting");
     crashes = 0;
-    void stop().then(() => {
+    void stop().then(async () => {
+      // A drain takes minutes: a patch or update may have started meanwhile.
+      while (!stopping && isHeld(root, holds)) await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+      try {
+        gate = createReloadGate(treeSignature(root)); // what starts now already has every change so far
+      } catch {
+        // mid-checkout: the old gate reloads once more
+      }
       busy = false;
       if (!stopping) start();
     });

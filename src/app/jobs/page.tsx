@@ -122,6 +122,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       places: placeTags(m),
       isNew: m.seenAt === null && m.status === "NEW",
       autoQueued: m.autoQueuedAt !== null,
+      firstHour: m.firstHourQueuedAt !== null,
       queued: m.status === "QUEUED",
       tonight: m.status === "QUEUED" && isHeld(m.url),
       meta: [

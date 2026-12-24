@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { applications, runReports } from "@/db/schema";
 import {
@@ -81,10 +81,10 @@ export async function getRunReport(db: Db, userId: string, applicationId: string
 const PAST_REPORTS_MAX = 200;
 
 /**
- * The user's recent reports, newest first, for the question forecast: labels, kinds and outcomes only, never values.
- * `wanted` skips a report before it is decrypted. Unreadable ones are left out.
+ * The user's recent reports, newest first, for the question forecast: labels, kinds, outcomes and option texts (page
+ * text) only, never values. `wanted` skips a report before it is decrypted. Unreadable ones are left out.
  */
-export async function listPastReports(db: Db, userId: string, keyring: EeoKeyring | null, wanted: (jobUrl: string) => boolean): Promise<PastReport[]> {
+export async function listPastReports(db: Db, userId: string, keyring: EeoKeyring | null, wanted: (jobUrl: string) => boolean, since?: Date): Promise<PastReport[]> {
   const rows = await db
     .select({
       applicationId: runReports.applicationId, attempt: runReports.attempt, entries: runReports.entries,
@@ -92,7 +92,7 @@ export async function listPastReports(db: Db, userId: string, keyring: EeoKeyrin
     })
     .from(runReports)
     .innerJoin(applications, eq(applications.id, runReports.applicationId))
-    .where(and(eq(runReports.userId, userId), eq(applications.userId, userId)))
+    .where(and(eq(runReports.userId, userId), eq(applications.userId, userId), since ? gte(runReports.createdAt, since) : undefined))
     .orderBy(desc(runReports.createdAt))
     .limit(PAST_REPORTS_MAX);
 
@@ -105,7 +105,7 @@ export async function listPastReports(db: Db, userId: string, keyring: EeoKeyrin
     if (!entries) return [];
     return [{
       applicationId, jobUrl, company,
-      entries: entries.map((e) => ({ label: e.label, kind: e.kind, required: e.required, outcome: e.outcome, source: e.source })),
+      entries: entries.map((e) => ({ label: e.label, kind: e.kind, required: e.required, outcome: e.outcome, source: e.source, ...(e.options ? { options: e.options } : {}) })),
     }];
   });
 }
@@ -131,4 +131,10 @@ export async function deleteOldRunReports(db: Db, now = new Date()): Promise<num
   const cutoff = new Date(now.getTime() - REPORT_RETENTION_DAYS * 24 * 60 * 60 * 1000);
   const gone = await db.delete(runReports).where(lt(runReports.createdAt, cutoff)).returning({ id: runReports.id });
   return gone.length;
+}
+
+/** Who has a report saved since `since`. Deliberately across all users: the worker's weekly reminder. */
+export async function listRecentReportUsers(db: Db, since: Date): Promise<string[]> {
+  const rows = await db.selectDistinct({ userId: runReports.userId }).from(runReports).where(gte(runReports.createdAt, since));
+  return rows.map((r) => r.userId);
 }

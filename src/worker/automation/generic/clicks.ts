@@ -36,6 +36,8 @@ export interface ClickContext {
   workday?: boolean;
   /** That tenant also has an account in the vault: an application in progress may be continued. */
   workdayAccount?: boolean;
+  /** Entry panels the page shows now (Workday, which starts a section with none). Without it one is assumed to be there. */
+  existing?: { education: number; experience: number };
   /** "Add" clicks already made per section kind. */
   added: { education: number; experience: number };
 }
@@ -68,7 +70,10 @@ export function classifyClick(c: PageControl, ctx: ClickContext): ClickKind | nu
   if (!ctx.hasForm && APPLY_TEXT.test(text) && !/\b(with|using|via|filters?)\b/i.test(text)) return "apply";
   if (ADD_TEXT.test(text) && c.region === "main" && c.href === null) {
     const section = addSection(c);
-    return section && ctx.added[section] + 1 < ctx.entries[section] ? "add" : null;
+    if (!section) return null;
+    const have = ctx.existing ? ctx.existing[section] : ctx.added[section] + 1;
+    // The click count is capped too: an "Add" that adds nothing is not pressed forever.
+    return have < ctx.entries[section] && ctx.added[section] < ctx.entries[section] ? "add" : null;
   }
   return null;
 }

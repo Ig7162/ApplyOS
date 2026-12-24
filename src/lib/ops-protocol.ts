@@ -52,6 +52,13 @@ export const workerStatusSchema = z.object({
 });
 export type WorkerStatus = z.infer<typeof workerStatusSchema>;
 
+/** Ops asks the worker to drain before it is restarted; the worker answers with the request id. */
+export const WORKER_DRAIN_KEY = "applyos:worker:drain";
+export const WORKER_DRAINED_KEY = "applyos:worker:drained";
+export const WORKER_DRAIN_TTL_S = 10 * 60;
+export const workerDrainRequestSchema = z.object({ id: z.string().uuid(), at: z.number() });
+export type WorkerDrainRequest = z.infer<typeof workerDrainRequestSchema>;
+
 /** "on" / "off" from the /system toggle; absent = the AUTO_UPDATE_ENABLED default. */
 export const UPDATE_TOGGLE_KEY = "applyos:update:enabled";
 export const UPDATE_STATUS_KEY = "applyos:update:status";

@@ -71,13 +71,13 @@ main() {
   fi
 
   echo "Waiting for the worker (build $build)..."
-  local logs deadline=$((SECONDS + 180))
+  local logs deadline=$((SECONDS + 400)) # the old worker may drain for 3 minutes first
   while :; do
     logs="$(docker compose logs --since 4m worker 2>&1)" || logs=""
     if grep -F "\"build\":\"$build\"" <<<"$logs" | grep -F '"worker started"' >/dev/null; then
       break
     fi
-    [ "$SECONDS" -lt "$deadline" ] || die_with_logs "the worker did not start build $build within 180 s"
+    [ "$SECONDS" -lt "$deadline" ] || die_with_logs "the worker did not start build $build within 400 s"
     sleep 2
   done
 

@@ -720,6 +720,8 @@ export const jobMatches = pgTable(
     /** When the user first had this match on screen; null shows a NEW badge. */
     seenAt: tstz("seen_at"),
     autoQueuedAt: tstz("auto_queued_at"),
+    /** When first-hour mode queued it (domain/first-hour.ts). */
+    firstHourQueuedAt: tstz("first_hour_queued_at"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -834,6 +836,10 @@ export const userSettings = pgTable(
     overnightSource: text("overnight_source").$type<OvernightSource>().notNull().default("queued"),
     overnightFitThreshold: integer("overnight_fit_threshold").notNull().default(80),
     overnightParallel: integer("overnight_parallel").notNull().default(2),
+    /** First-hour mode (domain/first-hour.ts): off by default. */
+    firstHourMode: boolean("first_hour_mode").notNull().default(false),
+    firstHourMinFit: integer("first_hour_min_fit").notNull().default(85),
+    firstHourMaxPerDay: integer("first_hour_max_per_day").notNull().default(5),
     /** The email new Workday accounts use. Null = the profile's email. */
     workdayAliasEmail: text("workday_alias_email"),
     updatedAt: updatedAt(),
@@ -850,6 +856,8 @@ export const userSettings = pgTable(
       "user_settings_overnight_window",
       sql`${t.overnightStartMinute} between 0 and 1439 and ${t.overnightEndMinute} between 0 and 1439 and ${t.overnightStartMinute} <> ${t.overnightEndMinute}`,
     ),
+    check("user_settings_first_hour_fit_range", sql`${t.firstHourMinFit} between 60 and 100`),
+    check("user_settings_first_hour_max_range", sql`${t.firstHourMaxPerDay} between 1 and 20`),
     check("user_settings_overnight_max_range", sql`${t.overnightMaxPerNight} between 1 and 50`),
     check("user_settings_overnight_source", sql`${t.overnightSource} in ('queued', 'queued_and_matches')`),
     check("user_settings_overnight_fit_range", sql`${t.overnightFitThreshold} between 0 and 100`),

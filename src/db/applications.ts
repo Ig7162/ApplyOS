@@ -1,7 +1,7 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { transitionApplication, type Db } from "@/db/application-transitions";
 import { getAutoSubmitAttempt } from "@/db/submissions";
-import { applications, candidateProfiles, type ApplicationStatus } from "@/db/schema";
+import { applications, candidateProfiles, jobMatches, type ApplicationStatus } from "@/db/schema";
 import { isBlockedSite } from "@/domain/job-posting";
 import { normalizeJobUrl } from "@/domain/job-url";
 import { z } from "zod";
@@ -23,7 +23,7 @@ export async function createApplication(
   db: Db,
   userId: string,
   raw: z.infer<typeof newApplicationInput>,
-  opts: { fastLane?: boolean } = {},
+  opts: { fastLane?: boolean; overnightHold?: boolean } = {},
 ): Promise<CreateResult> {
   const input = newApplicationInput.parse(raw);
   const url = normalizeJobUrl(input.jobUrl);
@@ -54,6 +54,7 @@ export async function createApplication(
       role: input.role,
       atsProvider: url.ats,
       fastLane: opts.fastLane ?? false,
+      overnightHold: opts.overnightHold ?? false,
     })
     .onConflictDoNothing({ target: [applications.userId, applications.jobUrlNormalized] })
     .returning({ id: applications.id, attemptCount: applications.attemptCount });
@@ -79,10 +80,12 @@ export interface ApplicationRow {
   queuedAt: Date;
   /** Held for the overnight window. */
   overnightHold: boolean;
+  /** Queued by first-hour mode. */
+  firstHour: boolean;
 }
 
 export async function listApplications(db: Db, userId: string, limit = 100): Promise<ApplicationRow[]> {
-  return db
+  const rows = await db
     .select({
       id: applications.id,
       company: applications.company,
@@ -99,6 +102,13 @@ export async function listApplications(db: Db, userId: string, limit = 100): Pro
     .where(eq(applications.userId, userId))
     .orderBy(desc(applications.queuedAt))
     .limit(limit);
+  // Asked separately: a correlated subquery here would lose the table names on its columns.
+  const tagged = await db
+    .select({ applicationId: jobMatches.applicationId })
+    .from(jobMatches)
+    .where(and(eq(jobMatches.userId, userId), isNotNull(jobMatches.firstHourQueuedAt)));
+  const firstHour = new Set(tagged.map((t) => t.applicationId));
+  return rows.map((r) => ({ ...r, firstHour: firstHour.has(r.id) }));
 }
 
 async function ownedStatus(db: Db, userId: string, id: string) {

@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { RunCapForm } from "@/components/jobs/run-cap-form";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { AutoSubmitForm } from "@/components/profile/auto-submit-form";
+import { FirstHourForm } from "@/components/profile/first-hour-form";
 import { profileCompleteness, type Completeness } from "@/components/profile/completeness";
 import { LearnedAnswers } from "@/components/profile/learned-answers";
 import { OvernightForm } from "@/components/profile/overnight-form";
@@ -25,6 +26,7 @@ import { countHeld, getLastSummary, getOvernightSettings } from "@/db/overnight"
 import { getFreeSlotAfterMinutes } from "@/db/free-slot";
 import { getParkAfterMinutes } from "@/db/prepared";
 import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
+import { getFirstHourSettings } from "@/db/first-hour";
 import { getPushEnabled } from "@/db/push-subscriptions";
 import { getDailyRunCap, getRunsUsedToday } from "@/db/run-quota";
 import { getAutoSubmitSettings } from "@/db/submissions";
@@ -75,6 +77,7 @@ async function ProfileContent() {
   const runCap = await getDailyRunCap(db, session.userId);
   const runsUsed = await getRunsUsedToday(db, session.userId, now);
   const overnight = await getOvernightSettings(db, session.userId);
+  const firstHour = await getFirstHourSettings(db, session.userId);
   const workdayAccounts = await listWorkdayAccounts(db, session.userId);
   const workdayAlias = await getWorkdayAliasEmail(db, session.userId);
   const held = await countHeld(db, session.userId);
@@ -113,6 +116,7 @@ async function ProfileContent() {
           </TabSection>
           <TabSection tab="automation" className="flex max-w-3xl flex-col gap-6">
             <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
+            <FirstHourForm settings={firstHour} />
             <ParkAfterForm minutes={parkAfter} freeSlotMinutes={freeSlotAfter} />
             <WorkdayAccounts
               accounts={workdayAccounts}

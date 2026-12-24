@@ -86,7 +86,7 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
   return (
     <form action={action} className="flex flex-col gap-6">
       <TabSection tab="basics" className="flex flex-col gap-6">
-      <fieldset className={box}>
+      <fieldset id="profile-basics" className={box}>
         <legend className={legend}>Basics</legend>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Full name" error={err["basics.fullName"]}>
@@ -148,7 +148,7 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
         <button type="button" onClick={work.add} className={link}>Add position</button>
       </fieldset>
 
-      <fieldset className={box}>
+      <fieldset id="profile-education" className={box}>
         <legend className={legend}>Education</legend>
         {edu.rows.map((r, i) => (
           <div key={r.id} className={row}>
@@ -175,7 +175,7 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
       </TabSection>
 
       <TabSection tab="answers" className="flex flex-col gap-6">
-      <fieldset className={box}>
+      <fieldset id="application-preferences" className={box}>
         <legend className={legend}>Application preferences</legend>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Work authorization"><input name="workAuthorization" defaultValue={prefs?.workAuthorization} className={field} /></Field>
@@ -210,7 +210,7 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
         </div>
       </fieldset>
 
-      <fieldset className={box}>
+      <fieldset id="common-answers" className={box}>
         <legend className={legend}>Common application answers</legend>
         <p className="text-sm text-muted">
           Used to answer screening questions that nearly every application asks. Anything left as “Not set” is handed to you

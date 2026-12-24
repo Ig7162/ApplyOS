@@ -1,7 +1,6 @@
 /** Pure decisions of the auto-updater. */
 
 export const UPDATE_BRANCH = "claude/updates";
-export const MAX_WAIT_FOR_RUNS_MS = 30 * 60_000;
 
 export interface PullFacts {
   enabled: boolean;
@@ -10,16 +9,11 @@ export interface PullFacts {
   localSha: string;
   remoteSha: string;
   isFastForward: boolean;
-  /** Applications in RUNNING (AWAITING_HUMAN does not count). */
-  running: number;
-  /** When this update first had to wait for running applications. */
-  waitingSince: number | null;
-  now: number;
   /** A commit that was rolled back: not tried again until the branch moves past it. */
   badSha: string | null;
 }
 
-export type PullDecision = { kind: "none" | "skip" | "wait" | "pull"; reason: string };
+export type PullDecision = { kind: "none" | "skip" | "pull"; reason: string };
 
 export function decidePull(f: PullFacts): PullDecision {
   if (!f.enabled) return { kind: "none", reason: "off" };
@@ -28,12 +22,6 @@ export function decidePull(f: PullFacts): PullDecision {
   if (f.localSha === f.remoteSha) return { kind: "none", reason: "up to date" };
   if (f.remoteSha === f.badSha) return { kind: "none", reason: "newest commit was rolled back; waiting for a new one" };
   if (!f.isFastForward) return { kind: "skip", reason: "skipped: not a fast-forward" };
-  if (f.running > 0) {
-    if (f.waitingSince !== null && f.now - f.waitingSince >= MAX_WAIT_FOR_RUNS_MS) {
-      return { kind: "skip", reason: "skipped: applications still running after 30 min" };
-    }
-    return { kind: "wait", reason: "waiting for running applications" };
-  }
   return { kind: "pull", reason: "new commits" };
 }
 

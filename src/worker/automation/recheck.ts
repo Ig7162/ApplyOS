@@ -13,6 +13,19 @@ export function readFieldValues(arg: { selectors: string[] }): string[][] {
   const chips = "[class*='single-value'], [class*='singleValue'], [class*='multi-value__label'], [class*='multiValueLabel']";
 
   const read = (el: Element): string[] => {
+    // Workday widgets: the dropdown's button text, a prompt's chosen pills, a date's spinbuttons.
+    if (el instanceof HTMLButtonElement && el.getAttribute("aria-haspopup") === "listbox") {
+      return /^(select|choose)( one)?$/i.test(text(el)) ? [] : [text(el)];
+    }
+    if (el.matches('[data-automation-id^="dateSection"]')) {
+      const wrapper = el.closest('[data-automation-id="dateInputWrapper"]') ?? el.parentElement ?? el;
+      return [Array.from(wrapper.querySelectorAll<HTMLInputElement>('input[data-automation-id^="dateSection"]')).map((i) => i.value).join("/")];
+    }
+    const prompt = el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id="multiselectInputContainer"]');
+    if (prompt) {
+      const box = el.closest('[data-automation-id^="formField"]') ?? prompt;
+      return Array.from(box.querySelectorAll('[data-automation-id="selectedItem"]')).map((p) => text(p.querySelector('[data-automation-id="promptOption"]') ?? p));
+    }
     if (el instanceof HTMLSelectElement) {
       return el.value === "" ? [] : Array.from(el.selectedOptions).map((o) => text(o));
     }

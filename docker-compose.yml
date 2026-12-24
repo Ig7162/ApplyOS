@@ -227,7 +227,8 @@ services:
       redis: { condition: service_healthy }
       docker-proxy: { condition: service_started }
       egress-proxy: { condition: service_started }
-    stop_grace_period: 20s
+    # A stop drains live runs first (up to DRAIN_MAX_MS, 180 s): Docker must not SIGKILL in the middle of it.
+    stop_grace_period: 200s
 
   gateway:
     profiles: ["runtime"]

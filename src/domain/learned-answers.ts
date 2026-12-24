@@ -49,12 +49,12 @@ export interface LearnedQuestion {
 const FACTS = { workAuthorization: true, sponsorship: true, relocation: true, previouslyEmployed: true };
 const CONTACT_LABEL_RE = /\b(e ?mail|phone|telephone|address)\b/;
 /** About somebody else, or about this one employer: the answer does not carry over. */
-const NOT_REUSABLE_RE =
+export const NOT_REUSABLE_RE =
   /\b(references?|referr\w*|emergency|supervisor|manager|recruiter|know (anyone|someone)|worked (here|for|at)|employed (here|by|at)|(previously|formerly) (been )?(employed|worked)|applied (here|to|at|before|previously)|interviewed)\b/;
 /** A follow-up: what it asks depends on the question before it. */
-const FOLLOW_UP_RE = /^(if (yes|so|no|not|other|applicable)\b|please (specify|explain)$|other( please specify)?$|details?$)/;
+export const FOLLOW_UP_RE = /^(if (yes|so|no|not|other|applicable)\b|please (specify|explain)$|other( please specify)?$|details?$)/;
 /** Free text written for one job. */
-const PER_JOB_RE = /\b(why|describe|tell us|explain|cover letter|interests? you|interested in|excites? you)\b/;
+export const PER_JOB_RE = /\b(why|describe|tell us|explain|cover letter|interests? you|interested in|excites? you)\b/;
 
 const TEXT_LIKE: ReadonlySet<LearnedKind> = new Set(["text", "textarea", "url"]);
 

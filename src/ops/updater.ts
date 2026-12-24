@@ -12,9 +12,10 @@ const HEALTHY_STREAK = 3;
 export interface UpdaterDeps {
   git: Git;
   enabled(): Promise<boolean>;
-  runningApplications(): Promise<number>;
   /** Stops and restarts new runs being picked up, so none starts in the middle of an update. */
   pauseRuns(): Promise<void>;
+  /** Has the worker park or re-queue its live runs (worker/drain.ts). False = it did not answer; update anyway. */
+  drainWorker(): Promise<boolean>;
   resumeRuns(): Promise<void>;
   /** While held, the supervisors do not reload. "ops" holds only the ops process itself. */
   hold(scope: "all" | "ops"): Promise<void>;
@@ -42,7 +43,6 @@ const buildId = (sha: string) => `git-${short(sha)}`;
 const errName = (e: unknown) => (e instanceof Error ? e.name : "unknown");
 
 export function createUpdater(d: UpdaterDeps) {
-  let waitingSince: number | null = null;
   let busy = false;
 
   async function event(action: string, result: string) {
@@ -138,7 +138,6 @@ export function createUpdater(d: UpdaterDeps) {
     const enabled = await d.enabled();
     const local = await d.git.head();
     if (!enabled) {
-      waitingSince = null;
       return report({ enabled, lastResult: "off", commit: local });
     }
     const branch = await d.git.branch();
@@ -154,21 +153,16 @@ export function createUpdater(d: UpdaterDeps) {
       }
       fastForward = remote === local || (await d.git.isAncestor(local, remote));
     }
-    const facts = {
-      enabled, branch, dirty, localSha: local, remoteSha: remote, isFastForward: fastForward,
-      running: await d.runningApplications(), waitingSince, now: d.now(), badSha: await d.badCommit(),
-    };
-    let decision = decidePull(facts);
-    if (decision.kind === "wait") waitingSince ??= d.now();
-    else waitingSince = null;
+    const decision = decidePull({
+      enabled, branch, dirty, localSha: local, remoteSha: remote, isFastForward: fastForward, badSha: await d.badCommit(),
+    });
 
     if (decision.kind === "pull") {
       await d.pauseRuns();
       try {
-        // Looked again with the queue paused: a run may have been claimed in between.
-        if ((await d.runningApplications()) === 0) return await apply(local, remote);
-        decision = { kind: "wait", reason: "waiting for running applications" };
-        waitingSince = d.now();
+        // Before any file changes, so the worker drains with the code it started with.
+        if (!(await d.drainWorker())) await event("drain", "the worker did not answer; updating anyway");
+        return await apply(local, remote);
       } finally {
         await d.resumeRuns();
       }
@@ -188,7 +182,5 @@ export function createUpdater(d: UpdaterDeps) {
         busy = false;
       }
     },
-    /** True while waiting for runs, so the caller can look again sooner. */
-    isWaiting: () => waitingSince !== null,
   };
 }

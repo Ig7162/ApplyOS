@@ -1,12 +1,12 @@
 import pino from "pino";
 import { describe, expect, it, vi } from "vitest";
 import type { UpdateStatus } from "@/lib/ops-protocol";
-import { decidePull, judgeUpdate, MAX_WAIT_FOR_RUNS_MS, planFollowUps, type PullFacts } from "./update-plan";
+import { decidePull, judgeUpdate, planFollowUps, type PullFacts } from "./update-plan";
 import { createUpdater, type UpdaterDeps } from "./updater";
 
 const facts: PullFacts = {
   enabled: true, branch: "claude/updates", dirty: false, localSha: "a", remoteSha: "b", isFastForward: true,
-  running: 0, waitingSince: null, now: 0, badSha: null,
+  badSha: null,
 };
 
 describe("decidePull", () => {
@@ -19,8 +19,6 @@ describe("decidePull", () => {
     [{ remoteSha: "a" }, "none"],
     [{ badSha: "b" }, "none"],
     [{ isFastForward: false }, "skip"],
-    [{ running: 1 }, "wait"],
-    [{ running: 1, waitingSince: 0, now: MAX_WAIT_FOR_RUNS_MS }, "skip"],
   ] as const)("%o -> %s", (patch, kind) => {
     expect(decidePull({ ...facts, ...patch }).kind).toBe(kind);
   });
@@ -43,7 +41,7 @@ describe("judgeUpdate", () => {
   });
 });
 
-function setup(over: { healthyAfter?: boolean; dirty?: boolean; files?: string[] } = {}) {
+function setup(over: { healthyAfter?: boolean; dirty?: boolean; files?: string[]; drains?: boolean } = {}) {
   let head = "aaaaaaa1";
   let now = 0;
   const calls: string[] = [];
@@ -64,8 +62,8 @@ function setup(over: { healthyAfter?: boolean; dirty?: boolean; files?: string[]
   const deps: UpdaterDeps = {
     git,
     enabled: async () => true,
-    runningApplications: async () => 0,
     pauseRuns: note("pause"),
+    drainWorker: async () => (calls.push("drain"), over.drains ?? true),
     resumeRuns: note("resume"),
     hold: async (s) => void calls.push(`hold ${s}`),
     release: async (s) => void calls.push(`release ${s}`),
@@ -92,7 +90,7 @@ describe("updater", () => {
     const t = setup();
     await t.updater.tick();
     expect(t.head()).toBe("bbbbbbb2");
-    expect(t.calls).toEqual(["pause", "hold ops", "hold all", "ff", "build git-bbbbbbb", "release all", "release ops", "resume"]);
+    expect(t.calls).toEqual(["pause", "drain", "hold ops", "hold all", "ff", "build git-bbbbbbb", "release all", "release ops", "resume"]);
     expect(t.status()).toMatchObject({ commit: "bbbbbbb2", lastResult: "updated to bbbbbbb", websiteRestartSince: null });
   });
 
@@ -108,6 +106,14 @@ describe("updater", () => {
     t.calls.length = 0;
     await t.updater.tick();
     expect(t.calls).toEqual([]);
+  });
+
+  it("drains instead of waiting for runs, and updates even when the worker does not answer", async () => {
+    const t = setup({ drains: false });
+    await t.updater.tick();
+    expect(t.calls.slice(0, 4)).toEqual(["pause", "drain", "hold ops", "hold all"]);
+    expect(t.head()).toBe("bbbbbbb2");
+    expect(t.events).toContain("drain: the worker did not answer; updating anyway");
   });
 
   it("does nothing with local changes, and says so once", async () => {

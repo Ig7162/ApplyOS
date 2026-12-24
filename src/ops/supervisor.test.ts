@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { createReloadGate, isHeld, OPS_HOLD_FILE, QUIET_MS, treeSignature } from "./supervisor";
+import { EventEmitter } from "node:events";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createReloadGate, isHeld, OPS_HOLD_FILE, QUIET_MS, stopCapMs, stopProcess, treeSignature } from "./supervisor";
 
 describe("reload gate", () => {
   it("waits for quiet, reloads once, and respects the hold", () => {
@@ -33,5 +34,51 @@ describe("reload gate", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("stopping a service", () => {
+  afterEach(() => void vi.useRealTimers());
+
+  function fake() {
+    const events = new EventEmitter();
+    const signals: unknown[] = [];
+    const proc = {
+      exitCode: null,
+      once: (name: string, fn: () => void) => events.once(name, fn),
+      kill: (signal?: unknown) => (signals.push(signal), true),
+    };
+    return { proc: proc as never, signals, exit: () => events.emit("exit") };
+  }
+
+  it("gives only the worker the time to drain", () => {
+    expect(stopCapMs("src/worker/index.ts", {})).toBe(190_000);
+    expect(stopCapMs("src/worker/index.ts", { DRAIN_MAX_MS: "60000" })).toBe(70_000);
+    expect(stopCapMs("src/gateway/index.ts", {})).toBe(15_000);
+    expect(stopCapMs("src/ops/index.ts", {})).toBe(15_000);
+  });
+
+  it("waits for the worker to finish draining", async () => {
+    vi.useFakeTimers();
+    const p = fake();
+    let done = false;
+    void stopProcess(p.proc, 190_000).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(done).toBe(false);
+    expect(p.signals).toEqual(["SIGTERM"]);
+    p.exit();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(p.signals).toEqual(["SIGTERM"]);
+  });
+
+  it("kills a worker that never answers", async () => {
+    vi.useFakeTimers();
+    const p = fake();
+    void stopProcess(p.proc, 190_000);
+    await vi.advanceTimersByTimeAsync(190_000);
+    expect(p.signals).toEqual(["SIGTERM", "SIGKILL"]);
+    p.exit();
   });
 });

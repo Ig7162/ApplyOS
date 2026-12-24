@@ -110,6 +110,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                     {at === "failed" && r.failureCode ? ` · ${failureWording(r.failureCode)}` : ""}
                   </Badge>
                   {r.status === "QUEUED" && r.overnightHold ? <Badge variant="submitted">Tonight</Badge> : null}
+                  {r.firstHour ? <Badge variant="active">First-hour</Badge> : null}
                   <div className="flex flex-wrap items-center gap-2">
                     {r.status === "RUNNING" || r.status === "AWAITING_HUMAN" ? (
                       <Link href={`/applications/${r.id}/live`} className={buttonClass(r.status === "AWAITING_HUMAN" ? "primary" : "secondary")}>

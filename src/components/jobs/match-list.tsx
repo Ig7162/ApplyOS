@@ -29,6 +29,7 @@ export interface MatchItem {
   /** Not seen before. */
   isNew: boolean;
   autoQueued: boolean;
+  firstHour: boolean;
   queued: boolean;
   /** Held for the overnight window. */
   tonight: boolean;
@@ -99,6 +100,7 @@ export function MatchList({ items, empty, overnight }: { items: readonly MatchIt
                     {m.places.map((p) => <Badge key={p} variant={p === "NC" ? "submitted" : "prepared"}>{p}</Badge>)}
                     {m.tonight ? <Badge variant="submitted">Tonight</Badge> : null}
                     {m.autoQueued ? <Badge variant="needs-you">Auto-queued</Badge> : null}
+                    {m.firstHour ? <Badge variant="active">First-hour</Badge> : null}
                     {m.known > 0 ? <KnownLink count={m.known} company={m.company} role={m.title} /> : null}
                   </div>
                 </div>

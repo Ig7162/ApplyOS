@@ -31,6 +31,10 @@ const fieldSchema = z.object({
   /** File inputs: the accept attribute, and name + id. */
   accept: z.string().max(300).optional(),
   hint: z.string().max(200).optional(),
+  /** A Workday widget only workday/actor.ts can drive. */
+  widget: z.enum(["dropdown", "prompt", "date"]).optional(),
+  /** The Workday "Work Experience N" / "Education N" panel the field is in (N counted from 1). */
+  entry: z.object({ section: z.enum(["experience", "education"]), index: z.number().int().positive() }).optional(),
 });
 export type GenericField = z.infer<typeof fieldSchema>;
 
@@ -62,12 +66,17 @@ export const pageScanSchema = z.object({
   iframes: z.array(z.string().max(4000)).max(30),
   password: z.boolean(),
   captcha: z.boolean(),
+  /** Workday only: which page of the application, how many entry panels it shows, and whether it is still loading. */
+  step: z.enum(["my_information", "my_experience", "application_questions", "voluntary_disclosures", "self_identify", "review", "other"]).optional(),
+  entries: z.object({ experience: z.number().int(), education: z.number().int() }).optional(),
+  busy: z.boolean().optional(),
 });
 export type PageScan = z.infer<typeof pageScanSchema>;
 
 /** Self-contained: it runs inside the page. */
-export function scanPage(arg: { tag: boolean; max: number; maxControls: number }): unknown {
-  const CONTROLS = 'input, select, textarea, [contenteditable=""], [contenteditable="true"], [role="combobox"], [role="listbox"], [role="radiogroup"], [role="checkbox"], button[aria-pressed]';
+export function scanPage(arg: { tag: boolean; max: number; maxControls: number; workday?: boolean }): unknown {
+  const wd = arg.workday === true;
+  const CONTROLS = 'input, select, textarea, [contenteditable=""], [contenteditable="true"], [role="combobox"], [role="listbox"], [role="radiogroup"], [role="checkbox"], button[aria-pressed]' + (wd ? ', button[aria-haspopup="listbox"]' : "");
   const NATIVE = "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]), select, textarea";
   const all = (sel: string, root: ParentNode = document): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>(sel));
   const clean = (s: string | null | undefined): string => (s || "").replace(/\s+/g, " ").trim();
@@ -188,12 +197,48 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
   const isRequired = (label: string, el: Element): boolean =>
     el.hasAttribute("required") || attr(el, "aria-required") === "true" || el.closest('[aria-required="true"]') !== null || starred(label, el);
 
+  // ---- Workday: its widgets and its repeated "Work Experience N" panels ----
+  /** A Workday field's question. Its widgets' aria-label carries the current value, so that is never used. */
+  const wdLabel = (el: Element): string => {
+    const box = el.closest('[data-automation-id^="formField"]');
+    return (
+      (box ? textOf(box.querySelector("legend, label")) : "") ||
+      clean(labelElements(el).map(textOf).join(" ")) || byIds(attr(el, "aria-labelledby")) || nearbyText(el, [el as HTMLElement])
+    );
+  };
+  const PANEL = /^(work ?experience|education)[ -]?(\d{1,2})(-panel)?$/i;
+  const panelName = (el: Element): RegExpExecArray | null => {
+    const own = PANEL.exec(attr(el, "data-automation-id"));
+    if (own) return own;
+    if (attr(el, "role") !== "group") return null;
+    const head = el.querySelector(":scope > h3, :scope > h4, :scope > h5, :scope > div > h3, :scope > div > h4, :scope > div > h5");
+    return PANEL.exec(byIds(attr(el, "aria-labelledby"))) || PANEL.exec(textOf(head));
+  };
+  const sectionName = (m: RegExpExecArray): "experience" | "education" => (/^work/i.test(m[1] || "") ? "experience" : "education");
+  const panels: Record<"experience" | "education", number[]> = { experience: [], education: [] };
+  if (wd) {
+    for (const el of all('[data-automation-id], [role="group"]')) {
+      const m = panelName(el);
+      if (m && !panels[sectionName(m)].includes(Number(m[2]))) panels[sectionName(m)].push(Number(m[2]));
+    }
+  }
+  const entryOf = (el: Element): { section: "experience" | "education"; index: number } | null => {
+    for (let e: Element | null = el; e && e !== document.body; e = e.parentElement) {
+      const m = panelName(e);
+      // Workday's numbers may skip after a deletion: the position among the panels is what counts.
+      if (m) return { section: sectionName(m), index: [...panels[sectionName(m)]].sort((a, b) => a - b).indexOf(Number(m[2])) + 1 };
+    }
+    return null;
+  };
+
   const fields: Record<string, unknown>[] = [];
   const done = new Set<Element>();
   const push = (el: Element, field: Record<string, unknown>) => {
     const aid = aidOf(el);
-    const label = clean(String(field.label || "")).slice(0, 400);
-    fields.push({ ...field, label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}) });
+    const entry = wd ? entryOf(el) : null;
+    const suffix = entry ? ` (${entry.section === "experience" ? "Work Experience" : "Education"} ${entry.index})` : "";
+    const label = (clean(String(field.label || "")).slice(0, 400 - suffix.length) + suffix).trim();
+    fields.push({ ...field, ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}) });
   };
 
   for (const el of all(CONTROLS)) {
@@ -206,6 +251,37 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
     // A password box shown as text ("show password") is still a password: its value is never read.
     if (tag === "INPUT" && /password/i.test(`${attr(el, "autocomplete")} ${attr(el, "name")} ${el.id} ${attr(el, "data-automation-id")}`)) continue;
     if (el.closest('[aria-hidden="true"]') || inCookieBanner(el) || inChrome(el)) continue;
+    if (wd) {
+      // Chosen pills and an open option list belong to their widget.
+      if (el.closest('[data-automation-id="selectedItemList"], [data-automation-id="selectedItem"], [data-automation-id="activeListContainer"]')) continue;
+      if (/^dateSection(Month|Day|Year)-input$/.test(attr(el, "data-automation-id"))) {
+        const wrapper = el.closest('[data-automation-id="dateInputWrapper"]') || el.parentElement?.parentElement || el;
+        const parts = all('[data-automation-id^="dateSection"]', wrapper).filter((c) => c.tagName === "INPUT");
+        parts.forEach((c) => done.add(c));
+        if (!shown(wrapper)) continue;
+        const last = parts[parts.length - 1] || el;
+        const label = wdLabel(wrapper);
+        push(last, { kind: "text", widget: "date", label, required: isRequired(label, last), filled: parts.every((c) => clean((c as HTMLInputElement).value) !== "") });
+        continue;
+      }
+      const prompt = el.tagName === "INPUT" ? el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id="multiselectInputContainer"]') : null;
+      if (prompt) {
+        done.add(el);
+        if (!shown(prompt)) continue;
+        const box = el.closest('[data-automation-id^="formField"]') || prompt;
+        const label = wdLabel(el);
+        push(el, { kind: "combobox", widget: "prompt", label, required: isRequired(label, el), filled: box.querySelector('[data-automation-id="selectedItem"]') !== null });
+        continue;
+      }
+      if (el.tagName === "BUTTON" && attr(el, "aria-haspopup") === "listbox") {
+        done.add(el);
+        if (!shown(el) || offScreen(el) || (el as HTMLButtonElement).type === "submit" && el.closest("form") !== null) continue;
+        const label = wdLabel(el);
+        const value = clean(el.textContent);
+        push(el, { kind: "combobox", widget: "dropdown", label, required: isRequired(label, el) || /\brequired\b/i.test(attr(el, "aria-label")), filled: value !== "" && !/^(select|choose)( one)?$/i.test(value) });
+        continue;
+      }
+    }
 
     const choiceInput = type === "radio" || type === "checkbox";
     const labelShown = labelElements(el).some((l) => shown(l) && !offScreen(l));
@@ -305,10 +381,15 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
           options: Array.from(select.options).filter((o) => !placeholder(o) && !o.disabled).map((o) => clean(o.textContent)).slice(0, 1000),
         });
       } else if (type === "file") {
+        // Workday clears its input after an upload and lists the file beside it.
+        const workdayUpload = wd && attr(el, "data-automation-id") === "file-upload-input-ref";
+        const area = el.closest('[role="group"], [data-automation-id*="resume" i], [data-automation-id^="formField"]') || el.parentElement?.parentElement || el;
+        const listed = workdayUpload && area.querySelector('[data-automation-id="file-upload-successful"], [data-automation-id="file-upload-item"]') !== null;
         push(el, {
           ...base,
+          ...(workdayUpload && /resume|\bcv\b/i.test(sectionOf(el)) ? { label: sectionOf(el), required } : {}),
           kind: "file",
-          filled: ((el as HTMLInputElement).files?.length || 0) > 0,
+          filled: ((el as HTMLInputElement).files?.length || 0) > 0 || listed,
           accept: attr(el, "accept").slice(0, 300),
           hint: clean(`${attr(el, "name")} ${el.id}`).slice(0, 200),
         });
@@ -330,7 +411,9 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
   const controls: Record<string, unknown>[] = [];
   const clickables = all('a, button, [role="button"], [role="tab"], input[type="button"], input[type="submit"]')
     .filter((el) => !done.has(el) && !el.hasAttribute("aria-pressed") && shown(el) && !offScreen(el));
-  const regionOf = (el: Element): string => (inCookieBanner(el) ? "cookie" : inChrome(el) ? "chrome" : "main");
+  // Workday's Back / Save and Continue / Submit bar is a footer, but it is the application's own.
+  const wdFooter = (el: Element): boolean => wd && /^(pageFooter|bottom-navigation)/.test(attr(el, "data-automation-id"));
+  const regionOf = (el: Element): string => (inCookieBanner(el) ? "cookie" : inChrome(el) && !wdFooter(el) ? "chrome" : "main");
   // Page content first, so a long menu never crowds it out.
   const ordered = [...clickables.filter((el) => regionOf(el) !== "chrome"), ...clickables.filter((el) => regionOf(el) === "chrome")];
   for (const el of ordered) {
@@ -349,13 +432,15 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
       type: form && (el as HTMLButtonElement).type === "submit" ? "submit" : "button",
       href: anchor && leaves ? anchor.href.slice(0, 4000) : null,
       region: regionOf(el),
-      section: sectionOf(el),
+      // Workday's "Add" sits in its section's group; the nearest heading would be a date's legend inside the last entry.
+      section: (wd ? byIds(el.closest('[role="group"][aria-labelledby]')?.getAttribute("aria-labelledby") || "").slice(0, 200) : "") || sectionOf(el),
       inForm: form !== null && all(NATIVE, form).some(shown),
       disabled: (el as HTMLButtonElement).disabled === true || attr(el, "aria-disabled") === "true",
     });
   }
 
-  const errors = all('[role="alert"], [class*="error" i], [id*="error" i]')
+  const WD_ERRORS = wd ? ', [data-automation-id="errorMessage"], [data-automation-id="inputAlert"]' : "";
+  const errors = all('[role="alert"], [class*="error" i], [id*="error" i]' + WD_ERRORS)
     .filter((el) => shown(el) && !offScreen(el) && !inCookieBanner(el) && !el.querySelector("input, select, textarea, button"))
     .map((el) => clean(el.textContent))
     .filter((t) => t.length > 2 && t.length <= 200);
@@ -386,7 +471,27 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
     .filter((s) => s === "srcdoc" || (/^https?:/i.test(s) && !/recaptcha|hcaptcha|turnstile|challenges\.cloudflare/i.test(s)))
     .map((s) => s.slice(0, 4000));
 
+  const stepName = (): string => {
+    const texts = [...all('[data-automation-id="progressBarActiveStep"]'), ...all("h2").filter(shown)].map((e) => textOf(e).toLowerCase());
+    const known: Array<[string, RegExp]> = [
+      ["my_information", /my information/], ["my_experience", /my experience/], ["application_questions", /application questions/],
+      ["voluntary_disclosures", /voluntary disclosures/], ["self_identify", /self.?identif/], ["review", /\breview\b/],
+    ];
+    for (const t of texts) {
+      const hit = known.find(([, re]) => re.test(t));
+      if (hit) return hit[0];
+    }
+    return "other";
+  };
+
   return {
+    ...(wd
+      ? {
+          step: stepName(),
+          entries: { experience: panels.experience.length, education: panels.education.length },
+          busy: all('[data-automation-id="loadingSpinner"], [data-automation-id="wd-LoadingPanel"]').some(shown),
+        }
+      : {}),
     fields,
     controls,
     errors: Array.from(new Set(errors)).slice(0, 10),

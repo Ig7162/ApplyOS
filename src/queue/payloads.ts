@@ -5,6 +5,8 @@ export const applicationRunPayload = z.object({
   attempt: z.number().int().nonnegative(),
   /** Times the worker already re-queued this run after a transient failure (bounded; see MAX_AUTO_RETRIES). */
   autoRetries: z.number().int().nonnegative().default(0),
+  /** The worker already re-queued this run once because it was restarting (domain/drain-plan.ts). */
+  restartRequeued: z.boolean().optional(),
 });
 export type ApplicationRunPayload = z.infer<typeof applicationRunPayload>;
 

@@ -1,3 +1,4 @@
+import { DRAIN_MAX_MS, DRAIN_RUNNING_GRACE_MS } from "@/domain/drain-plan";
 import { z } from "zod";
 
 const bool = z.enum(["true", "false"]).default("false").transform((v) => v === "true");
@@ -23,6 +24,9 @@ const schema = z.object({
   /** Runs automating at once (RUNNING). Runs waiting for the user do not count, so queued ones can start meanwhile. */
   MAX_ACTIVE_RUNS: positive(2),
   RUN_TIMEOUT_MS: z.coerce.number().int().positive().default(15 * 60_000),
+  /** Drain on restart (domain/drain-plan.ts): how long a running application may go on, and the whole drain. */
+  DRAIN_RUNNING_GRACE_MS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().default(DRAIN_RUNNING_GRACE_MS)),
+  DRAIN_MAX_MS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().default(DRAIN_MAX_MS)),
   HUMAN_WAIT_TIMEOUT_MS: z.coerce.number().int().positive().default(30 * 60_000),
   RUNNER_MAX_LIFETIME_MS: z.coerce.number().int().positive().default(60 * 60_000),
   /** How long a new runner container gets to answer its health check before the start attempt fails. */

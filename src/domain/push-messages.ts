@@ -35,6 +35,18 @@ export function preparedMessage(count: number): PushMessage {
   return { title: "ApplyOS", body: what, url: "/review" };
 }
 
+export function pausedForUpdateMessage(count: number): PushMessage {
+  const what = count === 1 ? "1 application paused" : `${count} applications paused`;
+  return { title: "ApplyOS", body: `${what} for an update — tap to finish`, url: "/review" };
+}
+
+/** The weekly "answer them once" reminder. Counts only; never urgent, so quiet hours hold it. */
+export function stoppedQuestionsMessage(questions: number, applications: number): PushMessage {
+  const q = questions === 1 ? "1 question" : `${questions} questions`;
+  const a = applications === 1 ? "1 application" : `${applications} applications`;
+  return { title: "ApplyOS", body: `${q} stopped ${a} this week — answer them once`, url: "/review/questions" };
+}
+
 export function needsYouMessage(app: ApplicationRef): PushMessage {
   return { title: `${clip(app.company)} needs you`, body: clip(app.role), url: livePath(app.applicationId) };
 }
@@ -44,6 +56,16 @@ const readyPath = (applicationId: string) => `/applications/${encodeURIComponent
 /** The form is filled and waits for one tap. `urgent` only for a run the user marked "Do it now". */
 export function readyMessage(app: ApplicationRef, urgent: boolean): PushMessage {
   return { title: `${clip(app.company)} is ready — tap to review`, body: clip(app.role), url: readyPath(app.applicationId), ...(urgent ? { urgent: true } : {}) };
+}
+
+/** First-hour mode queued a strong new job. `urgent` is off during the overnight window (quiet hours then hold it back). */
+export function firstHourMessage(app: ApplicationRef, urgent: boolean): PushMessage {
+  return {
+    title: "ApplyOS",
+    body: `New: ${clip(app.company)} — ${clip(app.role)}, applying now`,
+    url: livePath(app.applicationId),
+    ...(urgent ? { urgent: true } : {}),
+  };
 }
 
 export function submittedMessage(app: ApplicationRef): PushMessage {

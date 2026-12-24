@@ -319,6 +319,7 @@ export interface MatchRow {
   firstSeenAt: Date;
   seenAt: Date | null;
   autoQueuedAt: Date | null;
+  firstHourQueuedAt: Date | null;
   ats: JobSourceAts;
   country: string | null;
   remote: boolean | null;
@@ -362,6 +363,7 @@ export async function listJobMatches(
       firstSeenAt: jobPostings.firstSeenAt,
       seenAt: jobMatches.seenAt,
       autoQueuedAt: jobMatches.autoQueuedAt,
+      firstHourQueuedAt: jobMatches.firstHourQueuedAt,
       ats: jobSources.ats,
       country: jobPostings.country,
       remote: jobPostings.remote,
@@ -413,7 +415,13 @@ export interface QueueMatchesResult {
  * Turn ticked matches into queued applications (same path as pasting a link), in the order ticked. Each new run takes
  * one slot of the user's daily cap; duplicates and refused links take none. Never submits anything.
  */
-export async function queueJobMatches(db: Db, userId: string, matchIds: readonly string[], now = new Date()): Promise<QueueMatchesResult> {
+export async function queueJobMatches(
+  db: Db,
+  userId: string,
+  matchIds: readonly string[],
+  now = new Date(),
+  opts: { fastLane?: boolean; overnightHold?: boolean; openOnly?: boolean } = {},
+): Promise<QueueMatchesResult> {
   const result: QueueMatchesResult = { queued: [], skipped: 0, capped: 0, noProfile: false };
   if (matchIds.length === 0) return result;
 
@@ -422,7 +430,8 @@ export async function queueJobMatches(db: Db, userId: string, matchIds: readonly
     .from(jobMatches)
     .innerJoin(jobPostings, eq(jobPostings.id, jobMatches.postingId))
     .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
-    .where(and(eq(jobMatches.userId, userId), inArray(jobMatches.id, [...matchIds]), inArray(jobMatches.status, ["NEW", "SAVED"])));
+    .where(and(eq(jobMatches.userId, userId), inArray(jobMatches.id, [...matchIds]), inArray(jobMatches.status, ["NEW", "SAVED"]),
+      opts.openOnly ? isNull(jobPostings.closedAt) : undefined));
   const byId = new Map(found.map((r) => [r.matchId, r]));
   const rows = [...new Set(matchIds)].flatMap((id) => byId.get(id) ?? []);
   result.skipped = matchIds.length - rows.length;
@@ -432,7 +441,7 @@ export async function queueJobMatches(db: Db, userId: string, matchIds: readonly
       db,
       userId,
       now,
-      () => createApplication(db, userId, { jobUrl: row.url, company: row.company.slice(0, 200), role: row.title.slice(0, 200) }),
+      () => createApplication(db, userId, { jobUrl: row.url, company: row.company.slice(0, 200), role: row.title.slice(0, 200) }, opts),
       (created) => created.kind === "created",
     );
     if (!r.allowed) {

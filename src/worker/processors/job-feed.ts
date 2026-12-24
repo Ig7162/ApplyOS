@@ -18,6 +18,7 @@ import {
 import { closeUnseenPostings, listUsersWithSearch, upsertPostings } from "@/db/jobs";
 import { ensureWatchlistSeeded, suggestCompanies } from "@/db/watchlist";
 import { extractBoards } from "@/domain/feed-discovery";
+import type { CounterStore } from "@/lib/first-hour-cap";
 import { jobAlertMessage } from "@/domain/push-messages";
 import type { SendPush } from "@/lib/push";
 import type { WatchAts } from "@/domain/watch-url";
@@ -26,6 +27,7 @@ import type { FetchLike, FetcherDeps } from "@/lib/ats-fetchers";
 import { pollBoard, type BoardPoll } from "@/lib/feed-fetch";
 import { fetchSimplifyList } from "@/lib/simplify-fetch";
 import type { Mailer } from "@/worker/mail/mailer";
+import { queueFirstHour } from "./first-hour";
 
 export interface JobFeedDeps {
   readonly db: Db;
@@ -47,6 +49,8 @@ export interface JobFeedDeps {
   readonly seed?: readonly SeedCompany[];
   /** Web Push for new alerts. Absent = none. Never throws. */
   readonly push?: SendPush;
+  /** Counts first-hour mode's daily limit (Redis). Absent = first-hour mode queues nothing. */
+  readonly counter?: CounterStore;
 }
 
 export const HOST_CONCURRENCY = 2;
@@ -66,6 +70,7 @@ export interface JobFeedReport {
   requests: number;
   alerts: number;
   autoQueued: number;
+  firstHour: number;
   digests: number;
 }
 
@@ -137,15 +142,22 @@ export function digestMail(digest: Digest, from: string) {
   };
 }
 
-export type ActDeps = Pick<JobFeedDeps, "db" | "log" | "now" | "alertScore" | "autoQueueScore" | "enqueueRun" | "mailer" | "mailFrom" | "push">;
+export type ActDeps = Pick<JobFeedDeps, "db" | "log" | "now" | "alertScore" | "autoQueueScore" | "enqueueRun" | "mailer" | "mailFrom" | "push" | "counter">;
 
-/** Match, alert, auto-queue (opt-in) and digest (opt-in) for one user. Shared with the SimplifyJobs list poll. */
-export async function actForUser(deps: ActDeps, userId: string, report: Pick<JobFeedReport, "alerts" | "autoQueued" | "digests">): Promise<void> {
+/** Match, alert, first-hour (opt-in), auto-queue (opt-in) and digest (opt-in) for one user. Shared with the SimplifyJobs list poll. */
+export async function actForUser(deps: ActDeps, userId: string, report: Pick<JobFeedReport, "alerts" | "autoQueued" | "firstHour" | "digests">): Promise<void> {
   const matches = await matchFreshPostings(deps.db, userId, deps.now());
   const alerts = await createAlerts(deps.db, userId, matches, deps.alertScore);
   report.alerts += alerts.length;
   // One notification per poll, however many are new.
   if (alerts.length > 0) await deps.push?.(userId, jobAlertMessage(alerts));
+
+  // Before auto-queue, so a job that qualifies for both gets the fast lane.
+  try {
+    report.firstHour += await queueFirstHour(deps, userId, matches);
+  } catch (err) {
+    deps.log.error({ err, userId }, "first-hour queue failed");
+  }
 
   for (const q of await autoQueueMatches(deps.db, userId, matches, deps.autoQueueScore, deps.now())) {
     report.autoQueued += 1;
@@ -171,7 +183,7 @@ export async function actForUser(deps: ActDeps, userId: string, report: Pick<Job
 
 /** One poll cycle. Safe to run again at any time. Logs counts only. */
 export async function runJobFeed(deps: JobFeedDeps): Promise<JobFeedReport> {
-  const report: JobFeedReport = { polled: 0, unchanged: 0, failed: 0, requests: 0, alerts: 0, autoQueued: 0, digests: 0 };
+  const report: JobFeedReport = { polled: 0, unchanged: 0, failed: 0, requests: 0, alerts: 0, autoQueued: 0, firstHour: 0, digests: 0 };
   for (const userId of await listUsersWithSearch(deps.db)) await ensureWatchlistSeeded(deps.db, userId, deps.now(), deps.seed);
   await pollBoards(deps, await listFeedSources(deps.db, deps.now()), report);
   for (const userId of await listWatchingUsers(deps.db)) {

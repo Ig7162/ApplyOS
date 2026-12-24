@@ -8,7 +8,6 @@ import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
-import { GenericActor } from "./generic/actions";
 import { classifyClick, isSubmitControl, addSection, type ClickKind } from "./generic/clicks";
 import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
 import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
@@ -21,6 +20,8 @@ import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike, StepResult } from "./types";
+import { WorkdayActor } from "./workday/actor";
+import { assignEntries, entryNameFields, mapWorkdayField } from "./workday/rules";
 import { createWorkdayAccountOnPage, isSignedInToWorkday, signInToWorkday, type WorkdayPage } from "./workday-auth";
 
 /**
@@ -78,7 +79,8 @@ const FILLED_OUTCOMES: ReadonlySet<string> = new Set(["FILLED", "AI_ANSWERED", "
 
 async function scan(page: PageLike, tag: boolean): Promise<PageScan> {
   await page.evaluate(installNameShim, undefined);
-  const parsed = pageScanSchema.safeParse(await page.evaluate(scanPage, { tag, max: MAX_FIELDS, maxControls: MAX_CONTROLS }));
+  const workday = workdayTenantHost(page.url()) !== null;
+  const parsed = pageScanSchema.safeParse(await page.evaluate(scanPage, { tag, max: MAX_FIELDS, maxControls: MAX_CONTROLS, ...(workday ? { workday } : {}) }));
   if (!parsed.success) throw new Error("Page scan returned an unexpected shape");
   return parsed.data;
 }
@@ -166,9 +168,14 @@ interface PageMemory {
   reloaded: boolean;
   fedErrors: boolean;
   rejected: boolean;
+  /** Workday entry fields already written over whatever the resume parser put there. */
+  written: Set<string>;
+  /** Saved job / school chosen for each panel of this page. */
+  assigned: { experience: Map<number, number>; education: Map<number, number> };
+  logged: boolean;
 }
 
-const newPage = (id: number): PageMemory => ({ id, url: "", keys: new Set(), attempted: new Set(), modelCalls: 0, askedHuman: false, reloaded: false, fedErrors: false, rejected: false });
+const newPage = (id: number): PageMemory => ({ id, url: "", keys: new Set(), attempted: new Set(), modelCalls: 0, askedHuman: false, reloaded: false, fedErrors: false, rejected: false, written: new Set(), assigned: { experience: new Map(), education: new Map() }, logged: false });
 
 /** Did pressing Next show another page? A rejected page keeps its fields and says what is wrong. */
 function movedOn(before: { url: string; keys: ReadonlySet<string> }, after: PageScan, url: string): boolean {
@@ -209,7 +216,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
     },
 
     run: (ctx) => {
-      const actor = new GenericActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
+      const actor = new WorkdayActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
       return withFieldFix(withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)), (request) =>
         fixField(request, {
           sleep,
@@ -224,7 +231,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
   async function* steps(ctx: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
       const { page, jobUrl, signal, profile, ai, report } = ctx;
       const log: AutomationLog = ctx.log ?? (() => undefined);
-      const actor = new GenericActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("generic.actor_stuck") });
+      const actor = new WorkdayActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("generic.actor_stuck") });
 
       const settle = async () => {
         await page.waitForLoadState("domcontentloaded");
@@ -312,11 +319,27 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         log("agent.step", { n, page_state: pageState, actions, clicked, outcome });
       const reachHandoff = () => {
         handoffs += 1;
-        if (handoffs > maxHandoffs) throw new Error("Generic filler could not reach an application form after repeated human handoffs");
+        // Workday is long: an account, an address, the self-identify signature and questions can each need the user.
+        if (handoffs > maxHandoffs + (workdayTenantHost(page.url()) ? 4 : 0)) throw new Error("Generic filler could not reach an application form after repeated human handoffs");
       };
       // Once something is filled an "Apply" button may well be what sends it, however small the form looks.
-      const classify = (s: PageScan, c: PageControl) =>
-        classifyClick(c, { hasForm: hasForm(s) || filledAny || s.fields.some((f) => f.filled), entries, added, workday: tenantHere() !== null, workdayAccount: accountHere });
+      const classify = (s: PageScan, c: PageControl) => {
+        const history = profile.answers.history;
+        return classifyClick(c, {
+          hasForm: hasForm(s) || filledAny || s.fields.some((f) => f.filled),
+          // Workday says how many entry panels it shows, and the profile how many there are, model or no model.
+          ...(s.entries ? { existing: s.entries, entries: { experience: history?.work.length ?? 0, education: history?.education.length ?? 0 } } : { entries }),
+          added,
+          workday: tenantHere() !== null,
+          workdayAccount: accountHere,
+        });
+      };
+      /** One line per Workday page: which step and how much is left. Counts only. */
+      const logWorkdayPage = (s: PageScan, onPage: PageMemory, needsYou: number) => {
+        if (!s.step || onPage.logged) return;
+        onPage.logged = true;
+        log("workday.page", { step: s.step, filled: s.fields.filter((f) => f.filled).length, needsYou });
+      };
       const find = (s: PageScan, kind: ClickKind): PageControl | undefined => s.controls.find((c) => classify(s, c) === kind);
 
       /** Clicks an allowed control and follows what it tried to open in a new tab. False when the click failed. */
@@ -465,7 +488,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
 
         let s = await scan(page, true);
         const embeds = (x: PageScan) => x.iframes.some((src) => adapterFor(src) !== undefined || sameOrigin(src, here));
-        const ready = (x: PageScan) => hasForm(x) || embeds(x) || x.password || x.controls.some((c) => classify(x, c) !== null && c.region !== "cookie") || x.controls.some(isSubmitControl);
+        const ready = (x: PageScan) => !x.busy && (hasForm(x) || embeds(x) || x.password || x.controls.some((c) => classify(x, c) !== null && c.region !== "cookie") || x.controls.some(isSubmitControl));
         for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && !ready(s); i++) {
           signal.throwIfAborted();
           await sleep(pollMs);
@@ -589,6 +612,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 step("form", 0, "next", (await press(next)) ? "clicked" : "click_failed");
                 continue;
               }
+              logWorkdayPage(s, newPage(0), 0);
+              // Workday only reaches its review once it has accepted every page, whoever finished them.
+              if (s.step === "review") unfinished = false;
               step("final_review", 0, "none", "done");
               cappedOut = false;
               atReview = true;
@@ -793,13 +819,30 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           const fresh = current.fields.filter((f) => f.kind !== "file" && !done.has(keyOf(f)));
           const labels = current.fields.map((f) => f.label);
           for (const label of labels) seenLabels.add(normalizeLabel(label));
+          const history = profile.answers.history;
+          if (current.step && history) {
+            // Which saved job or school each panel is, by the name already in it.
+            const names = entryNameFields(current.fields);
+            const read = await withValues(page, names);
+            for (const section of ["experience", "education"] as const) {
+              const panels = [...new Set(current.fields.flatMap((f) => (f.entry?.section === section ? [f.entry.index] : [])))].map((index) => {
+                const at = names.findIndex((f) => f.entry?.section === section && f.entry.index === index);
+                return { index, name: [read[at]?.value ?? ""].flat().join(" ") };
+              });
+              assignEntries(section, panels, history, onPage.assigned[section]);
+            }
+          }
           for (const f of fresh) {
             signal.throwIfAborted();
             const eeo = f.eeoSection === true || isEeoLabel(f.label);
-            let result: MappingResult = modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f)));
+            const special = current.step ? mapWorkdayField(f, { answers: profile.answers, eeo: ctx.eeo, step: current.step, assigned: onPage.assigned }) : null;
+            if (special === "IGNORE") continue;
+            let result: MappingResult = special ?? (modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f))));
+            // Workday's parsed guess in an entry is overwritten, once, with the saved value.
+            const overwrite = f.entry !== undefined && result.kind === "VALUE" && !onPage.written.has(keyOf(f));
             // A value that appeared with the upload is the site's guess from the resume: our saved answer beats it.
             const parsed = uploaded && f.filled && emptyBefore.has(keyOf(f)) && result.kind === "VALUE";
-            if (f.filled && !parsed) {
+            if (f.filled && !parsed && !overwrite) {
               record(f, "ALREADY_FILLED", "page");
               continue;
             }
@@ -808,7 +851,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             if (saved) {
               fromPast.set(keyOf(f), saved.id);
               result = { kind: "VALUE", value: saved.value };
-            } else if ((result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") && !eeo && !modelOnly.has(keyOf(f))) {
+            // An entry's "Company" is not a general question: past answers and the model never speak for it.
+            } else if ((result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") && !eeo && !f.entry && !modelOnly.has(keyOf(f))) {
               let hit = findLearned(f, pastAnswers);
               // Before a required question can reach the user: they may have answered it since the run started.
               if (!hit && f.required && !onPage.reloaded && ctx.learned?.reload) {
@@ -825,19 +869,21 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             if (result.kind === "VALUE" || result.kind === "EEO_PICKS") {
               const source = eeo ? "eeo" : fromPast.has(keyOf(f)) ? "past" : "rules";
               try {
-                await apply(f, result);
+                // Workday reformats a phone number as it is typed.
+                await apply(current.step && f.kind === "text" && /^phone number$/.test(normalizeLabel(f.label)) ? { ...f, kind: "tel" } : f, result);
                 results.set(keyOf(f), result);
+                if (f.entry) onPage.written.add(keyOf(f));
                 if (result.kind === "VALUE") for (const category of result.ack ?? []) log("generic.auto_ack", { category });
                 record(f, "FILLED", source, result.kind === "VALUE" && typeof result.value !== "boolean" ? result.value : undefined);
               } catch (e) {
                 signal.throwIfAborted();
                 if (!(e instanceof ActionError)) throw e;
                 record(f, `DEGRADED:${e.code}`, source);
-                if (e.code === "NO_OPTION" && !eeo) unanswered.set(keyOf(f), f);
+                if (e.code === "NO_OPTION" && !eeo && !f.entry) unanswered.set(keyOf(f), f);
               }
             } else {
               record(f, result.kind === "NEEDS_HUMAN" ? "NEEDS_HUMAN_MAPPER" : "SKIPPED", "none");
-              if (!eeo) unanswered.set(keyOf(f), f);
+              if (!eeo && !f.entry) unanswered.set(keyOf(f), f);
             }
           }
           if (fresh.length === 0) break;
@@ -1026,7 +1072,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           const section = otherKind === "add" ? addSection(other) : null;
           if (section) {
             added[section] += 1;
-            addedFields = new Set(onPage.keys);
+            // Workday's panels are told apart by the rules; elsewhere the new fields are the model's.
+            if (!s.entries) addedFields = new Set(onPage.keys);
           }
           step(pageState, actions, otherKind, (await press(other)) ? "clicked" : "click_failed");
           continue;
@@ -1047,6 +1094,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           continue;
         }
 
+        // More panels than the profile has jobs or schools: the resume parser's. Nothing is deleted; the user looks.
+        const history = profile.answers.history;
+        const extra = s.entries && history ? Math.max(0, s.entries.experience - history.work.length) + Math.max(0, s.entries.education - history.education.length) : 0;
+        if (extra > 0) unfinished = true;
+        logWorkdayPage(s, onPage, needHuman.size + extra);
+
         const next = find(s, "next");
         // The page to review (or a password box that will not go away): nothing more is clicked.
         if (!next || s.reviewPage || s.password || pageState === "final_review") {
@@ -1055,14 +1108,16 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           atReview = !s.password;
           break;
         }
-        if (needHuman.size > 0 && !onPage.askedHuman) {
+        if ((needHuman.size > 0 || extra > 0) && !onPage.askedHuman) {
           onPage.askedHuman = true;
           step(pageState, actions, "none", "handoff");
           const before = { url: here, keys: onPage.keys };
           // Resolved only once another page shows: a half-typed answer must not make the agent press Next.
           const needed = [...needHuman.values()].map((f) => labelForLog(f.label)).join("; ");
           const later = (await ctx.upcoming?.())?.filter((label) => !seenLabels.has(label)).length ?? 0;
-          const detail = `Fill in the ${needHuman.size} field(s) left empty, then press I'm done, resume. Needed: ${needed}.`.slice(0, 1400);
+          const extraNote = extra > 0 ? `Workday read ${extra} more work or education entr${extra === 1 ? "y" : "ies"} from your resume than your profile has: check or delete. ` : "";
+          const ask = needHuman.size > 0 ? `Fill in the ${needHuman.size} field(s) left empty, then press I'm done, resume. Needed: ${needed}.` : "Then press I'm done, resume.";
+          const detail = `${extraNote}${ask}`.slice(0, 1400);
           yield human("UNKNOWN_FIELD", later > 0 ? `${detail} ${later} more expected on later pages.` : detail, async (p) => movedOn(before, await scan(p, false), p.url()));
           // Answers saved during this wait count on the next look at the page.
           onPage.reloaded = false;

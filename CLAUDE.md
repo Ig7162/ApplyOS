@@ -203,7 +203,7 @@ Rules:
 - Draft generation (`generateOutreachDraft`, `/outreach` form): runs in the Next Server Action (one short model call, 30s timeout), not the queue. `ANTHROPIC_API_KEY` is server-only. Sent to Anthropic: name, summary, last three roles with up to three highlights, skills, education, company, role, recruiter NAME and the user's optional note. Never sent: email, phone, links, location, preferences, EEO answers, the recruiter's email or LinkedIn URL. Output is forced through a `write_outreach` tool call and validated like untrusted input (no placeholders, no control characters, length caps, LinkedIn <= 300 chars); the result is always a DRAFT. Per-user cap `OUTREACH_GEN_PER_HOUR`, failing closed if Redis is down. Bump `PROMPT_VERSION` when the prompt or rules change.
 - Job postings for drafts come from pasted text or from Jina Reader (`r.jina.ai`, a third party), never from our server fetching the job site. The server only calls the fixed reader host (redirects refused, 20s timeout, 300 KB read cap, token budget header), sends only the cleaned job link (no tracking parameters, no fragment, public hosts only, never LinkedIn/Indeed), and caps the text at 20k characters. Posting text is untrusted: escaped inside `<job_posting>`, the prompt says to ignore instructions in it, and output validation still applies. `JOB_POSTING_FETCH=false` switches fetching off; `JINA_API_KEY` is optional and only raises the rate limit.
 - Outreach send: no per-user daily send cap or rate limit yet (add before real users); attachments (resume) are not sent; configure SPF/DKIM/DMARC for `MAIL_FROM_ADDRESS` before sending real mail; draft generation (LLM) is not built.
-- Runs do not survive a worker restart (they fail as `WORKER_SHUTDOWN` and the user retries). On startup `recoverLostRuns` (`processors/recover-startup.ts`) handles runs whose runner container is gone: RUNNING is re-queued once, AWAITING_HUMAN fails as `RUNNER_LOST`; runs whose container still exists are left to the reaper (which never removes a container of a live, heartbeating AWAITING_HUMAN run).
+- A live browser does not survive a worker restart: a planned one drains first (parked or queued again; "Self-healing ops"), and `WORKER_SHUTDOWN` is left for what the drain cannot save. As a safety net, on startup `recoverLostRuns` (`processors/recover-startup.ts`) handles runs whose runner container is gone: RUNNING is re-queued once, AWAITING_HUMAN fails as `RUNNER_LOST`; runs whose container still exists are left to the reaper (which never removes a container of a live, heartbeating AWAITING_HUMAN run).
 - Self-healing network: compose services use `restart: unless-stopped`; squid resolves through public resolvers (`dns_nameservers 1.1.1.1 8.8.8.8 9.9.9.9`, short DNS caches) so a broken host resolver (Mac wake from sleep) does not break runs; the egress-proxy healthcheck does a real CONNECT to a public host; navigation uses `gotoWithRetry` (3 tries, transient errors only); the worker probes proxy + CONNECT to the job host (5 s) before creating a runner. Rebuild the proxy after editing it: `pnpm runtime:up` (builds). Diagnose with `pnpm doctor`.
 
 ## Form filling
@@ -263,7 +263,15 @@ Rules (never weaken):
 
 Data: `workday_accounts` (migration 0020), unique per (user, tenant host): email, AES-256-GCM `password_envelope` (own key ring `VAULT_ENCRYPTION_KEY` / `_PREVIOUS`, AAD = user id + tenant; `lib/workday-crypto.ts`), status, timestamps. The row is committed BEFORE anything is typed. Passwords: 20 crypto-random characters with all four classes. `user_settings.workday_alias_email` overrides the profile email for new accounts. Rotate: move the old key to `_PREVIOUS`, set a new one, `pnpm db:encrypt-vault`. A lost key means lost passwords (reset on Workday). UI: "Workday accounts" on `/profile` (Automation); Delete removes only ApplyOS's copy.
 
-Built against imitation markup (`data-automation-id` names, the `click_filter` overlay); not yet run on a real Workday tenant. Tenants that show only "Sign in with email" / social buttons first need the user to open the form.
+### Workday application pages (`automation/workday/`)
+
+The agent loop on a `myworkdayjobs.com` tenant (`WorkdayActor` = `GenericActor` plus widgets; the scan adds `widget`, `entry`, `step`, `busy`):
+- Handled: dropdown buttons (pick, verify the button text), prompt/multiselect boxes (saved value, one category level, pill verified; Enter ONLY in a prompt box that cannot submit a form), MM/YYYY date spinbuttons (a day is never guessed), phone boxes (device "Mobile", country code, extension blank).
+- My Experience: resume upload first, then every saved job and school (`CandidateAnswers.history`) is written over the parser's guesses, panels matched by company/school name, "Add" up to the profile's count. Nothing is ever deleted or removed; extra parsed entries are left and flagged. Entry fields never use learned answers or the model.
+- Questions use the ordinary rules, AI step, learned answers. Self-identification only from consented EEO answers; the terms box only under the acknowledgment opt-in. Ends at FINAL_REVIEW on the Review step; Submit is never pressed by the loop. `workday.page {step, filled, needsYou}` logs counts only.
+- Still the user's: verification emails, CAPTCHAs, the self-identify name/ID/date, street address (the profile stores none), a school or prompt value the tenant does not list, skills, languages, certifications and websites sections, uploaded-twice or wrong extra entries.
+
+Built against imitation markup (`data-automation-id` names, the `click_filter` overlay; `workday/fixtures.ts` for the whole flow); not yet run on a real Workday tenant. Tenants that show only "Sign in with email" / social buttons first need the user to open the form.
 
 ## AI step
 
@@ -304,7 +312,7 @@ A filled form waiting for an absent user is parked instead of lost. It never exp
 - Auto-submit on a reopened run: only if `auto_eligible` (no human ever had the form, every answer rule-made, no AI or double-check reason; once false it stays false), and then the whole gate still applies.
 - UI: "Prepared (N)" on `/review`, buttons on `/applications` and the live page; "Posting closed" when the job feed closed every posting with that URL. One unread `notifications` row (`kind = 'prepared'`, no posting) carries the count; it is not emailed.
 - Retention: the row is deleted on submit and on discard (discard = `CANCELLED`); answers are dropped after 30 days (maintenance job) and the application stays prepared.
-- Not covered: a worker restart during a wait still fails as `WORKER_SHUTDOWN` / `RUNNER_LOST`.
+- A worker restart parks waiting runs ("Self-healing ops", Drain). Not covered: a crash, SIGKILL or power loss (startup recovery and the reaper then apply: `RUNNER_LOST` / `WORKER_LOST`), or a park that fails (`WORKER_SHUTDOWN`).
 
 ## Inline fixes
 
@@ -351,6 +359,15 @@ Multi-page forms stop once per page, so the user can answer later pages ahead of
 - UI: a panel on the live page (queued, live or prepared) and on `/review` cards, and "Answer upcoming questions" on `/applications` (queued, prepared). `saveUpcomingAnswersAction` takes label and kind from a server-side forecast, never the browser, and saves learned answers. Nothing goes to the AI.
 - In a run (agent loop only): `ctx.learned.reload()` reads learned answers again once per page (and after a field handoff) before a required question reaches the user. The field handoff lists what is needed and adds "N more expected on later pages" (`ctx.upcoming`).
 
+## Handoff killer
+
+The questions that stop runs most often, answered once. No migration.
+
+- Pure `domain/handoff-killer.ts` (`topQuestions`): from the user's reports of the last 30 days, across all sites, questions left to them (NEEDS_YOU, FAILED, or later filled by them; files excluded), counted by distinct application per normalized label and kind family. Ones learned answers or the profile now answer are dropped (the forecast's checks). Top 10 by count, then recency, each one of: `answer` (learnable: input), `profile` (an empty profile field would answer this wording: link to its `/profile` anchor, no input), `yourself` (blocked kinds, with a reason).
+- Read: `loadTopQuestions` (`db/handoff-killer.ts`, owner-scoped, default profile, labels and option texts only).
+- UI: card on `/review` (only when something is fixable) and `/review/questions`. `saveTopAnswersAction` recomputes the list on the server and takes only values from the browser; labels, kinds and options are the server's, so blocked questions are refused. Saved as learned answers. Nothing goes to the AI.
+- Weekly push (`processors/handoff-killer-push.ts`, on the maintenance queue, checked hourly): counts only, not urgent, 10:00-20:00 in the user's overnight time zone, only with 3+ fixable questions from the last 7 days, at most once a week per user (Redis key).
+
 ## Job discovery
 
 - Tables: `job_sources` (shared company lists), `job_postings` (open roles, no description text stored), `job_searches` (one saved search per user, zod-validated jsonb), `job_matches` (user, posting, score, NEW/SAVED/DISMISSED/QUEUED). Migration 0004.
@@ -390,6 +407,18 @@ A role that appears in the SimplifyJobs/New-Grad-Positions README is matched, al
 - `matchFreshPostings` includes roles listed in the last 24 h (so the overnight mode does too), whatever their posted date. At the first read, `simplify_listed_at` is the posted date, so old rows do not alert. Alerts, push, digest and auto-queue are `actForUser`, as for watched boards; a role is never alerted twice under two postings.
 - UI: `MatchRow.source = "simplify"` shows the "SimplifyJobs" tag on `/jobs`.
 - Limits: a Greenhouse role the board publishes under a company-site address is matched by board and job id only; `classifyLocation` reads "Vienna, VA" as outside the US.
+
+## First-hour mode
+
+Opt-in (`user_settings.first_hour_mode`, default off; `first_hour_min_fit` 85, 60-100; `first_hour_max_per_day` 5, 1-20; "First-hour mode" on `/profile` Automation; migration 0024). A strong job is started while it is new.
+
+- Runs inside `actForUser` (job-feed and SimplifyJobs polls), before auto-queue: `processors/first-hour.ts`; pure eligibility in `domain/first-hour.ts`.
+- Eligible: a NEW match, fit at or above the threshold, open, never LinkedIn/Indeed, and a freshness within 60 minutes that rests on a board date (`fromAts`). `noSponsorship` is skipped when the user needs sponsorship; `usCitizenOnly` unless `preferences.workAuthorization` plainly says US citizen (unknown = skip).
+- Queued through `queueJobMatches` (daily run cap, duplicates) with `fast_lane`; `job_matches.first_hour_queued_at` drives the "First-hour" tag on `/jobs` and `/applications`. Submission rules are unchanged.
+- Daily limit: Redis counter per user per UTC day (`lib/first-hour-cap.ts`), failing closed (no Redis = nothing queued).
+- Inside the overnight window it is not fast-laned: the application is queued held (`overnight_hold`, no run job), so the overnight scheduler, its limits, parking and the morning stack apply.
+- Push at queue time: `firstHourMessage` (company and role only), urgent outside the window; the ready push follows.
+- Limits: SimplifyJobs ages are day-granular, so "new" there means new on the list; the list's flags reach a board's own posting only if the list's copy of that role is still stored.
 
 ## Fit score, batch queue, review queue
 
@@ -462,8 +491,9 @@ The `ops` compose service (`src/ops`, profile `runtime`) fixes the stack so nobo
 - Fix loop (every 60 s): egress proxy unhealthy (its check is a real CONNECT to the job site) while the internet works -> restart once per 10 min; worker heartbeat older than 90 s twice -> restart; runner image missing -> alert only (`pnpm runner:build`); RUNNING with no heartbeat or container for 5 min -> `recoverStuckRuns`. Actions go to `ops_events` (30 days) and `ops.*` log lines.
 - `/system`: status lights, recent events, "Run checks now", "Fix" buttons (fixed list `OPS_FIX_ACTIONS`), auto-update switch. Admins only: `OPS_ADMIN_EMAILS`, else the first account (`src/lib/ops-access.ts`).
 - "Copy diagnostics" on the live page: owner-scoped status, history, report labels/outcomes and this application's worker log lines, built by `src/lib/diagnostics-bundle.ts` (field allowlist, sensitive lines dropped, 40 KB). Never add values to it.
-- Hot reload: `src/ops/supervisor.ts` restarts worker, gateway and ops (SIGTERM first) 3 s after `src/` or `.build-id` stops changing; `.reload-hold` pauses it. A worker reload ends live runs, including ones waiting for the user (`WORKER_SHUTDOWN`). `scripts/apply-patch.sh` recreates containers only for compose/dependency/supervisor changes.
-- Auto-update (`src/ops/updater.ts`, every `AUTO_UPDATE_INTERVAL_MIN`): only when the checkout is on `claude/updates`, clean, and the update is a fast-forward; waits (30 min max) for RUNNING applications and pauses the run queue; installs and migrates as needed; rolls back the pulled commits if a healthy stack is unhealthy 2 min later (migrations stay). It cannot recreate containers or build images: that is recorded as "needs manual restart". Never pushes, never touches another branch.
+- Hot reload: `src/ops/supervisor.ts` restarts worker, gateway and ops (SIGTERM first) 3 s after `src/` or `.build-id` stops changing; `.reload-hold` pauses it. The worker gets `DRAIN_MAX_MS` + 10 s to exit (it drains, see below) before SIGKILL; gateway and ops 15 s. `scripts/apply-patch.sh` recreates containers only for compose/dependency/supervisor changes.
+- Drain ("Updates never kill runs"; `worker/drain.ts`, decisions in pure `domain/drain-plan.ts`): on SIGTERM, or a request from ops over Redis (`lib/worker-drain.ts`, `worker/drain-watch.ts`), the worker stops claiming runs. Waiting runs are parked as prepared at once ("Paused for an update — tap Open & finish"). Running ones get `DRAIN_RUNNING_GRACE_MS` (120 s) to reach a handoff (parked immediately; no automatic submission is started while draining) or finish; then one that never involved the user is queued again once (event metadata `WORKER_RESTART_REQUEUED`, payload `restartRequeued`), otherwise parked. Submit pressed or on record: never parked or queued; `SUBMIT_UNKNOWN` rules apply. Bounded by `DRAIN_MAX_MS` (180 s). Logs `worker.drain` (counts only), records "Paused N waiting applications for the update" in `ops_events`, and sends each affected user one non-urgent push. A Docker stop or restart is only safe with a long enough timeout: the worker's `stop_grace_period` is 200 s; autoheal restarts (unhealthy worker) still use 20 s, and the Fix button drains first.
+- Auto-update (`src/ops/updater.ts`, every `AUTO_UPDATE_INTERVAL_MIN`): only when the checkout is on `claude/updates`, clean, and the update is a fast-forward; pauses the run queue and has the worker drain before touching files (no waiting for runs to end; an unanswered request is logged and the update goes on); installs and migrates as needed; rolls back the pulled commits if a healthy stack is unhealthy 2 min later (migrations stay). It cannot recreate containers or build images: that is recorded as "needs manual restart". Never pushes, never touches another branch.
 
 Security:
 - `ops-docker-proxy` (`CONTAINERS=1 IMAGES=1 POST=0 ALLOW_RESTARTS=1 ALLOW_LOGS=1`, so container logs are readable) is separate from the worker's proxy so ops cannot create, start or exec. It CAN read every container's environment and logs, and restart/stop/kill any container on the host. `src/ops/docker.test.ts` pins the calls.

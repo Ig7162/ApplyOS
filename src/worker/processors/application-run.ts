@@ -14,6 +14,8 @@ import { announcePrepared, getParkAfterMinutes, loadPrepared, savePrepared, type
 import { getOvernightSettings, overnightHoldDelay } from "@/db/overnight";
 import { getFreeSlotAfterMinutes } from "@/db/free-slot";
 import { parksAtHandoff } from "@/domain/overnight";
+import { decideDrain, PAUSED_FOR_UPDATE_NOTE } from "@/domain/drain-plan";
+import type { DrainController } from "../drain";
 import { slotReleaser } from "./free-slot";
 import { getApprovedTailoredId, getResumeFacts, getTailoringState } from "@/db/tailored-resumes";
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
@@ -90,7 +92,7 @@ export interface RunDeps {
   storage?: ObjectStorage;
   /** How long an automatic submission waits for the site's confirmation (default 30s). */
   confirmTimeoutMs?: number;
-  /** Aborted on SIGTERM so in-flight runs fail as WORKER_SHUTDOWN. */
+  /** Runs being driven by this process, so shutdown can stop what the drain did not. */
   active: Map<string, AbortController>;
   recheckIntervalMs?: number;
   /** How long one "Free the slot" minute lasts (tests shorten it). */
@@ -101,6 +103,8 @@ export interface RunDeps {
   now?: () => Date;
   /** Aborted once shutdown starts, to catch a run claimed after abortAllRuns() already ran. */
   shutdown?: AbortSignal;
+  /** Set when the worker may be restarted under its runs (drain.ts): they are parked or queued again, not lost. */
+  drain?: DrainController;
 }
 
 class RunAbort extends Error {
@@ -109,6 +113,8 @@ class RunAbort extends Error {
   }
 }
 
+/** How soon the restarted worker picks up a run that was queued again for it. */
+const RESTART_REQUEUE_DELAY_MS = 5000;
 /** Transient failures re-queue the run this many times (so 5 tries in all), with exponential backoff from 15 s. */
 export const MAX_AUTO_RETRIES = 4;
 export const RETRY_BASE_DELAY_MS = 15_000;
@@ -188,6 +194,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     await job.moveToDelayed(Date.now() + (app.fastLane ? FAST_LANE_RECHECK_MS : CAPACITY_RECHECK_MS), token);
     throw new DelayedError();
   };
+  // Restarting: nothing new is started. The next worker takes it.
+  if (d.drain?.draining()) await waitForSlot();
   // Queued for tonight: only inside the user's window, once the overnight scheduler released it for this night.
   if (app.overnightHold) {
     const now = d.now?.() ?? new Date();
@@ -464,6 +472,45 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     to: "FAILED", code: "AUTOMATION_ERROR", reason: "Automation ended without a result",
   };
 
+  // The worker is restarting (drain-plan.ts decides; this does it).
+  let drainParked = false;
+  let drainRequeue = false;
+  const drainAction = (state: "RUNNING" | "AWAITING_HUMAN") =>
+    decideDrain({
+      state, pressedSubmit, humanInvolved: everAwaited || prior?.humanTouched === true,
+      restartRequeued: payload.restartRequeued === true, graceExpired: d.drain?.graceExpired() ?? false, maxExpired: false,
+    });
+  /** Parks because of the restart, saying so on the prepared application. */
+  const parkForRestart = async (page: PageLike, reason: HumanReason, humanTouched: boolean): Promise<boolean> => {
+    const notes = gateNotes;
+    gateNotes = [PAUSED_FOR_UPDATE_NOTE, ...notes.filter((n) => n !== PAUSED_FOR_UPDATE_NOTE)];
+    const parked = await park(page, reason, humanTouched);
+    if (parked) drainParked = true;
+    else gateNotes = notes;
+    return parked;
+  };
+  const joined = d.drain?.join(app.userId, {
+    // A running application that is past its grace. Waiting ones are parked from inside their wait.
+    expire: async () => {
+      if (ac.signal.aborted || current !== "RUNNING") return;
+      const action = drainAction("RUNNING");
+      if (action === "REQUEUE") {
+        // Read again from the database: unreadable counts as pressed, and the run is left alone.
+        if (await getAutoSubmitAttempt(d.db, id).then((a) => a !== null, () => true)) return;
+        drainRequeue = true;
+      } else if (action === "PARK") {
+        // Reopened and not on a page yet: the earlier prepared application still holds the answers.
+        if (pageRef) await parkForRestart(pageRef, "UNKNOWN_FIELD", everAwaited);
+        else if (prior) drainParked = true;
+      } else {
+        return;
+      }
+      if (ac.signal.aborted || current !== "RUNNING") return;
+      abortWith("WORKER_SHUTDOWN", "Worker is restarting");
+    },
+    end: () => abortWith("WORKER_SHUTDOWN", "Worker is shutting down"),
+  });
+
   try {
     const secret = deriveRunnerSecret(d.env.RUNNER_SECRET_KEY, id, attempt);
     const spec = buildRunnerContainerSpec({
@@ -709,7 +756,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
       // The page to review, with automatic submission on: the gate decides between one Submit press and the handoff.
       let detail = step.detail;
-      if (autoSubmitOn && d.storage && step.reason === "FINAL_REVIEW" && step.submit && !autoTried) {
+      if (autoSubmitOn && d.storage && step.reason === "FINAL_REVIEW" && step.submit && !autoTried && !d.drain?.draining()) {
         autoTried = true;
         const auto = await untilAborted(
           autoSubmit({
@@ -739,6 +786,15 @@ export async function processApplicationRun(job: Job, token: string | undefined,
               break;
             }
           }
+        }
+      }
+
+      // Restarting: this worker cannot hold the wait, so the form is parked now.
+      if (d.drain?.draining() && drainAction("AWAITING_HUMAN") === "PARK") {
+        await report.flush();
+        if (await untilAborted(parkForRestart(page, step.reason, everAwaited), ac.signal)) {
+          outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
+          break;
         }
       }
 
@@ -872,7 +928,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
               }
             : {}),
           idle: { ms: parkAfterMs, lastActivityAt: () => activeAt },
-          release,
+          release: async () => {
+            if (d.drain?.draining() && drainAction("AWAITING_HUMAN") === "PARK") return parkForRestart(page, step.reason, true);
+            return release ? release() : false;
+          },
           isResolved: step.isResolved, page, attempt, timeoutMs: d.env.HUMAN_WAIT_TIMEOUT_MS, signal: ac.signal, startId,
         }),
         ac.signal,
@@ -919,6 +978,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     clock.pause();
     // A confirmed submission stands, whatever was thrown after it.
     if (autoConfirmed || userConfirmed) outcome = { to: "SUBMITTED" };
+    // Parked for a restart, then stopped (not cancelled): it ends as prepared.
+    else if (drainParked && outcome.to === "FAILED" && outcome.code === "WORKER_SHUTDOWN") {
+      outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
+    }
     // Confirmed only later (the user solved what was in the way): the evidence should say so.
     else if (outcome.to === "SUBMITTED" && userClaimId) {
       await recordSubmitOutcome(d.db, app.userId, userClaimId, { confirmed: true, afterKey: null }).catch(() => log.warn("could not record the confirmation"));
@@ -932,7 +995,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     // Transient failures (network, runner start) are re-queued automatically, but never once a human has been involved
     // in this attempt, and never once Submit was pressed automatically (now or in an earlier attempt: the database
     // refuses that too), so a re-run cannot double-submit.
-    let retryNote: string | undefined;
+    let requeue: { note: string; metadata: Record<string, unknown>; payload: typeof payload; delayMs: number } | undefined;
     if (outcome.to === "FAILED" && !pressedSubmit) {
       // An earlier attempt's press counts too; unreadable means "do not retry".
       pressedSubmit = await getAutoSubmitAttempt(d.db, id).then((a) => a !== null, () => true);
@@ -941,12 +1004,18 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       const cls = classifyRunFailure(outcome.code, outcome.reason);
       const tries = autoRetries + 1;
       const canRetry = cls.transient && !everAwaited && !pressedSubmit && autoRetries < MAX_AUTO_RETRIES && !ac.signal.aborted;
+      const restart = drainRequeue && outcome.code === "WORKER_SHUTDOWN" && !everAwaited && !pressedSubmit;
       // A cancel the watcher has not seen yet must not be undone by an automatic re-queue.
-      if (canRetry && (await d.redis.exists(cancelRequestKey(id, attempt))) === 1) {
+      if ((canRetry || restart) && (await d.redis.exists(cancelRequestKey(id, attempt))) === 1) {
         outcome = { to: "FAILED", code: "CANCELLED", reason: "Cancelled by user" };
+      } else if (restart) {
+        const note = "Paused for an update; queued again automatically";
+        requeue = { note, metadata: { event: "WORKER_RESTART_REQUEUED" }, payload: { ...payload, restartRequeued: true }, delayMs: RESTART_REQUEUE_DELAY_MS };
+        outcome = { to: "FAILED", code: "WORKER_SHUTDOWN", reason: note };
       } else if (canRetry) {
-        retryNote = `Transient ${cls.code}; retrying automatically (try ${tries} of ${MAX_AUTO_RETRIES + 1})`;
-        outcome = { to: "FAILED", code: cls.code, reason: toSingleLineReason(`${retryNote}: ${outcome.reason}`) };
+        const note = `Transient ${cls.code}; retrying automatically (try ${tries} of ${MAX_AUTO_RETRIES + 1})`;
+        requeue = { note, metadata: { autoRetry: tries }, payload: { ...payload, autoRetries: tries }, delayMs: retryDelayMs(autoRetries) };
+        outcome = { to: "FAILED", code: cls.code, reason: toSingleLineReason(`${note}: ${outcome.reason}`) };
       } else if (cls.code === "NETWORK_ERROR") {
         const netCode = /net::(ERR_[A-Z_]+)/.exec(outcome.reason)?.[1];
         outcome = { to: "FAILED", code: "NETWORK_ERROR", reason: `${networkFailureMessage(tries)}${netCode ? ` Last error: ${netCode}.` : ""}` };
@@ -963,6 +1032,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       snapshotKey: submittedShot,
     });
     await timeline.close();
+    let recorded = false;
     try {
       if (outcome.to === "SUBMITTED") {
         await transitionApplication(d.db, {
@@ -977,8 +1047,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           failureCode: outcome.code, failureReason: outcome.reason, expectedAttempt: attempt, onCommitted: publish,
         });
       }
+      recorded = true;
     } catch (e) {
-      retryNote = undefined;
+      requeue = undefined;
       // Already moved on (cancelled by the web app, failed by the reaper): that record stands.
       if (e instanceof TransitionConflictError) log.info({ to: outcome.to }, "final status was already recorded elsewhere");
       else log.error({ err: e }, "could not record final status; reconciler will clean up");
@@ -995,9 +1066,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not announce a prepared application");
         return 0;
       });
-      // Waited on: say this one is ready, and open it. Others get the count.
-      if (app.fastLane && parkedForReview) notify(readyMessage(pushRef, true));
-      else if (ready > 0) notify(preparedMessage(ready));
+      // Waited on: say this one is ready, and open it. Others get the count. A restart sends one push per user instead.
+      if (!drainParked && app.fastLane && parkedForReview) notify(readyMessage(pushRef, true));
+      else if (!drainParked && ready > 0) notify(preparedMessage(ready));
     }
     clearInterval(heartbeat);
     await d.redis.del(heartbeatKey(id)).catch((e: unknown) => log.warn({ err: e }, "could not clear the heartbeat"));
@@ -1005,20 +1076,24 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     d.active.delete(id);
 
     // Re-queue only after teardown, so the next try never meets the old container (the name is fixed per application).
-    if (retryNote) {
+    let requeued = false;
+    if (requeue) {
       try {
-        const requeued = await transitionApplication(d.db, {
-          id, from: "FAILED", to: "QUEUED", actor: "SYSTEM", message: retryNote,
-          metadata: { autoRetry: autoRetries + 1 }, onCommitted: publish,
+        const next = await transitionApplication(d.db, {
+          id, from: "FAILED", to: "QUEUED", actor: "SYSTEM", message: requeue.note, metadata: requeue.metadata, onCommitted: publish,
         });
-        await job.updateData({ ...payload, attempt: requeued.attemptCount, autoRetries: autoRetries + 1 });
-        await job.moveToDelayed(Date.now() + retryDelayMs(autoRetries), token);
+        await job.updateData({ ...requeue.payload, attempt: next.attemptCount });
+        await job.moveToDelayed(Date.now() + requeue.delayMs, token);
         delayRun = true;
-        log.warn({ next: autoRetries + 1, delayMs: retryDelayMs(autoRetries) }, "transient failure; run re-queued");
+        requeued = true;
+        log.warn({ ...requeue.metadata, delayMs: requeue.delayMs }, "run re-queued");
       } catch (e) {
-        log.error({ err: e }, "could not finish re-queueing after a transient failure; the reaper or the user retry will pick it up");
+        log.error({ err: e }, "could not finish re-queueing; the reaper or the user retry will pick it up");
       }
     }
+    joined?.leave(
+      drainParked && recorded && outcome.to === "FAILED" && outcome.code === "PREPARED" ? "parked" : drainRequeue && requeued ? "requeued" : "done",
+    );
   }
   if (delayRun) throw new DelayedError();
 }

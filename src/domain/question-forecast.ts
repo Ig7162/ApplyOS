@@ -11,7 +11,7 @@ import { compatible, isLearnableQuestion, learnedKindSchema, type LearnedAnswer,
 
 export const MAX_FORECAST = 12;
 
-export type PastEntry = Pick<FillReportEntry, "label" | "kind" | "required" | "outcome" | "source">;
+export type PastEntry = Pick<FillReportEntry, "label" | "kind" | "required" | "outcome" | "source" | "options">;
 
 /** One past report, newest first in the list given to `forecastQuestions`. */
 export interface PastReport {
@@ -40,7 +40,7 @@ export function siteMatch(targetUrl: string, pastUrl: string): "host" | "ats" | 
 }
 
 /** Would the profile and saved common answers fill it? Options are not known, so a plain text answer counts too. */
-function profileAnswers(e: PastEntry, answers: CandidateAnswers): boolean {
+export function profileAnswers(e: PastEntry, answers: CandidateAnswers): boolean {
   return [e.kind, "text"].some((kind) => {
     const result = mapField({ key: "forecast", label: e.label, kind: kind as FieldKind, required: e.required }, answers, null);
     return result.kind === "VALUE";

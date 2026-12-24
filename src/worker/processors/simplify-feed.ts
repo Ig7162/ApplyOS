@@ -28,11 +28,12 @@ export interface SimplifyFeedReport {
   closed: number;
   alerts: number;
   autoQueued: number;
+  firstHour: number;
   digests: number;
 }
 
 export async function runSimplifyFeed(deps: SimplifyFeedDeps): Promise<SimplifyFeedReport> {
-  const report: SimplifyFeedReport = { outcome: "unchanged", rows: 0, added: 0, closed: 0, alerts: 0, autoQueued: 0, digests: 0 };
+  const report: SimplifyFeedReport = { outcome: "unchanged", rows: 0, added: 0, closed: 0, alerts: 0, autoQueued: 0, firstHour: 0, digests: 0 };
   const now = deps.now();
   const source = await ensureSimplifySource(deps.db);
   if (source.backoffUntil && source.backoffUntil > now) return { ...report, outcome: "backing_off" };
