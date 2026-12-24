@@ -33,7 +33,8 @@
     "dev:outreach-seed": "tsx --env-file=.env scripts/dev/outreach-seed.ts",
     "dev:enqueue": "tsx --env-file=.env scripts/dev/enqueue.ts",
     "dev:token": "tsx --env-file=.env scripts/dev/token.ts",
-    "dev:signal": "tsx --env-file=.env scripts/dev/signal.ts"
+    "dev:signal": "tsx --env-file=.env scripts/dev/signal.ts",
+    "dev:snapshot-fixture": "tsx --env-file=.env scripts/dev/snapshot-fixture.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",

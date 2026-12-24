@@ -17,10 +17,17 @@ export interface AskOptions {
 /** An interactive call moves on rather than sleeping longer than this for a rate limit. */
 export const INTERACTIVE_MAX_WAIT_MS = 8_000;
 
+/** Where classified intents are kept (ioredis satisfies it). */
+export interface AiCache {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, mode: "EX", ttlSeconds: number): Promise<unknown>;
+}
+
 /** What the filler's AI step needs for one run. */
 export interface AiSession {
   context: AiContext;
   facts: KnownFacts;
+  cache?: AiCache;
   ask(task: AiTask, messages: ChatMessage[], maxTokens: number, signal: AbortSignal, options?: AskOptions): Promise<AskResult>;
   /** Tokens per minute of the provider tried first for `task`; undefined = no token budget. Batches are cut to fit it. */
   tokenBudget?(task: AiTask): number | undefined;
@@ -40,7 +47,7 @@ export interface AiRuntime {
 }
 
 /** Null when no provider is configured: the AI step then does not exist. */
-export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: CounterRedis; clock: Clock; timeoutMs?: number }): AiRuntime | null {
+export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: CounterRedis & Partial<AiCache>; clock: Clock; timeoutMs?: number }): AiRuntime | null {
   if (providersFor(env, "FAST").length === 0) return null;
   const pacers: Partial<Record<ProviderName, Pacer>> = {
     groq: new Pacer({ requestsPerMinute: env.GROQ_RPM, tokensPerMinute: env.GROQ_TPM }, deps.clock),
@@ -52,9 +59,11 @@ export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: Cou
       let calls = 0;
       const byProvider: Partial<Record<ProviderName, number>> = {};
 
+      const { get, set } = deps.redis;
       return {
         context,
         facts,
+        ...(get && set ? { cache: { get: get.bind(deps.redis), set: set.bind(deps.redis) } } : {}),
         usage: () => ({ calls, byProvider: { ...byProvider } }),
         tokenBudget: (task) => (providersFor(env, task)[0]?.name === "groq" ? env.GROQ_TPM : undefined),
         async ask(task, messages, maxTokens, signal, options) {

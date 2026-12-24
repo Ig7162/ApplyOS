@@ -1,11 +1,13 @@
 import { FormNotFoundError } from "./form-not-found";
 import { isBesideSignature, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
-import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, matchOption, pronounCandidates, type FieldKind } from "@/domain/form-field-mapping";
+import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, matchOption, pronounCandidates, ruleChoice, type FieldKind } from "@/domain/form-field-mapping";
 import type { Place } from "@/domain/location-suggestions";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
+import { intentLabels } from "../ai/intent";
+import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { fixField, withFieldFix } from "./field-fix";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import { withCoverLetter, type CoverSlot } from "./cover-letter";
@@ -274,7 +276,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot: keepStructure }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
 
@@ -406,6 +408,16 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       const filledNow: { field: LeverField; plan: Plan }[] = [];
       const fromPast = new Map<string, string>();
       const coverFields: LeverField[] = [];
+      // Wordings no rule knows: the model may name which rule's question they ask (never the answer).
+      const via = await intentLabels(
+        ai,
+        profile.answers,
+        fields
+          .filter((f) => !f.filled && !isEeoName(f.name) && f.name !== "location" && !FIXED_LABELS[f.name])
+          .map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options })),
+        { signal, log },
+      );
+      const viaIntent = new Set<string>();
       for (const f of fields) {
         signal.throwIfAborted();
         if (isResume(f)) continue;
@@ -418,6 +430,14 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           continue;
         }
         let plan: Plan = f.kind === "file" ? (f.required ? { kind: "HUMAN" } : { kind: "SKIP" }) : planLeverField(f, profile, eeo ?? null, isBesideSignature(fields.map((x) => x.label), fields.indexOf(f)));
+        const canonical = via.get(f.selector);
+        if (plan.kind === "HUMAN" && canonical) {
+          const again = planLeverField({ ...f, label: canonical }, profile, eeo ?? null, false);
+          if (again.kind !== "HUMAN" && again.kind !== "SKIP") {
+            plan = again;
+            viaIntent.add(f.selector);
+          }
+        }
         // A parked form's own answer beats the rules.
         const hit = f.kind === "file" ? null : (prepared?.({ ...f, label: FIXED_LABELS[f.name] ?? f.label }) ?? null);
         const saved = hit ? planFromHit(f, hit) : null;
@@ -446,6 +466,36 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           // A location that could not be chosen is always shown to the human: typed text alone is not an answer.
           degrade(f, e, f.required || plan.kind === "LOCATION");
         }
+      }
+
+      // ---- the saved answer is worded unlike every option ----
+      const equivalents = fields.flatMap((f): EquivalenceItem[] => {
+        const outcome = outcomes.get(f.selector)?.outcome;
+        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || isEeoName(f.name) || f.name === "location") return [];
+        if (f.kind !== "select" && f.kind !== "radio") return [];
+        const label = FIXED_LABELS[f.name] ?? via.get(f.selector) ?? f.label;
+        if (/\bclearance\b/i.test(label)) return [];
+        const choice = ruleChoice({ key: f.selector, label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}) }, profile.answers);
+        if (!choice) return [];
+        return [
+          {
+            key: f.selector,
+            choice,
+            options: f.options,
+            apply: async (option) => {
+              const box = f.optionSelectors?.[(f.options ?? []).indexOf(option)];
+              if (f.kind === "radio" && !box) throw new ActionError("NO_OPTION");
+              const plan: Plan = f.kind === "select" ? { kind: "SELECT", value: option } : { kind: "CHECK", selectors: [box ?? ""] };
+              await apply(f, plan);
+              filledNow.push({ field: f, plan });
+            },
+          },
+        ];
+      });
+      const matched = await runEquivalenceStep(ai, equivalents, { signal, log });
+      for (const selector of matched.keys()) {
+        outcomes.set(selector, { outcome: "FILLED" });
+        needHuman.delete(selector);
       }
 
       // ---- verify once, refill once (late resume parsing or hydration can overwrite) ----
@@ -576,8 +626,13 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         // AI answers were reported by the AI step itself.
         if (report && o.outcome !== "AI_ANSWERED" && !o.outcome.startsWith("COVER_")) {
           const [outcome, source, value] = reviewOf(f, o.outcome);
-          report(reportEntry({ label: FIXED_LABELS[f.name] ?? f.label, kind: f.kind, required: f.required, outcome, source: isEeoName(f.name) ? "eeo" : source, value }));
+          report(reportEntry({
+            label: FIXED_LABELS[f.name] ?? f.label, kind: f.kind, required: f.required, outcome, source: isEeoName(f.name) ? "eeo" : source, value,
+            intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
+            matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
+          }));
         }
+        if (!isEeoName(f.name)) await keepStructure?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });
       }
       log("lever.summary", counts);
       for (const [selector, answerId] of fromPast) if (outcomes.get(selector)?.outcome === "FILLED") learned?.used(answerId);

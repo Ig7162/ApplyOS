@@ -13,6 +13,8 @@ protected() {
     src/ops/* | src/gateway/* | src/worker/docker/* | src/db/schema.ts | src/proxy.ts) return 0 ;;
     src/domain/ai-answer* | src/domain/resume-lint* | src/domain/application-status* | src/db/application-transitions*) return 0 ;;
     src/lib/github* | src/lib/improvement-* | src/lib/logger.ts | src/lib/storage*) return 0 ;;
+    # What may be sent to the classifier and matcher, and what a failure snapshot may keep.
+    src/domain/question-intent* | src/domain/option-equivalence* | *failure-snapshot* | src/worker/ai/intent*) return 0 ;;
     docs/self-improving.md) return 0 ;;
     *) return 1 ;;
   esac

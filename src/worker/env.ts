@@ -36,6 +36,8 @@ const schema = z.object({
   BUILD_ID: blankAsUnset(z.string().trim().optional()),
   /** Key-moment screenshots of a run (personal data, 30-day retention). Off unless set to true. */
   RUN_SNAPSHOTS: bool,
+  /** Keep the structure (never values) of fields that could not be filled, for test fixtures. */
+  FAILURE_SNAPSHOTS: blankAsUnset(boolDefaultTrue),
   /** Proxy that every runner browser must use. Required in production; the runner network has no other way out. */
   RUNNER_EGRESS_PROXY: z.string().url().optional(),
   /** Hosts Chromium may reach directly, `;` separated (dev: the fixture site). Must stay empty in production. */

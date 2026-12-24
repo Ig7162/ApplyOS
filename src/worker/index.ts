@@ -4,6 +4,7 @@ import { Worker } from "bullmq";
 import { chromium } from "playwright-core";
 import { db } from "@/db";
 import { deleteOldRunReports } from "@/db/run-reports";
+import { deleteOldFailureSnapshots } from "@/db/failure-snapshots";
 import { deleteOldRunSteps } from "@/db/run-timeline";
 import { expirePreparedAnswers } from "@/db/prepared";
 import { deleteOldScreenshots } from "@/db/submissions";
@@ -197,6 +198,7 @@ async function main() {
       await runReconcile({ db, redis, runQueue, docker, env, log: logger }).catch((e) => logger.error({ err: e }, "reconcile failed"));
       await runHandoffKillerPush({ db, redis, push, keyring: reportKeyring() }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "handoff killer reminder failed"));
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));
+      await deleteOldFailureSnapshots(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "failure snapshot retention failed"));
       await expirePreparedAnswers(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "prepared answer retention failed"));
       await deleteOldScreenshots(db, (key) => storage.delete(key)).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "screenshot retention failed"));
       await deleteOldRunSteps(db, (key) => storage.delete(key)).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "run timeline retention failed"));

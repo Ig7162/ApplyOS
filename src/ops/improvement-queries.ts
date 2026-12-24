@@ -4,6 +4,7 @@
  */
 import { gte } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
+import { listRecentFailureSnapshots } from "@/db/failure-snapshots";
 import { applications, runReports, users } from "@/db/schema";
 import { reportCountsSchema } from "@/domain/fill-report";
 import type { DigestApplication, DigestInput } from "@/lib/improvement-digest";
@@ -16,7 +17,7 @@ function hostOf(url: string): string {
   }
 }
 
-export async function collectDigestFacts(db: Db, since: Date): Promise<Pick<DigestInput, "applications" | "reports" | "privateTerms">> {
+export async function collectDigestFacts(db: Db, since: Date): Promise<Pick<DigestInput, "applications" | "reports" | "privateTerms" | "snapshots">> {
   const rows = await db
     .select({
       id: applications.id,
@@ -47,5 +48,7 @@ export async function collectDigestFacts(db: Db, since: Date): Promise<Pick<Dige
 
   // Only ever used to REMOVE these from page labels.
   const people = await db.select({ name: users.name, email: users.email }).from(users);
-  return { applications: apps, reports, privateTerms: people.flatMap((p) => [p.name, p.email].filter((v): v is string => Boolean(v))) };
+  // Without their owners.
+  const snapshots = await listRecentFailureSnapshots(db, since);
+  return { applications: apps, reports, snapshots, privateTerms: people.flatMap((p) => [p.name, p.email].filter((v): v is string => Boolean(v))) };
 }

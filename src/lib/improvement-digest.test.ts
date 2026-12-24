@@ -121,3 +121,21 @@ it("stays under the size cap", () => {
   expect(digest.text).toContain("cut at the size limit");
   expect(new TextEncoder().encode(buildImprovementDigest(input({ logs })).text).length).toBeLessThanOrEqual(DIGEST_MAX_BYTES);
 });
+
+describe("failure snapshots in the digest", () => {
+  const snapshot = (id: string, host: string, text: string) => ({
+    id, ats: "greenhouse", host, label: `Team ${id}`, kind: "select", outcome: "DEGRADED:NO_OPTION",
+    structure: { tag: "div", children: [{ tag: "label", text }] },
+  });
+  const base = { generatedAt: new Date("2026-12-24T03:00:00Z"), applications: [], reports: [], logs: [], logsRead: true, privateTerms: ["Zelda Quimby"] };
+
+  it("includes at most ten, cleaned, inside the size cap", () => {
+    const many = Array.from({ length: 14 }, (_, i) => snapshot(`s${i}`, `h${i}.example.com`, "Zelda `@team` <b>"));
+    const { text } = buildImprovementDigest({ ...base, snapshots: many });
+    expect(text.match(/\| snapshot s/g)).toHaveLength(10);
+    expect(text).not.toMatch(/Zelda|`|<b>|@team/);
+    const small = buildImprovementDigest({ ...base, snapshots: many }, 900).text;
+    expect(new TextEncoder().encode(small).length).toBeLessThanOrEqual(900);
+    expect(small).toContain("| snapshot s0");
+  });
+});

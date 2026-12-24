@@ -39,6 +39,11 @@ it("allows ordinary fixes and refuses protected or outside paths", () => {
     "src/ops/updater.ts",
     "src/lib/improvement-digest.ts",
     "src/domain/ai-answer.ts",
+    "src/domain/question-intent.ts",
+    "src/domain/option-equivalence.ts",
+    "src/domain/failure-snapshot.ts",
+    "src/worker/automation/failure-snapshot.ts",
+    "src/worker/ai/intent.ts",
     "src/ü\"/auth.ts",
   ]) {
     expect(guard(["src/a.ts", file]), file).toBe(1);

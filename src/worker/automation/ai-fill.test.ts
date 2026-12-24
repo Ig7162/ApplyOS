@@ -91,6 +91,7 @@ describe("Greenhouse with the AI step", () => {
     const fake = createFakeGreenhousePage(greenhouse());
     const { ai, sent } = makeAi((r) => {
       const data = r.body.messages[1]?.content ?? "";
+      if (r.body.messages[0]?.content.startsWith("You classify")) return completion(JSON.stringify({ answers: [] }));
       return data.includes('"questions"') ? model(data.includes("Days") ? "Days" : "Yes")(r) : model("")(r);
     });
     const r = await run(createGreenhouseFiller(fast), fake.page, GH_URL, ai);
@@ -103,7 +104,9 @@ describe("Greenhouse with the AI step", () => {
     expect(r.handoffs.map((h) => h.reason)).toEqual(["UNKNOWN_FIELD", "FINAL_REVIEW"]);
     expect(r.handoffs.at(-1)?.detail).toContain("AI drafted");
     expect(r.handoffs.at(-1)?.detail).toContain(WHY);
-    expect(sent.filter((s) => s.url.includes("groq"))).toHaveLength(1);
+    // One classifier call for the unfamiliar wordings, one for the choices.
+    const groq = sent.filter((s) => s.url.includes("groq"));
+    expect(groq.map((s) => s.body.messages[0]?.content.startsWith("You classify"))).toEqual([true, false]);
     expect(sent.filter((s) => s.url.includes("googleapis"))).toHaveLength(1);
     expect(JSON.stringify(sent.map((s) => s.body))).not.toContain("Arbitration");
     expect(r.logged).toContain('"outcome":"AI_DRAFT"');

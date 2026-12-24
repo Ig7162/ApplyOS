@@ -37,6 +37,10 @@ export const fillReportEntrySchema = z.object({
   /** Option texts of a choice field (page text, never an answer). */
   options: z.array(z.string().max(REPORT_OPTION_MAX)).max(REPORT_MAX_OPTIONS).optional(),
   fix: fixSchema.optional(),
+  /** The rule was reached by classifying the question's wording (question-intent.ts). */
+  intent: z.boolean().optional(),
+  /** The saved answer was matched to an option worded differently (option-equivalence.ts). */
+  matched: z.literal("equivalence").optional(),
 });
 export type FillReportEntry = z.infer<typeof fillReportEntrySchema>;
 export const fillReportEntriesSchema = z.array(fillReportEntrySchema).max(REPORT_MAX_ENTRIES);
@@ -80,7 +84,7 @@ export function sanitizeReportValue(input: ReportValueInput): string | undefined
 }
 
 /** A validated, sanitized entry. Every filler builds its entries with this. */
-export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined }): FillReportEntry {
+export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined }): FillReportEntry {
   const label = truncate(input.label.replace(/\s+/g, " ").trim(), REPORT_LABEL_MAX);
   // A rule only ever fills an agreement when the user opted in, so say so: the review lists these apart.
   const acks = input.outcome === "FILLED" && (input.source === "saved_answer" || input.source === "profile") ? ackCategories({ label: input.label }) : [];
@@ -94,6 +98,8 @@ export function reportEntry(input: ReportValueInput & { required: boolean; optio
     ...(value !== undefined ? { value } : {}),
     ...(input.options && input.outcome !== "SKIPPED" && acks.length === 0 && input.source !== "eeo" && !isEeoLabel(input.label) ? { options: input.options } : {}),
     ...(input.fix ? { fix: input.fix } : {}),
+    ...(input.intent ? { intent: true } : {}),
+    ...(input.matched ? { matched: input.matched } : {}),
   };
 }
 

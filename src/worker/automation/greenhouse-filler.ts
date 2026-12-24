@@ -1,7 +1,7 @@
 import { FormNotFoundError } from "./form-not-found";
 import { gotoWithRetry } from "./navigation";
 import { isBesideSignature } from "@/domain/acknowledgments";
-import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, matchLanguageOptions, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
+import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, matchLanguageOptions, ruleChoice, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
 import type { EeoPick } from "@/domain/eeo-mapping";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedHit } from "@/domain/learned-answers";
@@ -10,6 +10,8 @@ import { chooseSavedOption } from "@/domain/saved-choice";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
 import { detectCaptcha } from "./detect";
+import { intentLabels } from "../ai/intent";
+import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import { withCoverLetter, type CoverSlot } from "./cover-letter";
 import { ActionError, GuardedActor, RESUME_FILE_GROUP, type ActorConfig, type MenuDiag, type MenuVia } from "./greenhouse/actions";
@@ -242,7 +244,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
       const actor = new GuardedActor(page, actorConfig);
@@ -472,6 +474,15 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         }
       }
 
+      // Wordings no rule knows: the model may name which rule's question they ask (never the answer).
+      const via = await intentLabels(
+        ai,
+        profile.answers,
+        fields.filter((f) => !f.filled && !f.eeoSection).map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options })),
+        { signal, log },
+      );
+      const viaIntent = new Set<string>();
+
       const labels = fields.map((f) => f.label);
       for (const [index, f] of fields.entries()) {
         signal.throwIfAborted();
@@ -483,9 +494,19 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           coverFields.push(f);
           continue;
         }
-        let result: MappingResult = hasKind(f)
-          ? mapField({ ...toDescriptor(f), besideSignature: isBesideSignature(labels, index) }, profile.answers, eeo ?? null)
-          : mapCheckboxGroup(f, profile.answers);
+        const byRules = (g: RawField): MappingResult =>
+          hasKind(g)
+            ? mapField({ ...toDescriptor(g), besideSignature: isBesideSignature(labels, index) }, profile.answers, eeo ?? null)
+            : mapCheckboxGroup(g, profile.answers);
+        let result = byRules(f);
+        const canonical = via.get(f.selector);
+        if (result.kind === "NEEDS_HUMAN" && canonical) {
+          const again = byRules({ ...f, label: canonical });
+          if (again.kind === "VALUE") {
+            result = again;
+            viaIntent.add(f.selector);
+          }
+        }
         if (f.eeoSection || isEeoLabel(f.label)) eeoFields.add(f.selector);
         // What this form held when it was parked beats the rules; the rule answer is the fallback if it will not go in.
         const ruled = result;
@@ -552,6 +573,37 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           outcomes.set(f.selector, eeoFields.has(f.selector) ? { outcome: `DEGRADED:${e.code}` } : degraded(e));
           flagHuman(f);
         }
+      }
+
+      // ---- the saved answer is worded unlike every option ----
+      const equivalents: EquivalenceItem[] = fields.flatMap((f): EquivalenceItem[] => {
+        const outcome = outcomes.get(f.selector)?.outcome;
+        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || eeoFields.has(f.selector) || !hasKind(f)) return [];
+        if (f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
+        const rule = ruleChoice({ ...toDescriptor(f), label: via.get(f.selector) ?? f.label }, profile.answers);
+        const past = rule ? null : pastAnswer(f);
+        const choice = rule ?? (past && typeof past.value === "string" ? { rule: "past", values: [past.value] } : null);
+        if (!choice) return [];
+        return [
+          {
+            key: f.selector,
+            choice,
+            options: f.options,
+            ...(f.kind === "combobox" ? { loadOptions: () => actor.listComboboxOptions(f.selector) } : {}),
+            model: past === null,
+            apply: async (option) => {
+              if (f.kind === "combobox") await actor.pickComboboxBy(f.selector, option, (texts) => exactOptionIndex(texts, option), f.multi);
+              else await applyValue(f, { kind: "VALUE", value: option });
+              if (past) fromPast.set(f.selector, past.id);
+              filledNow.set(f.selector, { field: f, result: { kind: "VALUE", value: option } });
+            },
+          },
+        ];
+      });
+      const matched = await runEquivalenceStep(ai, equivalents, { signal, log });
+      for (const selector of matched.keys()) {
+        outcomes.set(selector, { outcome: "FILLED" });
+        needHuman.delete(selector);
       }
 
       // ---- verify and refill ONCE: a value the page wiped after we set it (hydration, controlled inputs) is set again ----
@@ -731,8 +783,13 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         // AI answers were reported by the AI step itself.
         if (report && o.outcome !== "AI_ANSWERED" && !o.outcome.startsWith("COVER_")) {
           const [outcome, source, value] = reviewOf(f, o.outcome);
-          report(reportEntry({ label: f.label, kind: f.kind, required: f.required, outcome, source: eeoFields.has(f.selector) || f.eeoSection ? "eeo" : source, value }));
+          report(reportEntry({
+            label: f.label, kind: f.kind, required: f.required, outcome, source: eeoFields.has(f.selector) || f.eeoSection ? "eeo" : source, value,
+            intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
+            matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
+          }));
         }
+        if (!eeoFields.has(f.selector) && !f.eeoSection) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });
         if (o.via !== undefined && o.diag !== undefined) log("greenhouse.menu_probe", { label: labelForLog(f.label), via: o.via, ...o.diag, expanded: o.diag.expanded ?? "absent" });
       }
       log("greenhouse.summary", counts);

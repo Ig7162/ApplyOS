@@ -1,8 +1,10 @@
+import { intentLabels } from "../ai/intent";
+import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { isBesideSignature } from "@/domain/acknowledgments";
 import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind } from "@/domain/ai-answer";
 import { isWorkdayFinishDetail, isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
-import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, normalizeLabel, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
+import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
@@ -284,6 +286,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const visited = new Set<string>([jobUrl]);
       const used = new Set<string>();
       const added = { education: 0, experience: 0 };
+      /** Fields whose rule was found by classifying the wording, and ones matched to a differently worded option. */
+      const viaIntent = new Set<string>();
+      const matchedKeys = new Set<string>();
       /** Fields filled from the user's past answer (field key -> answer id). */
       const fromPast = new Map<string, string>();
       let pastAnswers = ctx.learned?.answers ?? [];
@@ -903,6 +908,15 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               assignEntries(section, panels, history, onPage.assigned[section]);
             }
           }
+          // Wordings no rule knows: the model may name which rule's question they ask (never the answer).
+          const via = await intentLabels(
+            ai,
+            profile.answers,
+            fresh
+              .filter((f) => !f.filled && !f.entry && f.eeoSection !== true && !modelOnly.has(keyOf(f)) && !THIRD_PARTY.test(normalizeLabel(f.label)) && !OPEN_QUESTION.test(normalizeLabel(f.label)))
+              .map((f) => ({ key: keyOf(f), label: f.label, kind: f.kind, required: f.required, options: f.options })),
+            { signal, log },
+          );
           for (const f of fresh) {
             signal.throwIfAborted();
             const eeo = f.eeoSection === true || isEeoLabel(f.label);
@@ -913,6 +927,14 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             const special = current.step ? mapWorkdayField(f, { answers: profile.answers, eeo: ctx.eeo, step: current.step, assigned: onPage.assigned }) : null;
             if (special === "IGNORE") continue;
             let result: MappingResult = special ?? (modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f))));
+            const canonical = via.get(keyOf(f));
+            if (!special && canonical && result.kind === "NEEDS_HUMAN") {
+              const again = mapGeneric({ ...f, label: canonical }, ctx, false);
+              if (again.kind === "VALUE") {
+                result = again;
+                viaIntent.add(keyOf(f));
+              }
+            }
             // Workday's parsed guess in an entry is overwritten, once, with the saved value.
             const overwrite = f.entry !== undefined && result.kind === "VALUE" && !onPage.written.has(keyOf(f));
             // A value that appeared with the upload is the site's guess from the resume: our saved answer beats it.
@@ -960,6 +982,40 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               record(f, result.kind === "NEEDS_HUMAN" ? "NEEDS_HUMAN_MAPPER" : "SKIPPED", "none");
               if (!eeo && !f.entry) unanswered.set(keyOf(f), f);
             }
+          }
+          // ---- the saved answer is worded unlike every option ----
+          const equivalents = fresh.flatMap((f): EquivalenceItem[] => {
+            const key = keyOf(f);
+            const outcome = done.get(key)?.outcome;
+            if (outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") return [];
+            if (f.eeoSection === true || isEeoLabel(f.label) || f.entry || modelOnly.has(key) || THIRD_PARTY.test(normalizeLabel(f.label))) return [];
+            if (f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
+            const rule = ruleChoice({ key, label: via.get(key) ?? f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}) }, profile.answers);
+            const past = rule ? null : findLearned(f, pastAnswers);
+            const choice = rule ?? (past && typeof past.value === "string" ? { rule: "past", values: [past.value] } : null);
+            if (!choice) return [];
+            return [
+              {
+                key,
+                choice,
+                options: f.options,
+                ...(f.kind === "combobox" ? { loadOptions: () => actor.listComboboxOptions(f.selector) } : {}),
+                model: past === null,
+                apply: async (option) => {
+                  const result: MappingResult = { kind: "VALUE", value: option };
+                  if (f.kind === "combobox") await actor.pickComboboxBy(f.selector, option, (texts) => exactOptionIndex(texts, option), f.multi);
+                  else await apply(f, result);
+                  if (past) fromPast.set(key, past.id);
+                  results.set(key, result);
+                  record(f, "FILLED", past ? "past" : "rules", option);
+                },
+              },
+            ];
+          });
+          for (const key of (await runEquivalenceStep(ai, equivalents, { signal, log })).keys()) {
+            matchedKeys.add(key);
+            if (via.has(key)) viaIntent.add(key);
+            unanswered.delete(key);
           }
           if (fresh.length === 0) break;
         }
@@ -1126,7 +1182,16 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (pastId) ctx.learned?.used(pastId);
           log("generic.field", { label: labelForLog(d.field.label), kind: d.field.kind, required: d.field.required, filled: FILLED_OUTCOMES.has(d.outcome), outcome: d.outcome, source: d.source });
           // The model's answers were reported as they stuck.
-          if (report && d.outcome !== "AI_ANSWERED" && !d.outcome.startsWith("COVER_")) report(reportEntry({ label: d.field.label, kind: d.field.kind, required: d.field.required, ...reviewOf(d) }));
+          if (report && d.outcome !== "AI_ANSWERED" && !d.outcome.startsWith("COVER_")) {
+            report(reportEntry({
+              label: d.field.label, kind: d.field.kind, required: d.field.required, ...reviewOf(d),
+              intent: d.outcome === "FILLED" && viaIntent.has(key) && !fromPast.has(key),
+              matched: d.outcome === "FILLED" && matchedKeys.has(key) ? "equivalence" : undefined,
+            }));
+          }
+          if (!d.field.eeoSection && !isEeoLabel(d.field.label) && !d.field.entry) {
+            await ctx.snapshot?.({ selector: d.field.selector, label: d.field.label, kind: d.field.kind, outcome: d.outcome });
+          }
         }
 
         // ---------- move on ----------

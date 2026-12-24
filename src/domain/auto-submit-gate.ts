@@ -190,6 +190,9 @@ export function gateReasons(input: GateInput): string[] {
 
   const unsure = entries.filter((e) => e.outcome === "AI_FILLED" && e.confidence !== "high").map((e) => e.label);
   if (unsure.length > 0) reasons.push(`The AI wasn't sure about: ${names(unsure)}`);
+  // Answers reached by classifying a new wording, or by matching an option worded differently, wait for a human look.
+  const inferred = entries.filter((e) => FILLED.has(e.outcome) && (e.intent === true || e.matched === "equivalence")).map((e) => e.label);
+  if (inferred.length > 0) reasons.push(`Answered from a new wording, check these: ${names(inferred)}`);
   const drafts = entries.filter((e) => e.outcome === "AI_DRAFT").map((e) => e.label);
   if (!settings.allowAiEssays && drafts.length > 0) reasons.push(`AI-written answers need your review: ${names(drafts)}`);
 

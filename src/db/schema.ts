@@ -16,6 +16,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { LetterContent, LetterLint } from "../domain/cover-letter";
+import type { SnapshotNode } from "../domain/failure-snapshot";
 import type { OutcomeStage } from "../domain/outcomes";
 import type { OvernightSource } from "../domain/overnight";
 import type { SkillPlanStatus, StoredPlan } from "../domain/skill-plan";
@@ -1290,4 +1291,28 @@ export const applicationOutcomes = pgTable(
     check("application_outcomes_note_length", sql`${t.note} is null or length(${t.note}) <= 200`),
     check("application_outcomes_deadline_offer_only", sql`${t.offerDeadline} is null or ${t.stage} = 'OFFER'`),
   ],
+);
+
+/* -------------------------------------------------------------------------- */
+/* failure_snapshots                                                           */
+/* -------------------------------------------------------------------------- */
+
+/** The scrubbed DOM structure of a field that could not be filled. No values; kept 30 days. */
+export const failureSnapshots = pgTable(
+  "failure_snapshots",
+  {
+    id: id(),
+    /** Only so it goes when the account does. Never selected for the digest. */
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    ats: text("ats").notNull(),
+    host: text("host").notNull(),
+    label: text("label").notNull(),
+    kind: text("kind").notNull(),
+    outcome: text("outcome").notNull(),
+    structure: jsonb("structure").$type<SnapshotNode>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("failure_snapshots_created_idx").on(t.createdAt)],
 );

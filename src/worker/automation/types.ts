@@ -140,6 +140,14 @@ export interface ResumeSwap {
  */
 export type AutomationLog = (event: string, data?: Record<string, string | number | boolean | readonly string[]>) => void;
 
+export interface FailedField {
+  selector: string;
+  label: string;
+  kind: string;
+  /** The filler's outcome code; only failures are kept. */
+  outcome: string;
+}
+
 export interface FillerContext {
   page: PageLike;
   jobUrl: string;
@@ -182,6 +190,8 @@ export interface FillerContext {
   coverLetter?: CoverLetterSource;
   /** Records one field for the review screen. Build entries with `reportEntry` (it sanitizes values). Never log them. */
   report?: (entry: FillReportEntry) => void;
+  /** Keeps the page structure (no values) of a field that could not be filled (failure-snapshot.ts). Never throws. */
+  snapshot?: (field: FailedField) => Promise<void>;
   /** The AI step for fields the rules cannot answer. Absent = no AI (no provider configured). */
   ai?: AiSession;
   /** The user switched automatic submission on: the agent loop then also asks the model how sure it is. */

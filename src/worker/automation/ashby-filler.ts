@@ -6,6 +6,7 @@ import {
   isStartDateLabel,
   mapAcknowledgment,
   mapField,
+  ruleChoice,
   mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion,
   matchLanguageOptions,
   matchOption,
@@ -22,6 +23,8 @@ import type { CandidateAnswers } from "@/domain/candidate-answers";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
+import { intentLabels } from "../ai/intent";
+import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { AshbyActor } from "./ashby/actions";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import { withCoverLetter, type CoverSlot } from "./cover-letter";
@@ -285,7 +288,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, snapshot }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
       const actor = new AshbyActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("ashby.actor_stuck") });
@@ -385,8 +388,24 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       // Resume first: if the page reacts to the upload, the fill and verify passes below come after it.
       const labels = fields.map((f) => f.label);
       const fromPast = new Map<string, string>();
+      // Wordings no rule knows: the model may name which rule's question they ask (never the answer).
+      const via = await intentLabels(
+        ai,
+        profile.answers,
+        fields.filter((f) => !f.filled && !f.eeoSection).map((f) => ({ key: f.id, label: f.label, kind: f.kind, required: f.required, options: f.options })),
+        { signal, log },
+      );
+      const viaIntent = new Set<string>();
       const plans = fields.map((field, i) => {
-        const plan = planAshbyField(field, profile.answers, eeo, isBesideSignature(labels, i));
+        let plan = planAshbyField(field, profile.answers, eeo, isBesideSignature(labels, i));
+        const canonical = via.get(field.id);
+        if (plan.do === "human" && canonical) {
+          const again = planAshbyField({ ...field, label: canonical }, profile.answers, eeo, isBesideSignature(labels, i));
+          if (again.do !== "human" && again.do !== "skip") {
+            plan = again;
+            viaIntent.add(field.id);
+          }
+        }
         // A parked form's own answer beats the rules.
         const hit = plan.do === "resume" ? null : (prepared?.(field) ?? null);
         const saved = hit ? planFromHit(field, hit) : null;
@@ -449,6 +468,31 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       }
 
       slot.done();
+
+      // ---- the saved answer is worded unlike every option ----
+      const equivalents = fields.flatMap((f): EquivalenceItem[] => {
+        const outcome = outcomes.get(f.id)?.outcome;
+        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || f.kind !== "radio" || f.eeoSection || isEeoLabel(f.label)) return [];
+        const choice = ruleChoice({ key: f.id, label: via.get(f.id) ?? f.label, kind: "radio", required: f.required, ...(f.options ? { options: f.options } : {}) }, profile.answers);
+        if (!choice) return [];
+        return [
+          {
+            key: f.id,
+            choice,
+            options: f.options,
+            apply: async (option) => {
+              const plan: Plan = { do: "check", indexes: [(f.options ?? []).indexOf(option)] };
+              await apply(f, plan);
+              done.push({ field: f, plan });
+            },
+          },
+        ];
+      });
+      const matched = await runEquivalenceStep(ai, equivalents, { signal, log });
+      for (const id of matched.keys()) {
+        outcomes.set(id, { outcome: "FILLED" });
+        needHuman.delete(id);
+      }
 
       // ---- cover letter: only an approved one (cover-letter.ts) ----
       for (const f of coverFields) {
@@ -584,8 +628,13 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         // AI answers were reported by the AI step itself.
         if (report && o.outcome !== "AI_ANSWERED" && !o.outcome.startsWith("COVER_")) {
           const [outcome, source, value] = reviewOf(f, o.outcome);
-          report(reportEntry({ label: f.label, kind: f.kind, required: f.required, outcome, source: f.eeoSection || isEeoLabel(f.label) ? "eeo" : source, value }));
+          report(reportEntry({
+            label: f.label, kind: f.kind, required: f.required, outcome, source: f.eeoSection || isEeoLabel(f.label) ? "eeo" : source, value,
+            intent: o.outcome === "FILLED" && (viaIntent.has(f.id) || (matched.has(f.id) && via.has(f.id))) && !fromPast.has(f.id),
+            matched: o.outcome === "FILLED" && matched.has(f.id) ? "equivalence" : undefined,
+          }));
         }
+        if (!f.eeoSection && !isEeoLabel(f.label)) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });
       }
       log("ashby.summary", counts);
       for (const [id, answerId] of fromPast) if (outcomes.get(id)?.outcome === "FILLED") learned?.used(answerId);

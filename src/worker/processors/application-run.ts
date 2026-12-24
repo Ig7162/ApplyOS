@@ -3,7 +3,10 @@ import { and, eq } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { applications, candidateProfiles } from "@/db/schema";
+import { saveFailureSnapshot } from "@/db/failure-snapshots";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
+import { createFailureCapture } from "../automation/failure-snapshot";
+import { knownValues } from "@/domain/failure-snapshot-known";
 import { isAnswered } from "@/domain/inline-fix";
 import { loadForecasts } from "@/db/question-forecast";
 import { getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome } from "@/db/submissions";
@@ -192,7 +195,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       candidateProfileId: applications.candidateProfileId,
       userId: applications.userId, company: applications.company, role: applications.role,
       overnightHold: applications.overnightHold, overnightNight: applications.overnightNight, fastLane: applications.fastLane,
-      url: applications.jobUrlNormalized, startedAt: applications.startedAt,
+      url: applications.jobUrlNormalized, startedAt: applications.startedAt, atsProvider: applications.atsProvider,
     })
     .from(applications)
     .where(eq(applications.id, id));
@@ -763,8 +766,17 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         return null;
       });
 
+    const snapshot = d.env.FAILURE_SNAPSHOTS
+      ? createFailureCapture({
+          page, ats: app.atsProvider ?? "unknown", log: autoLog,
+          known: knownValues(resume, answers),
+          save: async (record) => void (await saveFailureSnapshot(d.db, app.userId, record)),
+        })
+      : undefined;
+
     steps = d.filler.run({
       page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
+      ...(snapshot ? { snapshot } : {}),
       report: (entry) => {
         const origin = entry.source === "past_answer" ? replayed.get(entry.label) : undefined;
         const reported = origin ? relabelReplayed(entry, origin) : entry;

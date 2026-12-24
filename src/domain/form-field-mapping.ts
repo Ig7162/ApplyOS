@@ -1201,6 +1201,52 @@ export function mapField(field: FieldDescriptor, answers: CandidateAnswers, eeo?
   return resolveAnswer(field, ans);
 }
 
+/** Would any rule speak about this question, even to leave it to the user? Such a question is never reclassified. */
+export function rulesRecognize(f: { label: string; kind: string; required: boolean; options?: string[] | undefined }): boolean {
+  const n = normalizeLabel(f.label);
+  const field: FieldDescriptor = { key: "", label: f.label, kind: f.kind as FieldKind, required: f.required, ...(f.options ? { options: f.options } : {}) };
+  return (
+    EEO_RE.test(n) ||
+    classifyScreeningQuestion(f.label) !== null ||
+    mapGraduationConfirmation(field, undefined) !== null ||
+    isSpokenLanguageLabel(f.label) ||
+    RULES.some((r) => r.test(n, field))
+  );
+}
+
+export interface RuleChoice {
+  /** The rule that holds the answer. */
+  rule: string;
+  /** The saved answer, then its other spellings. */
+  values: string[];
+  /** Set when the answer is a yes or a no. */
+  yesNo?: boolean;
+}
+
+/**
+ * The saved answer a rule holds for a choice field whose options it could not match (option-equivalence.ts). Null for
+ * anything a rule does not answer, and for ranked picks, dates, GPA ranges, EEO and agreements.
+ */
+export function ruleChoice(field: FieldDescriptor, answers: CandidateAnswers, now: Date = new Date()): RuleChoice | null {
+  if (field.kind !== "select" && field.kind !== "radio" && field.kind !== "combobox") return null;
+  const n = normalizeLabel(field.label);
+  if (field.eeoSection || EEO_RE.test(n) || isOneTimeCodeLabel(field.label)) return null;
+  if (mapGraduationConfirmation(field, answers.educationEnd) || mapAcknowledgment(field, answers, now)) return null;
+  if (isSpokenLanguageLabel(field.label)) {
+    const first = answers.languages?.[0];
+    return first ? { rule: "spokenLanguages", values: [first] } : null;
+  }
+  const rule = RULES.find((r) => r.test(n, field));
+  const ans = rule?.answer(n, field, answers, now);
+  if (!rule || !ans) return null;
+  // The rules picked an option: whatever failed was not the wording.
+  if (field.kind !== "combobox" && resolveAnswer(field, ans).kind === "VALUE") return null;
+  if ("yesNo" in ans) return { rule: rule.name, values: [ans.yesNo ? "Yes" : "No"], yesNo: ans.yesNo };
+  if (ans.pick || ans.several || ans.choose === "gpa" || ans.choose === "aiUsage") return null;
+  const yesNoText = ans.text === "Yes" ? true : ans.text === "No" ? false : undefined;
+  return { rule: rule.name, values: [ans.text, ...(ans.alt ?? [])], ...(yesNoText === undefined ? {} : { yesNo: yesNoText }) };
+}
+
 /** Common US school abbreviations -> official-style names (lists like Greenhouse's spell names out). */
 const SCHOOL_ABBREV: ReadonlyArray<[RegExp, string]> = [
   [/^uncw$/i, "University of North Carolina Wilmington"],

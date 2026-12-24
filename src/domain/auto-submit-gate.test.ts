@@ -95,3 +95,22 @@ describe("blocked companies", () => {
     expect(() => autoSubmitSettingsSchema.parse({ ...ok, blockedCompanies: Array.from({ length: 101 }, (_, i) => `c${i}`) })).toThrow();
   });
 });
+
+describe("inferred answers", () => {
+  it("holds answers reached through intent or equivalence for review", async () => {
+    const { gateReasons } = await import("./auto-submit-gate");
+    const base = { kind: "select", required: true, outcome: "FILLED", source: "profile" } as const;
+    const entries = [
+      { ...base, label: "Resume", kind: "file" as const },
+      { ...base, label: "Ever worked for Alphabet?", intent: true },
+      { ...base, label: "Willing to relocate?", matched: "equivalence" as const },
+    ];
+    const reasons = gateReasons({
+      settings: { enabled: true, dailyCap: 10, allowAiEssays: false, blockedCompanies: [] },
+      entries, page: { requiredEmpty: [], captcha: false, login: false, validationErrors: [] },
+      urls: ["https://boards.greenhouse.io/x/jobs/1"], company: "X", submittedToday: 0,
+      alreadyPressed: false, humanTouched: false, eeoConsented: false,
+    } as unknown as Parameters<typeof gateReasons>[0]);
+    expect(reasons.some((r) => r.includes("Ever worked for Alphabet?") && r.includes("Willing to relocate?"))).toBe(true);
+  });
+});

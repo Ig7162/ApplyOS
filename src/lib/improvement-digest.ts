@@ -4,6 +4,8 @@
  * option texts come from third-party job pages, so they are untrusted and stripped of anything that could act as markup.
  */
 
+import type { SnapshotNode } from "../domain/failure-snapshot";
+
 export const DIGEST_MAX_BYTES = 40 * 1024;
 export const RECUR_MIN = 2;
 const LABEL_MAX = 90;
@@ -54,7 +56,21 @@ export interface DigestInput {
   logsRead: boolean;
   /** Users' names and emails, used only to remove them. */
   privateTerms: readonly string[];
+  /** Already scrubbed structures of failed fields (domain/failure-snapshot.ts). */
+  snapshots?: readonly DigestSnapshot[];
 }
+
+export interface DigestSnapshot {
+  id: string;
+  ats: string;
+  host: string;
+  label: string;
+  kind: string;
+  outcome: string;
+  structure: SnapshotNode;
+}
+
+export const DIGEST_MAX_SNAPSHOTS = 10;
 
 export interface Digest {
   text: string;
@@ -214,6 +230,41 @@ function group(input: DigestInput, privateRe: RegExp | null): Group[] {
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
+/** The same untrusted-text pass as everywhere else, over every string of a structure. */
+function cleanNode(node: SnapshotNode, privateRe: RegExp | null): SnapshotNode {
+  const attrs = Object.entries(node.attrs ?? {}).map(([k, v]) => [clean(k, 40, null), clean(v, 80, privateRe)] as const);
+  return {
+    tag: clean(node.tag, 40, null),
+    ...(attrs.length > 0 ? { attrs: Object.fromEntries(attrs) } : {}),
+    ...(node.text ? { text: clean(node.text, 200, privateRe) } : {}),
+    ...(node.children ? { children: node.children.map((c) => cleanNode(c, privateRe)) } : {}),
+  };
+}
+
+/** One line each, a different site and outcome first. */
+function snapshotLines(snapshots: readonly DigestSnapshot[], privateRe: RegExp | null): string[] {
+  const groups = new Map<string, DigestSnapshot[]>();
+  for (const s of snapshots) {
+    if (EEO_RE.test(s.label)) continue;
+    const key = `${clean(s.ats, 30, null) || "unknown"} ${safeHost(s.host)} | ${code(s.outcome) ?? "FAILED"}`;
+    const list = groups.get(key) ?? [];
+    // The same question twice on one site teaches nothing more.
+    if (!list.some((x) => x.label === s.label)) list.push(s);
+    groups.set(key, list);
+  }
+  const queues = [...groups];
+  const lines: string[] = [];
+  for (let round = 0; queues.some(([, list]) => list.length > round); round++) {
+    for (const [key, list] of queues) {
+      const s = list[round];
+      if (s) {
+        lines.push(`- ${key} | snapshot ${code(s.id) ?? "?"} | field: ${clean(s.label, LABEL_MAX, privateRe)} (${code(s.kind) ?? "?"}) | ${JSON.stringify(cleanNode(s.structure, privateRe))}`);
+      }
+    }
+  }
+  return lines;
+}
+
 export function buildImprovementDigest(input: DigestInput, maxBytes = DIGEST_MAX_BYTES): Digest {
   const privateRe = privateTermPattern(input.privateTerms);
   const groups = group(input, privateRe);
@@ -277,6 +328,20 @@ export function buildImprovementDigest(input: DigestInput, maxBytes = DIGEST_MAX
       break;
     }
     kept.push(safe);
+  }
+
+  // Last, and whole or not at all: a half structure is no use to a fixture.
+  const header = "Structure of failed fields (no values):";
+  let added = 0;
+  for (const line of snapshotLines(input.snapshots ?? [], privateRe)) {
+    if (added >= DIGEST_MAX_SNAPSHOTS) break;
+    const safe = redact(line);
+    const extra = bytes(safe) + 1 + (added === 0 ? bytes(header) + 2 : 0);
+    if (used + extra > maxBytes) continue;
+    if (added === 0) kept.push("", header);
+    kept.push(safe);
+    used += extra;
+    added += 1;
   }
   return { text: kept.join("\n"), empty: issues === 0, issues };
 }
