@@ -176,6 +176,13 @@
       "when": 1798084342896,
       "tag": "0024_first_hour_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798086912896,
+      "tag": "0025_skill_plans",
+      "breakpoints": true
     }
   ]
 }

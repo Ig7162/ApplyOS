@@ -2,11 +2,12 @@
  * "Do it now": a pasted link the user is waiting on goes before other queued work. Pure ordering rules. Nothing here
  * ever stops a run that has started.
  */
+import { urgencyPriority } from "./closing-soon";
 
 /** BullMQ serves a job with NO priority before any prioritized one, so normal runs need a number too. Lower = sooner. */
 export const FAST_LANE_PRIORITY = 1;
-export const NORMAL_RUN_PRIORITY = 10;
-export const runPriority = (fastLane: boolean): number => (fastLane ? FAST_LANE_PRIORITY : NORMAL_RUN_PRIORITY);
+/** Normal runs take 2..10 from how soon the posting is likely to close (domain/closing-soon.ts). */
+export const runPriority = (fastLane: boolean, urgency: number | null = null): number => (fastLane ? FAST_LANE_PRIORITY : urgencyPriority(urgency));
 
 /** A fast-lane job with no free runner looks again sooner than the others (which wait 15 s). */
 export const FAST_LANE_RECHECK_MS = 3_000;

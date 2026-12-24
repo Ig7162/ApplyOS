@@ -325,11 +325,20 @@ A filled form waiting for an absent user is parked instead of lost. It never exp
 - A filled or saved answer that passes the learned-answer rules is also saved as a learned answer.
 - Any new filler must wrap its `run` with `withFieldFix`.
 
+## Smart handoff grouping
+
+One question, answered once for every application stopped on it.
+
+- Pure `domain/handoff-groups.ts`: over AWAITING_HUMAN and PREPARED reports, entries `inlineFix` allows, grouped by normalized label + kind family (typed; select/radio/combobox; checkboxes; each other kind alone). At least 2 applications; largest first, then oldest. Employer-specific questions, follow-ups and "why / describe" text are never grouped. Choice options are the intersection across forms (none shared = no group); if any form's options are unknown the input is text and must equal an option on each form.
+- `answerHandoffGroupAction` (`app/review/group-actions.ts`) recomputes the groups server-side; the browser gives only the group key, the values and the ids it showed (which can only narrow). Each application goes through `submitInlineFixAction` (FILL_FIELD or prepared answers, same guards), reported one by one. A learned answer is saved when the rules allow.
+- UI: "Answer once for N applications" on `/review` (above the Handoff killer) and `/review/batch`.
+- Push (`processors/handoff-group-push.ts`): a handoff that joins a group of 3+ sends "One answer clears N applications" to `/review`, at most once an hour per user (Redis key), not urgent. A run parked without a handoff sends none.
+
 ## One link, done
 
 Paste a job link, get "Ready: tap to review" on the phone, submit with one tap.
 
-- "Do it now" (ticked by default on the paste box of `/applications` and `/share`, including the LinkedIn/Indeed bridge) sets `applications.fast_lane` (migration 0023). Run jobs carry a BullMQ priority: 1 for fast lane, 10 otherwise (a job with NO priority would go before both). Because jobs waiting for capacity sit in "delayed", a normal run also yields its turn while a fast-lane application is QUEUED (`domain/fast-lane.ts`, at most 10 minutes per queueing) and a fast-lane job rechecks every 3 s. A running form is never preempted. "Queue for tonight" clears the flag.
+- "Do it now" (ticked by default on the paste box of `/applications` and `/share`, including the LinkedIn/Indeed bridge) sets `applications.fast_lane` (migration 0023). Run jobs carry a BullMQ priority: 1 for fast lane, 2-10 otherwise from how soon the posting is likely to close ("Closing-soon priority"; a job with NO priority would go before both). Because jobs waiting for capacity sit in "delayed", a normal run also yields its turn while a fast-lane application is QUEUED (`domain/fast-lane.ts`, at most 10 minutes per queueing) and a fast-lane job rechecks every 3 s. A running form is never preempted. "Queue for tonight" clears the flag.
 - A fast-lane run is not parked at once by overnight mode or the auto-submit gate: the user is waiting.
 - Push: every `FINAL_REVIEW` handoff sends `readyMessage` (company and role, to `/applications/<id>/ready`), urgent only for fast lane. A fast-lane run parked with only the review left sends it too.
 - `/applications/<id>/ready` (owner-scoped, `db/ready.ts`): fit ring, report summary with AI answers, tailored-resume verification badge, Submit / Open live view / Not now; "Open & finish" when prepared.
@@ -419,6 +428,15 @@ Opt-in (`user_settings.first_hour_mode`, default off; `first_hour_min_fit` 85, 6
 - Inside the overnight window it is not fast-laned: the application is queued held (`overnight_hold`, no run job), so the overnight scheduler, its limits, parking and the morning stack apply.
 - Push at queue time: `firstHourMessage` (company and role only), urgent outside the window; the ready push follows.
 - Limits: SimplifyJobs ages are day-granular, so "new" there means new on the list; the list's flags reach a board's own posting only if the list's copy of that role is still stored.
+
+## Closing-soon priority
+
+Queued applications for jobs likely to close soon run first. No migration, no model.
+
+- Estimate (pure `domain/closing-soon.ts`), from the posting copies matching `job_url_normalized`: days open (earliest of `freshnessOf` and `simplify_listed_at`) against the source's median lifetime over closed postings (`closed_at`, capped at `last_seen_at` + 2 days because the staleness sweep closes late, minus `posted_at`/`first_seen_at`; needs 5 samples, else the global median, else 30 days). Urgency 0-100. "Closing soon" = 3 days or less of the usual lifetime left; open more than twice as long as usual = urgency 50 and no tag (evergreen). No known posting = neutral. Closed = no copy open (a SimplifyJobs copy with an open board twin is not closed).
+- Order: fast lane stays priority 1; normal runs 2-10 (unknown 6), set in `enqueueApplicationRun` and refreshed every 15 min for waiting/delayed jobs (`processors/closing-soon.ts`, on the maintenance queue). Jobs waiting for capacity sleep and the first to wake claims, so urgent ones recheck a little sooner (`capacityRecheckMs`): a preference, not a strict order. The fast-lane yield is unchanged.
+- Closed postings: a run that never started (`started_at` null, `attempt_count` 0, not fast lane) whose posting closed 24 h or more ago becomes FAILED `POSTING_CLOSED` (at the refresh or at claim). A user Retry runs it anyway.
+- UI: amber "Closing soon" with the reason as tooltip on `/jobs` rows and QUEUED/prepared `/applications` rows. In the morning stack urgency only breaks ties after fit.
 
 ## Fit score, batch queue, review queue
 
@@ -662,3 +680,27 @@ A one-screen brief on the live page (`components/company-brief`, "Generate brief
 - Honesty (`domain/company-brief.ts`): the model writes nothing about the user. A talking point names one of their bullets by id and the code prints that bullet; its angle is company-only (no "you", no experience claims). Unsupported numbers/technologies, unlisted products, headlines not copied from the blog/news page, contact details and foreign links are dropped. Stack signals are matched by code, not written by the model.
 - Cache: Redis only, 7 days: per (user, application), plus the company half per (user, company host) when its site was read. Never log page text, prompts or briefs.
 - Not verified against a live provider or real company sites.
+
+## Skill-to-offer
+
+`/skills` (under More): the technologies missing from the user's data that block the most good jobs, a weekend project to earn one, then a re-aim at those jobs.
+
+**Honesty (never weaken):** a skill enters the user's data only through `finishPlan` (`db/skill-plans.ts`): the plan is finished by the user writing 1-3 bullets of their own (empty boxes, never prefilled; bullets copied from the plan are refused) and ticking that they did the work. That adds a project to `resume_facts` with the skill as its technology. AI writes plans, never claims; nothing from a plan reaches the profile or a resume.
+
+- Gaps (pure `domain/skill-gaps.ts`): open NEW/SAVED/QUEUED matches from the last 60 days, `job_postings.signals.tech` (Workday has none), "shown" by the tailored resume's `isSupported` over `sourceText`. Ranked by fit-weighted good matches (fit >= 60) plus how many matches would cross the threshold (`user_settings.overnight_fit_threshold`, default 80) with the skill added to `scoreFit`. Top 3.
+- `getFitProfile` also counts the technologies of `resume_facts` projects, so a finished project raises fit everywhere (jobs, alerts, auto-queue).
+- Plans (`skill_plans`, migration 0025, one per user and skill; PLANNED, IN_PROGRESS, DONE, DROPPED) start from a template (`domain/skill-templates.ts`). Job `skill-plan` on the `resume-tailor` queue (WRITE provider, daily AI cap, 10 per user per day, fail closed without Redis) replaces it only while untouched. Sent: skill, project names and technologies, skill keywords. `ideaProblem` (`domain/skill-plan.ts`) refuses claims about the user, percentages or years of experience, markup, and any link but https to that skill's official docs (`DOC_HOSTS`); refused = the template stays. These are pattern checks, not proof.
+- Starter: `/skills/<id>/starter`, owner-scoped, deterministic stored zip (`lib/zip.ts`): README, layout for the skill, `.gitignore`, MIT licence in the user's name. Nothing stored.
+- Re-aim: after DONE, matches that score higher with the skill; "Queue the best K" (at most 5, fit >= 60, recomputed on the server, `queueJobMatches` with the daily cap, never LinkedIn/Indeed).
+- "Top skill gap" link on `/jobs` and the Job fit panel.
+
+## Hiring-manager finder
+
+"Who to contact" on the live page (`components/hiring-manager`), then "Write a note". No table: people live in Redis only, 7 days, per (user, application).
+
+- **Sources, only:** the captured posting text, and `/`, `/about`, `/team`, `/careers` of the company's own site (`deriveCompanyHost`, through Jina Reader; `JOB_POSTING_FETCH=false` = posting only). Never LinkedIn, Indeed, Glassdoor, search engines, people-search or email-finder services (`isAllowedCompanyHost`). **No email address is ever guessed, built or collected**; addresses and phones are scrubbed from the text before anything reads it.
+- Job `hiring-find` on `resume-tailor` (`processors/hiring-manager.ts`): patterns over the posting, then one WRITE call under the AI caps; 20 per user per hour. Code keeps a person only when name and title stand together verbatim in the named source (`verifyPerson`); the quote (at most 15 words) and confidence are set by code. At most 3. Heuristics, not checked on real company sites.
+- "Search LinkedIn yourself" is a link built from company and role; the app never requests it. The user's own contacts at the company are listed first, linking to the referral flow.
+- Job `hiring-note`: an ordinary `outreach_drafts` DRAFT (human approval to send; LinkedIn is copy-and-send). The user pastes the profile link or types the email. Sent to the model about the person: first name, title, company. Candidate facts are the AI step's without links or saved answers; output passes `parseReferralReply` and `unsupportedClaim`, else a template. It says "applied" only for a SUBMITTED application.
+- Logs: ids, counts and codes only; never names, titles, emails or page text.
+

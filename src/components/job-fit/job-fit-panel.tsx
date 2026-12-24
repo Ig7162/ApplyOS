@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { db } from "@/db";
 import { runJobFit } from "@/lib/job-fit-load";
+import { TopGapLink } from "@/components/skills/top-gap-link";
 import { JobFitReport } from "./report";
 
 /** For the live page. `userId` must come from verifySession(). */
@@ -20,6 +21,7 @@ export async function JobFitPanel({ userId, applicationId }: { userId: string; a
           .
         </p>
       )}
+      <TopGapLink userId={userId} />
     </section>
   );
 }

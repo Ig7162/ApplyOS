@@ -13,6 +13,7 @@ const WORDING: Readonly<Record<FailureCode, string>> = {
   NETWORK_ERROR: "Couldn't reach the job site",
   SUBMIT_UNKNOWN: "May have been submitted",
   PREPARED: "Prepared — ready for you",
+  POSTING_CLOSED: "The job posting closed before it ran",
 };
 
 /** An unknown code is shown as it is. */

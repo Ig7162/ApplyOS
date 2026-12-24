@@ -47,6 +47,11 @@ export function stoppedQuestionsMessage(questions: number, applications: number)
   return { title: "ApplyOS", body: `${q} stopped ${a} this week — answer them once`, url: "/review/questions" };
 }
 
+/** A question several applications are stopped on. A count only; never urgent. */
+export function handoffGroupMessage(applications: number): PushMessage {
+  return { title: "ApplyOS", body: `One answer clears ${applications} applications`, url: "/review" };
+}
+
 export function needsYouMessage(app: ApplicationRef): PushMessage {
   return { title: `${clip(app.company)} needs you`, body: clip(app.role), url: livePath(app.applicationId) };
 }

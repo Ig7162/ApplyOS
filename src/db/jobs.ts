@@ -8,6 +8,7 @@ import {
   jobPostings,
   jobSearches,
   jobSources,
+  resumeFacts,
   startupCompanies,
   type JobMatchStatus,
   type JobSourceAts,
@@ -22,6 +23,7 @@ import {
 } from "@/db/types";
 import { experienceMonths, matchPosting, type FitProfile } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
+import { resumeFactsSchema } from "@/domain/resume-facts";
 import type { StartupTag } from "@/domain/startups";
 import { parseSourceInput, STARTER_SOURCES } from "@/domain/job-sources";
 import type { FetchErrorCode, NormalizedPosting } from "@/lib/ats-fetchers";
@@ -464,18 +466,22 @@ export async function queueJobMatches(
 /** What the fit score needs from the default profile. Explicit columns: EEO answers are never read. */
 export async function getFitProfile(db: Db, userId: string, now: Date): Promise<FitProfile> {
   const [row] = await db
-    .select({ resume: candidateProfiles.resumeData, preferences: candidateProfiles.preferences, common: candidateProfiles.commonAnswers })
+    .select({ resume: candidateProfiles.resumeData, preferences: candidateProfiles.preferences, common: candidateProfiles.commonAnswers, facts: resumeFacts.data })
     .from(candidateProfiles)
+    .leftJoin(resumeFacts, and(eq(resumeFacts.candidateProfileId, candidateProfiles.id), eq(resumeFacts.userId, userId)))
     .where(and(eq(candidateProfiles.userId, userId), eq(candidateProfiles.isDefault, true)))
     .limit(1);
   const resume = resumeDataSchema.safeParse(row?.resume);
   const preferences = applicationPreferencesSchema.safeParse(row?.preferences);
   const common = commonAnswersSchema.safeParse(row?.common);
+  const facts = resumeFactsSchema.safeParse(row?.facts);
+  // Projects in "Facts for tailored resumes" (including finished skill plans) count as the user's skills too.
+  const projectTech = facts.success ? facts.data.projects.flatMap((p) => p.technologies) : [];
   const prefs = preferences.success ? preferences.data : null;
   const answers = common.success ? common.data : null;
   return {
     experienceMonths: resume.success ? experienceMonths(resume.data.work, now) : 0,
-    skills: resume.success ? resume.data.skills.flatMap((s) => [s.name, ...s.keywords]) : [],
+    skills: resume.success ? [...resume.data.skills.flatMap((s) => [s.name, ...s.keywords]), ...projectTech] : [],
     needsSponsorship: prefs?.requiresSponsorship === true || answers?.needsSponsorshipNow === true || answers?.needsSponsorshipFuture === true,
     willingToRelocate: prefs?.willingToRelocate === true,
   };

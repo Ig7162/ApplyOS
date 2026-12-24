@@ -10,6 +10,7 @@ import { placeTags } from "@/domain/job-tags";
 import { startupTag } from "@/domain/startups";
 import { z } from "zod";
 import { db } from "@/db";
+import { estimateForMatches } from "@/db/closing-soon";
 import { listApplications } from "@/db/applications";
 import { countContactsByCompany } from "@/db/contacts";
 import { getOvernightSettings } from "@/db/overnight";
@@ -22,6 +23,7 @@ import { jobSignalsSchema } from "@/domain/job-signals";
 import { buildSearchLinks } from "@/domain/job-search-links";
 import { freshnessOf, FRESH_WINDOW_MS, postedLabel, STALE_AFTER_MS } from "@/domain/freshness";
 import { MarkSeen } from "@/components/jobs/mark-seen";
+import { TopGapLink } from "@/components/skills/top-gap-link";
 import { AddCompanyForm, CriteriaForm } from "@/components/jobs/jobs-forms";
 import { MatchList, type MatchItem } from "@/components/jobs/match-list";
 import { RunCapForm } from "@/components/jobs/run-cap-form";
@@ -101,6 +103,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
     return job.ok && held.has(job.url);
   };
   const posted = (m: (typeof matches)[number]) => freshnessOf(m, now).at.getTime();
+  const closing = await estimateForMatches(db, userId, scored.map((x) => x.match.matchId), now);
   const items: MatchItem[] = [...(fresh ? scored : visible)]
     .sort((a, b) =>
       fresh || sort === "newest"
@@ -123,6 +126,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       isNew: m.seenAt === null && m.status === "NEW",
       autoQueued: m.autoQueuedAt !== null,
       firstHour: m.firstHourQueuedAt !== null,
+      closingSoon: closing.get(m.matchId)?.label === "Closing soon" ? (closing.get(m.matchId)?.reason ?? null) : null,
       queued: m.status === "QUEUED",
       tonight: m.status === "QUEUED" && isHeld(m.url),
       meta: [
@@ -147,6 +151,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
         subtitle={subtitle}
         actions={<Link href="/jobs/watchlist" className={buttonClass("secondary")}>Watchlist &amp; alerts</Link>}
       />
+      <TopGapLink userId={userId} />
 
       <div className="flex flex-col gap-3">
         <details className={disclosure}>

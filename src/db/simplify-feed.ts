@@ -55,7 +55,7 @@ const CHUNK = 300;
 const chunks = <T>(items: readonly T[]) => Array.from({ length: Math.ceil(items.length / CHUNK) }, (_, i) => items.slice(i * CHUNK, (i + 1) * CHUNK));
 
 /** Open postings from company boards that are the same role as one of the URLs, keyed by the URL asked about. */
-async function boardTwins(db: Db, urls: readonly string[]): Promise<Map<string, { id: string; listedAt: Date | null }>> {
+export async function boardTwins(db: Db, urls: readonly string[]): Promise<Map<string, { id: string; listedAt: Date | null }>> {
   const out = new Map<string, { id: string; listedAt: Date | null }>();
   const asked = new Map(urls.flatMap((u) => urlVariants(u).map((v) => [v, u] as const)));
   const open = and(isNull(jobPostings.closedAt), ne(jobSources.ats, "SIMPLIFY"));

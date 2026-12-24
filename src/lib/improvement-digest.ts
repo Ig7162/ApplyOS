@@ -221,7 +221,7 @@ export function buildImprovementDigest(input: DigestInput, maxBytes = DIGEST_MAX
   const failures = new Map<string, number>();
   for (const a of input.applications) {
     // A cancel is the user's choice, not a fault.
-    if (!a.failureCode || a.failureCode === "CANCELLED" || !code(a.failureCode)) continue;
+    if (!a.failureCode || a.failureCode === "CANCELLED" || a.failureCode === "POSTING_CLOSED" || !code(a.failureCode)) continue;
     const key = `${clean(a.ats, 30, null) || "unknown"} ${safeHost(a.host)}: ${a.failureCode}`;
     failures.set(key, (failures.get(key) ?? 0) + 1);
   }

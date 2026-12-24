@@ -16,6 +16,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { OvernightSource } from "../domain/overnight";
+import type { SkillPlanStatus, StoredPlan } from "../domain/skill-plan";
 import { WORKDAY_ACCOUNT_STATUSES } from "../domain/workday-account";
 import {
   EEO_ALL_DECLINE,
@@ -1189,4 +1190,26 @@ export const workdayAccounts = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [uniqueIndex("workday_accounts_user_tenant_uq").on(t.userId, t.tenantHost)],
+);
+
+/** "Skill-to-offer" plans, one per user and skill (domain/skill-plan.ts). */
+export const skillPlans = pgTable(
+  "skill_plans",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    skill: text("skill").notNull(),
+    status: text("status").$type<SkillPlanStatus>().notNull().default("PLANNED"),
+    plan: jsonb("plan").$type<StoredPlan>().notNull(),
+    repoUrl: text("repo_url"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("skill_plans_user_skill_uq").on(t.userId, t.skill),
+    check("skill_plans_status_valid", sql`${t.status} in ('PLANNED','IN_PROGRESS','DONE','DROPPED')`),
+    check("skill_plans_repo_github", sql`${t.repoUrl} is null or ${t.repoUrl} like 'https://github.com/%'`),
+  ],
 );

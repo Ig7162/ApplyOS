@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { FreshMatches } from "@/components/review/fresh-matches";
+import { HandoffGroupsSection } from "@/components/review/handoff-groups-section";
 import { HandoffKillerCard } from "@/components/review/handoff-killer-card";
 import { PreparedList } from "@/components/review/prepared-list";
 import { ReviewLists } from "@/components/review/review-lists";
@@ -96,6 +97,7 @@ async function ReviewContent() {
         }
       />
       <ReviewNotifier items={notify} />
+      <HandoffGroupsSection userId={userId} />
       <HandoffKillerCard userId={userId} />
 
       <section aria-label="Today at a glance">

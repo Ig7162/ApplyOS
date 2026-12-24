@@ -1,6 +1,7 @@
 /** Owner-scoped reads for batch review mode (/review/batch). Report entries hold personal data: never log them. */
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getOwnedLiveSummary } from "@/db/application-queries";
+import { estimateByUrl } from "@/db/closing-soon";
 import type { Db } from "@/db/application-transitions";
 import { getFitProfile, getJobCriteria } from "@/db/jobs";
 import { getOvernightSettings } from "@/db/overnight-settings";
@@ -66,6 +67,7 @@ export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | nul
     .where(inArray(jobPostings.urlNormalized, apps.map((a) => a.key)));
   const [criteria, profile] = postings.length > 0 ? await Promise.all([getJobCriteria(db, userId), getFitProfile(db, userId, now)]) : [null, null];
 
+  const estimates = await estimateByUrl(db, apps.map((a) => a.key), now);
   // Ranked before the limit, so the best cards are never cut off.
   const ranked = all.flatMap((entry) => {
     const app = apps.find((a) => a.id === entry.id);
@@ -78,7 +80,7 @@ export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | nul
       const signals = jobSignalsSchema.safeParse(posting.signals);
       fit = scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile).score;
     }
-    return [{ ...entry, app, fit, posting: posting ? { postedAt: posting.postedAt, lastSeenAt: posting.lastSeenAt, closed: posting.closedAt !== null } : null }];
+    return [{ ...entry, app, fit, urgency: estimates.get(app.key)?.urgency ?? null, posting: posting ? { postedAt: posting.postedAt, lastSeenAt: posting.lastSeenAt, closed: posting.closedAt !== null } : null }];
   });
   const shown = (sort === "morning" ? morningStack(ranked, now) : ranked).slice(0, BATCH_LIMIT);
   const tailored = await db

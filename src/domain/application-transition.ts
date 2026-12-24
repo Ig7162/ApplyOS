@@ -15,6 +15,8 @@ export const FAILURE_CODES = [
   "SUBMIT_UNKNOWN",
   /** Not a failure: the attempt was parked for the user (domain/prepared.ts). Shown as "Prepared". */
   "PREPARED",
+  /** The posting closed a day or more before the run could start (domain/closing-soon.ts). */
+  "POSTING_CLOSED",
 ] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 

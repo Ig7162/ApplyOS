@@ -7,6 +7,13 @@ import type { WorkerEnv } from "../env";
 /** How long a job that found no free slot waits before it looks again. Waiting this way uses up no BullMQ attempt. */
 export const CAPACITY_RECHECK_MS = 15_000;
 
+/**
+ * Jobs waiting for capacity sleep, and the first to wake takes the free runner, so BullMQ priority alone does not order
+ * them. The more urgent ones (closing soon) look again a little sooner: a preference, not a guarantee.
+ */
+export const capacityRecheckMs = (priority: number | undefined): number =>
+  priority !== undefined && priority >= 2 && priority < 6 ? CAPACITY_RECHECK_MS - (6 - priority) * 2_000 : CAPACITY_RECHECK_MS;
+
 export interface CapacityDeps {
   db: Db;
   docker: Pick<DockerClient, "listManaged">;

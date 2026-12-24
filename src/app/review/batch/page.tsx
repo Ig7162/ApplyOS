@@ -8,6 +8,7 @@ import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { BatchCardBody } from "@/components/review/batch-card";
 import { BatchDeck } from "@/components/review/batch-deck";
+import { HandoffGroupsSection } from "@/components/review/handoff-groups-section";
 import { db } from "@/db";
 import { getBatch } from "@/db/batch-review";
 import { reportKeyring } from "@/lib/report-keyring";
@@ -25,6 +26,7 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
     <main className={`${pageClass} !max-w-3xl`}>
       <PageHeader title="Batch review" actions={<Link href="/review" className={buttonClass("secondary")}>Back to Review</Link>} />
       <AutoRefresh active intervalMs={10_000} />
+      <HandoffGroupsSection userId={userId} />
       <LinkTabs label="Order" active={sort} tabs={SORTS}>
         {total > cards.length ? <p className="text-xs text-muted">{cards.length} of {total} are loaded.</p> : null}
         <BatchDeck

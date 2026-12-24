@@ -86,7 +86,7 @@ const POSTING_CAP = 4000;
 export const companyReaderUrl = (host: string, kind: PageKind): string => jinaReaderUrl(`https://${host}/${PAGE_PATHS[kind]}`);
 
 /** Page text without link targets and images; "" for the reader's error pages and empty shells. */
-export function cleanPageText(raw: string, kind: PageKind): string {
+export function cleanPageText(raw: string, kind: PageKind, cap: number = PAGE_CAPS[kind]): string {
   if (/^Warning: Target URL returned error/m.test(raw)) return "";
   const text = raw
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
@@ -95,7 +95,7 @@ export function cleanPageText(raw: string, kind: PageKind): string {
     .replace(/[ \t]+/g, " ")
     .replace(/\n{2,}/g, "\n")
     .trim();
-  return text.length < 100 ? "" : text.slice(0, PAGE_CAPS[kind]);
+  return text.length < 100 ? "" : text.slice(0, cap);
 }
 
 /* ---------------------------------- brief ---------------------------------- */

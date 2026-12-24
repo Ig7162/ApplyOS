@@ -15,6 +15,7 @@ import { db } from "@/db";
 import { countContactsByCompany } from "@/db/contacts";
 import { KnownLink } from "@/components/network/known-link";
 import { listApplications } from "@/db/applications";
+import { estimateForApplications } from "@/db/closing-soon";
 import { getOvernightSettings } from "@/db/overnight";
 import { listReportCounts } from "@/db/run-reports";
 import { loadForecasts } from "@/db/question-forecast";
@@ -57,7 +58,9 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const autoTailored = await listAutoTailored(db, userId, rows.map((r) => r.id));
   const known = await countContactsByCompany(db, userId, rows.map((r) => r.company));
   const counts = countStages(rows);
-  const upcoming = await loadForecasts(db, userId, rows.filter((r) => ["queued", "prepared"].includes(pipelineStage(r))).map((r) => r.id), reportKeyring());
+  const waitingIds = rows.filter((r) => ["queued", "prepared"].includes(pipelineStage(r))).map((r) => r.id);
+  const closing = await estimateForApplications(db, userId, waitingIds, new Date());
+  const upcoming = await loadForecasts(db, userId, waitingIds, reportKeyring());
   const shown = stage === "all" ? rows : rows.filter((r) => pipelineStage(r) === stage);
   return (
     <main className={pageClass}>
@@ -84,6 +87,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
               const submission = submitted.get(r.id);
               const resumeId = autoTailored.get(r.id);
               const at = pipelineStage(r);
+              const estimate = closing.get(r.id);
               return (
                 <li key={r.id} className={`${cardClass} flex flex-wrap items-center gap-4`}>
                   <Initial name={r.company} />
@@ -109,6 +113,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                     {PIPELINE_LABELS[at]}
                     {at === "failed" && r.failureCode ? ` · ${failureWording(r.failureCode)}` : ""}
                   </Badge>
+                  {estimate?.label === "Closing soon" ? <span title={estimate.reason}><Badge variant="needs-you">Closing soon</Badge></span> : null}
                   {r.status === "QUEUED" && r.overnightHold ? <Badge variant="submitted">Tonight</Badge> : null}
                   {r.firstHour ? <Badge variant="active">First-hour</Badge> : null}
                   <div className="flex flex-wrap items-center gap-2">

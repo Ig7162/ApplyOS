@@ -29,6 +29,7 @@ import { TailoredResumeCard } from "@/components/resume/tailored-section";
 import { JobFitPanel } from "@/components/job-fit/job-fit-panel";
 import { ReferralPanel } from "@/components/network/referral-panel";
 import { CompanyBriefCard } from "@/components/company-brief/company-brief-card";
+import { HiringManagerCard } from "@/components/hiring-manager/hiring-manager-card";
 import { verifySession } from "@/lib/session";
 
 async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
@@ -93,6 +94,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
       />}
       <TailoredResumeCard userId={userId} applicationId={app.id} />
       <CompanyBriefCard userId={userId} applicationId={app.id} />
+      <HiringManagerCard userId={userId} applicationId={app.id} role={app.role} />
       <JobFitPanel userId={userId} applicationId={app.id} />
       <ReferralPanel userId={userId} company={app.company} role={app.role} />
       <CopyDiagnostics applicationId={app.id} />

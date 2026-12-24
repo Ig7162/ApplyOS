@@ -30,6 +30,8 @@ export interface MatchItem {
   isNew: boolean;
   autoQueued: boolean;
   firstHour: boolean;
+  /** Why the posting is likely to close within days, or null. */
+  closingSoon: string | null;
   queued: boolean;
   /** Held for the overnight window. */
   tonight: boolean;
@@ -94,6 +96,7 @@ export function MatchList({ items, empty, overnight }: { items: readonly MatchIt
                   <p className="mt-0.5 text-sm text-muted">{[m.company, m.location].filter(Boolean).join(" · ")}</p>
                   <p className="text-[0.8125rem] text-muted">{m.meta}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    {m.closingSoon ? <span title={m.closingSoon}><Badge variant="needs-you">Closing soon</Badge></span> : null}
                     {m.isNew ? <Badge variant="active">New</Badge> : null}
                     {m.startup ? <Badge variant="active">{m.startup}</Badge> : null}
                     {m.simplify ? <Badge variant="prepared">SimplifyJobs</Badge> : null}

@@ -52,6 +52,8 @@ export interface RankInput extends BatchEntry {
   /** Null when the job feed does not know the posting. */
   fit: number | null;
   posting: { postedAt: Date | null; lastSeenAt: Date; closed: boolean } | null;
+  /** How soon the posting is likely to close, 0-100 (domain/closing-soon.ts). Breaks ties only. */
+  urgency?: number | null;
 }
 
 /** An open posting still listed lately but posted long ago may close soon: a few points on top of fit. */
@@ -64,13 +66,14 @@ export function closingSoonBoost(posting: RankInput["posting"], now: Date): numb
 /** An unknown fit counts as middling. */
 const UNKNOWN_FIT = 50;
 
-/** Closed postings last; then fit plus the closing-soon points; then oldest. */
+/** Closed postings last; then fit plus the closing-soon points; then likely to close sooner; then oldest. */
 export function morningStack<T extends RankInput>(cards: readonly T[], now: Date): T[] {
   const rank = (c: T) => (c.fit ?? UNKNOWN_FIT) + closingSoonBoost(c.posting, now);
   return [...cards].sort(
     (a, b) =>
       Number(a.posting?.closed ?? false) - Number(b.posting?.closed ?? false) ||
       rank(b) - rank(a) ||
+      (b.urgency ?? 0) - (a.urgency ?? 0) ||
       a.since.getTime() - b.since.getTime() ||
       a.id.localeCompare(b.id),
   );

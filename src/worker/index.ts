@@ -16,6 +16,7 @@ import { startHeartbeat, touchFile, WORKER_HEARTBEAT_FILE } from "@/lib/heartbea
 import { WORKER_BEAT_MS, WORKER_STATUS_KEY, type WorkerStatus } from "@/lib/ops-protocol";
 import { createRedis } from "@/lib/redis";
 import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_OVERNIGHT, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, BULLET_REWRITE_JOB, STARTUP_DISCOVERY_JOB } from "@/queue/names";
+import { runClosingSoon } from "./processors/closing-soon";
 import { createJobFeedQueue, createJobSyncQueue, createOutreachQueue, createResumeTailorQueue, createRunQueue } from "@/queue/enqueue";
 import { jobSyncPayload } from "@/queue/payloads";
 import { FORCED_SYNC_MIN_AGE_MS, runJobSync } from "./processors/job-sync";
@@ -35,9 +36,13 @@ import type { PageLike } from "./automation/types";
 import { createJinaFetcher } from "@/lib/job-posting-fetcher";
 import { createRunTailoring, processBulletRewrite, processResumeTailor } from "./processors/resume-tailor";
 import { processPortfolioPolish } from "./processors/portfolio-polish";
+import { processSkillPlan } from "./processors/skill-plan";
+import { SKILL_PLAN_JOB } from "@/queue/skill-plan";
 import { PORTFOLIO_POLISH_JOB } from "@/queue/portfolio";
 import { processCompanyBrief } from "./processors/company-brief";
 import { COMPANY_BRIEF_JOB } from "@/queue/company-brief";
+import { processHiringFind, processHiringNote } from "./processors/hiring-manager";
+import { HIRING_FIND_JOB, HIRING_NOTE_JOB } from "@/queue/hiring-manager";
 import { LocalDiskStorage } from "@/lib/storage";
 import { createDockerClient } from "./docker/client";
 import { loadWorkerEnv } from "./env";
@@ -115,7 +120,14 @@ async function main() {
   const tailorWorker = new Worker(
     QUEUE_RESUME_TAILOR,
     (job) =>
-      job.name === COMPANY_BRIEF_JOB
+      job.name === HIRING_FIND_JOB || job.name === HIRING_NOTE_JOB
+        ? (job.name === HIRING_FIND_JOB ? processHiringFind : processHiringNote)(job, {
+            db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal,
+            fetcher: env.JOB_POSTING_FETCH ? createJinaFetcher({ apiKey: env.JINA_API_KEY, timeoutMs: 12_000 }) : null,
+          })
+        : job.name === SKILL_PLAN_JOB
+        ? processSkillPlan(job, { db, ai: tailorAi, log: logger, signal: stopSignal.signal })
+        : job.name === COMPANY_BRIEF_JOB
         ? processCompanyBrief(job, {
             db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal,
             fetcher: env.JOB_POSTING_FETCH ? createJinaFetcher({ apiKey: env.JINA_API_KEY, timeoutMs: 12_000 }) : null,
@@ -168,7 +180,11 @@ async function main() {
 
   const maintWorker = new Worker(
     QUEUE_MAINTENANCE,
-    async () => {
+    async (job) => {
+      if (job.name === "closing-soon") {
+        await runClosingSoon({ db, log: logger, now: () => new Date(), queue: runQueue });
+        return;
+      }
       await runReconcile({ db, redis, runQueue, docker, env, log: logger }).catch((e) => logger.error({ err: e }, "reconcile failed"));
       await runHandoffKillerPush({ db, redis, push, keyring: reportKeyring() }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "handoff killer reminder failed"));
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));
@@ -183,6 +199,7 @@ async function main() {
     { connection: createRedis(env.REDIS_URL, { blocking: true }) },
   );
   await maintQueue.upsertJobScheduler("reconcile", { every: 60_000 }, { name: "reconcile" });
+  await maintQueue.upsertJobScheduler("closing-soon", { every: 15 * 60_000 }, { name: "closing-soon", opts: { removeOnComplete: true, removeOnFail: true } });
 
   // Without MAIL_SMTP_URL nothing is sent: approved emails wait in the queue until it is configured.
   const mailer = env.MAIL_SMTP_URL ? createSmtpMailer(env.MAIL_SMTP_URL) : null;

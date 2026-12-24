@@ -6,7 +6,9 @@ import { applications, candidateProfiles } from "@/db/schema";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
 import { loadForecasts } from "@/db/question-forecast";
 import { getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome } from "@/db/submissions";
+import { estimateByUrl, failAsClosed, NO_HISTORY } from "@/db/closing-soon";
 import { fastLaneAhead } from "@/db/fast-lane";
+import { failsAsClosed } from "@/domain/closing-soon";
 import { FAST_LANE_RECHECK_MS } from "@/domain/fast-lane";
 import { CAN_SUBMIT_KEY } from "@/domain/submit-now";
 import { submitForUser } from "./submit-now";
@@ -36,13 +38,14 @@ import type { SendPush } from "@/lib/push";
 import type { AiRuntime } from "../ai/session";
 import type { RunTailoring } from "./resume-tailor";
 import { eeoForFill } from "./eeo-for-fill";
+import { pushHandoffGroup } from "./handoff-group-push";
 import { createReportBuffer } from "./report-buffer";
 import { createRunRecorder } from "./run-recorder";
 import { tallyEntries } from "@/domain/run-timeline";
 import { swapResume } from "./resume-swap";
 import { fillFieldForUser } from "./field-fix";
 import { createWorkdayVault } from "./workday-vault";
-import { CAPACITY_RECHECK_MS, claimIfFree, hasFreeSlot } from "./run-capacity";
+import { capacityRecheckMs, claimIfFree, hasFreeSlot } from "./run-capacity";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { applicationRunPayload } from "@/queue/payloads";
 import { classifyRunFailure, networkFailureMessage } from "@/domain/run-failure";
@@ -181,6 +184,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       candidateProfileId: applications.candidateProfileId,
       userId: applications.userId, company: applications.company, role: applications.role,
       overnightHold: applications.overnightHold, overnightNight: applications.overnightNight, fastLane: applications.fastLane,
+      url: applications.jobUrlNormalized, startedAt: applications.startedAt,
     })
     .from(applications)
     .where(eq(applications.id, id));
@@ -189,9 +193,17 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     return;
   }
 
+  // A posting that closed a day or more ago is not started on its own; the user can still retry.
+  const claimAt = d.now?.() ?? new Date();
+  const estimate = (await estimateByUrl(d.db, [app.url], claimAt, NO_HISTORY)).get(app.url) ?? null;
+  if (failsAsClosed({ ...app, attemptCount: attempt }, estimate, claimAt)) {
+    if (await failAsClosed(d.db, id)) log.info("posting closed before the run started");
+    return;
+  }
+
   // Capacity: the application stays QUEUED and the job looks again shortly (checked again, atomically, at the claim).
   const waitForSlot = async (): Promise<never> => {
-    await job.moveToDelayed(Date.now() + (app.fastLane ? FAST_LANE_RECHECK_MS : CAPACITY_RECHECK_MS), token);
+    await job.moveToDelayed(Date.now() + (app.fastLane ? FAST_LANE_RECHECK_MS : capacityRecheckMs(job.priority)), token);
     throw new DelayedError();
   };
   // Restarting: nothing new is started. The next worker takes it.
@@ -831,6 +843,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       timeline.step("WAITING_FOR_YOU", { label: step.reason, counts: tallyEntries(report.entries()), snapshotKey: handoffShot });
       everAwaited = true;
       notify(step.reason === "FINAL_REVIEW" ? readyMessage(pushRef, app.fastLane) : needsYouMessage(pushRef));
+      if (d.push) {
+        void pushHandoffGroup({ db: d.db, redis: d.redis, push: d.push, keyring: readKeyring(), userId: app.userId, applicationId: id })
+          .catch(() => log.warn("handoff group push failed"));
+      }
 
       const onSwapResume = async (tailoredResumeId: string) => {
         activeAt = Date.now();

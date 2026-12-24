@@ -154,6 +154,11 @@ function styleIssues(text: string, hasTech: boolean, hasMetric: boolean, at: str
   return issues;
 }
 
+/** Notes on a bullet the user wrote themselves: their words are their data, so claims and style are only warnings. */
+export function userBulletIssues(text: string, evidence: string): LintIssue[] {
+  return [...supportIssues(text, "", evidence, evidence, "summary"), ...styleIssues(text, termsIn(text).length > 0, numbersIn(text).length > 0, "summary")];
+}
+
 /** Claims in free text (the portfolio's "about") that the candidate's data does not back. */
 export function claimIssues(text: string, source: SourceResume): LintIssue[] {
   const all = sourceText(source);
