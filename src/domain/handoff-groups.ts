@@ -3,8 +3,9 @@
  * Pure. Works on labels, kinds and option texts of run reports, never on values.
  */
 import type { FillReportEntry } from "./fill-report";
-import { normalizeLabel } from "./form-field-mapping";
+import { isCurrentEmployeeQuestion, isWorkModelQuestion, normalizeLabel } from "./form-field-mapping";
 import { inlineFix, type InlineFix } from "./inline-fix";
+import { hasPersonalData, isOneTimeCodeLabel } from "./label-safety";
 import { exactOptionIndex, FOLLOW_UP_RE, NOT_REUSABLE_RE, PER_JOB_RE } from "./learned-answers";
 
 export const MIN_GROUP = 2;
@@ -49,6 +50,7 @@ const family = (kind: string): string => (TEXT.has(kind) ? "text" : CHOICE.has(k
 
 /** The answer depends on the employer, the job or the question before it, so one answer must not go to several forms. */
 function dependsOnForm(labelKey: string, kind: string): boolean {
+  if (isWorkModelQuestion(labelKey) || isCurrentEmployeeQuestion(labelKey)) return true;
   return NOT_REUSABLE_RE.test(labelKey) || FOLLOW_UP_RE.test(labelKey) || (TEXT.has(kind) && PER_JOB_RE.test(labelKey));
 }
 
@@ -71,6 +73,7 @@ export function groupHandoffs(candidates: readonly GroupCandidate[]): HandoffGro
   const oldestFirst = [...candidates].sort((a, b) => a.since.getTime() - b.since.getTime() || a.applicationId.localeCompare(b.applicationId));
   for (const c of oldestFirst) {
     for (const entry of c.entries) {
+      if (isOneTimeCodeLabel(entry.label) || hasPersonalData(entry.label)) continue;
       const fix = inlineFix(entry, c.entries);
       if (!fix) continue;
       const labelKey = normalizeLabel(entry.label);

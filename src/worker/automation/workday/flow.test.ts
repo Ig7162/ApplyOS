@@ -135,6 +135,31 @@ describe.skipIf(!executablePath)("Workday on a real browser DOM", () => {
     expect(JSON.stringify(events)).not.toContain("Fixture-pass");
   }, 120_000);
 
+  it("opens a social-first wall through Sign in with email only, and signs in", async () => {
+    const page = await open({ socialFirst: true });
+    const { handoffs } = await run(page, person);
+    expect(handoffs.map((h) => h.reason)).not.toContain("WORKDAY_ACCOUNT");
+    expect(handoffs.at(-1)).toMatchObject({ step: "review", reason: "FINAL_REVIEW" });
+    // Kept across the reload that returns to the job.
+    expect(await page.evaluate(() => sessionStorage.getItem("pressed"))).toMatch(/^(Sign in with email;)+$/);
+  }, 120_000);
+
+  it("asks to create an account at a social-first wall, clicking nothing first", async () => {
+    const page = await open({ socialFirst: true });
+    const ctx: FillerContext = {
+      page, jobUrl: JOB_URL, signal: new AbortController().signal,
+      profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers: buildCandidateAnswers(resume, {}, common), resume: null },
+      workday: { find: async () => null, credentials: async () => null, create: async () => null, setStatus: async () => {} },
+    };
+    for await (const result of createGenericFiller(fast).run(ctx)) {
+      if (result.kind !== "NEEDS_HUMAN") continue;
+      expect(result.reason).toBe("WORKDAY_ACCOUNT");
+      expect(await result.isResolved(page)).toBe(false);
+      break;
+    }
+    expect(await page.evaluate(() => sessionStorage.getItem("pressed"))).toBeNull();
+  }, 90_000);
+
   it("answers self-identification only from consented answers, and leaves the signature to the user", async () => {
     const page = await open({ start: "disclosures" });
     const signed: string[] = [];

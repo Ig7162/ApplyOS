@@ -8,6 +8,8 @@ import {
   type AckCategory,
 } from "./acknowledgments";
 import type { CandidateAnswers } from "./candidate-answers";
+import { companyKey } from "./company-match";
+import { isOneTimeCodeLabel } from "./label-safety";
 import { classifyComplianceQuestion, type ComplianceTopic } from "./compliance-answers";
 import { findRegion } from "./regions";
 import {
@@ -333,7 +335,7 @@ function mapLanguages(f: FieldDescriptor, languages: string[] | undefined): Mapp
 // ---------- office attendance ----------
 
 const OFFICE_PLACE_RE =
-  /\b(in|from|into|to) (the |our |an |a )?([\p{L}\p{N}]+ ){0,3}offices?\b|\bin office\b|\boffice (days|attendance)\b|\banchor days\b|\bon ?site\b|\bin person\b|\bhybrid (work\w*|role|schedule|model|position|in)\b|\bopen to hybrid\b|\bcommut\w*\b/u;
+  /\b(in|from|into|to) (the |our |an |a )?([\p{L}\p{N}]+ ){0,3}offices?\b|\bin office\b|\bwork(ing)? (in |on )?(a )?hybrid\b|\bhybrid (arrangement|policy|basis|office)\b|\boffice (days|attendance)\b|\banchor days\b|\bon ?site\b|\bin person\b|\bhybrid (work\w*|role|schedule|model|position|in)\b|\bopen to hybrid\b|\bcommut\w*\b/u;
 const OFFICE_ASK_RE = /\b(able|willing|open to|comfortable|can you|will you|commit|okay with|ok with)\b|\bwe work (from|in) (our |the )?offices? on\b/;
 /** Not a yes/no attendance question, or one that also asks about something this answer does not cover. */
 const NOT_OFFICE_RE =
@@ -347,6 +349,24 @@ export function isOfficeAttendanceLabel(normalized: string): boolean {
   return OFFICE_PLACE_RE.test(normalized) && OFFICE_ASK_RE.test(normalized) && !NOT_OFFICE_RE.test(normalized);
 }
 
+const WORK_MODEL_RE = /\bwork(ing)? (model|arrangement|policy)\b|\b(under|with|to) (that|this) model\b/;
+/** "Willing / able / comfortable ...": the candidate is asked to commit to something. */
+const COMMITMENT_ASK_RE = /\b(are you|would you|will you|can you|do you|able|willing|open to|comfortable|commit\w*|okay with|ok with)\b/;
+/** Asks about experience or for prose, not for a commitment. */
+const NOT_COMMITMENT_RE = /\b(describe|tell us|why|experience|how (have|did|do) you)\b/;
+const ATTENDANCE_TOPIC_RE = /\bhybrid\b|\bon ?site\b|\bin office\b|\bin person\b|\bcommut\w*\b|\b(from|in|into) (our |the |an |a )?([\p{L}\p{N}]+ ){0,3}offices?\b/u;
+
+/** A willingness question about the office or a working model; takes a normalized label. */
+export function isWorkModelQuestion(normalized: string): boolean {
+  if (/\b(microsoft|ms) office\b/.test(normalized) || NOT_COMMITMENT_RE.test(normalized)) return false;
+  return COMMITMENT_ASK_RE.test(normalized) && (WORK_MODEL_RE.test(normalized) || ATTENDANCE_TOPIC_RE.test(normalized));
+}
+
+/** A willingness-to-relocate question; takes a normalized label. */
+export function isRelocationQuestion(normalized: string): boolean {
+  return /\brelocat/.test(normalized) && !NOT_COMMITMENT_RE.test(normalized);
+}
+
 function officeAnswer(n: string, saved: CandidateAnswers["inOfficeOk"]): boolean | undefined {
   if (saved === undefined) return undefined;
   if (saved === "remote_only") return false;
@@ -354,6 +374,56 @@ function officeAnswer(n: string, saved: CandidateAnswers["inOfficeOk"]): boolean
   // Hybrid only: a five-day, or an onsite role with no hybrid wording, is the human's call.
   const fullTime = FULL_ONSITE_RE.test(n) || (/\bon ?site (role|position|job)\b/.test(n) && !HYBRID_CUE_RE.test(n));
   return fullTime ? undefined : true;
+}
+
+// ---------- current employee ----------
+
+const COMPANY = "([A-Z0-9][\\w&.'’-]*(?: [A-Z0-9&][\\w&.'’-]*){0,3}?)";
+const GROUP_TAIL = "(?: or (?:any (?:of )?)?(?:its|their|[A-Z][\\w&.'’-]*(?: [A-Z][\\w&.'’-]*){0,2}(?:['’]s)?) (?:subsidiar\\w+|affiliate\\w*)(?: or affiliate\\w*)?)?";
+const END = "(?: ?\\([^)]*\\))? ?\\??\\s*\\*?$";
+/** Whole-label wordings only: anything more in the question leaves it to the user. */
+const CURRENT_EMPLOYEE_RES: readonly RegExp[] = [
+  `^[Aa]re you (?:currently (?:an? )?|an? current )${COMPANY} [Ee]mployee${END}`,
+  `^[Aa]re you (?:currently an? |an? current )[Ee]mployee (?:with|of|at) ${COMPANY}${GROUP_TAIL}${END}`,
+  `^(?:[Aa]re you currently employed (?:by|at|with)|[Dd]o you currently work (?:for|at)) ${COMPANY}${GROUP_TAIL}${END}`,
+].map((p) => new RegExp(p, "u"));
+const NOT_A_COMPANY_RE = /\b(government|federal|state|public|military|contract\w*|contingent|full|part|time|temporary|seasonal|intern\w*|vendor|union|student|this|our|the|us|any|an?)\b/i;
+
+/** The employer a "are you currently an X employee?" question names, or null when it is not clearly that question. */
+export function currentEmployeeCompany(label: string): string | null {
+  const text = label.replace(/\s+/g, " ").trim();
+  for (const re of CURRENT_EMPLOYEE_RES) {
+    const name = re.exec(text)?.[1]?.replace(/[.'’]+$/, "");
+    if (name) return NOT_A_COMPANY_RE.test(name) ? null : name;
+  }
+  return null;
+}
+
+const CURRENT_EMPLOYEE_ASK_RE = /\b(are you (currently |an? current )|do you currently work )/;
+
+/** Any wording of "do you work there now?": only the rule above or the user answers it. Normalized label. */
+export function isCurrentEmployeeQuestion(normalized: string): boolean {
+  return CURRENT_EMPLOYEE_ASK_RE.test(normalized) && /\b(employee|employed|work (for|at))\b/.test(normalized);
+}
+
+/** "Have you applied here before?": nothing we hold can tell. Normalized label. */
+export function isPreviouslyAppliedQuestion(normalized: string): boolean {
+  return /\b(have|did) you (ever |previously |already )*(applied|apply|submitted an application)\b/.test(normalized);
+}
+
+/** "No" only when no current or most recent employer could be the one named; otherwise unknown. */
+function currentEmployeeAnswer(label: string, a: CandidateAnswers): boolean | undefined {
+  const named = currentEmployeeCompany(label);
+  const employers = [a.currentCompany, ...(a.history?.work ?? []).filter((w) => !w.endDate).map((w) => w.company)].filter((e): e is string => !!e);
+  if (!named || employers.length === 0) return undefined;
+  const wanted = companyKey(named);
+  // Not companyKey: it would drop "(outside of Twitch)".
+  const compactLabel = normalizeLabel(label).replace(/ /g, "");
+  const matches = employers.some((e) => {
+    const key = companyKey(e);
+    return key === "" || key.startsWith(wanted) || wanted.startsWith(key) || compactLabel.includes(key);
+  });
+  return matches ? undefined : false;
 }
 
 // ---------- graduation date confirmation ----------
@@ -666,6 +736,17 @@ const RULES: Rule[] = [
     answer: (_n, _f, a) => (a.preferredCodingLanguage ? { text: a.preferredCodingLanguage, choose: "codingLanguage" } : undefined),
   },
   {
+    name: "currentEmployee",
+    test: (n) => isCurrentEmployeeQuestion(n),
+    answer: (_n, f, a) => yesNo(currentEmployeeAnswer(f.label, a)),
+  },
+  {
+    // Before anything that might half-match: we cannot know.
+    name: "previouslyApplied",
+    test: (n) => isPreviouslyAppliedQuestion(n),
+    answer: () => undefined,
+  },
+  {
     name: "previouslyEmployed",
     test: (n) => PREVIOUSLY_EMPLOYED_RE.test(n),
     // Options are often sentences, not Yes/No (Affirm: "I have not previously been employed at Affirm", "I have been
@@ -792,6 +873,12 @@ const RULES: Rule[] = [
     },
   },
   { name: "relocation", test: (n) => /\brelocat/.test(n), answer: (_n, _f, a) => yesNo(a.willingToRelocate) },
+  {
+    // The model is not named, so only "any of them is fine" answers it.
+    name: "workModel",
+    test: (n, f) => f.kind !== "textarea" && isWorkModelQuestion(n),
+    answer: (_n, _f, a) => yesNo(a.inOfficeOk === "onsite_ok" ? true : undefined),
+  },
   {
     name: "educationDate",
     test: (n) => EDU_DATE_RE.test(n),
@@ -994,6 +1081,8 @@ export function mapField(field: FieldDescriptor, answers: CandidateAnswers, eeo?
   if (acknowledgment) return acknowledgment;
   // Consent / acknowledgement boxes and anything we cannot model are the human's to tick.
   if (field.kind === "checkbox" || field.kind === "unknown") return unanswered(field, "UNSUPPORTED_FIELD");
+  // A code sent to the user's email is not their email address.
+  if (isOneTimeCodeLabel(field.label)) return unanswered(field, "UNSUPPORTED_FIELD");
   if (field.eeoSection || EEO_RE.test(n)) return mapEeo(field, eeo);
   if (isSpokenLanguageLabel(field.label)) return mapLanguages(field, answers.languages);
 

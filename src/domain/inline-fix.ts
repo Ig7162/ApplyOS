@@ -9,6 +9,7 @@ import { aiBlockReason, type AiBlockReason, type AiQuestionKind } from "./ai-ans
 import { reportLabelKey, type RecheckField } from "./fill-recheck";
 import { DEMOGRAPHIC_RE, REPORT_MAX_OPTIONS, REPORT_OPTION_MAX, SECRET_RE, type FillReportEntry } from "./fill-report";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
+import { isOneTimeCodeLabel, isSignatureBlockLabel, isUnlabelledField } from "./label-safety";
 import { exactOptionIndex } from "./learned-answers";
 
 export const INLINE_TEXT_MAX = 2000;
@@ -33,6 +34,7 @@ const isLinkLabel = (n: string): boolean => LINK_RE.test(n) && n.split(" ").leng
 /** Blocked for the AI, but the user's own to type: salary, start date, links, and email or phone boxes. */
 function userMayType(reason: AiBlockReason, kind: string, n: string): boolean {
   if (reason === "COMPENSATION" || reason === "DATE") return true;
+  if (reason === "COMMITMENT" || reason === "JOB_TERMS" || reason === "EMPLOYER") return true;
   return reason === "PERSONAL" && (kind === "email" || kind === "tel" || kind === "url" || isLinkLabel(n));
 }
 
@@ -45,14 +47,15 @@ export function inlineFix(e: FillReportEntry, all: readonly FillReportEntry[] = 
   if (e.source === "eeo" || !KINDS.has(e.kind)) return null;
   const n = normalizeLabel(e.label);
   // A cut label would not match the field again.
+  // Nobody can tell what an unnamed field asks, so it is done in the browser.
+  if (isUnlabelledField(e.label) || isSignatureBlockLabel(e.label)) return null;
   if (n === "" || e.label.endsWith("…") || /captcha|not a robot|verify you are human/.test(n)) return null;
   if (isEeoLabel(e.label) || DEMOGRAPHIC_RE.test(n) || SECRET_RE.test(n)) return null;
   if (isSignatureLabel(e.label) || isSignatureDateLabel(e.label)) return null;
-  // A bare "Date" box is usually the date next to a signature.
-  if (BROWSER_ONLY_RE.test(n) || (e.kind === "date" && n === "date")) return null;
+  if (BROWSER_ONLY_RE.test(n)) return null;
   const kind = (e.kind === "url" || e.kind === "email" || e.kind === "tel" || e.kind === "date" ? "text" : e.kind) as AiQuestionKind;
   const reason = aiBlockReason({ label: e.label, kind, ...(e.options ? { options: e.options } : {}) }, FACTS);
-  if (reason !== null && !userMayType(reason, e.kind, n)) return null;
+  if (reason !== null && !userMayType(reason, e.kind, n) && !isOneTimeCodeLabel(e.label)) return null;
   if (all.filter((other) => other.label === e.label).length > 1) return null;
 
   const options = e.options ?? [];

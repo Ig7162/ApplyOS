@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
-import { createGenericFiller } from "../generic-filler";
+import { createGenericFiller, isResumeField } from "../generic-filler";
 import { installNameShim } from "../greenhouse-filler";
 import type { FillerContext, PageLike, StepResult } from "../types";
 import { classifyClick, type ClickContext } from "./clicks";
@@ -63,6 +63,18 @@ const FORM = `<!doctype html><title>Apply</title><main>
   input.addEventListener('click', render); input.addEventListener('input', render);
 </script>`;
 
+/** Shaped like a Rippling form: div selects beside a label div, and file inputs hidden behind a custom drop zone. */
+const RIPPLING = `<!doctype html><title>Apply</title><main><form>
+<div class="row"><div class="css-label">Preferred office</div><div class="control"><div role="combobox" aria-label="Select" tabindex="0">Select</div></div></div>
+<div class="row"><div class="control"><div role="combobox" aria-label="Select" tabindex="0">Select</div></div><div data-testid="field-label">Notice period</div></div>
+<div class="row"><p>Favorite tool</p><input aria-label="textbox"></div>
+<div class="row"><div><input aria-label="textbox"></div></div>
+<div class="upload"><div class="title">Resume *</div><div class="zone"><button type="button">Upload</button><span>Total 0 file selected</span>
+  <input type="file" tabindex="-1" aria-hidden="true" style="display:none"></div></div>
+<div class="upload"><div class="title">Cover letter</div><div class="zone"><button type="button">Upload</button><span>Total 0 file selected</span>
+  <input type="file" tabindex="-1" style="opacity:0"></div></div>
+</form></main>`;
+
 describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
   let browser: Browser;
   beforeAll(async () => {
@@ -70,6 +82,22 @@ describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
   }, 60_000);
   afterAll(async () => {
     await browser?.close();
+  });
+
+  it("names custom components and finds resume inputs behind drop zones", async () => {
+    const page = await browser.newPage();
+    await page.setContent(RIPPLING);
+    await page.evaluate(installNameShim);
+    const read = async () => pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 })).fields;
+    const fields = await read();
+    expect(fields.map((f) => f.label)).toEqual(["Preferred office", "Notice period", "Favorite tool", "Unlabelled field 1 on this page", "Resume *", "Cover letter"]);
+    expect(fields.map((f) => f.label)).toEqual((await read()).map((f) => f.label));
+    const files = fields.filter((f) => f.kind === "file");
+    expect(files.map((f) => [f.zone, f.required])).toEqual([["resume", true], ["cover", false]]);
+    expect(files.map((f) => isResumeField(f, fields))).toEqual([true, false]);
+    await page.locator(files[0]!.selector).setInputFiles({ name: "r.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF") });
+    expect((await read()).find((f) => f.zone === "resume")?.filled).toBe(true);
+    await page.close();
   });
 
   it("tells an Apply control from a submit button, and ignores a header sign-in", async () => {

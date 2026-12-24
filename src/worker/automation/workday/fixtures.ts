@@ -14,6 +14,8 @@ export interface FixtureOptions {
   serverRequiresNote?: boolean;
   /** How many jobs the resume parser "reads" from an upload (default 1). */
   parsedJobs?: number;
+  /** The sign-in step shows social buttons and "Sign in with email" before the form. */
+  socialFirst?: boolean;
 }
 
 const script = `
@@ -135,8 +137,14 @@ const pages = {
       root.querySelector('[data-automation-id="applyManually"]').onclick = () => (sessionStorage.signedIn ? pages.info() : pages.signin());
     };
   },
-  signin() {
+  signin(revealed) {
     wd.step = 'signin';
+    if (OPTIONS.socialFirst && !revealed) {
+      root.innerHTML = '<h2>Sign In</h2><button type="button">Sign in with Google</button><button type="button">Sign in with LinkedIn</button><p>OR</p>' +
+        '<button type="button" data-automation-id="SignInWithEmailButton">Sign in with email</button>';
+      root.querySelectorAll('button').forEach((b) => { b.onclick = () => { sessionStorage.pressed = (sessionStorage.pressed || '') + b.textContent + ';'; if (b.dataset.automationId) pages.signin(true); }; });
+      return;
+    }
     root.innerHTML = '<h2>Sign In</h2><div><label for="e">Email Address</label><input id="e" type="text" data-automation-id="email">' +
       '<label for="p">Password</label><input id="p" type="password" data-automation-id="password">' +
       '<button type="button" data-automation-id="signInSubmitButton">Sign In</button></div><button type="button">Create Account</button>';

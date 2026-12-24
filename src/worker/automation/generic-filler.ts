@@ -103,13 +103,22 @@ async function confirmationShown(page: PageLike): Promise<boolean> {
   return /\/(confirmation|thank[-_]?you|thanks|submitted)\b/i.test(path) || CONFIRM_TEXT.test(await page.content());
 }
 
-function isResumeField(f: GenericField, all: readonly GenericField[]): boolean {
-  const n = normalizeLabel(`${f.label} ${f.hint ?? ""}`);
-  if (/cover ?letter/.test(n)) return false;
-  if (/(resume|résumé|curriculum|\bcv\b)/.test(n)) return true;
-  // The only upload on the page, taking documents, with a label that names nothing else.
-  const generic = /^((upload|attach|choose|browse|add|drop)( (a|your))?( (file|document|attachment))?( here)?|file|document|attachment)?$/.test(normalizeLabel(f.label));
-  return generic && all.filter((x) => x.kind === "file").length === 1 && /pdf|doc/i.test(f.accept ?? "");
+const COVER_RE = /cover ?letter/;
+const RESUME_RE = /(resume|résumé|curriculum|\bcv\b)/;
+/** A label that names nothing: an uploader's own wording, or none at all. */
+const NO_NAME_RE = /^(unlabelled field \d+ on this page|((upload|attach|choose|browse|add|drop)( (a|your))?( (file|document|attachment))?( here)?|file|document|attachment)?)$/;
+const fileName = (f: GenericField): string => normalizeLabel(`${f.label} ${f.hint ?? ""}`);
+const namesResume = (f: GenericField): boolean => f.zone !== "cover" && !COVER_RE.test(fileName(f)) && (f.zone === "resume" || RESUME_RE.test(fileName(f)));
+/** Takes documents, or does not say. */
+const takesDocuments = (f: GenericField): boolean => !f.accept || /pdf|doc/i.test(f.accept);
+
+export function isResumeField(f: GenericField, all: readonly GenericField[]): boolean {
+  if (f.zone === "cover" || COVER_RE.test(fileName(f))) return false;
+  if (namesResume(f)) return true;
+  // No upload names the resume and exactly one names nothing: that one.
+  const files = all.filter((x) => x.kind === "file");
+  const unnamed = files.filter((x) => x.zone !== "cover" && NO_NAME_RE.test(normalizeLabel(x.label)) && takesDocuments(x));
+  return !files.some(namesResume) && unnamed.length === 1 && unnamed[0] === f;
 }
 
 function mapperKind(kind: GenericField["kind"]): FieldKind {
@@ -371,7 +380,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         return reply ? { ...reply, provider: res.provider } : null;
       };
 
-      const wallGone = async (p: PageLike) => !(await scan(p, false)).password;
+      const walled = (s: PageScan): boolean => s.password || s.emailSignIn === true;
+      const wallGone = async (p: PageLike) => !walled(await scan(p, false));
       /** The ordinary sign-in handoff: the user signs in themselves. */
       const ownSignIn = (detail: string, reason: "LOGIN_REQUIRED" | "CAPTCHA" = "LOGIN_REQUIRED"): StepResult => {
         reachHandoff();
@@ -396,7 +406,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         yield askAccount(tenantHost, detail, async () => false).handoff;
         approved.add(tenantHost);
         const url = returnUrl(tenantHost);
-        if (url && !(await scan(page, false)).password) {
+        if (url && !walled(await scan(page, false))) {
           used.clear();
           await open(url);
         }
@@ -488,7 +498,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
 
         let s = await scan(page, true);
         const embeds = (x: PageScan) => x.iframes.some((src) => adapterFor(src) !== undefined || sameOrigin(src, here));
-        const ready = (x: PageScan) => !x.busy && (hasForm(x) || embeds(x) || x.password || x.controls.some((c) => classify(x, c) !== null && c.region !== "cookie") || x.controls.some(isSubmitControl));
+        const ready = (x: PageScan) => !x.busy && (hasForm(x) || embeds(x) || walled(x) || x.controls.some((c) => classify(x, c) !== null && c.region !== "cookie") || x.controls.some(isSubmitControl));
         for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && !ready(s); i++) {
           signal.throwIfAborted();
           await sleep(pollMs);
@@ -509,7 +519,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         }
         const tenant = tenantHere();
         accountHere = tenant !== null && (await ctx.workday?.find(tenant)) != null;
-        if (s.password && tenant) {
+        if (walled(s) && tenant) {
           const banner = find(s, "cookie_reject");
           if (banner && !used.has(`cookie:${here}`)) {
             used.add(`cookie:${here}`);
@@ -659,7 +669,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             yield human("UNKNOWN_FIELD", workdayHost && signedIn.has(workdayHost) ? WORKDAY_MESSAGES.returnFailed : MSG.noForm, async (p) => {
               const now = await scan(p, false);
               // On Workday the user may only get as far as the sign-in wall: the loop takes it from there.
-              return hasForm(now) || (onTenant && now.password) || now.iframes.some((src) => adapterFor(src) !== undefined);
+              return hasForm(now) || (onTenant && walled(now)) || now.iframes.some((src) => adapterFor(src) !== undefined);
             });
             continue;
           }

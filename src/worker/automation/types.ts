@@ -35,7 +35,7 @@ export interface PageLike {
   url(): string;
   /** The page's frames, main one included. Optional: only counted for diagnostics. */
   frames?(): readonly unknown[];
-  goto(url: string): Promise<unknown>;
+  goto(url: string, options?: { waitUntil?: "domcontentloaded"; timeout?: number }): Promise<unknown>;
   content(): Promise<string>;
   locator(selector: string): LocatorLike;
   waitForLoadState(state?: "load" | "domcontentloaded" | "networkidle"): Promise<void>;

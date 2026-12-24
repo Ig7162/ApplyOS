@@ -7,7 +7,19 @@ import { DECLINE_RE } from "./eeo-mapping";
 import { offerDeadlineText } from "./saved-answers";
 import { draftEvidence, unsupportedClaim, type DraftClaim, type DraftEvidence } from "./draft-claims";
 import { workKey, type ResumeFacts } from "./resume-facts";
-import { isEeoLabel, isOfficeAttendanceLabel, isOfficeChoiceLabel, isRankedPreferenceLabel, isStartDateLabel, normalizeLabel } from "./form-field-mapping";
+import {
+  isCurrentEmployeeQuestion,
+  isEeoLabel,
+  isOfficeAttendanceLabel,
+  isOfficeChoiceLabel,
+  isPreviouslyAppliedQuestion,
+  isRankedPreferenceLabel,
+  isRelocationQuestion,
+  isStartDateLabel,
+  isWorkModelQuestion,
+  normalizeLabel,
+} from "./form-field-mapping";
+import { isOneTimeCodeLabel, isUnlabelledField } from "./label-safety";
 
 /**
  * Pure rules of the AI step: what may be asked, what is sent, and what of the reply is believed. No I/O, no logging.
@@ -54,7 +66,7 @@ export function knownFacts(a: CandidateAnswers): KnownFacts {
 
 // ---------- blocklist ----------
 
-export type AiBlockReason = "EEO" | "ATTESTATION" | "CLEARANCE" | "COMPENSATION" | "PERSONAL" | "LEGAL_STATUS" | "DATE" | "NOT_ESTABLISHED" | "CHECKBOX";
+export type AiBlockReason = "EEO" | "ATTESTATION" | "CLEARANCE" | "COMPENSATION" | "PERSONAL" | "LEGAL_STATUS" | "DATE" | "NOT_ESTABLISHED" | "CHECKBOX" | "COMMITMENT" | "JOB_TERMS" | "EMPLOYER";
 
 const EEO_EXTRA_RE =
   /\b(gender|sex|age|date of birth|birth ?date|how old|18 years|(at least|over|under) (18|eighteen)|(18|eighteen) (or|and) (older|over)|religio\w*|marital|pregnan\w*|lgbt\w*|sexual\w*|transgender|neurodiver\w*|first generation|socio ?economic|national origin|indigenous|tribal|military|veteran|disab\w*|accommodations?|pronouns?|race|ethnic\w*|demographic\w*)\b/;
@@ -80,6 +92,7 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   const options = q.options ?? [];
   if (q.eeoSection || isEeoLabel(q.label) || EEO_EXTRA_RE.test(n) || options.some((o) => DECLINE_RE.test(o) || EEO_OPTION_RE.test(normalizeLabel(o)))) return "EEO";
   if (isComplianceTopic(n)) return "ATTESTATION";
+  if (isOneTimeCodeLabel(q.label) || isUnlabelledField(q.label)) return "PERSONAL";
   if (ATTESTATION_RE.test(n) || options.some((o) => ATTESTATION_OPTION_RE.test(o.trim()))) return "ATTESTATION";
   // A GPA comes from the profile (by rule) or from the human, never from the model.
   if (/\bgpa\b|grade point average/.test(n)) return "NOT_ESTABLISHED";
@@ -100,6 +113,10 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (!isTextKind(q.kind) && (isRankedPreferenceLabel(q.label) || isOfficeChoiceLabel(q.label))) return "NOT_ESTABLISHED";
   // Office attendance is a commitment: only the saved answer (through the rules) speaks for the candidate.
   if (!isTextKind(q.kind) && isOfficeAttendanceLabel(n)) return "NOT_ESTABLISHED";
+  // The last three are never the model's; the user may still type them (inline fix).
+  if (isWorkModelQuestion(n)) return "JOB_TERMS";
+  if (isRelocationQuestion(n)) return "COMMITMENT";
+  if (isCurrentEmployeeQuestion(n) || isPreviouslyAppliedQuestion(n)) return "EMPLOYER";
   return null;
 }
 

@@ -19,6 +19,8 @@ const formSchema = z.object({
   emails: z.number().int(),
   submits: z.number().int(),
   switches: z.number().int(),
+  /** Social-first walls: exact "Sign in with email" controls, which reveal the form. */
+  emailSignIn: z.number().int().optional(),
   /** The form posts to another origin. */
   foreignAction: z.boolean(),
   /** Unticked boxes inside the form. */
@@ -66,7 +68,12 @@ export function inspectAuthForm(): unknown {
   const empty = { emails: 0, submits: 0, switches: 0, foreignAction: false, boxes: [], ...flags };
 
   const passwords = all('input[type="password"]').filter(usable);
-  if (passwords.length === 0) return { mode: "NONE", ...empty };
+  if (passwords.length === 0) {
+    // Only this exact wording: never Google, LinkedIn or another social button.
+    const reveal = controls(document, "sign in with email");
+    if (reveal.length === 1) reveal[0]?.setAttribute("data-applyos-auth", "email-signin");
+    return { mode: "NONE", ...empty, emailSignIn: reveal.length };
+  }
   if (passwords.length > 2) return { mode: "UNKNOWN", ...empty };
   const mode = passwords.length === 2 ? "CREATE" : "SIGN_IN";
   const label = mode === "CREATE" ? "create account" : "sign in";
@@ -224,9 +231,22 @@ class WorkdayAuthActor {
     await this.guarded(() => this.page.locator(marked("submit")).click());
   }
 
+  /** Social buttons first: ONE click on "Sign in with email", then wait for the form it shows. */
+  private async revealEmailForm(): Promise<AuthForm> {
+    let form = await this.read();
+    if (form.mode !== "NONE" || form.emailSignIn !== 1) return form;
+    await this.guarded(() => this.page.locator(marked("email-signin")).click());
+    await this.ctx.settle();
+    for (let i = 0; i < 10 && form.mode === "NONE"; i++) {
+      await this.ctx.sleep(500);
+      form = await this.read();
+    }
+    return form;
+  }
+
   /** From one form to the other. False when there is not exactly one way there. */
   async switchTo(mode: "SIGN_IN" | "CREATE"): Promise<boolean> {
-    let form = await this.read();
+    let form = await this.revealEmailForm();
     if (form.mode === mode) return true;
     if (form.mode === "NONE" || form.mode === "UNKNOWN" || form.switches !== 1) return false;
     await this.guarded(() => this.page.locator(marked("switch")).click());
@@ -274,7 +294,8 @@ export async function signInToWorkday(ctx: WorkdayPage, credentials: WorkdayCred
         await ctx.sleep(POLL_MS);
         continue;
       }
-      if (form.mode === "NONE") return form.verify ? "UNVERIFIED" : "OK";
+      // Back at the social buttons is not signed in.
+      if (form.mode === "NONE" && !form.emailSignIn) return form.verify ? "UNVERIFIED" : "OK";
       if (form.error) return form.verify ? "UNVERIFIED" : "FAILED";
       if (form.captcha) return "CAPTCHA";
       await ctx.sleep(POLL_MS);

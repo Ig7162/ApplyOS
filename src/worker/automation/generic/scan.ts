@@ -28,6 +28,8 @@ const fieldSchema = z.object({
   multi: z.boolean().optional(),
   maxLength: z.number().int().positive().optional(),
   eeoSection: z.boolean().optional(),
+  /** File inputs: what the text around the input says it is for. */
+  zone: z.enum(["resume", "cover"]).optional(),
   /** File inputs: the accept attribute, and name + id. */
   accept: z.string().max(300).optional(),
   hint: z.string().max(200).optional(),
@@ -70,6 +72,8 @@ export const pageScanSchema = z.object({
   step: z.enum(["my_information", "my_experience", "application_questions", "voluntary_disclosures", "self_identify", "review", "other"]).optional(),
   entries: z.object({ experience: z.number().int(), education: z.number().int() }).optional(),
   busy: z.boolean().optional(),
+  /** Workday only: a sign-in wall that shows social buttons and "Sign in with email" before any password box. */
+  emailSignIn: z.boolean().optional(),
 });
 export type PageScan = z.infer<typeof pageScanSchema>;
 
@@ -127,11 +131,25 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   const labelElements = (el: Element): Element[] => Array.from((el as HTMLInputElement).labels || []);
   /** An input's name or id shown as text ("multiQuestionAnswer2002462") says nothing about the question. */
   const machine = (t: string): boolean => !/\s/.test(t) && /[A-Za-z]/.test(t) && (/\d{4,}/.test(t) || /^[a-z]+(?:[A-Z][a-z]*)+[_-]?\d+$/.test(t));
-  const readable = (...texts: string[]): string => texts.find((t) => t !== "" && !machine(t)) || "";
+  /** A role, a tag, a menu's placeholder or an uploader's status says nothing about the question either. */
+  const generic = (t: string): boolean => {
+    const n = t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    return (
+      /^(text ?box|text|input|field|button|combo ?box|list ?box|drop ?down|select( one| an option)?|choose( one| an option)?|search|type here|enter text)$/.test(n) ||
+      /^(total )?\d+ files? selected$|^no file (chosen|selected)$|^drag( and)? drop\b/.test(n)
+    );
+  };
+  const readable = (...texts: string[]): string => texts.find((t) => t !== "" && !machine(t) && !generic(t)) || "";
   const directLabel = (el: Element): string =>
     readable(clean(labelElements(el).map(textOf).join(" ")), clean(attr(el, "aria-label")), byIds(attr(el, "aria-labelledby")));
   /** The machine id a field was labelled with: the last resort. */
-  const rawLabel = (el: Element): string => clean(labelElements(el).map(textOf).join(" ")) || clean(attr(el, "aria-label"));
+  const rawLabel = (el: Element): string => {
+    const t = clean(labelElements(el).map(textOf).join(" ")) || clean(attr(el, "aria-label"));
+    return generic(t) ? "" : t;
+  };
+  const OTHER_FIELDS = `${NATIVE}, [role="combobox"], [role="textbox"], [contenteditable="true"]`;
+  const holdsOthers = (box: Element, own: Element[]): boolean =>
+    all(OTHER_FIELDS, box).some((c) => !own.some((o) => o === c || o.contains(c) || c.contains(o)));
 
   /** Legend, heading or text just before the element; never climbs into a container that holds other fields. */
   const nearbyText = (start: Element, own: Element[]): string => {
@@ -140,11 +158,11 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       for (let s: Element | null = el.previousElementSibling; s; s = s.previousElementSibling) {
         if (s.matches(CONTROLS) || s.querySelector(CONTROLS)) break;
         const t = textOf(s);
-        if (t && t.length <= 300 && !machine(t)) return t;
+        if (t && t.length <= 300 && readable(t)) return t;
       }
       const parent: Element | null = el.parentElement;
       if (!parent) break;
-      if (all(NATIVE, parent).some((c) => !own.includes(c))) break;
+      if (holdsOthers(parent, own)) break;
       if (parent.tagName === "FIELDSET") {
         const legend = readable(textOf(parent.querySelector("legend")));
         if (legend) return legend;
@@ -153,6 +171,45 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     }
     return "";
   };
+  /** A "label" element of a custom component, inside the wrapper that holds only this field. */
+  const wrapperLabel = (start: Element): string => {
+    for (let box = start.parentElement, i = 0; box && box !== document.body && i < 6; box = box.parentElement, i += 1) {
+      if (holdsOthers(box, [start])) break;
+      for (const l of all('[data-testid*="label" i], [class*="label" i]', box)) {
+        if (l === start || l.contains(start) || l.querySelector(CONTROLS)) continue;
+        const t = textOf(l);
+        if (t && t.length <= 300 && readable(t)) return t;
+      }
+    }
+    return "";
+  };
+  let unnamed = all("[data-applyos-unnamed]").reduce((m, e) => Math.max(m, Number(attr(e, "data-applyos-unnamed")) || 0), 0);
+  /** Stable across scans once tagged. */
+  const placeholderName = (el: Element): string => {
+    let n = Number(attr(el, "data-applyos-unnamed"));
+    if (!n) {
+      unnamed += 1;
+      n = unnamed;
+      if (arg.tag) el.setAttribute("data-applyos-unnamed", String(n));
+    }
+    return `Unlabelled field ${n} on this page`;
+  };
+
+  /** What the text around a file input says it takes, and whether that area is marked required. */
+  const fileZone = (input: Element): { zone: "resume" | "cover"; name: string; required: boolean } | null => {
+    for (let box = input.parentElement, i = 0; box && box !== document.body && box.tagName !== "FORM" && i < 6; box = box.parentElement, i += 1) {
+      if (holdsOthers(box, [input])) break;
+      const text = textOf(box);
+      if (text.length > 600) break;
+      const cover = /cover ?letter/i.test(text);
+      if (!cover && !/resume|résumé|curriculum vitae|\bcv\b/i.test(text)) continue;
+      const marked =
+        /\*|\u2731|\(required\)/i.test(text) || box.closest('[aria-required="true"]') !== null || box.querySelector('[aria-required="true"], [required], [class*="required" i]') !== null;
+      return { zone: cover ? "cover" : "resume", name: cover ? "Cover letter" : "Resume", required: marked };
+    }
+    return null;
+  };
+
   const commonAncestor = (els: Element[]): Element => {
     let a: Element = els[0]?.parentElement || document.body;
     while (a !== document.body && !els.every((e) => a.contains(e))) a = a.parentElement || document.body;
@@ -250,7 +307,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     if ((el as HTMLInputElement).disabled || attr(el, "aria-disabled") === "true" || el.closest("fieldset[disabled]")) continue;
     // A password box shown as text ("show password") is still a password: its value is never read.
     if (tag === "INPUT" && /password/i.test(`${attr(el, "autocomplete")} ${attr(el, "name")} ${el.id} ${attr(el, "data-automation-id")}`)) continue;
-    if (el.closest('[aria-hidden="true"]') || inCookieBanner(el) || inChrome(el)) continue;
+    // Upload components often mark their own hidden file input aria-hidden.
+    if ((type === "file" ? el.parentElement : el)?.closest('[aria-hidden="true"]') || inCookieBanner(el) || inChrome(el)) continue;
     if (wd) {
       // Chosen pills and an open option list belong to their widget.
       if (el.closest('[data-automation-id="selectedItemList"], [data-automation-id="selectedItem"], [data-automation-id="activeListContainer"]')) continue;
@@ -287,8 +345,9 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const labelShown = labelElements(el).some((l) => shown(l) && !offScreen(l));
     if (type === "file") {
       // Uploaders usually hide the real input behind a styled control: its surroundings must be on screen.
-      const host = el.parentElement;
-      if (!labelShown && !(host && shown(host) && !offScreen(host))) continue;
+      let host = el.parentElement;
+      for (let i = 0; host && i < 2 && !shown(host); i += 1) host = host.parentElement;
+      if (!labelShown && !(host && host !== document.body && shown(host) && !offScreen(host))) continue;
     } else if (choiceInput) {
       if (!labelShown && !(shown(el) && !offScreen(el))) continue;
     } else {
@@ -296,7 +355,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       const box = el.getBoundingClientRect();
       if (!isCombo(el) && (box.width < 3 || box.height < 3 || transparent(el))) continue;
     }
-    if (attr(el, "tabindex") === "-1" && !directLabel(el)) continue; // honeypot
+    if (type !== "file" && attr(el, "tabindex") === "-1" && !directLabel(el)) continue; // honeypot
     if (!isCombo(el) && (el as HTMLInputElement).readOnly) continue;
 
     if (tag === "BUTTON") {
@@ -354,11 +413,15 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       if (role === "checkbox" && tag === "INPUT") continue;
       // A description is only the question when the field's own label is a machine id.
       const described = machine(rawLabel(el)) ? readable(byIds(attr(el, "aria-describedby"))) : "";
-      const label =
-        directLabel(el) || described || (role === "radiogroup" ? textOf(el.querySelector("legend")) : "") || nearbyText(el, [el]) ||
-        readable(clean(attr(el, "placeholder")), clean(attr(el, "title"))) || rawLabel(el) ||
-        clean(attr(el, "name").replace(/[_\-[\].]+/g, " "));
-      const required = isRequired(label, el);
+      const zone = type === "file" ? fileZone(el) : null;
+      const found =
+        directLabel(el) || described || (role === "radiogroup" ? readable(textOf(el.querySelector("legend"))) : "") || nearbyText(el, [el]) ||
+        wrapperLabel(el) || readable(clean(attr(el, "placeholder")), clean(attr(el, "title"))) || rawLabel(el) ||
+        readable(clean(attr(el, "name").replace(/[_\-[\].]+/g, " ")));
+      // An uploader's own wording ("Upload file") gives way to what its area is for.
+      const named = zone && !/resume|résumé|curriculum|\bcv\b|cover ?letter/i.test(found) ? zone.name : found;
+      const label = named || placeholderName(el);
+      const required = isRequired(label, el) || (zone?.zone === "resume" && zone.required);
       const value = clean((el as HTMLInputElement).value);
       const limit = Number(attr(el, "maxlength"));
       const base = { label, required, ...(Number.isInteger(limit) && limit > 0 ? { maxLength: limit } : {}) };
@@ -389,6 +452,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
           ...base,
           ...(workdayUpload && /resume|\bcv\b/i.test(sectionOf(el)) ? { label: sectionOf(el), required } : {}),
           kind: "file",
+          ...(zone ? { zone: zone.zone } : {}),
           filled: ((el as HTMLInputElement).files?.length || 0) > 0 || listed,
           accept: attr(el, "accept").slice(0, 300),
           hint: clean(`${attr(el, "name")} ${el.id}`).slice(0, 200),
@@ -490,6 +554,11 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
           step: stepName(),
           entries: { experience: panels.experience.length, education: panels.education.length },
           busy: all('[data-automation-id="loadingSpinner"], [data-automation-id="wd-LoadingPanel"]').some(shown),
+          emailSignIn: all('button, a, [role="button"]').some(
+            (el) =>
+              shown(el) && !offScreen(el) && !inChrome(el) &&
+              (/^SignInWithEmail(Button)?$/i.test(attr(el, "data-automation-id")) || /^sign in with email$/i.test(clean(attr(el, "aria-label") || el.textContent))),
+          ),
         }
       : {}),
     fields,

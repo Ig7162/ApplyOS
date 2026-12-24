@@ -9,6 +9,7 @@ const COPY: Record<LintIssue["code"], { label: string; why: string }> = {
   unsupported_tech: { label: "Not in your data", why: "A bullet can name a technology only if its own text, impact or project lists it." },
   dropped_number: { label: "Number dropped", why: "Keep the numbers your own bullet has. Choose Original to restore them." },
   placeholder: { label: "Placeholder left in", why: "It would be printed exactly as written, so it cannot be kept. Replace it or remove the bullet." },
+  filler_wording: { label: "Filler wording", why: "Say what you did and what it changed, without \"accomplishing\"." },
   too_long: { label: "Too long", why: "Aim for one page, about 550 to 650 words." },
   too_many_bullets: { label: "Too many bullets", why: "Keep the most relevant five." },
 };

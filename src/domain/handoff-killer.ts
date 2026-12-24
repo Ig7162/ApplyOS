@@ -18,6 +18,7 @@ import {
   type LearnedAnswer,
   type LearnedKind,
 } from "./learned-answers";
+import { isOneTimeCodeLabel, isSignatureBlockLabel, isUnlabelledField, scrubLabel } from "./label-safety";
 import { profileAnswers, type PastEntry, type PastReport } from "./question-forecast";
 
 export const MAX_TOP_QUESTIONS = 10;
@@ -153,8 +154,8 @@ export function topQuestions(input: {
   const groups = new Map<string, Group>();
   for (const report of input.history) {
     for (const entry of report.entries) {
-      if (!openToUser(entry) || entry.kind === "file") continue;
-      const labelKey = normalizeLabel(entry.label);
+      if (!openToUser(entry) || entry.kind === "file" || isOneTimeCodeLabel(entry.label) || isUnlabelledField(entry.label) || isSignatureBlockLabel(entry.label)) continue;
+      const labelKey = normalizeLabel(scrubLabel(entry.label));
       if (labelKey === "") continue;
       const key = `${labelKey}|${family(entry.kind)}`;
       const group = groups.get(key);
@@ -176,7 +177,7 @@ export function topQuestions(input: {
     if (learnable && input.learned.some((a) => a.labelKey === labelKey && compatible(a.kind, entry.kind))) return [];
     if (input.answers && profileAnswers(entry, input.answers)) return [];
 
-    const base = { key, label: entry.label, labelKey, applicationIds: [...g.apps] };
+    const base = { key, label: scrubLabel(entry.label), labelKey, applicationIds: [...g.apps] };
     const never = isEeoLabel(entry.label) || isSignatureLabel(entry.label) || isSignatureDateLabel(entry.label) || PER_JOB_RE.test(labelKey);
     const found = never ? undefined : HINTS.find((h) => h.test(labelKey, entry.label) && h.missing(input.answers ?? {}));
     if (found && profileAnswers(entry, PROBE)) return [{ ...base, mode: "profile", fix: { field: found.field, href: found.href } }];

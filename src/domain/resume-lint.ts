@@ -12,7 +12,7 @@ export const MAX_RESUME_WORDS = 650;
 
 export const lintIssueSchema = z.object({
   severity: z.enum(["error", "warning"]),
-  code: z.enum(["weak_verb", "missing_tech", "missing_metric", "unsupported_number", "unsupported_tech", "dropped_number", "placeholder", "too_long", "too_many_bullets"]),
+  code: z.enum(["weak_verb", "missing_tech", "missing_metric", "unsupported_number", "unsupported_tech", "dropped_number", "placeholder", "too_long", "too_many_bullets", "filler_wording"]),
   message: z.string(),
   /** `<entryId>:<source>` for a bullet, "summary", "skills"; absent = the whole resume. */
   at: z.string().optional(),
@@ -144,11 +144,14 @@ interface BulletScope {
   listed: string[];
 }
 
+export const hasFillerWording = (text: string): boolean => /\baccomplishing\b|\baccomplished\b.*\bas measured by\b/i.test(text);
+
 function styleIssues(text: string, hasTech: boolean, hasMetric: boolean, at: string): LintIssue[] {
   const issues: LintIssue[] = [];
   const first = (/^[A-Za-z-]+/.exec(text)?.[0] ?? "").toLowerCase();
   const strong = /ed$/.test(first) || IRREGULAR_VERBS.has(first) || IRREGULAR_VERBS.has(first.replace(/s$/, ""));
   if (WEAK_RE.test(text) || WEAK_PHRASE_RE.test(text) || !strong) issues.push({ severity: "warning", code: "weak_verb", at, message: "Start with a strong action verb" });
+  if (hasFillerWording(text)) issues.push({ severity: "warning", code: "filler_wording", at, message: 'Reword: "accomplishing" is filler; say what you did and the result' });
   if (!hasTech) issues.push({ severity: "warning", code: "missing_tech", at, message: "Name the tech you used" });
   if (!hasMetric) issues.push({ severity: "warning", code: "missing_metric", at, message: "Add a metric (under Facts for tailored resumes on your profile)" });
   return issues;

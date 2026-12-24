@@ -3,7 +3,7 @@ import { z } from "zod";
 import { scrubContact, type ChatMessage } from "./ai-answer";
 import { supports } from "./keyword-panel";
 import { bulletBacking, type SourceResume } from "./resume-facts";
-import { lintTailoredResume } from "./resume-lint";
+import { hasFillerWording, lintTailoredResume } from "./resume-lint";
 import { applyRewrite, bulletKeywords, cleanBullet, droppedNumbers, escapeAngles, relevantPosting, targetTerms, TAILOR_GUIDELINES, type TailoredBullet, type TailoredResume } from "./resume-tailor";
 import { containsWord, findTerm } from "./resume-terms";
 
@@ -87,6 +87,7 @@ export function checkRewrite(content: TailoredResume, source: SourceResume, post
     if (!supports(bulletBacking(entry, found.bullet.source), keyword)) return { ok: false, reason: `Nothing about this bullet shows "${keyword}".` };
     if (!wording.some((w) => containsWord(text, w))) return { ok: false, reason: `The rewrite did not include "${keyword}".` };
   }
+  if (hasFillerWording(text)) return { ok: false, reason: "Kept your wording: the rewrite used formula filler." };
   const report = lintTailoredResume(applyRewrite(content, at, text), source, posting);
   const error = report.issues.find((i) => i.at === at && i.severity === "error");
   return error ? { ok: false, reason: `Discarded: ${error.message}.` } : { ok: true, text };

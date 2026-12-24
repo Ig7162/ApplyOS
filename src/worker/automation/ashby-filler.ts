@@ -73,6 +73,8 @@ export interface AshbyOptions {
   settleLoadMs?: number;
   settleIdleMs?: number;
   settlePauseMs?: number;
+  /** Most the posting-page visit (for the job description) may take. */
+  postingCapMs?: number;
   sleep?: (ms: number) => Promise<void>;
   maxHandoffs?: number;
 }
@@ -249,6 +251,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
   const settleLoadMs = opts.settleLoadMs ?? 8_000;
   const settleIdleMs = opts.settleIdleMs ?? 6_000;
   const settlePauseMs = opts.settlePauseMs ?? 1_000;
+  const postingCapMs = opts.postingCapMs ?? 10_000;
 
   return {
     matches: isAshbyUrl,
@@ -299,10 +302,13 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
 
       signal.throwIfAborted();
       // Only for the AI step: the description is on the Overview tab, before /application.
+      const startedAt = Date.now();
       const posting = ai
-        ? await visitForDescription(page, ashbyPostingUrl(jobUrl), { selectors: ASHBY_DESCRIPTION, bodyFallback: true }, { ats: "ashby", signal, log, sleep, settleLoadMs, settleIdleMs })
+        ? await visitForDescription(page, ashbyPostingUrl(jobUrl), { selectors: ASHBY_DESCRIPTION, bodyFallback: true }, { ats: "ashby", signal, log, sleep, settleLoadMs, settleIdleMs, capMs: postingCapMs })
         : null;
+      const postingMs = Date.now() - startedAt;
       if (posting) await onDescription?.(posting);
+      const formStartedAt = Date.now();
       await gotoWithRetry(page, ashbyApplicationUrl(jobUrl), { sleep, signal, log });
       await page.waitForLoadState("domcontentloaded");
       yield* clearBlockers();
@@ -318,6 +324,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       signal.throwIfAborted();
       await sleep(settlePauseMs);
       log("ashby.settle", { settled: loaded && idle });
+      log("ashby.timing", { postingMs, formMs: Date.now() - formStartedAt });
       yield* clearBlockers();
 
       const fields = await readAshbyFields(page, true);

@@ -75,12 +75,18 @@ export interface VisitOptions extends CaptureOptions {
   settleLoadMs: number;
   settleIdleMs: number;
   sleep: (ms: number) => Promise<void>;
+  /** Upper bound on opening and settling the posting page, in ms: one try, no waiting for `load` to navigate. */
+  capMs?: number;
 }
 
 /** Opens the posting page (a GET, nothing is touched), lets it render, and reads its description. */
 export async function visitForDescription(page: PageLike, postingUrl: string, source: DescriptionSource, opts: VisitOptions): Promise<string | null> {
+  const { capMs } = opts;
+  const deadline = capMs === undefined ? Infinity : Date.now() + capMs;
+  const within = (ms: number) => Math.max(0, Math.min(ms, deadline - Date.now()));
   try {
-    await gotoWithRetry(page, postingUrl, { sleep: opts.sleep, signal: opts.signal, log: opts.log });
+    if (capMs === undefined) await gotoWithRetry(page, postingUrl, { sleep: opts.sleep, signal: opts.signal, log: opts.log });
+    else await page.goto(postingUrl, { waitUntil: "domcontentloaded", timeout: capMs });
     await page.waitForLoadState("domcontentloaded");
   } catch (e) {
     opts.signal.throwIfAborted();
@@ -88,7 +94,7 @@ export async function visitForDescription(page: PageLike, postingUrl: string, so
     opts.log(`${opts.ats}.description`, { found: false, code: e instanceof Error ? e.name : "UNKNOWN" });
     return null;
   }
-  await boundedWait(() => page.waitForLoadState("load"), opts.settleLoadMs);
-  await boundedWait(() => page.waitForLoadState("networkidle"), opts.settleIdleMs);
+  await boundedWait(() => page.waitForLoadState("load"), within(opts.settleLoadMs));
+  await boundedWait(() => page.waitForLoadState("networkidle"), within(opts.settleIdleMs));
   return readJobDescription(page, source, opts);
 }

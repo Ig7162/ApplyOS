@@ -8,6 +8,7 @@ import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
 import { aiBlockReason, scrubContact, type AiQuestionKind } from "./ai-answer";
 import { reportLabelKey, type RecheckField } from "./fill-recheck";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
+import { hasPersonalData, isOneTimeCodeLabel, isSignatureBlockLabel } from "./label-safety";
 
 export const MAX_LEARNED_TEXT = 200;
 export const MAX_LEARNED_OPTIONS_SEEN = 50;
@@ -63,12 +64,16 @@ export function isLearnableQuestion(q: LearnedQuestion): boolean {
   const kind = learnedKindSchema.safeParse(q.kind);
   if (!kind.success) return false; // email, tel, date, file, password, lone checkbox, unknown
   const n = normalizeLabel(q.label);
-  if (n === "" || n === "date") return false;
+  if (n === "") return false;
+  // A code, or a label quoting the user's email or phone, never comes round again.
+  if (isOneTimeCodeLabel(q.label) || hasPersonalData(q.label) || isSignatureBlockLabel(q.label)) return false;
   if (q.eeoSection || isEeoLabel(q.label) || isSignatureLabel(q.label) || isSignatureDateLabel(q.label)) return false;
   if (CONTACT_LABEL_RE.test(n) || NOT_REUSABLE_RE.test(n) || FOLLOW_UP_RE.test(n)) return false;
   if (TEXT_LIKE.has(kind.data) && PER_JOB_RE.test(n)) return false;
   const aiKind: AiQuestionKind = kind.data === "url" ? "text" : kind.data;
-  return aiBlockReason({ label: q.label, kind: aiKind, ...(q.options ? { options: [...q.options] } : {}) }, FACTS) === null;
+  const reason = aiBlockReason({ label: q.label, kind: aiKind, ...(q.options ? { options: [...q.options] } : {}) }, FACTS);
+  // Relocation willingness is kept from the model, but the user's own answer carries over.
+  return reason === null || reason === "COMMITMENT";
 }
 
 /** The values worth keeping, or null: nothing, an essay, or contact details. */

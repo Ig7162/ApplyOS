@@ -24,7 +24,8 @@ export const tailorMaxTokens = (bulletsSent: number): number => Math.min(3500, M
 
 /** The user's own guidelines. The linter (resume-lint.ts) enforces what can be checked by code. */
 export const TAILOR_GUIDELINES = [
-  "Every Experience and Projects bullet follows the XYZ / Action-Context-Result formula: Accomplished [X] as measured by [Y], by doing [Z].",
+  "Every Experience and Projects bullet follows the XYZ / Action-Context-Result shape (what was done, its result, how), written as one natural action-result sentence.",
+  'Never write the formula\'s own words: no "accomplishing", no "accomplished ... as measured by". Write "Built X with Y, cutting Z" rather than "Built Y, accomplishing X".',
   'Start every bullet with a strong action verb (Architected, Built, Automated, Reduced, Migrated, Engineered). Never "Worked on", "Responsible for", "Helped with" or "Assisted".',
   "Include the tech stack in context: name the languages, frameworks and tools inside the bullet, only where that bullet's own data shows they were used.",
   "Quantify the outcome (latency, test coverage, user adoption, time saved) using only numbers the candidate gave.",
