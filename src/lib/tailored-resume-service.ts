@@ -2,17 +2,27 @@
 import type { Db } from "@/db/application-transitions";
 import { getLatestTailored, getTailoringState, getTailorSubject, insertDraft, updateTailored, type TailorSubject } from "@/db/tailored-resumes";
 import { hasErrors, lintTailoredResume, type LintReport } from "@/domain/resume-lint";
-import { applyEdits, type TailoredResume } from "@/domain/resume-tailor";
+import { addSkill, applyEdits, applyRewrite, type TailoredResume } from "@/domain/resume-tailor";
 import { renderResumePdf } from "./resume-pdf";
 import { newResumeKey, resumeKeyOwner, type ObjectStorage } from "./storage";
 
+export interface RenderTiming {
+  lintMs: number;
+  /** Rendering and storing the file. */
+  pdfMs: number;
+}
+
 async function renderAndStore(storage: ObjectStorage, userId: string, content: TailoredResume, subject: TailorSubject, posting: string) {
+  const t0 = performance.now();
   const lint: LintReport = lintTailoredResume(content, subject.source, posting);
+  const t1 = performance.now();
   const pdf = await renderResumePdf(content, subject.source.basics);
+  lint.pages = pdf.pages;
   if (pdf.pages > 1) lint.issues.push({ severity: "warning", code: "too_long", message: `The PDF runs to ${pdf.pages} pages` });
   const fileKey = newResumeKey(userId, "pdf");
   await storage.put(fileKey, pdf.bytes);
-  return { lint, fileKey };
+  const timing: RenderTiming = { lintMs: Math.round(t1 - t0), pdfMs: Math.round(performance.now() - t1) };
+  return { lint, fileKey, timing };
 }
 
 const removeOwn = async (storage: ObjectStorage, userId: string, keys: string[]) => {
@@ -23,27 +33,45 @@ export async function saveNewDraft(
   db: Db,
   storage: ObjectStorage,
   input: { userId: string; applicationId: string; content: TailoredResume; subject: TailorSubject; posting: string },
-): Promise<{ id: string; lint: LintReport; fileKey: string }> {
+): Promise<{ id: string; lint: LintReport; fileKey: string; timing: RenderTiming }> {
   const { userId, applicationId, content, subject, posting } = input;
-  const { lint, fileKey } = await renderAndStore(storage, userId, content, subject, posting);
+  const { lint, fileKey, timing } = await renderAndStore(storage, userId, content, subject, posting);
   const { id, staleKeys } = await insertDraft(db, { userId, applicationId, content, lint, fileKey });
   await removeOwn(storage, userId, staleKeys);
-  return { id, lint, fileKey };
+  return { id, lint, fileKey, timing };
 }
 
-export type ReviewResult = { ok: true } | { ok: false; reason: "NOT_FOUND" | "ERRORS" };
+export type ReviewResult = { ok: true } | { ok: false; reason: "NOT_FOUND" | "ERRORS" | "CHANGED" };
 
 /** Applies the user's edits, re-checks against their current data, and saves. Approval is refused while errors remain. */
 export async function reviewTailored(
   db: Db,
   storage: ObjectStorage,
-  input: { userId: string; applicationId: string; id: string; edits: Record<string, string>; approve: boolean },
+  input: {
+    userId: string;
+    applicationId: string;
+    id: string;
+    edits: Record<string, string>;
+    approve: boolean;
+    /** The version (`updatedAt`) the user was looking at. A draft that moved on since is left alone. */
+    expectedVersion?: number;
+    /** An accepted one-bullet rewrite. */
+    rewrite?: { at: string; text: string };
+    /** A keyword to add to the skills list: only one the report says the data supports and the resume lacks. */
+    addSkill?: string;
+  },
 ): Promise<ReviewResult> {
   const { userId, applicationId, approve } = input;
   const row = await getLatestTailored(db, userId, applicationId);
   const subject = await getTailorSubject(db, userId, applicationId);
   if (!row || row.id !== input.id || !subject) return { ok: false, reason: "NOT_FOUND" };
-  const content = applyEdits(row.content, input.edits);
+  if (input.expectedVersion !== undefined && row.updatedAt.getTime() !== input.expectedVersion) return { ok: false, reason: "CHANGED" };
+  let content = applyEdits(row.content, input.edits);
+  if (input.rewrite) content = applyRewrite(content, input.rewrite.at, input.rewrite.text);
+  if (input.addSkill) {
+    if (!row.lint.keywords.unused.includes(input.addSkill)) return { ok: false, reason: "NOT_FOUND" };
+    content = addSkill(content, input.addSkill);
+  }
   const posting = (await getTailoringState(db, userId, applicationId))?.postingText ?? "";
   const { lint, fileKey } = await renderAndStore(storage, userId, content, subject, posting);
   const blocked = approve && hasErrors(lint);

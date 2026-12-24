@@ -95,11 +95,12 @@ export interface TailoringState {
   postingText: string | null;
   generation: string | null;
   resumeUsed: string | null;
+  updatedAt: Date;
 }
 
 export async function getTailoringState(db: Db, userId: string, applicationId: string): Promise<TailoringState | null> {
   const [row] = await db
-    .select({ postingText: applicationTailoring.postingText, generation: applicationTailoring.generation, resumeUsed: applicationTailoring.resumeUsed })
+    .select({ postingText: applicationTailoring.postingText, generation: applicationTailoring.generation, resumeUsed: applicationTailoring.resumeUsed, updatedAt: applicationTailoring.updatedAt })
     .from(applicationTailoring)
     .where(and(eq(applicationTailoring.applicationId, applicationId), eq(applicationTailoring.userId, userId)))
     .limit(1);
@@ -107,7 +108,7 @@ export async function getTailoringState(db: Db, userId: string, applicationId: s
 }
 
 /** False when the application is not this user's. */
-export async function setTailoringState(db: Db, userId: string, applicationId: string, patch: Partial<TailoringState>): Promise<boolean> {
+export async function setTailoringState(db: Db, userId: string, applicationId: string, patch: Partial<Omit<TailoringState, "updatedAt">>): Promise<boolean> {
   const [owned] = await db
     .select({ id: applications.id })
     .from(applications)
@@ -236,6 +237,7 @@ export async function listTailored(db: Db, userId: string, limit = 20) {
       id: tailoredResumes.id,
       applicationId: tailoredResumes.applicationId,
       status: tailoredResumes.status,
+      autoApproved: tailoredResumes.autoApproved,
       updatedAt: tailoredResumes.updatedAt,
       company: applications.company,
       role: applications.role,

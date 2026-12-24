@@ -26,8 +26,8 @@ import { MAX_STARTUP_TOKENS, parseYcCompanies, startupTokens } from "@/domain/st
 import type { WatchAts } from "@/domain/watch-url";
 import { readLimited, type FetchLike, type NormalizedPosting } from "@/lib/ats-fetchers";
 import { pollBoard } from "@/lib/feed-fetch";
+import { SIMPLIFY_LIST_URL } from "@/lib/simplify-fetch";
 import { boardRounds, type Board } from "@/lib/job-bridge-resolver";
-import { DISCOVERY_URL } from "./job-feed";
 
 /** The yc-oss project's published copy of YC's public company directory (ycombinator.com itself is never read). */
 export const YC_LIST_URL = "https://yc-oss.github.io/api/companies/hiring.json";
@@ -80,7 +80,7 @@ async function refreshList(deps: StartupDiscoveryDeps, force: boolean): Promise<
 /** Boards the SimplifyJobs new-grad list links to, so a company's real job board is tried before the others. */
 async function boardHints(deps: StartupDiscoveryDeps): Promise<Map<string, WatchAts>> {
   try {
-    const boards = extractBoards(await getText(deps.fetch, DISCOVERY_URL, MAX_README_BYTES));
+    const boards = extractBoards(await getText(deps.fetch, SIMPLIFY_LIST_URL, MAX_README_BYTES));
     return new Map(boards.map((b) => [b.token.toLowerCase(), b.ats]));
   } catch {
     return new Map(); // only an ordering hint

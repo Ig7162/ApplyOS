@@ -334,6 +334,8 @@ export function LiveViewer({ applicationId, initial, preparedAction }: {
   const live = status.status === "RUNNING" || status.status === "AWAITING_HUMAN";
   const awaiting = status.status === "AWAITING_HUMAN";
   const cancel = cancelButton({ status: status.status, cancelling: cancelSent || status.cancelRequested === true });
+  // A prepared application has no browser: no run controls and no empty viewer, only its history and "Open & finish".
+  const parked = status.status === "FAILED" && status.failureCode === "PREPARED";
 
   return (
     <div className="flex flex-col gap-4">
@@ -358,6 +360,16 @@ export function LiveViewer({ applicationId, initial, preparedAction }: {
       </div>
 
       {/* On a phone this is a bar fixed to the bottom of the screen; the page leaves room for it. */}
+      {parked ? (
+        <>
+          {preparedAction ? (
+            <div className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-card p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:hidden">{preparedAction}</div>
+          ) : null}
+          <RunTimelinePanel />
+        </>
+      ) : null}
+      {parked ? null : (
+      <>
       <div
         role="group"
         aria-label="Run actions"
@@ -410,6 +422,8 @@ export function LiveViewer({ applicationId, initial, preparedAction }: {
           <RunTimelinePanel />
         </TabSection>
       </Tabs>
+      </>
+      )}
     </div>
   );
 }

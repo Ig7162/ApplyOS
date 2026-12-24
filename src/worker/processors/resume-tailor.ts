@@ -16,12 +16,15 @@ import {
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { cleanPostingText, isUsablePosting, jinaReaderUrl, postingTargetUrl } from "@/domain/job-posting";
-import { assembleTailored, buildTailorMessages, parseTailorReply, TAILOR_MAX_TOKENS, TailorOutputError, type TailoredResume } from "@/domain/resume-tailor";
+import { assembleTailored, buildTailorPrompt, parseTailorReply, TailorOutputError, type TailoredResume } from "@/domain/resume-tailor";
+import { BULLET_MAX_TOKENS, buildBulletMessages, checkRewrite, findBullet, parseBulletReply } from "@/domain/bullet-rewrite";
+import { readGeneration, stageValue, type TailorStage } from "@/domain/tailored-card-state";
+import { saveProposal, type ProposalStore } from "@/lib/rewrite-proposals";
 import type { PostingFetcher } from "@/lib/job-posting-fetcher";
 import type { ObjectStorage } from "@/lib/storage";
 import { saveNewDraft } from "@/lib/tailored-resume-service";
 import { enqueueResumeTailor } from "@/queue/enqueue";
-import { resumeTailorPayload } from "@/queue/payloads";
+import { bulletRewritePayload, resumeTailorPayload } from "@/queue/payloads";
 import { untilAborted } from "../abort";
 import type { AiRuntime } from "../ai/session";
 import { loadResumeFile } from "../automation/resume-loader";
@@ -36,76 +39,178 @@ export interface TailorDeps {
   fetcher: PostingFetcher | null;
   log: Logger;
   signal?: AbortSignal;
+  /** Overall limit for one queued draft. */
+  timeoutMs?: number;
 }
+
+/** One model request. A slow provider is dropped for the next one rather than waited on. */
+export const TAILOR_CALL_TIMEOUT_MS = 25_000;
+/** One queued draft, start to finish: the card never shows "Writing" for longer. */
+export const TAILOR_JOB_TIMEOUT_MS = 75_000;
+
+/** Durations only, for finding what is slow. Never add anything from the resume, the posting or the prompt. */
+export interface TailorTiming {
+  queueWaitMs: number;
+  postingFetchMs: number;
+  modelMs: number;
+  lintMs: number;
+  pdfMs: number;
+  totalMs: number;
+  provider: string | null;
+}
+const newTiming = (queueWaitMs = 0): TailorTiming => ({ queueWaitMs, postingFetchMs: 0, modelMs: 0, lintMs: 0, pdfMs: 0, totalMs: 0, provider: null });
+const since = (start: number) => Math.round(performance.now() - start);
 
 type Written = { ok: true; content: TailoredResume } | { ok: false; code: string };
 
 const hasBullets = (s: TailorSubject) => [...s.source.experience, ...s.source.projects].some((e) => e.bullets.length > 0);
 
+/** The candidate facts every tailoring call is made under; never email, phone or EEO answers. */
+function sessionFor(ai: AiRuntime, userId: string, subject: TailorSubject) {
+  const resume = { schemaVersion: 1 as const, basics: subject.source.basics, work: [], education: [], skills: [], certifications: [], projects: [] };
+  const answers = buildCandidateAnswers(resume, {});
+  return ai.createSession(userId, buildAiContext({ resume, answers, job: { company: subject.company, title: subject.role } }), knownFacts(answers));
+}
+
 /** The model call, shared by the queued draft and the inline run: same provider, caps and sent fields. Stores nothing. */
 async function writeTailored(
   d: { ai: AiRuntime; log: Logger },
-  input: { userId: string; applicationId: string; subject: TailorSubject; posting: string; signal: AbortSignal },
+  input: { userId: string; applicationId: string; subject: TailorSubject; posting: string; signal: AbortSignal; timing: TailorTiming },
 ): Promise<Written> {
-  const { userId, applicationId, subject, posting, signal } = input;
-  const resume = { schemaVersion: 1 as const, basics: subject.source.basics, work: [], education: [], skills: [], certifications: [], projects: [] };
-  const answers = buildCandidateAnswers(resume, {});
-  const session = d.ai.createSession(userId, buildAiContext({ resume, answers, job: { company: subject.company, title: subject.role } }), knownFacts(answers));
-  const messages = buildTailorMessages(subject.source, { company: subject.company, title: subject.role, posting });
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const reply = await session.ask("WRITE", messages, TAILOR_MAX_TOKENS, signal);
-    if (!reply.ok) return { ok: false, code: `AI_${reply.code}` };
-    try {
-      return { ok: true, content: assembleTailored(subject.source, parseTailorReply(reply.text)) };
-    } catch (e) {
-      if (!(e instanceof TailorOutputError)) throw e;
-      d.log.warn({ applicationId, reason: e.message }, "resume.tailor_bad_reply");
+  const { userId, applicationId, subject, posting, signal, timing } = input;
+  const session = sessionFor(d.ai, userId, subject);
+  const prompt = buildTailorPrompt(subject.source, { company: subject.company, title: subject.role, posting });
+  const started = performance.now();
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // A second try gets more room: the usual cause of unreadable output is a reply cut off at the limit.
+      const maxTokens = attempt === 0 ? prompt.maxTokens : Math.round(prompt.maxTokens * 1.4);
+      const reply = await session.ask("WRITE", prompt.messages, maxTokens, signal, { interactive: true, timeoutMs: TAILOR_CALL_TIMEOUT_MS });
+      timing.provider = reply.provider;
+      if (!reply.ok) return { ok: false, code: `AI_${reply.code}` };
+      try {
+        return { ok: true, content: assembleTailored(subject.source, parseTailorReply(reply.text)) };
+      } catch (e) {
+        if (!(e instanceof TailorOutputError)) throw e;
+        d.log.warn({ applicationId, reason: e.message }, "resume.tailor_bad_reply");
+      }
     }
+    return { ok: false, code: "INVALID_OUTPUT" };
+  } finally {
+    timing.modelMs = since(started);
   }
-  return { ok: false, code: "INVALID_OUTPUT" };
 }
 
 /** Writes one DRAFT. Failures are recorded as a short code for the card; prompts and resume text are never logged. */
-export async function processResumeTailor(job: Pick<Job, "data">, d: TailorDeps): Promise<void> {
+export async function processResumeTailor(job: Pick<Job, "data"> & { timestamp?: number }, d: TailorDeps): Promise<void> {
   const { userId, applicationId } = resumeTailorPayload.parse(job.data);
+  const began = performance.now();
+  const now = Date.now();
+  const timing = newTiming(job.timestamp ? Math.max(0, now - job.timestamp) : 0);
+  const logTiming = () => d.log.info({ applicationId, ...timing, totalMs: timing.queueWaitMs + since(began) }, "resume.tailor_timing");
   const fail = async (code: string) => {
     d.log.warn({ applicationId, code }, "resume.tailor_failed");
     await setTailoringState(d.db, userId, applicationId, { generation: code });
+    logTiming();
   };
+  const deadline = AbortSignal.timeout(d.timeoutMs ?? TAILOR_JOB_TIMEOUT_MS);
+  const signal = d.signal ? AbortSignal.any([d.signal, deadline]) : deadline;
   try {
+    const state = await getTailoringState(d.db, userId, applicationId);
+    const asked = readGeneration(state?.generation ?? null, now, now);
+    const startedMs = (asked.kind === "working" ? asked.startedMs : null) ?? job.timestamp ?? now;
+    const stage = (s: TailorStage) => setTailoringState(d.db, userId, applicationId, { generation: stageValue(s, startedMs) });
+
     const subject = await getTailorSubject(d.db, userId, applicationId);
     if (!subject) return await fail("NO_PROFILE");
     if (!hasBullets(subject)) return await fail("NO_EXPERIENCE");
     if (!d.ai) return await fail("NOT_CONFIGURED");
 
-    let posting = (await getTailoringState(d.db, userId, applicationId))?.postingText ?? "";
+    // The text a run captured, or the user pasted, is reused: the link is read only when there is none.
+    let posting = state?.postingText ?? "";
     if (!posting && d.fetcher) {
       const target = postingTargetUrl(subject.jobUrl);
       if (target.ok) {
+        await stage("READING");
+        const reading = performance.now();
         try {
-          const text = cleanPostingText(await d.fetcher.fetchText(jinaReaderUrl(target.target)));
+          const text = cleanPostingText(await untilAborted(d.fetcher.fetchText(jinaReaderUrl(target.target)), signal));
           if (isUsablePosting(text)) {
             posting = text;
             await setTailoringState(d.db, userId, applicationId, { postingText: text });
           }
         } catch (e) {
+          if (signal.aborted) throw e;
           d.log.warn({ applicationId, errName: e instanceof Error ? e.name : "unknown" }, "resume.posting_fetch_failed");
         }
+        timing.postingFetchMs = since(reading);
       }
     }
     if (!posting) return await fail("NO_POSTING");
 
-    const signal = d.signal ?? new AbortController().signal;
-    const written = await writeTailored({ ai: d.ai, log: d.log }, { userId, applicationId, subject, posting, signal });
+    await stage("WRITING");
+    const written = await untilAborted(writeTailored({ ai: d.ai, log: d.log }, { userId, applicationId, subject, posting, signal, timing }), signal);
     if (!written.ok) return await fail(written.code);
 
-    await saveNewDraft(d.db, d.storage, { userId, applicationId, content: written.content, subject, posting });
+    await stage("CHECKING");
+    const saved = await saveNewDraft(d.db, d.storage, { userId, applicationId, content: written.content, subject, posting });
+    Object.assign(timing, saved.timing);
     await setTailoringState(d.db, userId, applicationId, { generation: null });
     d.log.info({ applicationId }, "resume.tailor_drafted");
+    logTiming();
   } catch (e) {
+    if (deadline.aborted) return await fail("TIMEOUT");
     // The error itself may quote resume text: only its name is logged.
     d.log.error({ applicationId, errName: e instanceof Error ? e.name : "unknown" }, "resume.tailor_error");
     await setTailoringState(d.db, userId, applicationId, { generation: "FAILED" });
+    logTiming();
+  }
+}
+
+export interface RewriteDeps {
+  db: Db;
+  redis: ProposalStore;
+  ai: AiRuntime | null;
+  log: Logger;
+  signal?: AbortSignal;
+}
+
+/** Writes a suggestion for one bullet. The draft itself is not touched: the owner accepts or dismisses it. */
+export async function processBulletRewrite(job: Pick<Job, "data"> & { timestamp?: number }, d: RewriteDeps): Promise<void> {
+  const { userId, applicationId, rowId, at, keyword } = bulletRewritePayload.parse(job.data);
+  const began = performance.now();
+  const timing = newTiming(job.timestamp ? Math.max(0, Date.now() - job.timestamp) : 0);
+  // Checked before anything is stored under this row id.
+  const row = await getLatestTailored(d.db, userId, applicationId);
+  if (!row || row.id !== rowId) return;
+  const fail = (reason: string) => saveProposal(d.redis, rowId, at, { status: "FAILED", at: Date.now(), reason });
+  try {
+    const subject = await getTailorSubject(d.db, userId, applicationId);
+    const found = findBullet(row.content, at);
+    if (!subject || !found) return await fail("That bullet changed. Try again.");
+    if (!d.ai) return await fail("No AI provider is set up.");
+    const posting = (await getTailoringState(d.db, userId, applicationId))?.postingText ?? "";
+    const messages = buildBulletMessages(subject.source, found, { company: subject.company, title: subject.role, posting }, keyword);
+    if (!messages) return await fail("That bullet changed. Try again.");
+    const deadline = AbortSignal.timeout(TAILOR_CALL_TIMEOUT_MS);
+    const signal = d.signal ? AbortSignal.any([d.signal, deadline]) : deadline;
+    const asking = performance.now();
+    const reply = await untilAborted(sessionFor(d.ai, userId, subject).ask("FAST", messages, BULLET_MAX_TOKENS, signal, { interactive: true, timeoutMs: 15_000 }), signal);
+    timing.modelMs = since(asking);
+    timing.provider = reply.provider;
+    if (!reply.ok) return await fail(reply.code === "CAP" ? "You have reached today's AI limit." : "The AI service could not be reached. Try again.");
+    const text = parseBulletReply(reply.text);
+    if (!text) return await fail("The AI's answer could not be used. Try again.");
+    const checking = performance.now();
+    const check = checkRewrite(row.content, subject.source, posting, at, text, keyword);
+    timing.lintMs = since(checking);
+    if (!check.ok) return await fail(check.reason);
+    await saveProposal(d.redis, rowId, at, { status: "READY", at: Date.now(), text: check.text });
+  } catch (e) {
+    d.log.warn({ applicationId, errName: e instanceof Error ? e.name : "unknown" }, "resume.rewrite_error");
+    await fail("The rewrite failed. Try again.").catch(() => {});
+  } finally {
+    d.log.info({ applicationId, ...timing, totalMs: timing.queueWaitMs + since(began) }, "resume.rewrite_timing");
   }
 }
 
@@ -147,17 +252,32 @@ export function createRunTailoring(d: {
     if (!subject) return "NO_PROFILE";
     if (!hasBullets(subject)) return "NO_EXPERIENCE";
     if (!d.ai) return "NOT_CONFIGURED";
-    const written = await writeTailored({ ai: d.ai, log }, { userId, applicationId, subject, posting, signal });
-    signal.throwIfAborted();
-    if (!written.ok) return written.code;
-    const saved = await saveNewDraft(d.db, d.storage, { userId, applicationId, content: written.content, subject, posting });
+    const began = performance.now();
+    const timing = newTiming();
+    const startedMs = Date.now();
+    const stage = (generation: string | null) => setTailoringState(d.db, userId, applicationId, { generation });
+    await stage(stageValue("WRITING", startedMs));
+    let saved;
+    try {
+      const written = await writeTailored({ ai: d.ai, log }, { userId, applicationId, subject, posting, signal, timing });
+      signal.throwIfAborted();
+      if (!written.ok) return written.code;
+      await stage(stageValue("CHECKING", startedMs));
+      saved = await saveNewDraft(d.db, d.storage, { userId, applicationId, content: written.content, subject, posting });
+      Object.assign(timing, saved.timing);
+    } finally {
+      // The card stops saying "Writing". After an abort the caller records the outcome instead, so a late clear here
+      // cannot wipe the retry it queues.
+      if (!signal.aborted) await stage(null).catch(() => log.warn({ applicationId }, "resume.stage_clear_failed"));
+      log.info({ applicationId, ...timing, totalMs: since(began) }, "resume.tailor_timing");
+    }
     return saved.lint.issues.length > 0 ? "LINT_FINDING" : saved;
   }
 
   async function captured(userId: string, applicationId: string, posting: string): Promise<void> {
     await setTailoringState(d.db, userId, applicationId, { postingText: posting });
     if (!(await isTailoringEnabled(d.db, userId)) || (await getLatestTailored(d.db, userId, applicationId))) return;
-    await setTailoringState(d.db, userId, applicationId, { generation: "QUEUED" });
+    await setTailoringState(d.db, userId, applicationId, { generation: stageValue("QUEUED", Date.now()) });
     await enqueueResumeTailor(d.queue, userId, applicationId);
   }
 
@@ -201,7 +321,10 @@ export function createRunTailoring(d: {
         return { kind: "TAILORED", file };
       } catch (e) {
         // The run itself is ending: nothing to record.
-        if (signal.aborted) return { kind: "DEFAULT", reason: "CANCELLED" };
+        if (signal.aborted) {
+          await setTailoringState(d.db, userId, applicationId, { generation: null }).catch(() => {});
+          return { kind: "DEFAULT", reason: "CANCELLED" };
+        }
         log.warn({ applicationId, errName: e instanceof Error ? e.name : "unknown" }, "resume.auto_error");
         const result = await fallback(timeout.aborted ? "TIMEOUT" : "FAILED");
         // Too slow to use now: still leave the user a draft to look at, the ordinary way.

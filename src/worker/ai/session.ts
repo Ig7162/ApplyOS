@@ -8,11 +8,20 @@ import { providersFor, type AiTask, type ProviderEnv, type ProviderName } from "
 
 export type AskResult = { ok: true; text: string; provider: ProviderName } | { ok: false; code: ChatErrorCode; provider: ProviderName | null };
 
+/** For a call someone is watching: give up on a slow or busy provider early and try the next one. */
+export interface AskOptions {
+  interactive: true;
+  timeoutMs: number;
+}
+
+/** An interactive call moves on rather than sleeping longer than this for a rate limit. */
+export const INTERACTIVE_MAX_WAIT_MS = 8_000;
+
 /** What the filler's AI step needs for one run. */
 export interface AiSession {
   context: AiContext;
   facts: KnownFacts;
-  ask(task: AiTask, messages: ChatMessage[], maxTokens: number, signal: AbortSignal): Promise<AskResult>;
+  ask(task: AiTask, messages: ChatMessage[], maxTokens: number, signal: AbortSignal, options?: AskOptions): Promise<AskResult>;
   /** Tokens per minute of the provider tried first for `task`; undefined = no token budget. Batches are cut to fit it. */
   tokenBudget?(task: AiTask): number | undefined;
   usage(): { calls: number; byProvider: Partial<Record<ProviderName, number>> };
@@ -48,14 +57,25 @@ export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: Cou
         facts,
         usage: () => ({ calls, byProvider: { ...byProvider } }),
         tokenBudget: (task) => (providersFor(env, task)[0]?.name === "groq" ? env.GROQ_TPM : undefined),
-        async ask(task, messages, maxTokens, signal) {
+        async ask(task, messages, maxTokens, signal, options) {
           const tokens = estimateTokens(messages.reduce((sum, m) => sum + m.content.length, 0), maxTokens);
           let last: AskResult = { ok: false, code: "CAP", provider: null };
-          for (const provider of providersFor(env, task)) {
+          let order = providersFor(env, task);
+          if (options?.interactive) {
+            // A provider whose own pacing would stall the call goes to the back of the line.
+            const busy = (name: ProviderName) => {
+              const wait = pacers[name]?.delayFor(tokens) ?? 0;
+              return wait > INTERACTIVE_MAX_WAIT_MS ? wait : 0;
+            };
+            order = [...order].sort((a, b) => busy(a.name) - busy(b.name));
+          }
+          for (const [i, provider] of order.entries()) {
+            const isLast = i === order.length - 1;
             const result = await chatCompletion(provider, { messages, maxTokens }, signal, {
               fetch: deps.fetch,
               clock: deps.clock,
               ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
+              ...(options?.interactive ? { timeoutMs: options.timeoutMs, maxRetries: isLast ? 1 : 0, maxRetryAfterMs: INTERACTIVE_MAX_WAIT_MS } : {}),
               beforeRequest: async () => {
                 if (calls >= env.AI_MAX_CALLS_PER_RUN) return false;
                 await pacers[provider.name]?.acquire(tokens, signal);

@@ -6,7 +6,7 @@ import { jobMatches, jobPostings, jobSources, jobWatchCompanies, startupCompanie
 import { MAX_WATCHED, suggestCompanies } from "@/db/watchlist";
 import { companyKey } from "@/domain/job-bridge";
 import { startupTokens, type StartupListing } from "@/domain/startups";
-import type { WatchAts } from "@/domain/watch-url";
+import { isWatchAts, type WatchAts } from "@/domain/watch-url";
 import type { NormalizedPosting } from "@/lib/ats-fetchers";
 
 /** Job sources startup discovery may create, on top of MAX_JOB_SOURCES. Each one is read by every job sync. */
@@ -77,8 +77,8 @@ export async function linkKnownSource(db: Db, company: StartupCompany, now: Date
   const rows = await db.select({ id: jobSources.id, ats: jobSources.ats, slug: jobSources.slug, label: jobSources.label })
     .from(jobSources).where(inArray(sql`lower(${jobSources.slug})`, tokens));
   const key = companyKey(company.name);
-  const hit = rows.find((r) => r.ats !== "WORKDAY" && companyKey(r.label) === key);
-  return hit !== undefined && hit.ats !== "WORKDAY" && (await linkSource(db, company, hit.id, hit.ats, hit.slug, now)) === "found";
+  const hit = rows.find((r) => isWatchAts(r.ats) && companyKey(r.label) === key);
+  return hit !== undefined && isWatchAts(hit.ats) && (await linkSource(db, company, hit.id, hit.ats, hit.slug, now)) === "found";
 }
 
 /** A board answered: share it as a job source (within the cap) and store the postings just read. */
@@ -141,7 +141,7 @@ export async function offerStartupWatches(db: Db, userId: string): Promise<numbe
     .innerJoin(startupCompanies, eq(startupCompanies.sourceId, jobSources.id))
     .where(and(eq(jobMatches.userId, userId), inArray(jobMatches.status, ["NEW", "SAVED"]), isNull(jobPostings.closedAt), isNotNull(startupCompanies.boardAts)))
     .orderBy(asc(startupCompanies.priority), asc(startupCompanies.name));
-  const boards = rows.flatMap((r) => (r.ats && r.ats !== "WORKDAY" ? [{ ats: r.ats, token: r.token, name: r.name, links: 1 }] : []));
+  const boards = rows.flatMap((r) => (r.ats && isWatchAts(r.ats) ? [{ ats: r.ats, token: r.token, name: r.name, links: 1 }] : []));
   if (!(await getAutoWatchStartups(db, userId))) return suggestCompanies(db, userId, boards);
 
   const mine = await db

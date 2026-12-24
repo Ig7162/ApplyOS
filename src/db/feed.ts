@@ -1,14 +1,15 @@
 /** Data access for the real-time feed: poll state, alerts, opt-ins and auto-queue. */
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/application-transitions";
-import { freshnessSql, getFitProfile, getJobCriteria, queueJobMatches } from "@/db/jobs";
+import { companySql, freshnessSql, getFitProfile, getJobCriteria, queueJobMatches } from "@/db/jobs";
 import { jobMatches, jobPostings, jobSources, jobWatchCompanies, notifications, userSettings, users } from "@/db/schema";
 import { freshnessOf, FRESH_WINDOW_MS, type Freshness } from "@/domain/freshness";
 import { isBlockedSite } from "@/domain/job-posting";
+import { canonicalJobLink, urlVariants } from "@/domain/simplify-feed";
 import { matchPosting, scoreFit } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
-import type { WatchAts } from "@/domain/watch-url";
+import { isWatchAts, type WatchAts } from "@/domain/watch-url";
 
 export const DIGEST_EVERY_MS = 30 * 60_000;
 const NOTIFICATION_RETENTION_MS = 30 * 24 * 60 * 60_000;
@@ -40,7 +41,7 @@ export async function listFeedSources(db: Db, now: Date): Promise<FeedSource[]> 
       sql`exists (select 1 from ${jobWatchCompanies} where ${watchesSource})`,
     ))
     .orderBy(sql`${jobSources.feedCheckedAt} asc nulls first`, asc(jobSources.slug));
-  return rows.flatMap((r) => (r.ats === "WORKDAY" ? [] : [{ ...r, ats: r.ats }]));
+  return rows.flatMap((r) => (isWatchAts(r.ats) ? [{ ...r, ats: r.ats }] : []));
 }
 
 export interface PollRecord {
@@ -86,27 +87,38 @@ export interface FreshMatch {
 }
 
 /**
- * Postings from the user's watched boards that are under a day old and fit their search, each with a match row and a
- * fit score. Idempotent: it reads current state, so it does not matter which sync stored the posting first.
+ * Postings under a day old that fit the user's search, each with a match row and a fit score: those from watched
+ * boards, and those that appeared on the SimplifyJobs list. Idempotent: it reads current state, so it does not matter
+ * which poll stored the posting first.
  */
 export async function matchFreshPostings(db: Db, userId: string, now: Date): Promise<FreshMatch[]> {
-  const rows = await db
-    .select({
-      postingId: jobPostings.id, title: jobPostings.title, location: jobPostings.location, country: jobPostings.country,
-      remote: jobPostings.remote, minYears: jobPostings.minYears, signals: jobPostings.signals, url: jobPostings.url,
-      postedAt: jobPostings.postedAt, atsUpdatedAt: jobPostings.atsUpdatedAt, firstSeenAt: jobPostings.firstSeenAt,
-      company: jobWatchCompanies.name,
-    })
+  const columns = {
+    postingId: jobPostings.id, title: jobPostings.title, location: jobPostings.location, country: jobPostings.country,
+    remote: jobPostings.remote, minYears: jobPostings.minYears, signals: jobPostings.signals, url: jobPostings.url,
+    postedAt: jobPostings.postedAt, atsUpdatedAt: jobPostings.atsUpdatedAt,
+    firstSeenAt: jobPostings.firstSeenAt, simplifyListedAt: jobPostings.simplifyListedAt,
+  };
+  const since = new Date(now.getTime() - FRESH_WINDOW_MS);
+  const watched = await db
+    .select({ ...columns, company: sql<string>`coalesce(${jobPostings.company}, ${jobWatchCompanies.name})` })
     .from(jobPostings)
     .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
     .innerJoin(jobWatchCompanies, and(watchesSource, eq(jobWatchCompanies.userId, userId)))
-    .where(and(isNull(jobPostings.closedAt), sql`${freshnessSql} >= ${new Date(now.getTime() - FRESH_WINDOW_MS).toISOString()}::timestamptz`));
+    .where(and(isNull(jobPostings.closedAt), sql`${freshnessSql} >= ${since.toISOString()}::timestamptz`));
+  const listed = await db
+    .select({ ...columns, company: companySql })
+    .from(jobPostings)
+    .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
+    .where(and(isNull(jobPostings.closedAt), gte(jobPostings.simplifyListedAt, since)));
+  const rows = [...new Map([...listed, ...watched].map((r) => [r.postingId, r])).values()];
   if (rows.length === 0) return [];
 
   const criteria = await getJobCriteria(db, userId);
   const profile = await getFitProfile(db, userId, now);
   const fits = rows.flatMap((p) => {
-    const freshness = freshnessOf(p, now);
+    // Appearing on the list is news in itself, even when the role was posted earlier.
+    const onList = p.simplifyListedAt !== null && p.simplifyListedAt >= since;
+    const freshness = onList ? { ...freshnessOf(p, now), fromAts: true } : freshnessOf(p, now);
     const match = matchPosting({ ...p, postedAt: freshness.at }, criteria, now);
     if (!match.ok) return [];
     const signals = jobSignalsSchema.safeParse(p.signals);
@@ -128,13 +140,26 @@ export async function matchFreshPostings(db: Db, userId: string, now: Date): Pro
 
 /* ------------------------------ notifications ----------------------------- */
 
-/** One alert per (user, posting), ever. Returns the new ones. */
+/** One alert per (user, posting), ever, and none for a role already alerted under another posting. Returns the new ones. */
 export async function createAlerts(db: Db, userId: string, matches: readonly FreshMatch[], minScore: number): Promise<{ title: string; company: string }[]> {
   const wanted = matches.filter((m) => m.fit >= minScore && m.freshness.fromAts && (m.status === "NEW" || m.status === "SAVED"));
   if (wanted.length === 0) return [];
+  const told = await db.select({ url: notifications.url }).from(notifications).where(eq(notifications.userId, userId));
+  const known = new Set(told.flatMap((n) => {
+    const link = canonicalJobLink(n.url);
+    return link ? urlVariants(link.urlNormalized) : [];
+  }));
+  const unseen = wanted.filter((m) => {
+    const link = canonicalJobLink(m.url);
+    if (!link) return true;
+    if (known.has(link.urlNormalized)) return false;
+    for (const v of urlVariants(link.urlNormalized)) known.add(v);
+    return true;
+  });
+  if (unseen.length === 0) return [];
   const rows = await db
     .insert(notifications)
-    .values(wanted.map((m) => ({ userId, postingId: m.postingId, title: m.title, company: m.company, url: m.url, score: m.fit })))
+    .values(unseen.map((m) => ({ userId, postingId: m.postingId, title: m.title, company: m.company, url: m.url, score: m.fit })))
     .onConflictDoNothing({ target: [notifications.userId, notifications.postingId] })
     .returning({ title: notifications.title, company: notifications.company });
   return rows;

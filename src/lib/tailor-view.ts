@@ -1,0 +1,30 @@
+/** What the review screen needs of a draft. Built on the server from the owner's own row and profile. */
+import type { TailoredRow } from "@/db/tailored-resumes";
+import { keywordPanel, type KeywordPanel } from "@/domain/keyword-panel";
+import type { SourceResume } from "@/domain/resume-facts";
+import type { LintReport } from "@/domain/resume-lint";
+import type { TailoredResume } from "@/domain/resume-tailor";
+
+export interface DraftView {
+  rowId: string;
+  /** `updatedAt`: changes with every save. */
+  version: number;
+  status: "DRAFT" | "APPROVED" | "REJECTED";
+  autoApproved: boolean;
+  content: TailoredResume;
+  lint: LintReport;
+  panel: KeywordPanel;
+}
+
+export function draftView(row: TailoredRow, source: SourceResume): DraftView {
+  return {
+    rowId: row.id,
+    version: row.updatedAt.getTime(),
+    status: row.status,
+    autoApproved: row.autoApproved,
+    content: row.content,
+    // Drafts saved before summaries were dropped may carry findings about one: nothing prints it.
+    lint: { ...row.lint, issues: row.lint.issues.filter((i) => i.at !== "summary") },
+    panel: keywordPanel(row.content, source, row.lint.keywords),
+  };
+}

@@ -4,7 +4,7 @@ import type { Db } from "@/db/application-transitions";
 import { countJobSources, ensureStarterSources, MAX_JOB_SOURCES } from "@/db/jobs";
 import { jobSources, jobWatchCompanies, userSettings } from "@/db/schema";
 import type { DiscoveredBoard } from "@/domain/feed-discovery";
-import { parseWatchInput, type WatchAts } from "@/domain/watch-url";
+import { isWatchAts, parseWatchInput, type WatchAts } from "@/domain/watch-url";
 import { WATCHLIST_SEED, type SeedCompany } from "@/domain/watchlist-seed";
 
 export const MAX_WATCHED = 200;
@@ -99,7 +99,7 @@ export async function acceptSuggestion(db: Db, userId: string, id: string): Prom
     .from(jobWatchCompanies)
     .where(and(owned(userId, id), eq(jobWatchCompanies.suggested, true), isNull(jobWatchCompanies.removedAt)))
     .limit(1);
-  if (!row || row.ats === "WORKDAY" || !(await ensureSource(db, row.ats, row.token, row.name, true))) return false;
+  if (!row || !isWatchAts(row.ats) || !(await ensureSource(db, row.ats, row.token, row.name, true))) return false;
   await db.update(jobWatchCompanies).set({ suggested: false, enabled: true, updatedAt: new Date() }).where(owned(userId, id));
   return true;
 }

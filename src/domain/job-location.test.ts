@@ -35,6 +35,37 @@ describe("classifyLocation", () => {
     expect(tier("Berlin")).toBe("OTHER");
     expect(tier("Remote - EMEA")).toBe("OTHER");
   });
+  it.each([
+    "Vienna, VA",
+    "Vienna, Virginia",
+    "Vienna, VA 22180",
+    "Vienna, VA, United States",
+    "Vienna, VA (Hybrid)",
+    "Paris, TX",
+    "London, KY",
+    "Athens, GA",
+    "Dublin, OH",
+    "Dublin, CA",
+    "Cambridge, MA",
+    "Melbourne, Florida",
+    "Vancouver, WA",
+  ])("lets the US state win over a foreign city name: %s", (text) => {
+    expect(tier(text)).toBe("US");
+  });
+  it.each([
+    "Vienna, Austria",
+    "London, UK",
+    "Paris",
+    "Vienna",
+    "Toronto, CA",
+    "Berlin, DE",
+    "Bangalore, IN",
+    "Tel Aviv, IL",
+    "Dublin, CA, Ireland",
+    "Toronto, Ontario, CA",
+  ])("keeps a foreign place outside the US: %s", (text) => {
+    expect(tier(text)).toBe("OTHER");
+  });
   it("does not confuse look-alike names", () => {
     expect(tier("Indianapolis, Indiana")).toBe("US");
     expect(tier("Santa Fe, New Mexico")).toBe("US");

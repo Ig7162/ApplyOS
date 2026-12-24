@@ -24,6 +24,7 @@ import type { WatchAts } from "@/domain/watch-url";
 import type { SeedCompany } from "@/domain/watchlist-seed";
 import type { FetchLike, FetcherDeps } from "@/lib/ats-fetchers";
 import { pollBoard, type BoardPoll } from "@/lib/feed-fetch";
+import { fetchSimplifyList } from "@/lib/simplify-fetch";
 import type { Mailer } from "@/worker/mail/mailer";
 
 export interface JobFeedDeps {
@@ -136,7 +137,10 @@ export function digestMail(digest: Digest, from: string) {
   };
 }
 
-async function actForUser(deps: JobFeedDeps, userId: string, report: JobFeedReport): Promise<void> {
+export type ActDeps = Pick<JobFeedDeps, "db" | "log" | "now" | "alertScore" | "autoQueueScore" | "enqueueRun" | "mailer" | "mailFrom" | "push">;
+
+/** Match, alert, auto-queue (opt-in) and digest (opt-in) for one user. Shared with the SimplifyJobs list poll. */
+export async function actForUser(deps: ActDeps, userId: string, report: Pick<JobFeedReport, "alerts" | "autoQueued" | "digests">): Promise<void> {
   const matches = await matchFreshPostings(deps.db, userId, deps.now());
   const alerts = await createAlerts(deps.db, userId, matches, deps.alertScore);
   report.alerts += alerts.length;
@@ -182,16 +186,11 @@ export async function runJobFeed(deps: JobFeedDeps): Promise<JobFeedReport> {
   return report;
 }
 
-/** A community list of new-grad roles; its links tell us which boards are hiring. */
-export const DISCOVERY_URL = "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/README.md";
-const MAX_DISCOVERY_BYTES = 5 * 1024 * 1024;
-
-export async function runFeedDiscovery(deps: { db: Db; log: Logger; fetch: FetchLike }): Promise<number> {
-  const res = await deps.fetch(DISCOVERY_URL, { redirect: "error", signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new Error(`discovery list answered ${res.status}`);
-  if (Number(res.headers.get("content-length") ?? "0") > MAX_DISCOVERY_BYTES) throw new Error("discovery list too large");
-  const text = await res.text();
-  if (text.length > MAX_DISCOVERY_BYTES) throw new Error("discovery list too large");
+/** Suggests the boards a community list of new-grad roles links to. */
+export async function runFeedDiscovery(deps: { db: Db; log: Logger; fetch: FetchLike; token?: string }): Promise<number> {
+  const res = await fetchSimplifyList({ fetch: deps.fetch, now: new Date(), token: deps.token });
+  if (res.kind !== "ok") throw new Error(`discovery list not read: ${res.kind === "error" ? res.code : res.kind}`);
+  const { text } = res;
   const boards = extractBoards(text);
   let suggested = 0;
   for (const userId of await listWatchingUsers(deps.db)) suggested += await suggestCompanies(deps.db, userId, boards);

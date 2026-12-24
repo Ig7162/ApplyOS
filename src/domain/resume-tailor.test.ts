@@ -37,8 +37,11 @@ describe("resume lint", () => {
     expect(codes("Automated browser tests with Playwright")).toContain("warning:missing_metric");
     expect(codes("Automated Playwright tests, cutting time by [X]%")).toContain("error:placeholder");
   });
-  it("flags a bullet with no tech", () => {
-    expect(codes("Reduced review time from 20 to 8 min")).toContain("warning:missing_tech");
+  it("flags a bullet with no tech only when its job lists none", () => {
+    const content = assembleTailored(source, parseTailorReply(JSON.stringify({ experience: [{ id: "w1", bullets: [{ source: 0, text: "Built a menu for 300 users" }] }], projects: [], skills: [] })));
+    expect(lintTailoredResume(content, source, samplePosting).issues.filter((i) => i.at === "w1:0").map((i) => i.code)).toContain("missing_tech");
+    // w0 lists GitHub Actions, so the tech is already visible.
+    expect(codes("Reduced review time from 20 to 8 min")).not.toContain("warning:missing_tech");
   });
   it("adds only supported keywords and lists the rest as missing", () => {
     const report = lint("Built CI/CD checks with GitHub Actions", ["CI/CD", "Kubernetes"]);

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { createApplication } from "@/db/applications";
 import { withRunSlot } from "@/db/run-quota";
@@ -33,15 +33,21 @@ export const MAX_CONSECUTIVE_FAILURES = 5;
 
 /* --------------------------------- sources -------------------------------- */
 
+/** Every source that is one company's job board (not the SimplifyJobs list). */
+export const companyBoards = ne(jobSources.ats, "SIMPLIFY");
+
+/** The posting's own company (list postings), else the board's name. */
+export const companySql = sql<string>`coalesce(${jobPostings.company}, ${jobSources.label})`;
+
 /** Sources that count against MAX_JOB_SOURCES: everything except the ones startup discovery created. */
 export async function countJobSources(db: Db): Promise<number> {
-  const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(jobSources).where(eq(jobSources.startup, false));
+  const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(jobSources).where(and(eq(jobSources.startup, false), companyBoards));
   return row?.n ?? 0;
 }
 
 /** One-time seed: only runs while the table is empty, so later syncs do not redo ~60 upserts or resurrect removed rows. */
 export async function ensureStarterSources(db: Db): Promise<void> {
-  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(jobSources);
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(jobSources).where(companyBoards);
   if ((n ?? 0) > 0) return;
   await db
     .insert(jobSources)
@@ -97,7 +103,8 @@ export async function summarizeSources(db: Db): Promise<SourceSummary> {
       lastSyncedAt: sql<Date | null>`max(${jobSources.lastSyncedAt})`,
       openJobs: sql<number>`coalesce(sum(${jobSources.openJobCount}), 0)::int`,
     })
-    .from(jobSources);
+    .from(jobSources)
+    .where(companyBoards);
   return {
     total: row?.total ?? 0,
     enabled: row?.enabled ?? 0,
@@ -119,7 +126,7 @@ export async function listDueSources(db: Db, now: Date, minAgeMs: number, limit:
   return db
     .select({ id: jobSources.id, ats: jobSources.ats, slug: jobSources.slug })
     .from(jobSources)
-    .where(and(eq(jobSources.enabled, true), or(isNull(jobSources.lastSyncedAt), lt(jobSources.lastSyncedAt, cutoff))))
+    .where(and(companyBoards, eq(jobSources.enabled, true), or(isNull(jobSources.lastSyncedAt), lt(jobSources.lastSyncedAt, cutoff))))
     .orderBy(sql`${jobSources.lastSyncedAt} asc nulls first`)
     .limit(limit);
 }
@@ -319,6 +326,8 @@ export interface MatchRow {
   signals: unknown;
   /** Set when the role's company is on a startup list; see startupTag (domain/startups.ts). */
   startup: StartupTag | null;
+  /** "simplify" when the role is on the SimplifyJobs new-grad list. */
+  source: "simplify" | null;
 }
 
 /** The earliest of the board's own times and when ApplyOS first saw it (LEAST skips nulls). See domain/freshness.ts. */
@@ -343,7 +352,7 @@ export async function listJobMatches(
       matchId: jobMatches.id,
       status: jobMatches.status,
       score: jobMatches.score,
-      company: jobSources.label,
+      company: companySql,
       title: jobPostings.title,
       location: jobPostings.location,
       url: jobPostings.url,
@@ -357,6 +366,7 @@ export async function listJobMatches(
       country: jobPostings.country,
       remote: jobPostings.remote,
       signals: jobPostings.signals,
+      simplifyListedAt: jobPostings.simplifyListedAt,
     })
     .from(jobMatches)
     .innerJoin(jobPostings, eq(jobPostings.id, jobMatches.postingId))
@@ -367,8 +377,9 @@ export async function listJobMatches(
       options.freshSince ? sql`${freshnessSql} >= ${options.freshSince.toISOString()}::timestamptz` : undefined))
     .orderBy(...(options.newestFirst ? [sql`${freshnessSql} desc`, asc(jobMatches.id)] : [desc(jobMatches.score), sql`${jobPostings.postedAt} desc nulls last`, asc(jobMatches.id)]))
     .limit(limit);
-  return rows.map(({ startupSource, batch, stage, teamSize, industries, websiteHost, ...row }) => ({
+  return rows.map(({ startupSource, batch, stage, teamSize, industries, websiteHost, simplifyListedAt, ...row }) => ({
     ...row,
+    source: simplifyListedAt ? ("simplify" as const) : null,
     startup: startupSource === null ? null : { source: startupSource, batch, stage, teamSize, industries: industries ?? [], websiteHost },
   }));
 }
@@ -407,7 +418,7 @@ export async function queueJobMatches(db: Db, userId: string, matchIds: readonly
   if (matchIds.length === 0) return result;
 
   const found = await db
-    .select({ matchId: jobMatches.id, company: jobSources.label, title: jobPostings.title, url: jobPostings.url })
+    .select({ matchId: jobMatches.id, company: companySql, title: jobPostings.title, url: jobPostings.url })
     .from(jobMatches)
     .innerJoin(jobPostings, eq(jobPostings.id, jobMatches.postingId))
     .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))

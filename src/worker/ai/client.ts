@@ -18,6 +18,10 @@ export interface ChatDeps {
   fetch: FetchLike;
   clock: Clock;
   timeoutMs?: number;
+  /** Defaults to AI_MAX_RETRIES. 0 = hand over to the next provider at once. */
+  maxRetries?: number;
+  /** Longest Retry-After worth waiting for; defaults to MAX_RETRY_AFTER_MS. */
+  maxRetryAfterMs?: number;
   /** Called before every HTTP request (pacing and caps). False = no more requests. */
   beforeRequest(): Promise<boolean>;
 }
@@ -73,9 +77,9 @@ export async function chatCompletion(
     }
     if (status === 429 || status >= 500) {
       const code: ChatErrorCode = status === 429 ? "RATE_LIMITED" : "SERVER_ERROR";
-      if (retries >= AI_MAX_RETRIES) return { ok: false, code };
+      if (retries >= (deps.maxRetries ?? AI_MAX_RETRIES)) return { ok: false, code };
       const wait = retryAfterMs(retryAfter, deps.clock.now()) ?? 1000 * 2 ** retries;
-      if (wait > MAX_RETRY_AFTER_MS) return { ok: false, code };
+      if (wait > (deps.maxRetryAfterMs ?? MAX_RETRY_AFTER_MS)) return { ok: false, code };
       retries += 1;
       await deps.clock.sleep(wait, signal);
       continue;

@@ -22,4 +22,12 @@ export type JobSyncPayload = z.infer<typeof jobSyncPayload>;
 export const resumeTailorPayload = z.object({ userId: z.string().uuid(), applicationId: z.string().uuid() });
 export type ResumeTailorPayload = z.infer<typeof resumeTailorPayload>;
 
+/** `at` is `<entryId>:<source>`; no resume text travels in the job. */
+export const bulletRewritePayload = resumeTailorPayload.extend({
+  rowId: z.string().uuid(),
+  at: z.string().regex(/^[wp]\d{1,3}:\d{1,3}$/),
+  keyword: z.string().min(1).max(60).optional(),
+});
+export type BulletRewritePayload = z.infer<typeof bulletRewritePayload>;
+
 export const referralDraftPayload = z.object({ userId: z.string().uuid(), referralAskId: z.string().uuid() });

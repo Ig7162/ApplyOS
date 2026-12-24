@@ -118,6 +118,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       score: fit.score,
       reasons: fit.reasons,
       startup: m.startup ? startupTag(m.startup) : null,
+      simplify: m.source === "simplify",
       places: placeTags(m),
       isNew: m.seenAt === null && m.status === "NEW",
       autoQueued: m.autoQueuedAt !== null,
@@ -125,7 +126,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       tonight: m.status === "QUEUED" && isHeld(m.url),
       meta: [
         m.status === "SAVED" ? "Saved" : "",
-        m.minYears === null ? (m.ats === "WORKDAY" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`,
+        m.minYears === null ? (m.ats === "WORKDAY" || m.ats === "SIMPLIFY" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`,
         postedLabel(freshnessOf(m, now), now),
       ].filter(Boolean).join(" · "),
     }));

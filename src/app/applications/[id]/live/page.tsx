@@ -71,8 +71,8 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
       </RunStepsProvider>
       {app.failureCode === "SUBMIT_UNKNOWN" ? <p role="alert" className="text-sm text-danger-ink">{SUBMIT_UNKNOWN_MESSAGE}</p> : null}
       <SubmissionEvidence userId={userId} applicationId={app.id} />
-      <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} />
-      <TailoredResumeCard userId={userId} applicationId={app.id} awaiting={app.status === "AWAITING_HUMAN"} />
+      {prepared && !report ? null : <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} />}
+      <TailoredResumeCard userId={userId} applicationId={app.id} />
       <ReferralPanel userId={userId} company={app.company} role={app.role} />
       <CopyDiagnostics applicationId={app.id} />
     </main>

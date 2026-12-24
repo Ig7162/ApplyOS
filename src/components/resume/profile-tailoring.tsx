@@ -73,20 +73,20 @@ export async function ProfileTailoring({ userId, upload }: { userId: string; upl
         <TailorSettings enabled={enabled} autoUse={autoUse} />
         <section aria-labelledby="tailored-list-title" className={`${cardClass} flex flex-col gap-3`}>
           <h2 id="tailored-list-title" className={h2}>Recent tailored resumes</h2>
-          {tailored.length === 0 ? <p className="text-sm text-muted">None yet.</p> : null}
+          {tailored.length === 0 ? <p className="text-sm text-muted">None yet. Open an application and choose Tailor resume, or switch tailoring on above.</p> : null}
           <ul className="flex flex-col divide-y divide-line">
             {tailored.map((t) => (
               <li key={t.id} className="flex flex-col gap-1 py-2.5">
                 <div className="flex items-start justify-between gap-3">
                   <p className="min-w-0 text-sm font-medium">{t.company} · {t.role}</p>
-                  <Badge variant={badgeVariantFor(t.status)}>{t.status === "APPROVED" ? "Approved" : "Draft"}</Badge>
+                  <Badge variant={badgeVariantFor(t.status)}>{t.status !== "APPROVED" ? "Ready to review" : t.autoApproved ? "Used automatically" : "Approved"}</Badge>
                 </div>
                 <p className="flex gap-4 text-sm font-medium">
                   <a className="inline-flex min-h-11 items-center text-link underline" href={`/api/tailored-resumes/${t.id}/preview?v=${t.updatedAt.getTime()}`} target="_blank" rel="noopener noreferrer">
                     Preview<span className="sr-only"> resume for {t.company}</span>
                   </a>
-                  <Link className="inline-flex min-h-11 items-center text-link underline" href={`/applications/${t.applicationId}/live`}>
-                    Review<span className="sr-only"> resume for {t.company}</span>
+                  <Link className="inline-flex min-h-11 items-center text-link underline" href={`/applications/${t.applicationId}/live#tailored-resume`}>
+                    {t.status === "APPROVED" ? "Open" : "Review"}<span className="sr-only"> resume for {t.company}</span>
                   </Link>
                 </p>
               </li>

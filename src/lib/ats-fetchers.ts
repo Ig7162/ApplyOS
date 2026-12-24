@@ -329,6 +329,8 @@ export async function fetchJobSource(ats: JobSourceAts, slug: string, deps: Fetc
       case "LEVER": return await fetchLever(slug, deps);
       case "ASHBY": return await fetchAshby(slug, deps);
       case "WORKDAY": return await fetchWorkday(slug, deps);
+      // A list of many companies, not a company board: read by the simplify-feed processor.
+      case "SIMPLIFY": return { ok: false, code: "BAD_SLUG" };
     }
   } catch (err) {
     if (err instanceof FetchFailure) return { ok: false, code: err.code };

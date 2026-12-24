@@ -8,3 +8,5 @@ export const QUEUE_REFERRAL_DRAFT = "referral-draft";
 export const QUEUE_OVERNIGHT = "overnight";
 /** Job name on the job-sync queue (the plain sync jobs are "sync" / "sync-now"). */
 export const STARTUP_DISCOVERY_JOB = "startup-discovery";
+/** Job name on the resume-tailor queue: rewrite one bullet of a draft. */
+export const BULLET_REWRITE_JOB = "rewrite-bullet";

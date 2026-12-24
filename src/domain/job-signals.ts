@@ -6,6 +6,8 @@ import { z } from "zod";
 
 export const jobSignalsSchema = z.object({
   noSponsorship: z.boolean(),
+  /** Only the SimplifyJobs list says this; such a role also counts as noSponsorship. */
+  usCitizenOnly: z.boolean().optional(),
   entryLevel: z.boolean(),
   tech: z.array(z.string().max(30)).max(60),
 });

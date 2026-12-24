@@ -19,6 +19,8 @@ export interface MatchItem {
   meta: string;
   /** "Startup · W24", or null. */
   startup: string | null;
+  /** On the SimplifyJobs new-grad list. */
+  simplify: boolean;
   places: readonly PlaceTag[];
   /** Contacts the user has at this company. */
   known: number;
@@ -93,6 +95,7 @@ export function MatchList({ items, empty, overnight }: { items: readonly MatchIt
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     {m.isNew ? <Badge variant="active">New</Badge> : null}
                     {m.startup ? <Badge variant="active">{m.startup}</Badge> : null}
+                    {m.simplify ? <Badge variant="prepared">SimplifyJobs</Badge> : null}
                     {m.places.map((p) => <Badge key={p} variant={p === "NC" ? "submitted" : "prepared"}>{p}</Badge>)}
                     {m.tonight ? <Badge variant="submitted">Tonight</Badge> : null}
                     {m.autoQueued ? <Badge variant="needs-you">Auto-queued</Badge> : null}

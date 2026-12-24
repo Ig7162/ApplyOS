@@ -69,6 +69,11 @@ const schema = z.object({
   AUTO_QUEUE_SCORE: blankAsUnset(z.coerce.number().int().min(0).max(100).default(80)),
   /** Weekly suggestions of companies from a public new-grad list on GitHub. */
   FEED_DISCOVERY_ENABLED: boolDefaultTrue,
+  /** The SimplifyJobs new-grad list: new rows are matched and alerted within minutes. */
+  SIMPLIFY_FEED_ENABLED: boolDefaultTrue,
+  SIMPLIFY_FEED_INTERVAL_MIN: blankAsUnset(z.coerce.number().int().min(3).default(5)),
+  /** Optional read-only token for public repositories; only raises the rate limit. */
+  GITHUB_FEED_TOKEN: secret,
 
   /** Startup discovery: public startup lists (the unofficial yc-oss list), resolved to job boards a batch at a time. Off by default. */
   STARTUP_DISCOVERY_ENABLED: bool,

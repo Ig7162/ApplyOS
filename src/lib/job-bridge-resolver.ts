@@ -6,7 +6,7 @@ import type { JobSourceAts } from "@/db/schema";
 import { boardTokenVariants, matchPostings, type BridgePosting, type BridgeQuery } from "@/domain/job-bridge";
 import { isBlockedSite } from "@/domain/job-posting";
 import { isValidSourceSlug } from "@/domain/job-sources";
-import type { WatchAts } from "@/domain/watch-url";
+import { isWatchAts, type WatchAts } from "@/domain/watch-url";
 import { fetchJobSource, type FetcherDeps } from "./ats-fetchers";
 
 export interface KnownPosting extends BridgePosting {
@@ -52,7 +52,7 @@ export async function resolveBridge(query: BridgeQuery, known: KnownCompany, dep
   if (stored.length > 0) return { kind: "found", matches: stored };
 
   // Boards already known for the company first (the stored list may be hours old), then guesses.
-  const knownBoards = known.sources.flatMap((s) => (s.ats === "WORKDAY" ? [] : [{ ats: s.ats, token: s.slug }]));
+  const knownBoards = known.sources.flatMap((s) => (isWatchAts(s.ats) ? [{ ats: s.ats, token: s.slug }] : []));
 
   let watch: Board | null = null;
   let failed = false;

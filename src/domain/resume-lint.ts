@@ -22,6 +22,8 @@ export type LintIssue = z.infer<typeof lintIssueSchema>;
 export const lintReportSchema = z.object({
   issues: z.array(lintIssueSchema),
   wordCount: z.number().int(),
+  /** Pages of the rendered PDF; absent on drafts saved before it was recorded. */
+  pages: z.number().int().optional(),
   keywords: z.object({
     used: z.array(z.string()),
     /** The candidate's data supports these, but the tailored text does not use them. */
@@ -91,10 +93,15 @@ function styleIssues(text: string, hasTech: boolean, hasMetric: boolean, at: str
   return issues;
 }
 
-/** Everything that will be printed, for word counts and keyword coverage. */
+/** Claims in free text (the portfolio's "about") that the candidate's data does not back. */
+export function claimIssues(text: string, source: SourceResume): LintIssue[] {
+  const all = sourceText(source);
+  return supportIssues(text, text, all, all, "summary");
+}
+
+/** Everything that will be printed (the template has no summary), for word counts and keyword coverage. */
 export function resumeText(t: TailoredResume): string {
   return [
-    t.summary ?? "",
     ...t.experience.flatMap((e) => [e.title, e.company, e.dates, ...e.bullets.map((b) => b.text)]),
     ...t.projects.flatMap((p) => [p.name, ...p.bullets.map((b) => b.text)]),
     ...t.skills.flatMap((s) => [s.name, ...s.keywords]),
@@ -138,11 +145,11 @@ export function lintTailoredResume(tailored: TailoredResume, source: SourceResum
       const from = src?.bullets[b.source];
       // A number must come from the same bullet (or its impact fact), so a metric cannot move between jobs.
       const numberSource = from ? `${from.text}\n${from.impact}` : "";
-      const hasTech = termsIn(b.text).length > 0 || (src?.technologies.some((t) => containsWord(b.text, t)) ?? false) || source.skills.some((s) => s.keywords.some((k) => containsWord(b.text, k)));
+      // A job or project that lists its technologies already shows the tech: only warn when there is none to see.
+      const hasTech = termsIn(b.text).length > 0 || (src?.technologies.length ?? 0) > 0 || source.skills.some((s) => s.keywords.some((k) => containsWord(b.text, k)));
       issues.push(...supportIssues(b.text, b.modelText, numberSource, all, at), ...styleIssues(b.text, hasTech, hasNumber(b.text) || (from !== undefined && hasNumber(from.text)), at));
     }
   }
-  if (tailored.summary) issues.push(...supportIssues(tailored.summary, tailored.summaryModel ?? "", all, all, "summary"));
   for (const keyword of tailored.skills.flatMap((s) => s.keywords)) {
     const term = findTerm(keyword);
     if (term ? !isSupported(term, all) : !normalizeText(all).toLowerCase().includes(normalizeText(keyword).toLowerCase())) {

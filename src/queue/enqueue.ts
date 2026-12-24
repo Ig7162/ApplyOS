@@ -4,8 +4,8 @@ import type { Redis } from "ioredis";
 import { applications } from "@/db/schema";
 import type { Db } from "@/db/application-transitions";
 import { signalsStreamKey } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, STARTUP_DISCOVERY_JOB } from "./names";
-import { applicationRunPayload, jobSyncPayload, outreachSendPayload, referralDraftPayload, resumeTailorPayload } from "./payloads";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, BULLET_REWRITE_JOB, STARTUP_DISCOVERY_JOB } from "./names";
+import { applicationRunPayload, bulletRewritePayload, type BulletRewritePayload, jobSyncPayload, outreachSendPayload, referralDraftPayload, resumeTailorPayload } from "./payloads";
 import { runSignal, SIGNAL_STREAM_MAXLEN, SIGNAL_STREAM_TTL_SECONDS, type RunSignal } from "./signals";
 
 export function createRunQueue(connection: Redis) {
@@ -109,6 +109,12 @@ export async function enqueueResumeTailor(queue: Queue, userId: string, applicat
     removeOnComplete: true,
     removeOnFail: true,
   });
+}
+
+/** One pending rewrite per bullet. */
+export async function enqueueBulletRewrite(queue: Queue, payload: BulletRewritePayload) {
+  const data = bulletRewritePayload.parse(payload);
+  return queue.add(BULLET_REWRITE_JOB, data, { jobId: `rewrite-${data.rowId}-${data.at.replace(":", "-")}`, attempts: 1, removeOnComplete: true, removeOnFail: true });
 }
 
 export function createJobFeedQueue(connection: Redis) {

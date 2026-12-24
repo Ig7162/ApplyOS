@@ -80,7 +80,7 @@ export const outreachStatus = pgEnum("outreach_status", [
 ]);
 
 /** Where a job list comes from. WORKDAY slugs are `tenant/wdN/site`. */
-export const jobSourceAts = pgEnum("job_source_ats", ["GREENHOUSE", "LEVER", "ASHBY", "WORKDAY"]);
+export const jobSourceAts = pgEnum("job_source_ats", ["GREENHOUSE", "LEVER", "ASHBY", "WORKDAY", "SIMPLIFY"]);
 
 export const jobMatchStatus = pgEnum("job_match_status", ["NEW", "SAVED", "DISMISSED", "QUEUED"]);
 
@@ -660,6 +660,10 @@ export const jobPostings = pgTable(
     remote: boolean("remote"),
     url: text("url").notNull(),
     urlNormalized: text("url_normalized").notNull(),
+    /** Set only for lists that cover many companies (SimplifyJobs); otherwise the source's label is the company. */
+    company: text("company"),
+    /** When this role appeared on the SimplifyJobs list (its posted date for rows already there at the first read). */
+    simplifyListedAt: tstz("simplify_listed_at"),
     /** Highest "N years of experience" the posting text asks for; null when it asks for none or text was not available. */
     minYears: integer("min_years"),
     /** Facts read from the posting text for the fit score (never the text itself). Validate with jobSignalsSchema. */
@@ -676,6 +680,7 @@ export const jobPostings = pgTable(
     uniqueIndex("job_postings_source_external_uq").on(t.sourceId, t.externalId),
     index("job_postings_open_idx").on(t.closedAt, t.lastSeenAt),
     index("job_postings_source_idx").on(t.sourceId),
+    index("job_postings_url_idx").on(t.urlNormalized),
   ],
 );
 

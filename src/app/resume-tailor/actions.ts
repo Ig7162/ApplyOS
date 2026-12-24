@@ -20,7 +20,12 @@ import { verifySession } from "@/lib/session";
 import { getStorage } from "@/lib/storage-server";
 import { reviewTailored } from "@/lib/tailored-resume-service";
 import { enqueueApplicationRun, enqueueResumeTailor, sendRunSignal } from "@/queue/enqueue";
-import { tailoredCardState } from "@/domain/tailored-card-state";
+import { readGeneration, stageValue, tailoredCardState, tailorFailureMessage } from "@/domain/tailored-card-state";
+import { getTailorSubject } from "@/db/tailored-resumes";
+import { bulletKeySchema, findBullet } from "@/domain/bullet-rewrite";
+import { clearProposal, readProposal, saveProposal } from "@/lib/rewrite-proposals";
+import { draftView, type DraftView } from "@/lib/tailor-view";
+import { enqueueBulletRewrite } from "@/queue/enqueue";
 
 export interface TailorActionState {
   ok?: boolean;
@@ -86,12 +91,107 @@ export async function tailorResumeAction(applicationId: string, _prev: TailorAct
   if (!id.success) return { error: "Invalid request." };
   const pasted = cleanPostingText(text(fd, "posting").slice(0, 50_000));
   if (!(await setTailoringState(db, userId, id.data, pasted ? { postingText: pasted } : {}))) return { error: "Not found." };
+  const state = await getTailoringState(db, userId, id.data);
+  // Pressing twice must not spend a second model call or restart the clock.
+  if (readGeneration(state?.generation ?? null, state?.updatedAt.getTime() ?? 0, Date.now()).kind === "working") {
+    revalidatePath(livePath(id.data));
+    return { ok: true };
+  }
   // Each draft is a model call: a per-hour cap on the button, on top of the worker's daily AI cap.
   if (!(await consumeGenerationQuota(getRedis(), `tailor:${userId}`, 10)).allowed) return { error: "Too many drafts this hour. Try again later." };
-  await setTailoringState(db, userId, id.data, { generation: "QUEUED" });
-  await enqueueResumeTailor(getResumeTailorQueue(), userId, id.data);
+  await setTailoringState(db, userId, id.data, { generation: stageValue("QUEUED", Date.now()) });
+  try {
+    await enqueueResumeTailor(getResumeTailorQueue(), userId, id.data);
+  } catch (err) {
+    logger.warn({ err, applicationId: id.data }, "tailor enqueue failed");
+    await setTailoringState(db, userId, id.data, { generation: "QUEUE_DOWN" });
+    revalidatePath(livePath(id.data));
+    return { error: tailorFailureMessage("QUEUE_DOWN") };
+  }
   revalidatePath(livePath(id.data));
-  return { ok: true, message: "Writing your tailored resume. Reload in a minute." };
+  return { ok: true };
+}
+
+export interface DraftResult {
+  draft?: DraftView;
+  error?: string;
+}
+
+const version = z.number().int().nonnegative();
+const editsSchema = z.record(bulletKeySchema, z.string().max(600));
+const CHANGED = "This draft changed somewhere else. Reload the page.";
+
+/** Saves a change to a draft and returns it re-checked. No page reload: the card keeps its place. */
+async function saveDraft(userId: string, appId: string, rowId: string, change: { edits?: Record<string, string>; rewrite?: { at: string; text: string }; addSkill?: string; expectedVersion: number }): Promise<DraftResult> {
+  const result = await reviewTailored(db, getStorage(), { userId, applicationId: appId, id: rowId, approve: false, edits: {}, ...change });
+  if (!result.ok) return { error: CHANGED };
+  const [row, subject] = await Promise.all([getLatestTailored(db, userId, appId), getTailorSubject(db, userId, appId)]);
+  return row && subject ? { draft: draftView(row, subject.source) } : { error: CHANGED };
+}
+
+/** Autosave of inline edits. An edited draft is a DRAFT again: unreviewed text is never uploaded. */
+export async function saveTailoredEditsAction(applicationId: string, rowId: string, expectedVersion: number, edits: Record<string, string>): Promise<DraftResult> {
+  const { userId } = await verifySession();
+  const input = z.tuple([uuid, uuid, version, editsSchema]).safeParse([applicationId, rowId, expectedVersion, edits]);
+  if (!input.success) return { error: "Invalid request." };
+  return saveDraft(userId, input.data[0], input.data[1], { edits, expectedVersion });
+}
+
+/** The owner's latest draft of this application, or null when `rowId` is not it. */
+async function ownedDraft(userId: string, applicationId: string, rowId: string) {
+  const row = await getLatestTailored(db, userId, applicationId);
+  return row && row.id === rowId ? row : null;
+}
+
+/** Asks the worker for one new version of one bullet. `keyword` must be one that bullet's own job or project shows. */
+export async function rewriteBulletAction(applicationId: string, rowId: string, at: string, keyword?: string): Promise<{ error?: string }> {
+  const { userId } = await verifySession();
+  const input = z.tuple([uuid, uuid, bulletKeySchema, z.string().min(1).max(60).optional()]).safeParse([applicationId, rowId, at, keyword]);
+  if (!input.success) return { error: "Invalid request." };
+  const row = await ownedDraft(userId, applicationId, rowId);
+  const subject = row ? await getTailorSubject(db, userId, applicationId) : null;
+  if (!row || !subject || !findBullet(row.content, at)) return { error: CHANGED };
+  if (keyword && !draftView(row, subject.source).panel.usable.some((k) => k.keyword === keyword && k.bullets.includes(at))) {
+    return { error: `Nothing about that job or project shows "${keyword}".` };
+  }
+  const redis = getRedis();
+  if ((await readProposal(redis, rowId, at))?.status === "PENDING") return {};
+  if (!(await consumeGenerationQuota(redis, `tailor-bullet:${userId}`, 40)).allowed) return { error: "Too many rewrites this hour. Try again later." };
+  await saveProposal(redis, rowId, at, { status: "PENDING", at: Date.now() });
+  try {
+    await enqueueBulletRewrite(getResumeTailorQueue(), { userId, applicationId, rowId, at, ...(keyword ? { keyword } : {}) });
+  } catch (err) {
+    logger.warn({ err, applicationId }, "rewrite enqueue failed");
+    await clearProposal(redis, rowId, at);
+    return { error: tailorFailureMessage("QUEUE_DOWN") };
+  }
+  return {};
+}
+
+/** "Use it" or "Keep mine". The accepted text is read from the server's copy, never from the browser. */
+export async function resolveRewriteAction(applicationId: string, rowId: string, at: string, accept: boolean, expectedVersion: number): Promise<DraftResult> {
+  const { userId } = await verifySession();
+  const input = z.tuple([uuid, uuid, bulletKeySchema, z.boolean(), version]).safeParse([applicationId, rowId, at, accept, expectedVersion]);
+  if (!input.success) return { error: "Invalid request." };
+  if (!(await ownedDraft(userId, applicationId, rowId))) return { error: CHANGED };
+  const redis = getRedis();
+  if (!accept) {
+    await clearProposal(redis, rowId, at);
+    return {};
+  }
+  const proposal = await readProposal(redis, rowId, at);
+  if (proposal?.status !== "READY" || !proposal.text) return { error: "That suggestion is gone. Ask again." };
+  const result = await saveDraft(userId, applicationId, rowId, { rewrite: { at, text: proposal.text }, expectedVersion });
+  if (result.draft) await clearProposal(redis, rowId, at);
+  return result;
+}
+
+/** Puts a keyword your data supports, and the resume does not show, into the skills list. */
+export async function addKeywordAction(applicationId: string, rowId: string, keyword: string, expectedVersion: number): Promise<DraftResult> {
+  const { userId } = await verifySession();
+  const input = z.tuple([uuid, uuid, z.string().min(1).max(60), version]).safeParse([applicationId, rowId, keyword, expectedVersion]);
+  if (!input.success) return { error: "Invalid request." };
+  return saveDraft(userId, applicationId, rowId, { addSkill: keyword, expectedVersion });
 }
 
 /** Asks a run that is waiting for this user to put the approved resume on its form. Null when none is waiting. */
@@ -129,12 +229,17 @@ export async function reviewTailoredAction(applicationId: string, rowId: string,
   for (const [key, value] of fd.entries()) {
     if (key.startsWith("edit:") && typeof value === "string") edits[key.slice(5)] = value.slice(0, 600);
   }
-  const result = await reviewTailored(db, getStorage(), { userId, applicationId: appId, id: tailoredId, edits, approve: intent.data === "approve" });
+  // The version on screen: approving something that changed since would approve a resume nobody has seen.
+  const seen = Number(text(fd, "version") || Number.NaN);
+  const result = await reviewTailored(db, getStorage(), {
+    userId, applicationId: appId, id: tailoredId, edits, approve: intent.data === "approve",
+    ...(Number.isInteger(seen) ? { expectedVersion: seen } : {}),
+  });
   const swap = result.ok && intent.data === "approve" ? await requestResumeSwap(userId, appId, tailoredId) : null;
   revalidatePath(livePath(appId));
   if (swap === "SENT") return { ok: true, message: "Approved. Uploading to the form…" };
   if (swap === "FAILED") return { ok: true, message: "Approved, but the running form could not be reached. Upload it yourself." };
-  if (!result.ok) return { error: result.reason === "ERRORS" ? "Fix the red items before approving. Your edits are saved." : "This draft changed. Reload the page." };
+  if (!result.ok) return { error: result.reason === "ERRORS" ? "Fix the items marked in red before approving." : "This draft changed. Reload the page." };
   return { ok: true, message: intent.data === "approve" ? "Approved. The next run uploads this version." : "Saved." };
 }
 
@@ -163,6 +268,9 @@ export async function runWithTailoredAction(applicationId: string, rowId: string
   if (card.kind === "retry" && card.mustConfirm && !checkedNotSubmitted) {
     return { error: "It may already have been submitted. Check your email, then tick the box." };
   }
+
+  const seen = text(fd, "version");
+  if (seen && Number(seen) !== row.updatedAt.getTime()) return { error: "This draft changed. Reload the page." };
 
   if (row.status !== "APPROVED") {
     if (fd.get("previewed") !== "yes") return { error: "Preview the PDF before approving" };

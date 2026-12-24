@@ -1,6 +1,9 @@
 import { isValidSourceSlug, parseSourceInput } from "./job-sources";
 
 /** The boards the real-time feed can poll. */
+/** Job board kinds that can be watched and polled one company at a time. */
+export const isWatchAts = (ats: string): ats is WatchAts => ats === "GREENHOUSE" || ats === "LEVER" || ats === "ASHBY";
+
 export type WatchAts = "GREENHOUSE" | "LEVER" | "ASHBY";
 
 export type WatchInput = { ok: true; ats: WatchAts; token: string } | { ok: false; error: string };
@@ -42,6 +45,6 @@ export function parseWatchInput(raw: string): WatchInput {
   }
 
   const parsed = parseSourceInput(text);
-  if (!parsed.ok || parsed.source.ats === "WORKDAY") return { ok: false, error: HELP };
+  if (!parsed.ok || parsed.source.ats === "WORKDAY" || parsed.source.ats === "SIMPLIFY") return { ok: false, error: HELP };
   return { ok: true, ats: parsed.source.ats, token: parsed.source.slug };
 }

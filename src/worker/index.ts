@@ -15,11 +15,12 @@ import { loadPushEnv } from "@/lib/push-env";
 import { startHeartbeat, touchFile, WORKER_HEARTBEAT_FILE } from "@/lib/heartbeat";
 import { WORKER_BEAT_MS, WORKER_STATUS_KEY, type WorkerStatus } from "@/lib/ops-protocol";
 import { createRedis } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_OVERNIGHT, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, STARTUP_DISCOVERY_JOB } from "@/queue/names";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_OVERNIGHT, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, BULLET_REWRITE_JOB, STARTUP_DISCOVERY_JOB } from "@/queue/names";
 import { createJobFeedQueue, createJobSyncQueue, createOutreachQueue, createResumeTailorQueue, createRunQueue } from "@/queue/enqueue";
 import { jobSyncPayload } from "@/queue/payloads";
 import { FORCED_SYNC_MIN_AGE_MS, runJobSync } from "./processors/job-sync";
 import { runFeedDiscovery, runJobFeed } from "./processors/job-feed";
+import { runSimplifyFeed } from "./processors/simplify-feed";
 import { runStartupDiscovery } from "./processors/startup-discovery";
 import { stubFiller } from "./automation/stub-filler";
 import { greenhouseFiller } from "./automation/greenhouse-filler";
@@ -32,7 +33,7 @@ import { createSelectFiller } from "./automation/select-filler";
 import { loadResumeFile } from "./automation/resume-loader";
 import type { PageLike } from "./automation/types";
 import { createJinaFetcher } from "@/lib/job-posting-fetcher";
-import { createRunTailoring, processResumeTailor } from "./processors/resume-tailor";
+import { createRunTailoring, processBulletRewrite, processResumeTailor } from "./processors/resume-tailor";
 import { processPortfolioPolish } from "./processors/portfolio-polish";
 import { PORTFOLIO_POLISH_JOB } from "@/queue/portfolio";
 import { LocalDiskStorage } from "@/lib/storage";
@@ -107,11 +108,13 @@ async function main() {
     (job) =>
       job.name === PORTFOLIO_POLISH_JOB
         ? processPortfolioPolish(job, { db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal })
+        : job.name === BULLET_REWRITE_JOB
+        ? processBulletRewrite(job, { db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal })
         : processResumeTailor(job, {
         db, storage, ai: tailorAi, log: logger, signal: stopSignal.signal,
-        fetcher: env.JOB_POSTING_FETCH ? createJinaFetcher({ apiKey: env.JINA_API_KEY }) : null,
+        fetcher: env.JOB_POSTING_FETCH ? createJinaFetcher({ apiKey: env.JINA_API_KEY, timeoutMs: 12_000 }) : null,
       }),
-    { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 1, lockDuration: 5 * 60_000, maxStalledCount: 0 },
+    { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 3, lockDuration: 5 * 60_000, maxStalledCount: 0 },
   );
   tailorWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, errName: err.name }, "resume tailor job failed"));
 
@@ -215,14 +218,24 @@ async function main() {
   jobSyncWorker?.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job sync failed"));
 
   // Real-time feed: watchlist boards every few minutes, plus a weekly look for new companies.
-  const feedQueue = env.JOB_FEED_ENABLED ? createJobFeedQueue(createRedis(env.REDIS_URL, { blocking: true })) : null;
+  const feedQueue = env.JOB_FEED_ENABLED || env.SIMPLIFY_FEED_ENABLED ? createJobFeedQueue(createRedis(env.REDIS_URL, { blocking: true })) : null;
   const feedIntervalMs = env.JOB_FEED_INTERVAL_MIN * 60_000;
   const feedWorker = feedQueue
     ? new Worker(
         QUEUE_JOB_FEED,
         async (job) => {
           if (job.name === "discover") {
-            await runFeedDiscovery({ db, log: logger, fetch: (url, init) => fetch(url, init) });
+            await runFeedDiscovery({ db, log: logger, fetch: (url, init) => fetch(url, init), token: env.GITHUB_FEED_TOKEN });
+            return;
+          }
+          if (job.name === "simplify") {
+            await runSimplifyFeed({
+              db, log: logger, now: () => new Date(), fetch: (url, init) => fetch(url, init), token: env.GITHUB_FEED_TOKEN,
+              intervalMs: env.SIMPLIFY_FEED_INTERVAL_MIN * 60_000,
+              alertScore: env.FEED_ALERT_SCORE, autoQueueScore: env.AUTO_QUEUE_SCORE,
+              enqueueRun: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
+              mailer, mailFrom: env.MAIL_FROM_ADDRESS, push,
+            });
             return;
           }
           const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -239,8 +252,14 @@ async function main() {
       )
     : null;
   if (feedQueue) {
-    await feedQueue.upsertJobScheduler("job-feed", { every: feedIntervalMs }, { name: "poll", opts: { removeOnComplete: true, removeOnFail: true } });
-    if (env.FEED_DISCOVERY_ENABLED) {
+    if (env.JOB_FEED_ENABLED) await feedQueue.upsertJobScheduler("job-feed", { every: feedIntervalMs }, { name: "poll", opts: { removeOnComplete: true, removeOnFail: true } });
+    else await feedQueue.removeJobScheduler("job-feed");
+    if (env.SIMPLIFY_FEED_ENABLED) {
+      await feedQueue.upsertJobScheduler("simplify-feed", { every: env.SIMPLIFY_FEED_INTERVAL_MIN * 60_000 }, { name: "simplify", opts: { removeOnComplete: true, removeOnFail: true } });
+    } else {
+      await feedQueue.removeJobScheduler("simplify-feed");
+    }
+    if (env.JOB_FEED_ENABLED && env.FEED_DISCOVERY_ENABLED) {
       await feedQueue.upsertJobScheduler("job-feed-discovery", { every: 7 * 24 * 60 * 60_000 }, { name: "discover", opts: { removeOnComplete: true, removeOnFail: true } });
     } else {
       await feedQueue.removeJobScheduler("job-feed-discovery");

@@ -12,7 +12,7 @@ const field =
   fieldClass;
 const button = buttonClass("primary");
 
-const ATS_NAME = { GREENHOUSE: "Greenhouse", LEVER: "Lever", ASHBY: "Ashby", WORKDAY: "Workday" } as const;
+const ATS_NAME = { GREENHOUSE: "Greenhouse", LEVER: "Lever", ASHBY: "Ashby", WORKDAY: "Workday", SIMPLIFY: "SimplifyJobs" } as const;
 
 function Match({ match, company }: { match: KnownPosting; company: string }) {
   const [state, action, pending] = useActionState<QueueFormState, FormData>(addApplicationAction, {});

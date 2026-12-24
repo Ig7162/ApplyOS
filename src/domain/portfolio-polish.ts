@@ -1,6 +1,6 @@
 import { scrubContact, type ChatMessage } from "./ai-answer";
 import type { SourceResume } from "./resume-facts";
-import { lintTailoredResume } from "./resume-lint";
+import { claimIssues } from "./resume-lint";
 
 /** The optional AI rewrite of the portfolio's "about". Same honesty checks as tailored resumes. Pure. */
 
@@ -40,8 +40,7 @@ export function isHonestAbout(about: string, source: SourceResume): boolean {
   if (!about.trim() || about.split(/\s+/).length > MAX_ABOUT_WORDS) return false;
   if (scrubContact(about, Number.MAX_SAFE_INTEGER) !== about || /https?:|www\./i.test(about)) return false;
   const text = about.replace(SENTENCE_STARTERS, (w) => w.toLowerCase());
-  const report = lintTailoredResume({ summary: text, summaryModel: text, experience: [], projects: [], skills: [], education: [] }, source, "");
-  return !report.issues.some((i) => i.severity === "error");
+  return !claimIssues(text, source).some((i) => i.severity === "error");
 }
 
 /** The model's reply as an about paragraph, or null when it is malformed or claims something the data does not. */

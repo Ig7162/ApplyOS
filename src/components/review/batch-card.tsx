@@ -5,7 +5,7 @@ import { PreparedDetails } from "./prepared-list";
 
 const muted = "text-sm text-muted";
 const ATS: Readonly<Record<string, string>> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workday: "Workday" };
-const RESUME = { DRAFT: "Tailored resume: draft, not approved", APPROVED: "Tailored resume: approved", REJECTED: "Tailored resume: not used" };
+const RESUME = { DRAFT: "Tailored resume: ready to review", APPROVED: "Tailored resume: approved", REJECTED: "Tailored resume: using your original" };
 
 /** The body of one batch review card. Server component. */
 export function BatchCardBody({ card, now }: { card: BatchCard; now: Date }) {
