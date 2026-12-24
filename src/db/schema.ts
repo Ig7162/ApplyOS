@@ -16,6 +16,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { OvernightSource } from "../domain/overnight";
+import { WORKDAY_ACCOUNT_STATUSES } from "../domain/workday-account";
 import {
   EEO_ALL_DECLINE,
   type ApplicationPreferences,
@@ -35,6 +36,7 @@ import type { LintReport } from "@/domain/resume-lint";
 import type { TailoredResume } from "@/domain/resume-tailor";
 import type { PreparedEnvelope } from "@/lib/prepared-crypto";
 import type { StoredReportEntries } from "@/lib/report-crypto";
+import type { VaultEnvelope } from "@/lib/workday-crypto";
 
 /* -------------------------------------------------------------------------- */
 /* Enums                                                                      */
@@ -54,6 +56,7 @@ export const humanActionReason = pgEnum("human_action_reason", [
   "LOGIN_REQUIRED",
   "FINAL_REVIEW",
   "UNKNOWN_FIELD",
+  "WORKDAY_ACCOUNT",
 ]);
 
 export const statusActor = pgEnum("status_actor", ["SYSTEM", "WORKER", "USER"]);
@@ -822,6 +825,8 @@ export const userSettings = pgTable(
     overnightSource: text("overnight_source").$type<OvernightSource>().notNull().default("queued"),
     overnightFitThreshold: integer("overnight_fit_threshold").notNull().default(80),
     overnightParallel: integer("overnight_parallel").notNull().default(2),
+    /** The email new Workday accounts use. Null = the profile's email. */
+    workdayAliasEmail: text("workday_alias_email"),
     updatedAt: updatedAt(),
   },
   (t) => [
@@ -1139,4 +1144,30 @@ export const runSteps = pgTable(
       sql`${t.kind} in ('OPENED','PAGE','FIELD_FILLED','AI_ANSWERED','RESUME_UPLOADED','WAITING_FOR_YOU','RESUMED','SUBMITTED','PARKED','FAILED')`,
     ),
   ],
+);
+
+export const workdayAccountStatus = pgEnum("workday_account_status", WORKDAY_ACCOUNT_STATUSES);
+
+/** Accounts ApplyOS created with the user's approval, one per user and Workday tenant (domain/workday-account.ts). */
+export const workdayAccounts = pgTable(
+  "workday_accounts",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tenantHost: text("tenant_host").notNull(),
+    company: text("company").notNull(),
+    email: text("email").notNull(),
+    /** AES-256-GCM under VAULT_ENCRYPTION_KEY, bound to user + tenant. Never the password itself. */
+    password: jsonb("password_envelope").$type<VaultEnvelope>().notNull(),
+    status: workdayAccountStatus("status").notNull().default("PENDING_VERIFICATION"),
+    /** Set once the user has been shown the password. */
+    passwordSeenAt: tstz("password_seen_at"),
+    lastSignInAt: tstz("last_sign_in_at"),
+    statusChangedAt: tstz("status_changed_at").notNull().defaultNow(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex("workday_accounts_user_tenant_uq").on(t.userId, t.tenantHost)],
 );

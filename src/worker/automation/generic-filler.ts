@@ -1,5 +1,6 @@
 import { isBesideSignature } from "@/domain/acknowledgments";
 import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind } from "@/domain/ai-answer";
+import { MAX_SIGN_IN_ATTEMPTS, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, matchLanguageOptions, normalizeLabel, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
@@ -19,11 +20,13 @@ import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike, StepResult } from "./types";
+import { createWorkdayAccountOnPage, signInToWorkday, type WorkdayPage } from "./workday-auth";
 
 /**
  * The page-agnostic agent ("AI filler v2"), for any job page no dedicated adapter claims. A bounded loop: snapshot the
  * page, apply the deterministic rules, ask the model about what is left, click only what clicks.ts allows, repeat until
- * the page to review. HARD RULES (see CLAUDE.md "AI filler v2"): it never submits, never signs in or creates an account,
+ * the page to review. HARD RULES (see CLAUDE.md "AI filler v2"): it never submits, never signs in or creates an account
+ * (the ONE exception is a Workday tenant's wall, through workday-auth.ts, with the user's approved account),
  * never touches a CAPTCHA, never accepts terms or cookies, and always ends at a FINAL_REVIEW handoff.
  */
 
@@ -267,6 +270,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let cappedOut = true;
       /** The loop ended on the page to review (not on a step cap, a link elsewhere or a rejected page). */
       let atReview = false;
+      // Workday: accounts the user told this run to use (by tenant), and sign-in presses so far.
+      const approved = new Set<string>();
+      let signIns = 0;
+      const tenantHere = () => (ctx.workday ? workdayTenantHost(page.url()) : null);
 
       const step = (pageState: PageState, actions: number, clicked: ClickKind | "none", outcome: string) =>
         log("agent.step", { n, page_state: pageState, actions, clicked, outcome });
@@ -275,7 +282,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (handoffs > maxHandoffs) throw new Error("Generic filler could not reach an application form after repeated human handoffs");
       };
       // Once something is filled an "Apply" button may well be what sends it, however small the form looks.
-      const classify = (s: PageScan, c: PageControl) => classifyClick(c, { hasForm: hasForm(s) || filledAny || s.fields.some((f) => f.filled), entries, added });
+      const classify = (s: PageScan, c: PageControl) =>
+        classifyClick(c, { hasForm: hasForm(s) || filledAny || s.fields.some((f) => f.filled), entries, added, workday: tenantHere() !== null });
       const find = (s: PageScan, kind: ClickKind): PageControl | undefined => s.controls.find((c) => classify(s, c) === kind);
 
       /** Clicks an allowed control and follows what it tried to open in a new tab. False when the click failed. */
@@ -307,6 +315,86 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         return reply ? { ...reply, provider: res.provider } : null;
       };
 
+      const wallGone = async (p: PageLike) => !(await scan(p, false)).password;
+      /** The ordinary sign-in handoff: the user signs in themselves. */
+      const ownSignIn = (detail: string, reason: "LOGIN_REQUIRED" | "CAPTCHA" = "LOGIN_REQUIRED"): StepResult => {
+        reachHandoff();
+        loginHandedOff = true;
+        step("login_required", 0, "none", "handoff");
+        return human(reason, detail, wallGone);
+      };
+      /** The account card. `choice.value` is what the user tapped; it stays null if they just resumed. */
+      const askAccount = (tenantHost: string, detail: string, isResolved: (p: PageLike) => Promise<boolean>) => {
+        reachHandoff();
+        step("login_required", 0, "none", "handoff");
+        const choice: { value: WorkdayChoice | null } = { value: null };
+        const handoff: StepResult = {
+          kind: "NEEDS_HUMAN", reason: "WORKDAY_ACCOUNT", detail, isResolved,
+          workday: { tenantHost, choose: (c) => { choice.value = c; } },
+        };
+        return { handoff, choice };
+      };
+      /** The account was made (or is the user's to finish): wait for them to verify it, then walk back to the wall. */
+      async function* verification(tenantHost: string, detail: string): AsyncGenerator<StepResult> {
+        // Never resolves by itself: only the user knows the email is verified.
+        yield askAccount(tenantHost, detail, async () => false).handoff;
+        approved.add(tenantHost);
+        if (!(await scan(page, false)).password) {
+          used.clear();
+          await open(jobUrl);
+        }
+      }
+
+      /** A sign-in or create-account wall on a Workday tenant. Only workday-auth.ts types or clicks here. */
+      async function* workdayWall(tenantHost: string): AsyncGenerator<StepResult> {
+        const vault = ctx.workday;
+        if (!vault) return;
+        const wall: WorkdayPage = { page, tenantHost, signal, sleep, settle };
+        const account = await vault.find(tenantHost);
+        const mayUse = account !== null && (account.status === "ACTIVE" || approved.has(tenantHost));
+        if (mayUse && signIns < MAX_SIGN_IN_ATTEMPTS) {
+          const credentials = await vault.credentials(tenantHost);
+          const result = credentials ? await signInToWorkday(wall, credentials) : "UNAVAILABLE";
+          log("workday.sign_in", { outcome: result });
+          if (result === "OK" || result === "FAILED" || result === "UNVERIFIED") signIns += 1;
+          if (result === "OK") {
+            await vault.setStatus(tenantHost, "ACTIVE");
+            // The way to the form may lead over the same Apply buttons again.
+            used.clear();
+            return;
+          }
+          approved.delete(tenantHost);
+          if (result === "UNVERIFIED") {
+            await vault.setStatus(tenantHost, "PENDING_VERIFICATION");
+            yield* verification(tenantHost, WORKDAY_MESSAGES.verify);
+            return;
+          }
+          if (result === "FAILED") await vault.setStatus(tenantHost, "NEEDS_USER");
+          if (result === "CAPTCHA") yield ownSignIn(WORKDAY_MESSAGES.captcha, "CAPTCHA");
+          else yield ownSignIn(result === "FAILED" ? WORKDAY_MESSAGES.signInFailed : WORKDAY_MESSAGES.unrecognised);
+          return;
+        }
+        if (account?.status === "ACTIVE" || signIns >= MAX_SIGN_IN_ATTEMPTS) {
+          yield ownSignIn(WORKDAY_MESSAGES.unrecognised);
+          return;
+        }
+        const ask = askAccount(tenantHost, account ? WORKDAY_MESSAGES.saved : WORKDAY_MESSAGES.approve, wallGone);
+        yield ask.handoff;
+        if (ask.choice.value === "USE_SAVED_ACCOUNT") approved.add(tenantHost);
+        if (ask.choice.value !== "CREATE_ACCOUNT" || account) return;
+
+        const result = await createWorkdayAccountOnPage(wall, () => vault.create(tenantHost), profile.answers);
+        log("workday.create", { outcome: result });
+        if (result === "UNAVAILABLE") {
+          yield ownSignIn(WORKDAY_MESSAGES.unrecognised);
+        } else if (result === "EXISTS" || result === "REJECTED") {
+          await vault.setStatus(tenantHost, "NEEDS_USER");
+          yield ownSignIn(result === "EXISTS" ? WORKDAY_MESSAGES.exists : WORKDAY_MESSAGES.rejected);
+        } else {
+          yield* verification(tenantHost, result === "TERMS" ? WORKDAY_MESSAGES.finishTerms : result === "CAPTCHA" ? WORKDAY_MESSAGES.finishCaptcha : WORKDAY_MESSAGES.verify);
+        }
+      }
+
       signal.throwIfAborted();
       await open(jobUrl);
       await capture();
@@ -323,7 +411,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         }
         const site = accountSite(here);
         // LinkedIn and Indeed forbid automation: nothing is ever filled or clicked there.
-        if (site && (isForbidden(here) || !used.has(`account:${site}`))) {
+        // A Workday tenant with a vault is not handed over on arrival: the wall itself is, further down.
+        if (site && !tenantHere() && (isForbidden(here) || !used.has(`account:${site}`))) {
           used.add(`account:${site}`);
           reachHandoff();
           loginHandedOff = true;
@@ -353,6 +442,17 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           });
           continue;
         }
+        const tenant = tenantHere();
+        if (s.password && tenant) {
+          const banner = find(s, "cookie_reject");
+          if (banner && !used.has(`cookie:${here}`)) {
+            used.add(`cookie:${here}`);
+            await press(banner);
+            continue;
+          }
+          yield* workdayWall(tenant);
+          continue;
+        }
         // After one sign-in handoff, a form that merely asks for a new password is still filled (never the password).
         if (s.password && !(loginHandedOff && hasForm(s))) {
           reachHandoff();
@@ -377,6 +477,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           continue;
         }
 
+        // Signed in without a wall after the user verified the email: the account works.
+        if (tenant && approved.has(tenant) && hasForm(s)) {
+          approved.delete(tenant);
+          await ctx.workday?.setStatus(tenant, "ACTIVE");
+        }
+
         if (!hasForm(s)) {
           const frame = s.iframes.find((src) => sameOrigin(src, here) && !visited.has(src));
           if (frame) {
@@ -385,7 +491,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             step("landing", 0, "none", "iframe");
             continue;
           }
-          const entry = find(s, "apply") ?? find(s, "tab");
+          const entry = find(s, "apply_manually") ?? find(s, "apply") ?? find(s, "tab");
           const kind = entry ? classify(s, entry) : null;
           if (entry && kind && !used.has(`${kind}:${here}`)) {
             used.add(`${kind}:${here}`);
@@ -461,9 +567,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               ...(frames !== undefined ? { frames } : {}),
               cookieBanner: seen.cookieBanner,
             });
+            const onTenant = tenant !== null;
             yield human("UNKNOWN_FIELD", MSG.noForm, async (p) => {
               const now = await scan(p, false);
-              return hasForm(now) || now.iframes.some((src) => adapterFor(src) !== undefined);
+              // On Workday the user may only get as far as the sign-in wall: the loop takes it from there.
+              return hasForm(now) || (onTenant && now.password) || now.iframes.some((src) => adapterFor(src) !== undefined);
             });
             continue;
           }

@@ -9,7 +9,7 @@ allowed() { case "$1" in src/* | docs/*) return 0 ;; *) return 1 ;; esac; }
 # Auto-submit gates, secrets and encryption, auth, isolation, honesty rules, and self-improvement's own guards.
 protected() {
   case "$1" in
-    *auto-submit* | *submission* | *verify-form* | *crypto* | *eeo* | *secret* | *auth* | *session* | *.env*) return 0 ;;
+    *auto-submit* | *submission* | *workday* | *verify-form* | *crypto* | *eeo* | *secret* | *auth* | *session* | *.env*) return 0 ;;
     src/ops/* | src/gateway/* | src/worker/docker/* | src/db/schema.ts | src/proxy.ts) return 0 ;;
     src/domain/ai-answer* | src/domain/resume-lint* | src/domain/application-status* | src/db/application-transitions*) return 0 ;;
     src/lib/github* | src/lib/improvement-* | src/lib/logger.ts | src/lib/storage*) return 0 ;;

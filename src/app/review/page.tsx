@@ -10,15 +10,18 @@ import { Today } from "@/components/review/today";
 import { buttonClass } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatCard } from "@/components/ui/stat-card";
+import { WorkdayCard } from "@/components/workday/workday-card";
 import { db } from "@/db";
 import { getFitProfile, getJobCriteria, listJobMatches } from "@/db/jobs";
 import { listPrepared } from "@/db/prepared";
 import { countSubmittedSince, getReviewCardDetails, getReviewQueue } from "@/db/review-queue";
+import { getWorkdayPrompt } from "@/db/workday-accounts";
 import { mergeBatch } from "@/domain/batch-review";
 import { FRESH_WINDOW_MS, freshnessOf, postedLabel } from "@/domain/freshness";
 import { scoreFit } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { verifySession } from "@/lib/session";
+import { usableVaultKeyring } from "@/lib/workday-crypto";
 
 const WEEK_MS = 7 * 24 * 60 * 60_000;
 
@@ -53,6 +56,12 @@ async function ReviewContent() {
     getReviewCardDetails(db, userId, queue.awaiting.map((a) => a.id)),
     freshMatches(userId, now),
   ]);
+  const canCreate = usableVaultKeyring() !== null;
+  const prompts = new Map<string, React.ReactNode>();
+  for (const a of queue.awaiting.filter((x) => x.reason === "WORKDAY_ACCOUNT")) {
+    const prompt = await getWorkdayPrompt(db, userId, a.id);
+    if (prompt) prompts.set(a.id, <WorkdayCard key={prompt.handoffId} applicationId={a.id} prompt={prompt} canCreate={canCreate} />);
+  }
   const batch = mergeBatch(queue.awaiting, prepared).length;
   const notify = queue.awaiting.map((a) => ({ key: `${a.id}:${a.waitingSince?.getTime() ?? 0}`, title: `${a.role} at ${a.company}` }));
   // The same total as the Review badge in the navigation.
@@ -84,7 +93,7 @@ async function ReviewContent() {
 
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="flex min-w-0 flex-col gap-6">
-          <ReviewLists queue={queue} details={details} now={now} />
+          <ReviewLists queue={queue} details={details} now={now} prompts={prompts} />
           <PreparedList items={prepared} now={now} />
         </div>
         <FreshMatches matches={fresh} />

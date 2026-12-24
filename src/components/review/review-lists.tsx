@@ -6,6 +6,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import type { QueueItem, ReviewCardDetail, ReviewItem, ReviewQueue } from "@/db/review-queue";
 import { detectAts } from "@/domain/job-url";
 import { formatWait } from "@/domain/wait-time";
+import type { ReactNode } from "react";
 import { reviewCard } from "./review-card";
 
 const h2 = "text-lg font-semibold";
@@ -20,7 +21,7 @@ const Initial = ({ name }: { name: string }) => (
   </span>
 );
 
-function NeedsYouCard({ item, detail, now }: { item: ReviewItem; detail: ReviewCardDetail | undefined; now: Date }) {
+function NeedsYouCard({ item, detail, now, prompt }: { item: ReviewItem; detail: ReviewCardDetail | undefined; now: Date; prompt?: ReactNode }) {
   const card = reviewCard(item);
   const ats = atsName(detail?.jobUrl);
   const line = [item.company, ats, card.filled].filter(Boolean).join(" · ");
@@ -41,6 +42,7 @@ function NeedsYouCard({ item, detail, now }: { item: ReviewItem; detail: ReviewC
         {card.action}
         <span className="sr-only">: {item.role} at {item.company}</span>
       </Link>
+      {prompt}
     </li>
   );
 }
@@ -59,7 +61,13 @@ function RunningRow({ item }: { item: QueueItem }) {
   );
 }
 
-export function ReviewLists({ queue, details, now }: { queue: ReviewQueue; details: ReadonlyMap<string, ReviewCardDetail>; now: Date }) {
+export function ReviewLists({ queue, details, now, prompts }: {
+  queue: ReviewQueue;
+  details: ReadonlyMap<string, ReviewCardDetail>;
+  now: Date;
+  /** Shown inside a card: the Workday account question. */
+  prompts?: ReadonlyMap<string, ReactNode>;
+}) {
   const { awaiting, running, queued } = queue;
   return (
     <>
@@ -71,7 +79,7 @@ export function ReviewLists({ queue, details, now }: { queue: ReviewQueue; detai
           </EmptyState>
         ) : (
           <ul className="flex flex-col gap-3">
-            {awaiting.map((a) => <NeedsYouCard key={a.id} item={a} detail={details.get(a.id)} now={now} />)}
+            {awaiting.map((a) => <NeedsYouCard key={a.id} item={a} detail={details.get(a.id)} now={now} prompt={prompts?.get(a.id)} />)}
           </ul>
         )}
       </section>

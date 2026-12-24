@@ -9,6 +9,7 @@ import { announcePrepared, getParkAfterMinutes, loadPrepared, savePrepared, type
 import { overnightHoldDelay } from "@/db/overnight";
 import { getApprovedTailoredId, getTailoringState } from "@/db/tailored-resumes";
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
+import { usableVaultKeyring, type VaultKeyring } from "@/lib/workday-crypto";
 import { createPreparedCapture, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedOrigin } from "@/domain/prepared";
 import { reportLabelKey, type RecheckField } from "@/domain/fill-recheck";
 import type { HumanReason } from "@/domain/application-transition";
@@ -29,6 +30,7 @@ import { createReportBuffer } from "./report-buffer";
 import { createRunRecorder } from "./run-recorder";
 import { tallyEntries } from "@/domain/run-timeline";
 import { swapResume } from "./resume-swap";
+import { createWorkdayVault } from "./workday-vault";
 import { CAPACITY_RECHECK_MS, claimIfFree, hasFreeSlot } from "./run-capacity";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { applicationRunPayload } from "@/queue/payloads";
@@ -72,6 +74,8 @@ export interface RunDeps {
   preflight?: (host: string) => Promise<PreflightResult>;
   /** The EEO key ring (default: EEO_ENCRYPTION_KEY from the environment). Tests inject their own. */
   eeoKeyring?: () => EeoKeyring | null;
+  /** The Workday vault key ring (default: VAULT_ENCRYPTION_KEY from the environment). Null = no accounts are used or made. */
+  vaultKeyring?: () => VaultKeyring | null;
   /** Where submission screenshots go. Absent = nothing is ever submitted automatically. */
   storage?: ObjectStorage;
   /** How long an automatic submission waits for the site's confirmation (default 30s). */
@@ -634,6 +638,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       await d.tailoring?.usedDefault(app.userId, id, "NO_POSTING_BEFORE_UPLOAD").catch(tailorFailed);
     };
 
+    const vaultKeys = (d.vaultKeyring ?? usableVaultKeyring)();
+    const workday = vaultKeys ? createWorkdayVault(d.db, app.userId, { company: app.company, profileEmail: basics.email }, vaultKeys) : null;
+
     steps = d.filler.run({
       page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
       report: (entry) => {
@@ -652,6 +659,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       learned,
       ...(ai ? { ai } : {}),
       ...(autoSubmitOn ? { autoSubmit: true } : {}),
+      ...(workday ? { workday } : {}),
       onDescription,
     });
     for (;;) {
@@ -712,6 +720,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       await transitionApplication(d.db, {
         id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: step.reason, expectedAttempt: attempt, onCommitted: publish,
         ...(detail ? { message: detail } : {}),
+        ...(step.workday ? { metadata: { workdayTenant: step.workday.tenantHost } } : {}),
       });
       current = "AWAITING_HUMAN";
       formChanged = false;
@@ -752,6 +761,15 @@ export async function processApplicationRun(job: Job, token: string | undefined,
             return read;
           },
           onSwapResume,
+          ...(step.workday
+            ? {
+                onAccountChoice: (c: { kind: "CREATE_ACCOUNT" | "USE_SAVED_ACCOUNT"; tenantHost: string; userId: string }) => {
+                  if (c.userId !== app.userId || c.tenantHost !== step.workday?.tenantHost) return false;
+                  step.workday.choose(c.kind);
+                  return true;
+                },
+              }
+            : {}),
           idle: { ms: parkAfterMs, lastActivityAt: () => activeAt },
           isResolved: step.isResolved, page, attempt, timeoutMs: d.env.HUMAN_WAIT_TIMEOUT_MS, signal: ac.signal, startId,
         }),

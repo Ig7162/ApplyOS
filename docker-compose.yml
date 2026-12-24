@@ -178,6 +178,9 @@ services:
       # Same key the web app uses: the worker decrypts saved EEO answers in-process at fill time. Empty = EEO fields stay blank.
       EEO_ENCRYPTION_KEY: ${EEO_ENCRYPTION_KEY:-}
       EEO_ENCRYPTION_KEY_PREVIOUS: ${EEO_ENCRYPTION_KEY_PREVIOUS:-}
+      # Workday account vault: the web app and the worker need the same key. Empty = no accounts are created or used.
+      VAULT_ENCRYPTION_KEY: ${VAULT_ENCRYPTION_KEY:-}
+      VAULT_ENCRYPTION_KEY_PREVIOUS: ${VAULT_ENCRYPTION_KEY_PREVIOUS:-}
       # AI step (optional). No key and no OLLAMA_MODEL = off. Empty values fall back to the defaults in src/worker/env.ts.
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}

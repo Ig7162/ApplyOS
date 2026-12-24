@@ -18,6 +18,8 @@ export function reviewCard({ reason, counts }: Pick<ReviewItem, "reason" | "coun
       return { badge: open === 1 ? "1 question" : open > 1 ? `${open} questions` : "Questions", note: "Has questions for you", action: "Review", filled };
     case "CAPTCHA":
       return { badge: "CAPTCHA", note: "CAPTCHA to solve", action: "Open", filled };
+    case "WORKDAY_ACCOUNT":
+      return { badge: "Workday account", note: "Needs a Workday account", action: "Open", filled };
     case "LOGIN_REQUIRED":
       return { badge: "Sign-in", note: "Wants a sign-in before it continues", action: "Open", filled };
     default:

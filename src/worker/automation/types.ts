@@ -3,6 +3,7 @@ import type { EeoAnswers } from "@/domain/eeo-mapping";
 import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
 import type { LearnedAnswer, LearnedHit, LearnedQuestion } from "@/domain/learned-answers";
+import type { WorkdayAccountStatus, WorkdayChoice } from "@/domain/workday-account";
 import type { AiSession } from "../ai/session";
 
 /** A file held in memory, handed to the browser as a payload (no path needs to exist inside the runner). */
@@ -44,7 +45,7 @@ export interface PageLike {
   evaluate<A, R>(fn: (arg: A) => R, arg: A): Promise<R>;
 }
 
-export type HumanReason = "CAPTCHA" | "LOGIN_REQUIRED" | "FINAL_REVIEW" | "UNKNOWN_FIELD";
+export type HumanReason = "CAPTCHA" | "LOGIN_REQUIRED" | "FINAL_REVIEW" | "UNKNOWN_FIELD" | "WORKDAY_ACCOUNT";
 
 export type StepResult =
   | { kind: "CONTINUE" }
@@ -59,7 +60,26 @@ export type StepResult =
       replaceResume?: (file: FileUpload) => Promise<ResumeSwap>;
       /** FINAL_REVIEW only: what automatic submission needs (auto-submit.ts). Absent = only the human can submit. */
       submit?: SubmitTarget;
+      /** WORKDAY_ACCOUNT only: the tenant the card is about, and where the user's answer goes. */
+      workday?: { tenantHost: string; choose(choice: WorkdayChoice): void };
     };
+
+/**
+ * The user's own Workday accounts (db/workday-accounts.ts). The password is only ever given to workday-auth.ts: never
+ * log it, report it or send it anywhere else.
+ */
+export interface WorkdayVault {
+  find(tenantHost: string): Promise<{ status: WorkdayAccountStatus } | null>;
+  credentials(tenantHost: string): Promise<WorkdayCredentials | null>;
+  /** Generates a password and stores the account as PENDING_VERIFICATION. Null when one already exists. */
+  create(tenantHost: string): Promise<WorkdayCredentials | null>;
+  setStatus(tenantHost: string, status: WorkdayAccountStatus): Promise<void>;
+}
+
+export interface WorkdayCredentials {
+  email: string;
+  password: string;
+}
 
 /** The adapter whose form is ready, and its own READ-ONLY look at it (required/filled and current values). */
 export interface SubmitTarget {
@@ -117,6 +137,8 @@ export interface FillerContext {
   ai?: AiSession;
   /** The user switched automatic submission on: the agent loop then also asks the model how sure it is. */
   autoSubmit?: boolean;
+  /** Absent = no vault key: Workday sign-in walls are the user's. */
+  workday?: WorkdayVault;
 }
 
 export interface FormFiller {

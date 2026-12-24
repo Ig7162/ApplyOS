@@ -10,12 +10,13 @@ const VARIANT: Readonly<Record<BadgeVariant, string>> = {
   prepared: "bg-neutral-badge text-neutral-badge-ink",
 };
 
-export type BadgeStatus = "UNKNOWN_FIELD" | "CAPTCHA" | "LOGIN_REQUIRED" | "FINAL_REVIEW" | "AWAITING_HUMAN" | "RUNNING" | "QUEUED" | "SUBMITTED" | "FAILED" | "PREPARED" | "DRAFT" | "APPROVED" | "REJECTED";
+export type BadgeStatus = "UNKNOWN_FIELD" | "CAPTCHA" | "LOGIN_REQUIRED" | "WORKDAY_ACCOUNT" | "FINAL_REVIEW" | "AWAITING_HUMAN" | "RUNNING" | "QUEUED" | "SUBMITTED" | "FAILED" | "PREPARED" | "DRAFT" | "APPROVED" | "REJECTED";
 
 const STATUS: Readonly<Record<BadgeStatus, BadgeVariant>> = {
   UNKNOWN_FIELD: "needs-you",
   CAPTCHA: "needs-you",
   LOGIN_REQUIRED: "needs-you",
+  WORKDAY_ACCOUNT: "needs-you",
   AWAITING_HUMAN: "needs-you",
   DRAFT: "needs-you",
   FINAL_REVIEW: "active",

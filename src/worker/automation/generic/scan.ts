@@ -198,6 +198,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
     const type = tag === "INPUT" ? (attr(el, "type") || "text").toLowerCase() : "";
     if (["hidden", "submit", "button", "reset", "image", "password", "search"].includes(type)) continue;
     if ((el as HTMLInputElement).disabled || attr(el, "aria-disabled") === "true" || el.closest("fieldset[disabled]")) continue;
+    // A password box shown as text ("show password") is still a password: its value is never read.
+    if (tag === "INPUT" && /password/i.test(`${attr(el, "autocomplete")} ${attr(el, "name")} ${el.id} ${attr(el, "data-automation-id")}`)) continue;
     if (el.closest('[aria-hidden="true"]') || inCookieBanner(el) || inChrome(el)) continue;
 
     const choiceInput = type === "radio" || type === "checkbox";

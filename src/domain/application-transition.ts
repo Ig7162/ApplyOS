@@ -22,7 +22,7 @@ export const PREPARED_MESSAGE = "Prepared — ready for you";
 
 export const SUBMIT_UNKNOWN_MESSAGE = "ApplyOS may have submitted this — check your email before retrying.";
 
-export type HumanReason = "CAPTCHA" | "LOGIN_REQUIRED" | "FINAL_REVIEW" | "UNKNOWN_FIELD";
+export type HumanReason = "CAPTCHA" | "LOGIN_REQUIRED" | "FINAL_REVIEW" | "UNKNOWN_FIELD" | "WORKDAY_ACCOUNT";
 
 export interface TransitionInput {
   now?: Date;

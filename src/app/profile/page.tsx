@@ -11,6 +11,9 @@ import { PortfolioSection } from "@/components/profile/portfolio-section";
 import { ProfileForm } from "@/components/profile/profile-form";
 import { PROFILE_TABS } from "@/components/profile/profile-tabs";
 import { ResumeUpload } from "@/components/profile/resume-upload";
+import { WorkdayAccounts } from "@/components/workday/workday-accounts";
+import { getWorkdayAliasEmail, listWorkdayAccounts } from "@/db/workday-accounts";
+import { usableVaultKeyring } from "@/lib/workday-crypto";
 import { ProfileTailoring, ProjectList } from "@/components/resume/profile-tailoring";
 import { cardClass } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
@@ -70,6 +73,8 @@ async function ProfileContent() {
   const runCap = await getDailyRunCap(db, session.userId);
   const runsUsed = await getRunsUsedToday(db, session.userId, now);
   const overnight = await getOvernightSettings(db, session.userId);
+  const workdayAccounts = await listWorkdayAccounts(db, session.userId);
+  const workdayAlias = await getWorkdayAliasEmail(db, session.userId);
   const held = await countHeld(db, session.userId);
   const lastNight = await getLastSummary(db, session.userId);
   const resumeUrl = profile?.baseResumeKey
@@ -107,6 +112,12 @@ async function ProfileContent() {
           <TabSection tab="automation" className="flex max-w-3xl flex-col gap-6">
             <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
             <ParkAfterForm minutes={parkAfter} />
+            <WorkdayAccounts
+              accounts={workdayAccounts}
+              alias={workdayAlias}
+              profileEmail={profile?.resumeData.basics.email ?? session.email}
+              vaultReady={usableVaultKeyring() !== null}
+            />
             <OvernightForm settings={overnight} held={held} lastNight={lastNight} timeZones={Intl.supportedValuesOf("timeZone")} />
             <section aria-labelledby="run-cap-title" className={`${cardClass} flex flex-col gap-3`}>
               <h2 id="run-cap-title" className="text-lg font-semibold">Daily run limit</h2>

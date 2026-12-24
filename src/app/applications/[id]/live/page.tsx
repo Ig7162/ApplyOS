@@ -18,6 +18,9 @@ import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { CopyDiagnostics } from "@/components/live/copy-diagnostics";
 import { ReviewPanel } from "@/components/live/review-panel";
 import { reportKeyring } from "@/lib/report-keyring";
+import { WorkdayCard } from "@/components/workday/workday-card";
+import { getWorkdayPrompt } from "@/db/workday-accounts";
+import { usableVaultKeyring } from "@/lib/workday-crypto";
 import { LiveViewer } from "@/components/live/live-viewer";
 import { SubmissionEvidence } from "@/components/live/submission-evidence";
 import { TailoredResumeCard } from "@/components/resume/tailored-section";
@@ -33,6 +36,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const report = await getRunReport(db, userId, app.id, reportKeyring());
   const prepared = app.failureCode === "PREPARED" ? (await listPrepared(db, userId, app.id))[0] : undefined;
   const timeline = await getRunTimeline(db, userId, app.id);
+  const workday = await getWorkdayPrompt(db, userId, app.id);
   const steps = (timeline?.steps ?? []).map((s) => ({
     attempt: timeline!.attempt, seq: s.seq, at: s.at.toISOString(), kind: s.kind, label: s.label, counts: s.counts,
   }));
@@ -51,6 +55,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
           <PreparedActions id={app.id} />
         </section>
       ) : null}
+      {workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} /> : null}
       <RunStepsProvider
         key={app.attemptCount}
         applicationId={app.id}

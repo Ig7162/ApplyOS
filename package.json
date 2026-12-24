@@ -29,6 +29,7 @@
     "gateway:docker": "tsx src/gateway/index.ts",
     "dev:seed": "tsx --env-file=.env scripts/dev/seed.ts",
     "db:encrypt-eeo": "tsx --env-file=.env scripts/ops/encrypt-eeo.ts",
+    "db:encrypt-vault": "tsx --env-file=.env scripts/ops/encrypt-vault.ts",
     "dev:outreach-seed": "tsx --env-file=.env scripts/dev/outreach-seed.ts",
     "dev:enqueue": "tsx --env-file=.env scripts/dev/enqueue.ts",
     "dev:token": "tsx --env-file=.env scripts/dev/token.ts",

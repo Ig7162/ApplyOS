@@ -35,6 +35,7 @@ function needsLine(item: PreparedItem): string {
   if (item.needs.length > 0) return `Needs: ${item.needs.join(", ")}`;
   if (item.reason === "CAPTCHA") return "Needs: a CAPTCHA solved";
   if (item.reason === "LOGIN_REQUIRED") return "Needs: you to sign in";
+  if (item.reason === "WORKDAY_ACCOUNT") return "Needs: a Workday account";
   return "Needs: your review";
 }
 

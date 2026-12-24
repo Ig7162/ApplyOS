@@ -18,6 +18,11 @@ export interface WaitDeps {
   now?: () => number;
   /** A SWAP_RESUME signal. Awaited, so two swaps never overlap. */
   onSwapResume?(tailoredResumeId: string): Promise<void>;
+  /**
+   * The user's answer to a Workday account prompt. Present only on that handoff; true when the choice was accepted
+   * (their own run, the tenant the handoff named), which ends the wait like Resume.
+   */
+  onAccountChoice?(choice: { kind: "CREATE_ACCOUNT" | "USE_SAVED_ACCOUNT"; tenantHost: string; userId: string }): boolean;
 }
 
 /**
@@ -42,6 +47,7 @@ export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
       if (s.kind === "CANCEL") return "CANCEL";
       if (s.kind === "RESUME") return "RESUME";
       if (s.kind === "SWAP_RESUME") await d.onSwapResume?.(s.tailoredResumeId);
+      if ((s.kind === "CREATE_ACCOUNT" || s.kind === "USE_SAVED_ACCOUNT") && d.onAccountChoice?.(s)) return "RESUME";
     }
     try {
       if (await d.isResolved(d.page)) return "RESOLVED";

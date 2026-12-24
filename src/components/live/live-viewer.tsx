@@ -32,6 +32,7 @@ const STATUS_LABEL: Record<string, string> = { QUEUED: "Queued", RUNNING: "Runni
 const REASONS: Record<string, string> = {
   CAPTCHA: "A CAPTCHA needs you.",
   LOGIN_REQUIRED: "A login is needed.",
+  WORKDAY_ACCOUNT: "This employer needs a Workday account.",
   UNKNOWN_FIELD: "The form asked something I could not answer.",
   FINAL_REVIEW: "Review the application and submit it yourself.",
 };

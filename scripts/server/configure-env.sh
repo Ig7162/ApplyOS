@@ -71,6 +71,7 @@ main() {
     fi
   done
   has_key EEO_ENCRYPTION_KEY || echo "WARNING: no EEO_ENCRYPTION_KEY in .env; saved EEO answers cannot be read"
+  has_key VAULT_ENCRYPTION_KEY || echo "NOTE: no VAULT_ENCRYPTION_KEY in .env; Workday accounts are off (openssl rand -hex 32)"
 
   ip="$(tailscale ip -4 | head -n1)"
   [ -n "$ip" ] || die "no Tailscale address; run: sudo tailscale up --ssh"

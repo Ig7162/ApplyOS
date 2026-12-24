@@ -1,0 +1,253 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { Writable } from "node:stream";
+import { eq, sql } from "drizzle-orm";
+import { Redis } from "ioredis";
+import pino from "pino";
+import { chromium, type Browser } from "playwright-core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { applicationEvents, applications, candidateProfiles, workdayAccounts } from "@/db/schema";
+import { getOwnedLiveSummary } from "@/db/application-queries";
+import { getRunReport } from "@/db/run-reports";
+import { getRunTimeline } from "@/db/run-timeline";
+import { getWorkdayAccount, readWorkdayPassword } from "@/db/workday-accounts";
+import { buildDiagnosticsBundle, filterLogLines } from "@/lib/diagnostics-bundle";
+import { parseEeoKey } from "@/lib/eeo-crypto";
+import { approveWorkdayChoice } from "@/lib/workday-approval";
+import { loadVaultKeyring } from "@/lib/workday-crypto";
+import { sendRunSignal } from "@/queue/enqueue";
+import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
+import { createGenericFiller } from "../automation/generic-filler";
+import type { PageLike } from "../automation/types";
+import type { DockerClient } from "../docker/client";
+import { loadWorkerEnv } from "../env";
+import { processApplicationRun, type RunDeps } from "./application-run";
+
+/**
+ * The whole Workday flow: real processor, real generic filler, real Chrome, against an imitation of Workday's markup.
+ * No network: every request is answered below. Skipped where no Chrome is installed (set CHROME_PATH).
+ */
+const executablePath = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => p !== undefined && existsSync(p));
+const HOST = "acme.wd5.myworkdayjobs.com";
+const JOB = `https://${HOST}/en-US/careers/job/1`;
+const PORT = 7300 + Math.floor(Math.random() * 400);
+const keyring = loadVaultKeyring({ VAULT_ENCRYPTION_KEY: "a".repeat(64) })!;
+
+let redisProc: ChildProcess;
+let redis: Redis;
+let ctx: Awaited<ReturnType<typeof createTestDb>>;
+let db: TestDb;
+let browser: Browser;
+
+const header = `<header><button data-automation-id="utilityButtonSignIn">Sign In</button></header>`;
+const button = (label: string) => `<div style="position:relative;width:200px;height:40px">
+  <button aria-hidden="true" tabindex="-2" style="width:100%;height:100%">${label}</button>
+  <div data-automation-id="click_filter" role="button" tabindex="0" aria-label="${label}" style="position:absolute;inset:0"></div></div>`;
+
+const WALL = `<!doctype html><title>Sign in</title>${header}<main><div id="box"></div></main><script>
+const create = \`<h2>Create Account</h2>
+  <label>Email Address* <input data-automation-id="email" type="text" id="email"></label>
+  <label>Password* <input data-automation-id="password" type="password" id="password"></label>
+  <label>Verify New Password* <input data-automation-id="verifyPassword" type="password" id="verify"></label>
+  <input data-automation-id="beecatcher" name="website" style="position:absolute;left:-9999px">
+  <label><input type="checkbox" id="terms"> Yes, I have read and consent to the terms and conditions</label>
+  ${button("Create Account")}<p id="msg" role="alert"></p>
+  <p>Already have an account? <button data-automation-id="signInLink" id="swap">Sign In</button></p>\`;
+const signin = \`<h2>Sign In</h2>
+  <label>Email Address* <input data-automation-id="email" type="text" id="email"></label>
+  <label>Password* <input data-automation-id="password" type="password" id="password"></label>
+  ${button("Sign In")}<p id="msg" role="alert"></p>
+  <button data-automation-id="createAccountLink" id="swap">Create Account</button>\`;
+const box = document.getElementById('box');
+function show(html) {
+  box.innerHTML = html;
+  const signing = html === signin;
+  document.getElementById('swap').onclick = () => show(signing ? create : signin);
+  box.querySelector('[data-automation-id="click_filter"]').onclick = async () => {
+    const v = (id) => (document.getElementById(id) || {}).value;
+    const res = await fetch(signing ? '/__signin' : '/__create', { method: 'POST', body: JSON.stringify({ email: v('email'), password: v('password'), verify: v('verify'), terms: (document.getElementById('terms') || {}).checked }) });
+    const out = await res.json();
+    if (out.error) document.getElementById('msg').textContent = out.error;
+    else if (signing) location.reload();
+    else show(signin);
+  };
+}
+show(create);
+</script>`;
+
+const FORM = `<!doctype html><title>Apply</title>${header}<main><h1>My Information</h1><form>
+  <label for="first">First name *</label><input id="first" required>
+  <label for="mail">Email *</label><input id="mail" type="email" required>
+  <button type="button">Submit</button></form></main>`;
+
+/** The imitation employer. */
+function employer(opts: { signInFails?: boolean } = {}) {
+  const state = { account: null as { email: string; password: string } | null, signedIn: false, creates: 0, signIns: 0 };
+  const serve = async (context: Awaited<ReturnType<Browser["newContext"]>>) => {
+    await context.route("**/*", async (route) => {
+      const url = new URL(route.request().url());
+      const html = (body: string) => route.fulfill({ contentType: "text/html", body });
+      const json = (body: object) => route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
+      if (url.hostname !== HOST) return route.abort();
+      if (url.pathname === "/__create") {
+        const b = route.request().postDataJSON() as { email: string; password: string; verify: string; terms: boolean };
+        state.creates += 1;
+        if (!b.terms || b.password !== b.verify) return json({ error: "Please complete the form" });
+        state.account = { email: b.email, password: b.password };
+        return json({});
+      }
+      if (url.pathname === "/__signin") {
+        const b = route.request().postDataJSON() as { email: string; password: string };
+        state.signIns += 1;
+        if (opts.signInFails || b.email !== state.account?.email || b.password !== state.account.password) return json({ error: "Wrong email or password" });
+        state.signedIn = true;
+        return json({});
+      }
+      if (url.pathname.endsWith("/applyManually")) return html(state.signedIn ? FORM : WALL);
+      if (url.pathname.endsWith("/apply")) return html(`<!doctype html>${header}<main><h2>Start Your Application</h2><a href="${JOB}/apply/applyManually">Apply Manually</a></main>`);
+      return html(`<!doctype html><title>Engineer</title>${header}<main><h1>Engineer</h1><p>${"Build things. ".repeat(20)}</p><a href="${JOB}/apply">Apply</a></main>`);
+    });
+  };
+  return { state, serve };
+}
+
+beforeAll(async () => {
+  if (!executablePath) return;
+  redisProc = spawn("redis-server", ["--port", String(PORT), "--save", "", "--appendonly", "no"], { stdio: "ignore" });
+  redis = new Redis(`redis://127.0.0.1:${PORT}`, { maxRetriesPerRequest: null, retryStrategy: () => 100 });
+  await redis.ping();
+  ctx = await createTestDb();
+  db = ctx.db;
+  browser = await chromium.launch({ executablePath, args: ["--no-sandbox", "--no-proxy-server"] });
+});
+afterAll(async () => {
+  if (!executablePath) return;
+  await browser.close();
+  redis.disconnect();
+  redisProc.kill("SIGTERM");
+  await ctx.close();
+});
+
+const docker: DockerClient = {
+  createAndStart: async () => "cid-1",
+  waitHealthy: async () => {},
+  inspectRunner: async () => ({ status: "running", exitCode: null, oomKilled: false, logTail: "" }),
+  runnerAddress: async () => "172.30.0.5",
+  stopAndRemove: async () => {},
+  forceRemove: async () => {},
+  listManaged: async () => [],
+};
+
+async function start(site: ReturnType<typeof employer>, opts: { account?: "ACTIVE"; autoAcknowledge?: boolean } = {}) {
+  const seeded = await seedApplication(db, { jobUrl: JOB });
+  await db.update(candidateProfiles).set({ commonAnswers: { autoAcknowledge: opts.autoAcknowledge ?? true } as never }).where(eq(candidateProfiles.id, seeded.profile.id));
+  const context = await browser.newContext();
+  await site.serve(context);
+  const page = await context.newPage();
+  const lines: string[] = [];
+  const env = loadWorkerEnv({
+    DATABASE_URL: "postgres://x", REDIS_URL: `redis://127.0.0.1:${PORT}`, RUNNER_SECRET_KEY: "k".repeat(32),
+    HUMAN_WAIT_TIMEOUT_MS: "30000", RUN_TIMEOUT_MS: "90000", MAX_ACTIVE_RUNS: "1000", MAX_RUNNERS: "1000",
+  } as never);
+  const eeoKey = { current: parseEeoKey("c".repeat(64)), previous: [] };
+  const deps: RunDeps = {
+    db, redis, createBlockingRedis: () => new Redis(`redis://127.0.0.1:${PORT}`, { maxRetriesPerRequest: null }),
+    docker, env, seccompProfileJson: "{}", loadResume: async () => null, active: new Map(),
+    filler: createGenericFiller({ settlePauseMs: 50, settleIdleMs: 1000, formWaitMs: 2000, pollMs: 100, lateFrameWaitMs: 100 }),
+    connectBrowser: async () => ({ page: async () => page as unknown as PageLike, close: async () => {} }),
+    log: pino({ level: "trace" }, new Writable({ write: (chunk, _e, done) => { lines.push(String(chunk)); done(); } })),
+    vaultKeyring: () => keyring, eeoKeyring: () => eeoKey, preflight: async () => ({ ok: true }),
+  };
+  const done = processApplicationRun({ data: { applicationId: seeded.app.id, attempt: 0 } } as never, undefined, deps);
+  const row = async () => (await db.select().from(applications).where(eq(applications.id, seeded.app.id)))[0]!;
+  const waitFor = async (reason: string, count: number) => {
+    for (let i = 0; i < 300; i++) {
+      const events = await db.select().from(applicationEvents).where(eq(applicationEvents.applicationId, seeded.app.id));
+      const r = await row();
+      if (r.status === "AWAITING_HUMAN" && events.filter((e) => e.toStatus === "AWAITING_HUMAN").length === count) {
+        expect(r.humanActionReason).toBe(reason);
+        return (await getOwnedLiveSummary(db, r.userId, r.id))?.humanActionDetail ?? "";
+      }
+      if (r.status === "FAILED") throw new Error(`run failed: ${r.failureReason}`);
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    throw new Error(`never waited for ${reason}; now ${JSON.stringify(await row())}`);
+  };
+  const signal = (kind: "RESUME" | "CANCEL") => sendRunSignal(redis, seeded.app.id, { kind, attempt: 0, actor: "USER", userId: seeded.user.id, at: new Date().toISOString() });
+  const finish = async () => {
+    await signal("CANCEL");
+    await done;
+    await context.close();
+  };
+  return { ...seeded, lines, waitFor, signal, finish };
+}
+
+/** Every row of every table, as one string. */
+async function dumpDatabase(): Promise<string> {
+  const tables = await db.execute(sql`select tablename from pg_tables where schemaname = 'public'`);
+  const out: unknown[] = [];
+  for (const t of tables.rows as Array<{ tablename: string }>) out.push((await db.execute(sql.raw(`select * from "${t.tablename}"`))).rows);
+  return JSON.stringify(out);
+}
+
+describe.skipIf(!executablePath)("a Workday run", () => {
+  it("creates nothing until asked, then creates, waits for verification, signs in and fills; the password appears nowhere", async () => {
+    const site = employer();
+    const r = await start(site);
+    expect(await r.waitFor("WORKDAY_ACCOUNT", 1)).toMatch(/needs a Workday account/);
+    expect(site.state.creates).toBe(0);
+    expect(await db.select().from(workdayAccounts).where(eq(workdayAccounts.userId, r.user.id))).toEqual([]);
+
+    expect(await approveWorkdayChoice(db, redis, { userId: r.user.id, applicationId: r.app.id, choice: "CREATE_ACCOUNT", keyring })).toEqual({ ok: true });
+    expect(await r.waitFor("WORKDAY_ACCOUNT", 2)).toMatch(/Check your email/);
+    expect(site.state.creates).toBe(1);
+    expect(site.state.signIns).toBe(0);
+    const account = (await getWorkdayAccount(db, r.user.id, HOST))!;
+    expect(account).toMatchObject({ status: "PENDING_VERIFICATION", company: "Acme", email: r.user.email });
+    const password = (await readWorkdayPassword(db, r.user.id, account.id, keyring))!;
+    expect(site.state.account?.password).toBe(password);
+
+    await r.signal("RESUME");
+    await r.waitFor("FINAL_REVIEW", 3);
+    expect(site.state.signIns).toBe(1);
+    expect((await getWorkdayAccount(db, r.user.id, HOST))!.status).toBe("ACTIVE");
+    await r.finish();
+
+    const report = await getRunReport(db, r.user.id, r.app.id, { current: parseEeoKey("c".repeat(64)), previous: [] });
+    const timeline = await getRunTimeline(db, r.user.id, r.app.id);
+    expect(report?.readable).toBe(true);
+    const logs = r.lines.join("");
+    expect(logs).toContain("workday.sign_in");
+    const diagnostics = buildDiagnosticsBundle({
+      applicationId: r.app.id, generatedAt: new Date(), build: "t", status: "FAILED", attempt: 0, failureCode: null, failureReason: null,
+      createdAt: new Date(), updatedAt: new Date(), events: [], counts: null, fields: [], logLines: filterLogLines(logs, r.app.id),
+    });
+    for (const [where, text] of Object.entries({ database: await dumpDatabase(), report: JSON.stringify(report), timeline: JSON.stringify(timeline), logs, diagnostics })) {
+      expect(text.includes(password), where).toBe(false);
+    }
+  }, 90_000);
+
+  it("signs in by itself with an active account, and after one failure marks it NEEDS_USER and hands off", async () => {
+    const site = employer({ signInFails: true });
+    const seededHost = HOST;
+    const r = await start(site);
+    await r.waitFor("WORKDAY_ACCOUNT", 1);
+    await approveWorkdayChoice(db, redis, { userId: r.user.id, applicationId: r.app.id, choice: "CREATE_ACCOUNT", keyring });
+    await r.waitFor("WORKDAY_ACCOUNT", 2);
+    await r.signal("RESUME");
+    expect(await r.waitFor("LOGIN_REQUIRED", 3)).toMatch(/did not work/);
+    expect(site.state.signIns).toBe(1);
+    expect((await getWorkdayAccount(db, r.user.id, seededHost))!.status).toBe("NEEDS_USER");
+    await r.finish();
+  }, 90_000);
+
+  it("leaves the terms box and the button to the user without the opt-in", async () => {
+    const site = employer();
+    const r = await start(site, { autoAcknowledge: false });
+    await r.waitFor("WORKDAY_ACCOUNT", 1);
+    await approveWorkdayChoice(db, redis, { userId: r.user.id, applicationId: r.app.id, choice: "CREATE_ACCOUNT", keyring });
+    expect(await r.waitFor("WORKDAY_ACCOUNT", 2)).toMatch(/accept its terms/);
+    expect(site.state.creates).toBe(0);
+    await r.finish();
+  }, 90_000);
+});
