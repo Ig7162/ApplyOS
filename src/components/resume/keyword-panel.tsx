@@ -29,7 +29,11 @@ function Usable({ item, labels, busy, onRewrite, onAddSkill }: {
               </option>
             ))}
           </select>
-          <button type="button" className={buttonClass("secondary")} disabled={busy} onClick={() => onRewrite(chosen, item.keyword)}>
+          <button type="button" className={buttonClass("secondary")} disabled={busy} onClick={() => {
+              onRewrite(chosen, item.keyword);
+              // The suggestion, with its "Apply it", appears under that bullet.
+              document.getElementById(`bullet-${chosen}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }}>
             Use in a bullet
           </button>
         </div>
@@ -37,7 +41,7 @@ function Usable({ item, labels, busy, onRewrite, onAddSkill }: {
         <p className="text-xs text-muted">No bullet of yours shows it, so it is not put into one.</p>
       )}
       <button type="button" className={buttonClass("ghost", "self-start")} disabled={busy} onClick={() => onAddSkill(item.keyword)}>
-        Add to skills
+        Apply it: add to Skills
       </button>
     </li>
   );

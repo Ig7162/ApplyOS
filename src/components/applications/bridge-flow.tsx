@@ -14,12 +14,13 @@ const button = buttonClass("primary");
 
 const ATS_NAME = { GREENHOUSE: "Greenhouse", LEVER: "Lever", ASHBY: "Ashby", WORKDAY: "Workday", SIMPLIFY: "SimplifyJobs" } as const;
 
-function Match({ match, company }: { match: KnownPosting; company: string }) {
+function Match({ match, company, doItNow }: { match: KnownPosting; company: string; doItNow: boolean }) {
   const [state, action, pending] = useActionState<QueueFormState, FormData>(addApplicationAction, {});
   const error = state.error ?? Object.values(state.fieldErrors ?? {})[0]?.[0];
   return (
     <form action={action} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line p-3">
       <input type="hidden" name="jobUrl" value={match.url} />
+      {doItNow ? <input type="hidden" name="doItNow" value="yes" /> : null}
       <input type="hidden" name="company" value={company} />
       <input type="hidden" name="role" value={match.title.slice(0, 200)} />
       <div className="flex min-w-0 flex-col text-sm">
@@ -53,7 +54,7 @@ function Watch({ board, company }: { board: Board; company: string }) {
   );
 }
 
-function Results({ state }: { state: BridgeState }) {
+function Results({ state, doItNow }: { state: BridgeState; doItNow: boolean }) {
   const { result, company = "" } = state;
   if (!result) return null;
   if (result.kind === "unreachable") return <p role="alert" className="text-sm text-danger-ink">The job boards didn&apos;t answer. Try again in a minute.</p>;
@@ -68,13 +69,13 @@ function Results({ state }: { state: BridgeState }) {
   return (
     <div className="flex flex-col gap-2">
       <p role="status" className="text-sm font-medium">{result.matches.length === 1 ? "Found:" : "Which one is it?"}</p>
-      {result.matches.map((m) => <Match key={m.url} match={m} company={company} />)}
+      {result.matches.map((m) => <Match key={m.url} match={m} company={company} doItNow={doItNow} />)}
     </div>
   );
 }
 
 /** `formId` lets the link field above belong to this form, so Enter there searches. */
-export function BridgeFlow({ formId, site, hints }: { formId: string; site: BridgeSite; hints: BridgeHints }) {
+export function BridgeFlow({ formId, site, hints, doItNow }: { formId: string; site: BridgeSite; hints: BridgeHints; doItNow: boolean }) {
   const [state, action, pending] = useActionState<BridgeState, FormData>(findOnCompanySiteAction, {});
   const [company, setCompany] = useState(hints.company);
   const [title, setTitle] = useState(hints.title);
@@ -104,7 +105,7 @@ export function BridgeFlow({ formId, site, hints }: { formId: string; site: Brid
         </div>
         <button type="submit" disabled={pending} className={`${button} self-start`}>{pending ? "Looking…" : "Find it"}</button>
       </form>
-      {pending ? null : <Results state={state} />}
+      {pending ? null : <Results state={state} doItNow={doItNow} />}
     </div>
   );
 }

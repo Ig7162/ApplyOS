@@ -55,6 +55,10 @@ export interface Fix {
   text: string;
   /** The posting term the fix surfaces; absent for wording fixes. */
   term?: string;
+  /** The bullet the fix is about, as printed. */
+  bullet?: string;
+  /** For `record_number`: the result the user recorded. */
+  impact?: string;
 }
 
 export interface FitSim {
@@ -358,7 +362,7 @@ function surface(input: FitSimInput, r: Judged): Fix | null {
     if (!isSupported(t, evidenceEntries(input.evidence).map((e) => e.text).join("\n"))) continue;
     for (const role of input.resume.experience) {
       const bullet = role.bullets.slice(SKIM_BULLETS).find((b) => mentions(b, t));
-      if (bullet) return { kind: "move_bullet", term: name, text: `Move your bullet ${quote(bullet)} to the top of ${role.company}: ${asks} ${name}.` };
+      if (bullet) return { kind: "move_bullet", term: name, bullet, text: `Move your bullet ${quote(bullet)} to the top of ${role.company}: ${asks} ${name}.` };
     }
     const backing = evidenceEntries(input.evidence).find((e) => mentions(e.text, t));
     if (backing) return { kind: "add_skill", term: name, text: `Add "${name}" to Skills: ${backing.label} shows it, and ${asks} it.` };
@@ -384,14 +388,14 @@ function chooseFix(input: FitSimInput, judged: Judged[]): Fix {
   const top = all[0];
   if (top?.bullets[0] && !hasNumber(top.bullets[0])) {
     const better = top.bullets.slice(1).find(hasNumber);
-    if (better) return { kind: "lead_with_number", text: `Move your bullet ${quote(better)} to the top of ${top.name}: it opens with a measured result.` };
+    if (better) return { kind: "lead_with_number", bullet: better, text: `Move your bullet ${quote(better)} to the top of ${top.name}: it opens with a measured result.` };
   }
   // A number the user recorded as a bullet's impact but that the printed bullet does not carry.
   for (const entry of [...input.evidence.experience, ...input.evidence.projects]) {
     for (const b of entry.bullets) {
       const shown = all.some((r) => r.bullets.slice(0, SKIM_BULLETS).includes(b.text));
       if (shown && b.impact && hasNumber(b.impact) && !hasNumber(b.text)) {
-        return { kind: "record_number", text: `Add the result you recorded (${quote(b.impact)}) to your bullet ${quote(b.text)}.` };
+        return { kind: "record_number", bullet: b.text, impact: b.impact, text: `Add the result you recorded (${quote(b.impact)}) to your bullet ${quote(b.text)}.` };
       }
     }
   }
@@ -403,11 +407,11 @@ function chooseFix(input: FitSimInput, judged: Judged[]): Fix {
 
   const first = all.flatMap((r) => r.bullets.slice(0, SKIM_BULLETS));
   const weak = first.find(weakOpening);
-  if (weak) return { kind: "strengthen_bullet", text: `Start ${quote(weak)} with a verb that says what you did.` };
+  if (weak) return { kind: "strengthen_bullet", bullet: weak, text: `Start ${quote(weak)} with a verb that says what you did.` };
   const long = first.find((b) => b.length > LONG_BULLET);
-  if (long) return { kind: "strengthen_bullet", text: `Shorten ${quote(long)} to about two lines so it can be read at a glance.` };
+  if (long) return { kind: "strengthen_bullet", bullet: long, text: `Shorten ${quote(long)} to about two lines so it can be read at a glance.` };
   const bare = first.find((b) => !hasNumber(b));
-  if (bare) return { kind: "ask_number", text: `If you know a real result for ${quote(bare)}, add it. If you don't, leave it without a number.` };
+  if (bare) return { kind: "ask_number", bullet: bare, text: `If you know a real result for ${quote(bare)}, add it. If you don't, leave it without a number.` };
 
   const gap = judged.find((r) => r.visibility === "gap" && !r.preferred);
   if (gap) {

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { fieldClass } from "@/components/ui/field";
 
-export function ParkAfterForm({ minutes }: { minutes: number }) {
+export function ParkAfterForm({ minutes, freeSlotMinutes }: { minutes: number; freeSlotMinutes: number }) {
   const [state, action, pending] = useActionState<ParkFormState, FormData>(saveParkAfterAction, {});
   return (
     <section aria-labelledby="park-title" className={`${cardClass} flex flex-col gap-4`}>
@@ -18,6 +18,12 @@ export function ParkAfterForm({ minutes }: { minutes: number }) {
           minutes without you
         </label>
         <p className="text-xs text-muted">It waits on the Review page and does not expire.</p>
+        <label className="flex flex-wrap items-center gap-2 text-sm">
+          Free the slot: if another job is waiting, save it after
+          <input type="number" name="freeSlotAfterMinutes" min={0} max={30} defaultValue={freeSlotMinutes} required className={`${fieldClass} !w-24`} />
+          idle minutes
+        </label>
+        <p className="text-xs text-muted">0 turns this off.</p>
         <Button type="submit" disabled={pending} className="self-start">Save</Button>
         {state.error ? <p role="alert" className="text-sm text-danger-ink">{state.error}</p> : null}
         {state.ok ? <p role="status" className="text-sm text-link">Saved.</p> : null}

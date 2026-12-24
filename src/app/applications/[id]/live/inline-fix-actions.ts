@@ -1,0 +1,86 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { db } from "@/db";
+import { getOwnedLiveSummary } from "@/db/application-queries";
+import { savePreparedFix } from "@/db/inline-fix";
+import { saveLearnedAnswers } from "@/db/learned-answers";
+import { getRunReport } from "@/db/run-reports";
+import { normalizeLabel } from "@/domain/form-field-mapping";
+import { checkFixValues, inlineFix, INLINE_TEXT_MAX, INLINE_VALUES_MAX } from "@/domain/inline-fix";
+import { learnedKindSchema } from "@/domain/learned-answers";
+import { getRedis } from "@/lib/queue-server";
+import { controlInputRecent } from "@/lib/redis";
+import { reportKeyring } from "@/lib/report-keyring";
+import { verifySession } from "@/lib/session";
+import { sendRunSignal } from "@/queue/enqueue";
+
+const inputSchema = z.object({
+  applicationId: z.string().uuid(),
+  label: z.string().min(1).max(200),
+  values: z.array(z.string().max(INLINE_TEXT_MAX)).min(1).max(INLINE_VALUES_MAX),
+});
+
+export type InlineFixResult = { ok: true; saved: boolean; at: string } | { ok: false; error: string };
+
+const BUSY = "You're typing in the browser — try again in a moment";
+const GONE = "That field isn't waiting for you any more.";
+const INVALID = "Check the answer and try again.";
+
+/**
+ * One answer for one "Needs you" field. The field's kind and options come from the saved report, never the browser.
+ * Waiting run: the worker is asked to fill it (FILL_FIELD). Prepared application: saved for "Open & finish".
+ */
+export async function submitInlineFixAction(applicationId: string, label: string, values: string[]): Promise<InlineFixResult> {
+  const { userId } = await verifySession();
+  const input = inputSchema.safeParse({ applicationId, label, values });
+  if (!input.success) return { ok: false, error: INVALID };
+  const id = input.data.applicationId;
+  const app = await getOwnedLiveSummary(db, userId, id);
+  if (!app) return { ok: false, error: "Not found." };
+  const at = new Date().toISOString();
+
+  if (app.status === "FAILED" && app.failureCode === "PREPARED") {
+    const saved = await savePreparedFix(db, userId, id, { label: input.data.label, values: input.data.values, at }, reportKeyring());
+    if (!saved.ok) {
+      return { ok: false, error: saved.reason === "no_key" ? "Answers can't be saved without the encryption key." : saved.reason === "invalid" ? INVALID : GONE };
+    }
+    const kind = learnedKindSchema.safeParse(saved.kind);
+    if (kind.success) {
+      await saveLearnedAnswers(db, userId, id, [
+        { label: saved.label, labelKey: normalizeLabel(saved.label), kind: kind.data, values: saved.values, ...(saved.options ? { optionsSeen: saved.options } : {}) },
+      ]);
+    }
+    revalidatePath(`/applications/${id}/live`);
+    revalidatePath("/review");
+    return { ok: true, saved: true, at };
+  }
+
+  if (app.status !== "AWAITING_HUMAN") return { ok: false, error: GONE };
+  const report = await getRunReport(db, userId, id, reportKeyring());
+  if (!report?.readable) return { ok: false, error: GONE };
+  const { needsYou, ai, filled, autoAck, skipped } = report.view;
+  const entries = [...needsYou, ...ai, ...filled, ...autoAck, ...skipped];
+  const entry = entries.find((e) => e.label === input.data.label);
+  const fix = entry ? inlineFix(entry, entries) : null;
+  if (!entry || !fix) return { ok: false, error: GONE };
+  const checked = checkFixValues(fix, input.data.values);
+  if (!checked) return { ok: false, error: INVALID };
+  const redis = getRedis();
+  if (await controlInputRecent(redis, id)) return { ok: false, error: BUSY };
+  await sendRunSignal(redis, id, { kind: "FILL_FIELD", label: entry.label, fieldKind: entry.kind, values: checked, attempt: app.attemptCount, actor: "USER", userId, at });
+  return { ok: true, saved: false, at };
+}
+
+/** How the worker answered the request sent at `at`. */
+export async function getInlineFixStateAction(applicationId: string, label: string, at: string): Promise<"PENDING" | "FILLED" | "FAILED" | "BUSY"> {
+  const { userId } = await verifySession();
+  const id = z.string().uuid().safeParse(applicationId);
+  if (!id.success) return "PENDING";
+  const report = await getRunReport(db, userId, id.data, reportKeyring());
+  if (!report?.readable) return "PENDING";
+  const { needsYou, filled, skipped } = report.view;
+  const mark = [...needsYou, ...filled, ...skipped].find((e) => e.label === label && e.fix?.at === at)?.fix;
+  return mark && mark.state !== "SAVED" ? mark.state : "PENDING";
+}

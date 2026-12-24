@@ -6,7 +6,9 @@ import { buttonClass } from "@/components/ui/button";
 import { approveBlockedReason } from "@/domain/approve-gate";
 import { approveEffect, type CardState, type TailorPhase } from "@/domain/tailored-card-state";
 import type { ApplicationStatus } from "@/db/schema";
+import { isBypassable } from "@/domain/resume-lint";
 import { BulletRow, Chips } from "./bullet-row";
+import { ApproveAnyway } from "./confirm-claims";
 import { KeywordPanel } from "./keyword-panel";
 import type { DraftEditor } from "./use-draft";
 import { ClaimSummary } from "./verification";
@@ -37,7 +39,11 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
 
   const { content, lint } = draft;
   const errors = lint.issues.filter((i) => i.severity === "error").length;
-  const blocked = approveBlockedReason({ status: draft.status, previewed, unsaved, errors });
+  const placeholders = lint.issues.filter((i) => i.code === "placeholder").length;
+  const blocked = approveBlockedReason({ status: draft.status, previewed, unsaved, errors, placeholders });
+  const bypassable = lint.issues.filter(isBypassable);
+  // What still stops "Approve anyway": every error that cannot be confirmed, unsaved edits, an unseen preview.
+  const anywayBlocked = approveBlockedReason({ status: draft.status, previewed, unsaved, errors: errors - bypassable.length, placeholders });
   const at = (key: string) => lint.issues.filter((i) => i.at === key);
   const general = lint.issues.filter((i) => i.at === undefined || i.at === "skills");
   const entries = [
@@ -74,8 +80,9 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
           {pages > 1 ? `Runs to ${pages} pages` : "Fits on one page"}
         </span>
         <span className="text-muted">{lint.wordCount} words</span>
-        {errors > 0 ? <span className="rounded-full bg-danger px-2.5 py-1 font-medium text-danger-ink">{errors} to fix before approving</span> : null}
+        {errors > 0 ? <span className="rounded-full bg-danger px-2.5 py-1 font-medium text-danger-ink">{errors} to fix or confirm before approving</span> : null}
         <span role="status" className="text-muted">{unsaved ? "Saving…" : "All changes saved"}</span>
+        {draft.canUndo ? <button type="button" className={buttonClass("ghost")} disabled={unsaved} onClick={editor.undo}>Undo last apply</button> : null}
       </div>
       {error ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger-ink">
@@ -84,7 +91,7 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
         </div>
       ) : null}
       <div id={`general-${draft.rowId}`} className="scroll-mt-4">
-        <Chips issues={general} />
+        <Chips issues={general} onKeep={editor.actions.keep} disabled={busy || unsaved} />
       </div>
 
       {entries.length === 0 ? <p className="text-sm text-muted">This draft has no experience or project bullets.</p> : null}
@@ -139,6 +146,12 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
               ) : !unsaved && !previewed ? (
                 <button type="button" className={buttonClass(needsPreview ? "primary" : "secondary")} onClick={() => setOpen(true)}>Open preview</button>
               ) : null}
+            </div>
+          ) : null}
+          {bypassable.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <ApproveAnyway action={review} version={draft.version} claims={bypassable} labels={labels} disabled={reviewing || busy || anywayBlocked !== null} />
+              {anywayBlocked && anywayBlocked !== blocked ? <p className="text-warn-ink">{anywayBlocked}</p> : null}
             </div>
           ) : null}
           <div className="flex flex-wrap items-start gap-2">

@@ -4,8 +4,9 @@ import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo
 import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, matchLanguageOptions, matchOption, pronounCandidates, type FieldKind } from "@/domain/form-field-mapping";
 import type { Place } from "@/domain/location-suggestions";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
-import { findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
+import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
+import { fixField, withFieldFix } from "./field-fix";
 import { ActionError } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
 import { challengeShowing, installNameShim, loginWall } from "./greenhouse-filler";
@@ -240,7 +241,35 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         ...f, label: FIXED_LABELS[f.name] ?? f.label, eeoSection: isEeoName(f.name),
       }))),
 
-    run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
+    run: (ctx) => {
+      const actor = new LeverActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
+      const read = async () =>
+        withValues(ctx.page, (await readLeverFields(ctx.page, false)).map((f) => ({ ...f, label: FIXED_LABELS[f.name] ?? f.label, eeoSection: isEeoName(f.name) })));
+      /** LeverActor only: fill, selectOption, check. The location box (typed, then a suggestion) stays the user's. */
+      const write = (f: LeverField) => async (values: string[]) => {
+        const at = (v: string) => exactOptionIndex(f.options ?? [], v) ?? -1;
+        const [first = ""] = values;
+        if (f.name === "location" || (values.length !== 1 && f.kind !== "checkboxes")) throw new ActionError("REFUSED");
+        if (f.kind === "text" || f.kind === "textarea" || f.kind === "url" || f.kind === "email" || f.kind === "tel") return actor.fillText(f.selector, first);
+        if (f.kind === "select") {
+          const option = f.options?.[at(first)];
+          if (option === undefined) throw new ActionError("NO_OPTION");
+          return actor.selectOption(f.selector, option);
+        }
+        if (f.kind !== "radio" && f.kind !== "checkboxes") throw new ActionError("REFUSED");
+        const boxes = values.map((v) => f.optionSelectors?.[at(v)]);
+        if (!boxes.every((s): s is string => s !== undefined)) throw new ActionError("NO_OPTION");
+        for (const box of boxes) await actor.check(box);
+      };
+      return withFieldFix(withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)), (request) =>
+        fixField(request, {
+          sleep,
+          read,
+          targets: async () =>
+            (await readLeverFields(ctx.page, false)).map((f) => ({ label: FIXED_LABELS[f.name] ?? f.label, kind: f.kind, eeo: isEeoName(f.name), write: write(f) })),
+        }),
+      );
+    },
   };
 
   async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {

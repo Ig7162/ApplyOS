@@ -8,6 +8,7 @@ import { exactOptionIndex, findLearned, type LearnedHit } from "@/domain/learned
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
+import { actorWrite, fixField, withFieldFix } from "./field-fix";
 import { detectCaptcha } from "./detect";
 import { ActionError, GuardedActor, RESUME_FILE_GROUP, type ActorConfig, type MenuDiag, type MenuVia } from "./greenhouse/actions";
 import { boardFromHtml, boardFromIframeSrc, embedFormUrl, ghJobId, type EmbedBoard } from "./greenhouse/embed";
@@ -226,7 +227,17 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     matches: isGreenhouseUrl,
     recheck: async (page) => withValues(page, await readFormFields(page, false)),
 
-    run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
+    run: (ctx) => {
+      const actor = new GuardedActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
+      return withFieldFix(withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)), (request) =>
+        fixField(request, {
+          sleep,
+          read: async () => withValues(ctx.page, await readFormFields(ctx.page, false)),
+          targets: async () =>
+            (await readFormFields(ctx.page, false)).map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection, write: actorWrite(actor, f) })),
+        }),
+      );
+    },
   };
 
   async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {

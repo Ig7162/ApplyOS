@@ -1,5 +1,6 @@
 import { buttonClass } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
+import { LinkTabs } from "@/components/ui/link-tabs";
 import { pageClass } from "@/components/ui/page";
 import Link from "next/link";
 import { Suspense } from "react";
@@ -12,27 +13,38 @@ import { getBatch } from "@/db/batch-review";
 import { reportKeyring } from "@/lib/report-keyring";
 import { verifySession } from "@/lib/session";
 
-async function BatchContent() {
+type SearchParams = Promise<{ sort?: string | string[] }>;
+
+async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
   const { userId } = await verifySession();
   const now = new Date();
-  const { cards, total } = await getBatch(db, userId, reportKeyring(), now);
+  const asked = (await searchParams).sort;
+  const { cards, total, sort } = await getBatch(db, userId, reportKeyring(), now, asked === "morning" || asked === "oldest" ? asked : undefined);
 
   return (
     <main className={`${pageClass} !max-w-3xl`}>
       <PageHeader title="Batch review" actions={<Link href="/review" className={buttonClass("secondary")}>Back to Review</Link>} />
       <AutoRefresh active intervalMs={10_000} />
-      {total > cards.length ? <p className="text-xs text-muted">The {cards.length} oldest of {total} are loaded.</p> : null}
-      <BatchDeck
-        cards={cards.map((c) => ({ id: c.id, kind: c.kind, name: `${c.role} at ${c.company}`, body: <BatchCardBody card={c} now={now} /> }))}
-      />
+      <LinkTabs label="Order" active={sort} tabs={SORTS}>
+        {total > cards.length ? <p className="text-xs text-muted">{cards.length} of {total} are loaded.</p> : null}
+        <BatchDeck
+          key={sort}
+          cards={cards.map((c) => ({ id: c.id, kind: c.kind, name: `${c.role} at ${c.company}`, body: <BatchCardBody card={c} now={now} /> }))}
+        />
+      </LinkTabs>
     </main>
   );
 }
 
-export default function BatchReviewPage() {
+const SORTS = [
+  { id: "morning", label: "Morning stack", href: "/review/batch?sort=morning" },
+  { id: "oldest", label: "Oldest first", href: "/review/batch?sort=oldest" },
+];
+
+export default function BatchReviewPage({ searchParams }: { searchParams: SearchParams }) {
   return (
     <Suspense fallback={<PageSkeleton />}>
-      <BatchContent />
+      <BatchContent searchParams={searchParams} />
     </Suspense>
   );
 }

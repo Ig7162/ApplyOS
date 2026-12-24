@@ -16,6 +16,8 @@ export const lintIssueSchema = z.object({
   message: z.string(),
   /** `<entryId>:<source>` for a bullet, "summary", "skills"; absent = the whole resume. */
   at: z.string().optional(),
+  /** The user confirmed this finding as their own claim: it is a warning now and no longer blocks approval. */
+  confirmed: z.boolean().optional(),
 });
 export type LintIssue = z.infer<typeof lintIssueSchema>;
 
@@ -33,6 +35,37 @@ export const lintReportSchema = z.object({
   }),
 });
 export type LintReport = z.infer<typeof lintReportSchema>;
+
+/** Errors the user may confirm as their own claim. A placeholder or a dropped number never is. */
+export const isBypassable = (issue: LintIssue): boolean => issue.severity === "error" && (issue.code === "unsupported_number" || issue.code === "unsupported_tech");
+
+/** Names one finding. */
+export type ClaimRef = { at: string; code: "unsupported_number" | "unsupported_tech"; message: string };
+
+const bulletText = (t: TailoredResume, at: string): string | undefined =>
+  [...t.experience, ...t.projects].flatMap((e) => e.bullets.map((b) => [`${e.id}:${b.source}`, b.text] as const)).find(([key]) => key === at)?.[1];
+
+/** A confirmation covers one finding about the exact wording it was made on. */
+function applyConfirmations(tailored: TailoredResume, issues: LintIssue[]): LintIssue[] {
+  return issues.map((issue) => {
+    const covered =
+      isBypassable(issue) &&
+      tailored.confirmations?.some((c) => c.at === issue.at && c.code === issue.code && c.message === issue.message && c.text === (bulletText(tailored, c.at) ?? ""));
+    return covered ? { ...issue, severity: "warning" as const, confirmed: true } : issue;
+  });
+}
+
+/** Records the named findings as the user's own claims. Only current bypassable errors are taken; anything else is ignored. */
+export function confirmClaims(content: TailoredResume, issues: LintIssue[], refs: ClaimRef[], confirmedAt: string): TailoredResume {
+  const added = issues.flatMap((i) => {
+    if (!isBypassable(i) || !refs.some((r) => r.at === i.at && r.code === i.code && r.message === i.message)) return [];
+    const { at = "", message } = i;
+    return [{ at, code: i.code as ClaimRef["code"], message, text: bulletText(content, at) ?? "", confirmedAt }];
+  });
+  if (added.length === 0) return content;
+  const kept = (content.confirmations ?? []).filter((c) => !added.some((a) => a.at === c.at && a.code === c.code && a.message === c.message));
+  return { ...content, confirmations: [...kept, ...added] };
+}
 
 export const hasErrors = (report: LintReport): boolean => report.issues.some((i) => i.severity === "error");
 
@@ -191,5 +224,5 @@ export function lintTailoredResume(tailored: TailoredResume, source: SourceResum
   }
   const wordCount = resumeText(tailored).split(/\s+/).filter(Boolean).length;
   if (wordCount > MAX_RESUME_WORDS) issues.push({ severity: "warning", code: "too_long", message: `${wordCount} words: aim for one page (550-650)` });
-  return { issues, wordCount, keywords: keywordCoverage(tailored, source, posting, company) };
+  return { issues: applyConfirmations(tailored, issues), wordCount, keywords: keywordCoverage(tailored, source, posting, company) };
 }

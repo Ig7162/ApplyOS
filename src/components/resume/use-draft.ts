@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { addKeywordAction, resolveRewriteAction, rewriteBulletAction, saveTailoredEditsAction, type DraftResult } from "@/app/resume-tailor/actions";
+import { addKeywordAction, applyToBulletAction, confirmClaimsAction, undoApplyAction, resolveRewriteAction, rewriteBulletAction, saveTailoredEditsAction, type BulletApply, type DraftResult } from "@/app/resume-tailor/actions";
+import type { ClaimRef } from "@/domain/resume-lint";
 import type { Proposal } from "@/lib/rewrite-proposals";
 import type { DraftView } from "@/lib/tailor-view";
 import type { BulletActions } from "./bullet-row";
@@ -17,6 +18,7 @@ export interface DraftEditor {
   unsaved: boolean;
   error: string | null;
   retry(): void;
+  undo(): void;
   actions: BulletActions & { rewriteWith(at: string, keyword: string): void; addSkill(keyword: string): void };
 }
 
@@ -86,6 +88,7 @@ export function useDraft(
     unsaved,
     error,
     retry: () => setError(null),
+    undo: () => void run(() => undoApplyAction(applicationId, draft.rowId, draft.version)),
     actions: {
       edit: (at, text) => {
         setError(null);
@@ -106,6 +109,8 @@ export function useDraft(
         setProposal(at, null);
         void run(() => resolveRewriteAction(applicationId, draft.rowId, at, accept, draft.version));
       },
+      keep: (claim: ClaimRef) => void run(() => confirmClaimsAction(applicationId, draft.rowId, draft.version, [claim], true)),
+      apply: (change: BulletApply) => void run(() => applyToBulletAction(applicationId, draft.rowId, draft.version, change)),
       addSkill: (keyword) => void run(() => addKeywordAction(applicationId, draft.rowId, keyword, draft.version)),
     },
   };

@@ -65,7 +65,7 @@ export async function transitionApplication(db: Db, p: TransitionParams): Promis
       const [pressed] = await tx
         .select({ id: submissions.id })
         .from(submissions)
-        .where(and(eq(submissions.applicationId, p.id), eq(submissions.auto, true)))
+        .where(eq(submissions.applicationId, p.id))
         .limit(1);
       if (pressed) {
         // Only the user may queue it again (retryApplication asks them to check first).

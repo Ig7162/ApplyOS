@@ -1,9 +1,10 @@
 /** Ties lint, PDF, storage and database together for the worker and the server actions. */
 import type { Db } from "@/db/application-transitions";
 import { getLatestTailored, getTailoringState, getTailorSubject, insertDraft, updateTailored, type TailorSubject } from "@/db/tailored-resumes";
-import { hasErrors, lintTailoredResume, type LintReport } from "@/domain/resume-lint";
+import { confirmClaims, hasErrors, lintTailoredResume, type ClaimRef, type LintReport } from "@/domain/resume-lint";
 import { realPosting } from "@/domain/job-posting";
-import { addSkill, applyEdits, applyRewrite, type TailoredResume } from "@/domain/resume-tailor";
+import { applyChange, undoApply, refusal, withoutUndo, type Apply } from "@/domain/draft-apply";
+import { applyEdits, type TailoredResume } from "@/domain/resume-tailor";
 import { renderResumePdf } from "./resume-pdf";
 import { newResumeKey, resumeKeyOwner, type ObjectStorage } from "./storage";
 
@@ -42,7 +43,7 @@ export async function saveNewDraft(
   return { id, lint, fileKey, timing };
 }
 
-export type ReviewResult = { ok: true } | { ok: false; reason: "NOT_FOUND" | "ERRORS" | "CHANGED" };
+export type ReviewResult = { ok: true } | { ok: false; reason: "NOT_FOUND" | "ERRORS" | "CHANGED" } | { ok: false; reason: "REFUSED"; detail: string };
 
 /** Applies the user's edits, re-checks against their current data, and saves. Approval is refused while errors remain. */
 export async function reviewTailored(
@@ -56,10 +57,12 @@ export async function reviewTailored(
     approve: boolean;
     /** The version (`updatedAt`) the user was looking at. A draft that moved on since is left alone. */
     expectedVersion?: number;
-    /** An accepted one-bullet rewrite. */
-    rewrite?: { at: string; text: string };
-    /** A keyword to add to the skills list: only one the report says the data supports and the resume lacks. */
-    addSkill?: string;
+    /** A one-tap "Apply it". Refused when it would add an unsupported claim. A skill keyword must be one the data supports. */
+    apply?: Apply;
+    /** Takes back the last apply. */
+    undo?: boolean;
+    /** Flagged findings the user has explicitly confirmed as true. Needs `expectedVersion`. */
+    confirm?: ClaimRef[];
   },
 ): Promise<ReviewResult> {
   const { userId, applicationId, approve } = input;
@@ -68,12 +71,28 @@ export async function reviewTailored(
   if (!row || row.id !== input.id || !subject) return { ok: false, reason: "NOT_FOUND" };
   if (input.expectedVersion !== undefined && row.updatedAt.getTime() !== input.expectedVersion) return { ok: false, reason: "CHANGED" };
   let content = applyEdits(row.content, input.edits);
-  if (input.rewrite) content = applyRewrite(content, input.rewrite.at, input.rewrite.text);
-  if (input.addSkill) {
-    if (!row.lint.keywords.unused.includes(input.addSkill)) return { ok: false, reason: "NOT_FOUND" };
-    content = addSkill(content, input.addSkill);
-  }
+  // Any other change after an apply ends the chance to undo it: undoing would take that change back too.
+  if (Object.keys(input.edits).length > 0 || input.confirm) content = withoutUndo(content);
   const posting = (await getTailoringState(db, userId, applicationId))?.postingText ?? "";
+  const lintOf = (c: TailoredResume) => lintTailoredResume(c, subject.source, realPosting(posting, subject.company), subject.company);
+  if (input.undo) {
+    const previous = undoApply(content);
+    if (!previous) return { ok: false, reason: "NOT_FOUND" };
+    content = previous;
+  }
+  if (input.apply) {
+    const next = applyChange(content, input.apply);
+    if (!next) return { ok: false, reason: "NOT_FOUND" };
+    const detail = refusal(lintOf(content), lintOf(next));
+    if (detail) return { ok: false, reason: "REFUSED", detail };
+    content = next;
+  }
+  if (input.confirm?.length) {
+    // Confirming is only ever about the version on screen.
+    if (input.expectedVersion === undefined) return { ok: false, reason: "CHANGED" };
+    const { issues } = lintOf(content);
+    content = confirmClaims(content, issues, input.confirm, new Date().toISOString());
+  }
   const { lint, fileKey } = await renderAndStore(storage, userId, content, subject, posting);
   const blocked = approve && hasErrors(lint);
   const saved = await updateTailored(db, { userId, applicationId, id: row.id, content, lint, fileKey, status: approve && !blocked ? "APPROVED" : "DRAFT" });

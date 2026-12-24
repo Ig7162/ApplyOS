@@ -4,6 +4,7 @@ import { saveLearnedAnswers } from "@/db/learned-answers";
 import { saveRunReport } from "@/db/run-reports";
 import { applyRecheck, openToUser, type RecheckField } from "@/domain/fill-recheck";
 import { REPORT_MAX_ENTRIES, type FillReportEntry } from "@/domain/fill-report";
+import { withFixOptions } from "@/domain/inline-fix";
 import { collectLearned, type CapturedAnswer } from "@/domain/learned-answers";
 import { loadEeoKeyring, type EeoKeyring } from "@/lib/eeo-crypto";
 
@@ -46,6 +47,12 @@ export function createReportBuffer(o: {
       const result = applyRecheck(entries, fields);
       if (result.changed) entries.splice(0, entries.length, ...result.entries);
       collectLearned(captured, new Set(entries.filter(openToUser).map((e) => e.label)), fields);
+      return result.changed;
+    },
+    /** Records the choices of fields left to the user, for the panel's inline fixes. */
+    options(fields: readonly RecheckField[]): boolean {
+      const result = withFixOptions(entries, fields);
+      if (result.changed) entries.splice(0, entries.length, ...result.entries);
       return result.changed;
     },
     /** Saves the user's own answers for next time. Called when a human wait ends with "resume" or a resolved page. */

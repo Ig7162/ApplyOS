@@ -269,6 +269,8 @@ export const applications = pgTable(
     failureReason: text("failure_reason"),
 
     queuedAt: tstz("queued_at").notNull().defaultNow(),
+    /** "Do it now" on the paste box: claimed before other queued work (domain/fast-lane.ts). */
+    fastLane: boolean("fast_lane").notNull().default(false),
     /** "Queued for tonight": the run is only claimed inside the user's overnight window, once released for that night. */
     overnightHold: boolean("overnight_hold").notNull().default(false),
     /** The night (overnight_runs.night) it was last released for. */
@@ -809,6 +811,8 @@ export const userSettings = pgTable(
     autoWatchStartups: boolean("auto_watch_startups").notNull().default(false),
     /** How long a run waits for an absent user before the filled form is parked (domain/prepared.ts). */
     parkAfterMinutes: integer("park_after_minutes").notNull().default(10),
+    /** Park an idle wait sooner when another application is waiting for a runner (domain/free-slot.ts). Null or 0 = off. */
+    freeSlotAfterMinutes: integer("free_slot_after_minutes").default(2),
     watchlistSeededAt: tstz("watchlist_seeded_at"),
     /** Automatic submission: opt-in, off by default (domain/auto-submit-gate.ts). */
     autoSubmitEnabled: boolean("auto_submit_enabled").notNull().default(false),
@@ -836,6 +840,7 @@ export const userSettings = pgTable(
   },
   (t) => [
     check("user_settings_park_after_range", sql`${t.parkAfterMinutes} between 2 and 60`),
+    check("user_settings_free_slot_range", sql`${t.freeSlotAfterMinutes} between 0 and 30`),
     check("user_settings_daily_run_cap_range", sql`${t.dailyRunCap} between 1 and 100`),
     check("user_settings_auto_submit_cap_range", sql`${t.autoSubmitDailyCap} between 1 and 50`),
     check("user_settings_auto_submit_blocked_max", sql`cardinality(${t.autoSubmitBlockedCompanies}) <= 100`),
@@ -927,6 +932,7 @@ export const submissions = pgTable(
       .notNull()
       .references(() => applications.id, { onDelete: "cascade" }),
     attempt: integer("attempt").notNull(),
+    /** False = the user's own "Submit" tap on the ready page. Those never count toward anything automatic. */
     auto: boolean("auto").notNull().default(true),
     submittedAt: tstz("submitted_at"),
     /** Storage keys of full-page screenshots; cleared (with the files) after the retention period. */
@@ -937,7 +943,7 @@ export const submissions = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
-    uniqueIndex("submissions_app_auto_uq").on(t.applicationId).where(sql`${t.auto}`),
+    uniqueIndex("submissions_app_uq").on(t.applicationId),
     index("submissions_user_app_idx").on(t.userId, t.applicationId),
     index("submissions_created_idx").on(t.createdAt),
   ],

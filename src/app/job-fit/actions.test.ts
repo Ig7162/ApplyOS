@@ -1,9 +1,11 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as schema from "@/db/schema";
+import { getLatestTailored, insertDraft } from "@/db/tailored-resumes";
+import { newResumeKey } from "@/lib/storage";
 import { runJobFit } from "@/lib/job-fit-load";
 import { createTestDb, seedApplication } from "@/test/pglite";
-import { simulateJobFitAction } from "./actions";
+import { applyFitFixAction, simulateJobFitAction } from "./actions";
 
 const state = vi.hoisted(() => ({ userId: "", db: undefined as unknown }));
 vi.mock("@/db", () => ({
@@ -11,6 +13,8 @@ vi.mock("@/db", () => ({
     return state.db;
   },
 }));
+vi.mock("next/cache", () => ({ revalidatePath: () => undefined }));
+vi.mock("@/lib/storage-server", () => ({ getStorage: () => ({ put: async () => undefined, delete: async () => undefined }) }));
 vi.mock("@/lib/session", () => ({
   verifySession: async () => {
     if (!state.userId) throw new Error("redirect:/login");
@@ -85,5 +89,37 @@ describe("simulateJobFitAction", () => {
     });
     const outcome = await runJobFit(t.db, a.user.id, { applicationId: a.app.id }, new Date());
     expect(outcome.ok && outcome.variants.map((v) => v.id)).toEqual(["tailored", "profile"]);
+  });
+});
+
+describe("applyFitFixAction", () => {
+  it("applies the fix to the tailored draft, and only for its owner", async () => {
+    const a = await seed();
+    state.userId = a.user.id;
+    const simple = "Built the intake form";
+    const counted = "Cut triage time 52% for the support team";
+    const profile = (await t.db.select().from(schema.candidateProfiles).where(eq(schema.candidateProfiles.userId, a.user.id)))[0]!;
+    await t.db
+      .update(schema.candidateProfiles)
+      .set({ isDefault: true, resumeData: { ...profile.resumeData, work: [{ company: "Acme", title: "Software Engineer", startDate: "2025-01", endDate: null, highlights: [simple, counted] }] } })
+      .where(eq(schema.candidateProfiles.id, profile.id));
+    const bullet = (text: string, source: number) => ({ text, modelText: text, original: text, source });
+    await insertDraft(t.db, {
+      userId: a.user.id,
+      applicationId: a.app.id,
+      content: { experience: [{ id: "w0", company: "Acme", title: "Software Engineer", dates: "2025", bullets: [bullet(simple, 0), bullet(counted, 1)] }], projects: [], skills: [], education: [] },
+      lint: { issues: [], keywords: { used: [], unused: [], missing: [] }, wordCount: 0 },
+      fileKey: newResumeKey(a.user.id, "pdf"),
+    });
+    const request = { applicationId: a.app.id, title: "", posting: "" };
+    const sim = await simulateJobFitAction({}, form(request));
+    expect(sim.draft?.fix).toMatchObject({ kind: "lead_with_number", bullet: counted });
+
+    state.userId = (await seedApplication(t.db)).user.id;
+    expect((await applyFitFixAction(request, sim.draft!.rowId, sim.draft!.version)).version).toBeUndefined();
+    state.userId = a.user.id;
+    expect((await applyFitFixAction(request, sim.draft!.rowId, sim.draft!.version)).error).toBeUndefined();
+    const row = await getLatestTailored(t.db, a.user.id, a.app.id);
+    expect(row!.content.experience[0]!.bullets.map((b) => b.text)).toEqual([counted, simple]);
   });
 });

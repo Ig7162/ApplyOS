@@ -22,6 +22,7 @@ import { Tabs, TabSection } from "@/components/ui/tabs";
 import { db } from "@/db";
 import { EeoKeyMissingError } from "@/db/eeo-storage";
 import { countHeld, getLastSummary, getOvernightSettings } from "@/db/overnight";
+import { getFreeSlotAfterMinutes } from "@/db/free-slot";
 import { getParkAfterMinutes } from "@/db/prepared";
 import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
 import { getPushEnabled } from "@/db/push-subscriptions";
@@ -69,6 +70,7 @@ async function ProfileContent() {
   const now = new Date();
   const autoSubmit = await getAutoSubmitSettings(db, session.userId);
   const parkAfter = await getParkAfterMinutes(db, session.userId);
+  const freeSlotAfter = (await getFreeSlotAfterMinutes(db, session.userId)) ?? 0;
   const pushEnabled = await getPushEnabled(db, session.userId);
   const runCap = await getDailyRunCap(db, session.userId);
   const runsUsed = await getRunsUsedToday(db, session.userId, now);
@@ -111,7 +113,7 @@ async function ProfileContent() {
           </TabSection>
           <TabSection tab="automation" className="flex max-w-3xl flex-col gap-6">
             <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
-            <ParkAfterForm minutes={parkAfter} />
+            <ParkAfterForm minutes={parkAfter} freeSlotMinutes={freeSlotAfter} />
             <WorkdayAccounts
               accounts={workdayAccounts}
               alias={workdayAlias}

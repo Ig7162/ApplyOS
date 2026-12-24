@@ -58,6 +58,8 @@ export type StepResult =
       detail?: string;
       /** User-triggered only (see resume-swap.ts). Absent = this filler cannot swap the resume. */
       replaceResume?: (file: FileUpload) => Promise<ResumeSwap>;
+      /** User-triggered only (see field-fix.ts): fill the one field they answered. True = it holds the value. */
+      fillField?: (request: FieldFixRequest) => Promise<boolean>;
       /** FINAL_REVIEW only: what automatic submission needs (auto-submit.ts). Absent = only the human can submit. */
       submit?: SubmitTarget;
       /** WORKDAY_ACCOUNT only: the tenant the card is about, and where the user's answer goes. */
@@ -79,6 +81,13 @@ export interface WorkdayVault {
 export interface WorkdayCredentials {
   email: string;
   password: string;
+}
+
+/** One field the user answered in the review panel. `label` is the report label. Values are never logged. */
+export interface FieldFixRequest {
+  label: string;
+  kind: string;
+  values: string[];
 }
 
 /** The adapter whose form is ready, and its own READ-ONLY look at it (required/filled and current values). */
@@ -119,7 +128,14 @@ export interface FillerContext {
    */
   eeo?: EeoAnswers | null;
   /** The user's past answers (learned-answers.ts), used when the rules have none. Never logged or sent to the AI. */
-  learned?: { answers: readonly LearnedAnswer[]; used(id: string): void };
+  learned?: {
+    answers: readonly LearnedAnswer[];
+    used(id: string): void;
+    /** Reads them again: the user may have answered "Questions coming up" since the run started. Never throws. */
+    reload?(): Promise<readonly LearnedAnswer[]>;
+  };
+  /** normalizeLabel()s of the questions this site is expected to leave to the user (question-forecast.ts). Never throws. */
+  upcoming?: () => Promise<readonly string[]>;
   /**
    * The answer this same application held when it was parked. Comes BEFORE the rules; choices are already matched to the
    * question's current options. Ids start with "prepared:" and are not learned-answer ids.

@@ -39,6 +39,13 @@ export function needsYouMessage(app: ApplicationRef): PushMessage {
   return { title: `${clip(app.company)} needs you`, body: clip(app.role), url: livePath(app.applicationId) };
 }
 
+const readyPath = (applicationId: string) => `/applications/${encodeURIComponent(applicationId)}/ready`;
+
+/** The form is filled and waits for one tap. `urgent` only for a run the user marked "Do it now". */
+export function readyMessage(app: ApplicationRef, urgent: boolean): PushMessage {
+  return { title: `${clip(app.company)} is ready — tap to review`, body: clip(app.role), url: readyPath(app.applicationId), ...(urgent ? { urgent: true } : {}) };
+}
+
 export function submittedMessage(app: ApplicationRef): PushMessage {
   return { title: `Submitted to ${clip(app.company)}`, body: clip(app.role), url: livePath(app.applicationId), urgent: true };
 }
@@ -58,5 +65,9 @@ export function testMessage(): PushMessage {
 
 /** The morning summary. Counts only (domain/overnight.ts). */
 export function overnightMessage(counts: NightCounts): PushMessage {
+  const ready = counts.prepared;
+  if (ready > 0) {
+    return { title: "ApplyOS", body: `${ready} application${ready === 1 ? "" : "s"} ready to review`, url: "/review/batch" };
+  }
   return { title: "ApplyOS", body: summaryText(counts), url: "/review" };
 }

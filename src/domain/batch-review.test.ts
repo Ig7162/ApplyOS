@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { currentIndex, keyCommand, mergeBatch, stepIndex, swipeCommand, type KeyInput } from "./batch-review";
+import { currentIndex, keyCommand, mergeBatch, stepIndex, swipeCommand, type KeyInput, isFromLastNight, morningStack, whatsLeft } from "./batch-review";
 
 const at = (h: number) => new Date(Date.UTC(2026, 0, 1, h));
 const waiting = (id: string, h: number, reason = "FINAL_REVIEW") => ({ id, company: "c", role: "r", reason, waitingSince: at(h) });
@@ -34,5 +34,48 @@ describe("batch review", () => {
     expect(swipeCommand(100, 10)).toBe("prev");
     expect(swipeCommand(-100, 90)).toBeNull();
     expect(swipeCommand(20, 0)).toBeNull();
+  });
+});
+
+describe("morning stack", () => {
+  const now = new Date("2026-12-24T08:00:00-05:00");
+  const ago = (days: number) => new Date(now.getTime() - days * 86_400_000);
+  const card = (id: string, fit: number | null, over: { closed?: boolean; postedDays?: number; seenDays?: number; since?: Date } = {}) => ({
+    id, fit, kind: "prepared" as const, company: "Acme", role: "Engineer", since: over.since ?? ago(0.1),
+    posting: { postedAt: ago(over.postedDays ?? 1), lastSeenAt: ago(over.seenDays ?? 0), closed: over.closed ?? false },
+  });
+
+  it("ranks by fit and closing soon, then oldest, with closed postings last", () => {
+    const order = morningStack(
+      [
+        card("closed", 99, { closed: true }),
+        card("low", 40),
+        card("unknown", null),
+        card("old-post", 75, { postedDays: 30 }),
+        card("high", 80),
+        card("not-seen", 75, { postedDays: 30, seenDays: 5 }),
+        card("older-wait", 40, { since: ago(0.3) }),
+      ],
+      now,
+    ).map((c) => c.id);
+    expect(order).toEqual(["old-post", "high", "not-seen", "unknown", "older-wait", "low", "closed"]);
+  });
+
+  it("knows what was parked last night", () => {
+    const w = { enabled: true, startMinute: 23 * 60, endMinute: 7 * 60, timeZone: "America/New_York" };
+    expect(isFromLastNight(w, new Date("2026-12-24T02:00:00-05:00"), now)).toBe(true);
+    expect(isFromLastNight(w, new Date("2026-12-23T15:00:00-05:00"), now)).toBe(false);
+    expect(isFromLastNight(w, new Date("2026-12-23T02:00:00-05:00"), now)).toBe(false);
+    expect(isFromLastNight({ ...w, enabled: false }, new Date("2026-12-24T02:00:00-05:00"), now)).toBe(false);
+  });
+
+  it("says what is left in plain words", () => {
+    expect(whatsLeft("UNKNOWN_FIELD", ["Team", "Why us"])).toBe("2 questions");
+    expect(whatsLeft("UNKNOWN_FIELD", ["Team"])).toBe("1 question");
+    expect(whatsLeft("UNKNOWN_FIELD", [])).toBe("Questions to answer");
+    expect(whatsLeft("FINAL_REVIEW", [])).toBe("Final review");
+    expect(whatsLeft("LOGIN_REQUIRED", [])).toBe("Sign-in needed");
+    expect(whatsLeft("CAPTCHA", ["x"])).toBe("CAPTCHA to solve");
+    expect(whatsLeft("WORKDAY_ACCOUNT", [])).toBe("Workday account to approve");
   });
 });

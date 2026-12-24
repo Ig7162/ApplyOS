@@ -19,7 +19,12 @@ export type CreateResult =
   | { kind: "no_profile" };
 
 /** Queue a new application for the user's default profile. Duplicate job URLs return the existing row. */
-export async function createApplication(db: Db, userId: string, raw: z.infer<typeof newApplicationInput>): Promise<CreateResult> {
+export async function createApplication(
+  db: Db,
+  userId: string,
+  raw: z.infer<typeof newApplicationInput>,
+  opts: { fastLane?: boolean } = {},
+): Promise<CreateResult> {
   const input = newApplicationInput.parse(raw);
   const url = normalizeJobUrl(input.jobUrl);
   if (!url.ok) return { kind: "invalid", error: url.error };
@@ -48,6 +53,7 @@ export async function createApplication(db: Db, userId: string, raw: z.infer<typ
       company: input.company,
       role: input.role,
       atsProvider: url.ats,
+      fastLane: opts.fastLane ?? false,
     })
     .onConflictDoNothing({ target: [applications.userId, applications.jobUrlNormalized] })
     .returning({ id: applications.id, attemptCount: applications.attemptCount });

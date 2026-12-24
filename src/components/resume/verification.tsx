@@ -1,6 +1,6 @@
 "use client";
 
-import { SOURCE_LABELS, type BulletCheck, type BulletStatus, type Claim, type Verification } from "@/domain/claim-verification";
+import { SOURCE_LABELS, verificationLabel, type BulletCheck, type BulletStatus, type Claim, type Verification } from "@/domain/claim-verification";
 
 const pill = "inline-flex items-center rounded-full px-3 py-1 text-xs font-medium";
 const summary = "flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-2";
@@ -8,12 +8,13 @@ const summary = "flex min-h-11 cursor-pointer list-none flex-wrap items-center g
 const STATUS: Record<BulletStatus, { label: string; tone: string }> = {
   verified: { label: "✓ Verified", tone: "bg-teal-badge text-teal-badge-ink" },
   yours: { label: "Your wording", tone: "bg-warn text-warn-ink" },
+  claimed: { label: "Your claim", tone: "bg-warn text-warn-ink" },
   fix: { label: "Needs a fix", tone: "bg-danger text-danger-ink" },
   check: { label: "Needs a look", tone: "bg-warn text-warn-ink" },
 };
 
-function where(claim: Claim): string {
-  if (claim.sources.length === 0) return "nothing for this bullet shows it";
+function where(claim: Claim, status: BulletStatus): string {
+  if (claim.sources.length === 0) return status === "claimed" ? "nothing in your data shows it (your claim)" : "nothing for this bullet shows it";
   return claim.sources.map((s) => (s.via ? `${SOURCE_LABELS[s.from]} (${s.via})` : SOURCE_LABELS[s.from])).join(", ");
 }
 
@@ -34,7 +35,7 @@ export function VerifiedChip({ check, saving }: { check: BulletCheck | undefined
         <ul className="flex flex-col gap-1">
           {check.claims.map((c) => (
             <li key={`${c.kind}:${c.value}`}>
-              <span className="font-semibold">{c.value}</span>: <span className={c.sources.length === 0 ? "text-warn-ink" : "text-muted"}>{where(c)}</span>
+              <span className="font-semibold">{c.value}</span>: <span className={c.sources.length === 0 ? "text-warn-ink" : "text-muted"}>{where(c, check.status)}</span>
             </li>
           ))}
         </ul>
@@ -46,17 +47,20 @@ export function VerifiedChip({ check, saving }: { check: BulletCheck | undefined
 /** The whole draft's status, with a link to the first claim that needs a look. */
 export function ClaimSummary({ verification, rowId, saving }: { verification: Verification; rowId: string; saving: boolean }) {
   const { allVerified, needsLook, first } = verification;
+  const label = verificationLabel(verification);
   return (
     <div className="flex flex-col">
       <div className="flex min-h-11 items-center">
         {saving ? (
           <span className={`${pill} bg-neutral-badge text-neutral-badge-ink`}>Checking claims…</span>
         ) : allVerified ? (
-          <span className={`${pill} bg-teal-badge text-teal-badge-ink`}>✓ Every claim verified</span>
+          <span className={`${pill} bg-teal-badge text-teal-badge-ink`}>{label}</span>
+        ) : needsLook === 0 ? (
+          <span className={`${pill} bg-warn text-warn-ink`}>{label}</span>
         ) : (
           <a className="inline-flex min-h-11 items-center" href={first === "general" ? `#general-${rowId}` : `#bullet-${first}`}>
             <span className={`${pill} bg-warn text-warn-ink underline`}>
-              {needsLook} {needsLook === 1 ? "claim needs" : "claims need"} a look
+              {label}
             </span>
           </a>
         )}

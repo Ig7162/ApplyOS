@@ -154,6 +154,27 @@ const names = (labels: Iterable<string>): string => {
   return `${list.slice(0, 5).join(", ")}${list.length > 5 ? ` and ${list.length - 5} more` : ""}`;
 };
 
+/**
+ * What is wrong with the form itself. Also the whole check behind the user's own "Submit" tap (SUBMIT_NOW): the rest of
+ * the gate is about pressing with nobody watching.
+ */
+export function formReasons(entries: readonly FillReportEntry[], page: GatePage): string[] {
+  const reasons: string[] = [];
+  if (page.captcha) reasons.push("The page shows a CAPTCHA");
+  if (page.loginWall) reasons.push("The page asks for a sign-in");
+  if (page.validationErrors) reasons.push("The form shows a validation error");
+  if (page.fields === null || (page.expectFields && page.fields.length === 0)) reasons.push(REASON_UNREADABLE);
+
+  const unfilled = [
+    ...entries.filter((e) => e.required && !FILLED.has(e.outcome)).map((e) => e.label),
+    ...(page.fields ?? []).filter((f) => f.required && !f.filled).map((f) => f.label),
+  ];
+  if (unfilled.length > 0) reasons.push(`Required fields weren't filled: ${names(unfilled)}`);
+  return reasons;
+}
+
+export const isForbiddenSubmitSite = (urls: readonly string[]): boolean => urls.some(isForbiddenSite);
+
 /** Everything that can be decided without the second AI check. Empty = the check is worth running. */
 export function gateReasons(input: GateInput): string[] {
   const { settings, entries, page } = input;
@@ -165,16 +186,7 @@ export function gateReasons(input: GateInput): string[] {
   if (input.urls.some(isForbiddenSite)) reasons.push("LinkedIn and Indeed are never submitted automatically");
   if (isBlockedCompany(settings.blockedCompanies, input.company, input.urls)) reasons.push("This company is on your blocked list");
   if (input.submittedToday >= settings.dailyCap) reasons.push(`Today's limit of ${settings.dailyCap} automatic submissions is reached`);
-  if (page.captcha) reasons.push("The page shows a CAPTCHA");
-  if (page.loginWall) reasons.push("The page asks for a sign-in");
-  if (page.validationErrors) reasons.push("The form shows a validation error");
-  if (page.fields === null || (page.expectFields && page.fields.length === 0)) reasons.push(REASON_UNREADABLE);
-
-  const unfilled = [
-    ...entries.filter((e) => e.required && !FILLED.has(e.outcome)).map((e) => e.label),
-    ...(page.fields ?? []).filter((f) => f.required && !f.filled).map((f) => f.label),
-  ];
-  if (unfilled.length > 0) reasons.push(`Required fields weren't filled: ${names(unfilled)}`);
+  reasons.push(...formReasons(entries, page));
 
   const unsure = entries.filter((e) => e.outcome === "AI_FILLED" && e.confidence !== "high").map((e) => e.label);
   if (unsure.length > 0) reasons.push(`The AI wasn't sure about: ${names(unsure)}`);

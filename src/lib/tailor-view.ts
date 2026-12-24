@@ -1,6 +1,7 @@
 /** What the review screen needs of a draft. Built on the server from the owner's own row and profile. */
 import type { TailoredRow } from "@/db/tailored-resumes";
 import { verifyClaims, type Verification } from "@/domain/claim-verification";
+import { withoutUndo } from "@/domain/draft-apply";
 import { keywordPanel, type KeywordPanel } from "@/domain/keyword-panel";
 import type { SourceResume } from "@/domain/resume-facts";
 import type { LintReport } from "@/domain/resume-lint";
@@ -14,6 +15,8 @@ export interface DraftView {
   status: "DRAFT" | "APPROVED" | "REJECTED";
   autoApproved: boolean;
   content: TailoredResume;
+  /** The last change was an "Apply it" that can be taken back. */
+  canUndo: boolean;
   lint: LintReport;
   panel: KeywordPanel;
   /** Where each number and technology comes from, checked against the current profile. */
@@ -30,7 +33,8 @@ export function draftView(row: TailoredRow, source: SourceResume, company: strin
     version: row.updatedAt.getTime(),
     status: row.status,
     autoApproved: row.autoApproved,
-    content: row.content,
+    content: withoutUndo(row.content),
+    canUndo: row.content.undo !== undefined,
     lint: { ...row.lint, issues },
     panel: keywordPanel(row.content, source, { used: notCompany(used), unused: notCompany(unused), missing: notCompany(missing) }),
     verification: verifyClaims(row.content, source, issues),

@@ -22,6 +22,7 @@ export function AddApplicationForm({ initialUrl = "", initialCompany = "", initi
   const [url, setUrl] = useState(initialUrl);
   const formRef = useRef<HTMLFormElement>(null);
   const formId = useId();
+  const [doItNow, setDoItNow] = useState(true);
   const [state, action, pending] = useActionState<QueueFormState, FormData>(async (prev, fd) => {
     const next = await addApplicationAction(prev, fd);
     if (next.ok) {
@@ -52,10 +53,15 @@ export function AddApplicationForm({ initialUrl = "", initialCompany = "", initi
         />
         {!site && err.jobUrl ? <span role="alert" className="text-danger-ink">{err.jobUrl[0]}</span> : null}
       </label>
+      <label className="flex min-h-11 items-center gap-3 text-sm">
+        <input type="checkbox" checked={doItNow} onChange={(e) => setDoItNow(e.target.checked)} className="h-5 w-5" />
+        <span>Do it now <span className="text-muted">(goes first, and tells you when it&apos;s ready)</span></span>
+      </label>
       {site ? (
-        <BridgeFlow key={url} formId={formId} site={site} hints={hints} />
+        <BridgeFlow key={url} formId={formId} site={site} hints={hints} doItNow={doItNow} />
       ) : (
         <form id={formId} ref={formRef} action={action} className="flex flex-col gap-3">
+          {doItNow ? <input type="hidden" name="doItNow" value="yes" /> : null}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-sm">
               Company

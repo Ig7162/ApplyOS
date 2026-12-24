@@ -5,6 +5,8 @@ import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { getRunReport } from "@/db/run-reports";
+import { loadForecasts } from "@/db/question-forecast";
+import { UpcomingQuestions } from "@/components/live/upcoming-questions";
 import { listPrepared } from "@/db/prepared";
 import { getRunTimeline } from "@/db/run-timeline";
 import { RunStepsProvider } from "@/components/live/run-steps";
@@ -39,6 +41,10 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const prepared = app.failureCode === "PREPARED" ? (await listPrepared(db, userId, app.id))[0] : undefined;
   const timeline = await getRunTimeline(db, userId, app.id);
   const workday = await getWorkdayPrompt(db, userId, app.id);
+  // The viewer refreshes this page on every status change, so it is current at the first handoff.
+  const upcoming = prepared || (app.status !== "SUBMITTED" && app.status !== "FAILED")
+    ? (await loadForecasts(db, userId, [app.id], reportKeyring())).get(app.id)
+    : undefined;
   const steps = (timeline?.steps ?? []).map((s) => ({
     attempt: timeline!.attempt, seq: s.seq, at: s.at.toISOString(), kind: s.kind, label: s.label, counts: s.counts,
   }));
@@ -71,9 +77,20 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
           initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
         />
       </RunStepsProvider>
+      {upcoming ? (
+        <section id="upcoming" aria-labelledby="upcoming-title" className={`${cardClass} flex flex-col gap-3`}>
+          <h2 id="upcoming-title" className="text-lg font-semibold">Questions coming up</h2>
+          <UpcomingQuestions applicationId={app.id} questions={upcoming} />
+        </section>
+      ) : null}
       {app.failureCode === "SUBMIT_UNKNOWN" ? <p role="alert" className="text-sm text-danger-ink">{SUBMIT_UNKNOWN_MESSAGE}</p> : null}
       <SubmissionEvidence userId={userId} applicationId={app.id} />
-      {prepared && !report ? null : <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} submitted={app.status === "SUBMITTED"} />}
+      {prepared && !report ? null : <ReviewPanel
+        report={report}
+        awaiting={app.status === "AWAITING_HUMAN"}
+        submitted={app.status === "SUBMITTED"}
+        fix={app.status === "AWAITING_HUMAN" || prepared ? { applicationId: app.id, prepared: prepared !== undefined } : undefined}
+      />}
       <TailoredResumeCard userId={userId} applicationId={app.id} />
       <CompanyBriefCard userId={userId} applicationId={app.id} />
       <JobFitPanel userId={userId} applicationId={app.id} />

@@ -7,6 +7,7 @@ import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
+import { actorWrite, fixField, withFieldFix } from "./field-fix";
 import { GenericActor } from "./generic/actions";
 import { classifyClick, isSubmitControl, addSection, type ClickKind } from "./generic/clicks";
 import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
@@ -161,11 +162,13 @@ interface PageMemory {
   attempted: Set<string>;
   modelCalls: number;
   askedHuman: boolean;
+  /** Saved answers were read again for this page. */
+  reloaded: boolean;
   fedErrors: boolean;
   rejected: boolean;
 }
 
-const newPage = (id: number): PageMemory => ({ id, url: "", keys: new Set(), attempted: new Set(), modelCalls: 0, askedHuman: false, fedErrors: false, rejected: false });
+const newPage = (id: number): PageMemory => ({ id, url: "", keys: new Set(), attempted: new Set(), modelCalls: 0, askedHuman: false, reloaded: false, fedErrors: false, rejected: false });
 
 /** Did pressing Next show another page? A rejected page keeps its fields and says what is wrong. */
 function movedOn(before: { url: string; keys: ReadonlySet<string> }, after: PageScan, url: string): boolean {
@@ -205,7 +208,17 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       return withValues(page, (await scan(page, false)).fields);
     },
 
-    run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
+    run: (ctx) => {
+      const actor = new GenericActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
+      return withFieldFix(withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)), (request) =>
+        fixField(request, {
+          sleep,
+          read: async () => withValues(ctx.page, (await scan(ctx.page, false)).fields),
+          targets: async () =>
+            (await scan(ctx.page, false)).fields.map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection === true, write: actorWrite(actor, f) })),
+        }),
+      );
+    },
   };
 
   async function* steps(ctx: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
@@ -252,6 +265,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const added = { education: 0, experience: 0 };
       /** Fields filled from the user's past answer (field key -> answer id). */
       const fromPast = new Map<string, string>();
+      let pastAnswers = ctx.learned?.answers ?? [];
+      /** Every question seen on any page, so none is counted as still to come. */
+      const seenLabels = new Set<string>();
       const entries = { education: ai?.context.candidate.education.length ?? 0, experience: ai?.context.candidate.experience.length ?? 0 };
       /** Fields an "Add" click revealed: the rules only know the latest entry, so these are the model's. */
       let addedFields: Set<string> | null = null;
@@ -776,6 +792,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           }
           const fresh = current.fields.filter((f) => f.kind !== "file" && !done.has(keyOf(f)));
           const labels = current.fields.map((f) => f.label);
+          for (const label of labels) seenLabels.add(normalizeLabel(label));
           for (const f of fresh) {
             signal.throwIfAborted();
             const eeo = f.eeoSection === true || isEeoLabel(f.label);
@@ -792,7 +809,14 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               fromPast.set(keyOf(f), saved.id);
               result = { kind: "VALUE", value: saved.value };
             } else if ((result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") && !eeo && !modelOnly.has(keyOf(f))) {
-              const hit = findLearned(f, ctx.learned?.answers ?? []);
+              let hit = findLearned(f, pastAnswers);
+              // Before a required question can reach the user: they may have answered it since the run started.
+              if (!hit && f.required && !onPage.reloaded && ctx.learned?.reload) {
+                onPage.reloaded = true;
+                pastAnswers = await ctx.learned.reload();
+                signal.throwIfAborted();
+                hit = findLearned(f, pastAnswers);
+              }
               if (hit) {
                 fromPast.set(keyOf(f), hit.id);
                 result = { kind: "VALUE", value: hit.value };
@@ -1036,7 +1060,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           step(pageState, actions, "none", "handoff");
           const before = { url: here, keys: onPage.keys };
           // Resolved only once another page shows: a half-typed answer must not make the agent press Next.
-          yield human("UNKNOWN_FIELD", `Fill in the ${needHuman.size} field(s) left empty, then press I'm done, resume.`, async (p) => movedOn(before, await scan(p, false), p.url()));
+          const needed = [...needHuman.values()].map((f) => labelForLog(f.label)).join("; ");
+          const later = (await ctx.upcoming?.())?.filter((label) => !seenLabels.has(label)).length ?? 0;
+          const detail = `Fill in the ${needHuman.size} field(s) left empty, then press I'm done, resume. Needed: ${needed}.`.slice(0, 1400);
+          yield human("UNKNOWN_FIELD", later > 0 ? `${detail} ${later} more expected on later pages.` : detail, async (p) => movedOn(before, await scan(p, false), p.url()));
+          // Answers saved during this wait count on the next look at the page.
+          onPage.reloaded = false;
           continue;
         }
 
@@ -1084,7 +1113,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const last = await scan(page, false);
       const waiting = last.fields.filter((f) => f.required && !f.filled).map(keyOf);
       if (waiting.length > 0 && unfinished && !cappedOut) {
-        yield human("UNKNOWN_FIELD", `Fill in the ${waiting.length} field(s) left empty.`, async (p) => {
+        const needed = last.fields.filter((f) => waiting.includes(keyOf(f))).map((f) => labelForLog(f.label)).join("; ");
+        yield human("UNKNOWN_FIELD", `Fill in the ${waiting.length} field(s) left empty. Needed: ${needed}.`.slice(0, 1500), async (p) => {
           const now = new Map((await scan(p, false)).fields.map((f) => [keyOf(f), f]));
           return waiting.every((k) => now.get(k)?.filled !== false);
         });

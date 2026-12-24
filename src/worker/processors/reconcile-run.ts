@@ -50,7 +50,7 @@ export async function runReconcile(d: ReconcileDeps, now = new Date()) {
         await d.docker.stopAndRemove(a.containerId);
       } else if (a.kind === "FAIL_APP" && (await getAutoSubmitAttempt(d.db, a.id))?.confirmed) {
         await transitionApplication(d.db, {
-          id: a.id, from: a.from, to: "SUBMITTED", actor: "SYSTEM", expectedAttempt: a.attempt, message: "Submitted automatically",
+          id: a.id, from: a.from, to: "SUBMITTED", actor: "SYSTEM", expectedAttempt: a.attempt, message: "Submitted (the site confirmed it)",
           onCommitted: (x) => void d.redis.publish(APP_STATUS_CHANNEL, JSON.stringify({ id: x.id, status: x.status, attempt: x.attemptCount })),
         });
       } else if (a.kind === "FAIL_APP") {

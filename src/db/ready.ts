@@ -1,0 +1,120 @@
+/** Owner-scoped reads for the ready page (/applications/<id>/ready). Report entries hold personal data: never log them. */
+import { and, desc, eq } from "drizzle-orm";
+import type { Db } from "@/db/application-transitions";
+import { getFitProfile, getJobCriteria } from "@/db/jobs";
+import { getRunReport, type RunReport } from "@/db/run-reports";
+import { getAutoSubmitAttempt } from "@/db/submissions";
+import { getLatestTailored, getTailoringState, getTailorSubject } from "@/db/tailored-resumes";
+import { applicationEvents, applications, jobPostings, type ApplicationStatus } from "@/db/schema";
+import { requiredLeft } from "@/domain/fill-report";
+import { scoreFit } from "@/domain/job-match";
+import { jobSignalsSchema } from "@/domain/job-signals";
+import { CAN_SUBMIT_KEY, SUBMIT_NOTE_KEY, submitNoteSchema, type SubmitNote } from "@/domain/submit-now";
+import type { EeoKeyring } from "@/lib/eeo-crypto";
+import { draftView } from "@/lib/tailor-view";
+
+export interface SubmitState {
+  status: ApplicationStatus;
+  failureCode: string | null;
+  humanActionReason: string | null;
+  attemptCount: number;
+  company: string;
+  role: string;
+  /** The current handoff's worker can press Submit for this form. */
+  canSubmit: boolean;
+  /** Submit was already pressed once on this application. */
+  pressed: boolean;
+  /** How the last tap of this handoff ended, when it did not submit. */
+  note: SubmitNote | null;
+}
+
+export async function getSubmitState(db: Db, userId: string, applicationId: string): Promise<SubmitState | null> {
+  const [app] = await db
+    .select({
+      status: applications.status, failureCode: applications.failureCode, humanActionReason: applications.humanActionReason,
+      attemptCount: applications.attemptCount, company: applications.company, role: applications.role,
+    })
+    .from(applications)
+    .where(and(eq(applications.id, applicationId), eq(applications.userId, userId)))
+    .limit(1);
+  if (!app) return null;
+  let canSubmit = false;
+  let note: SubmitNote | null = null;
+  if (app.status === "AWAITING_HUMAN") {
+    // Reached only through the owner-scoped row above. Newest first, back to the current handoff.
+    const events = await db
+      .select({ from: applicationEvents.fromStatus, to: applicationEvents.toStatus, metadata: applicationEvents.metadata })
+      .from(applicationEvents)
+      .where(eq(applicationEvents.applicationId, applicationId))
+      .orderBy(desc(applicationEvents.createdAt))
+      .limit(30);
+    for (const e of events) {
+      const meta = (e.metadata ?? {}) as Record<string, unknown>;
+      if (e.to === "AWAITING_HUMAN" && e.from !== "AWAITING_HUMAN") {
+        canSubmit = meta[CAN_SUBMIT_KEY] === true;
+        break;
+      }
+      note ??= submitNoteSchema.safeParse(meta[SUBMIT_NOTE_KEY]).data ?? null;
+    }
+  }
+  const pressed = (await getAutoSubmitAttempt(db, applicationId)) !== null;
+  return { ...app, canSubmit, pressed, note };
+}
+
+export interface ReadyView extends SubmitState {
+  /** Null when the job feed does not know the posting. */
+  fit: number | null;
+  report: RunReport | null;
+  /** Only when an approved tailored version is what is on the form. */
+  tailored: { allVerified: boolean; needsLook: number; ownClaims: number } | null;
+}
+
+async function fitFor(db: Db, userId: string, applicationId: string, now: Date): Promise<number | null> {
+  const copies = await db
+    .select({ posting: jobPostings })
+    .from(applications)
+    .innerJoin(jobPostings, eq(jobPostings.urlNormalized, applications.jobUrlNormalized))
+    .where(and(eq(applications.id, applicationId), eq(applications.userId, userId)));
+  const posting = (copies.find((c) => c.posting.closedAt === null) ?? copies[0])?.posting;
+  if (!posting) return null;
+  const [criteria, profile] = await Promise.all([getJobCriteria(db, userId), getFitProfile(db, userId, now)]);
+  if (!criteria || !profile) return null;
+  const signals = jobSignalsSchema.safeParse(posting.signals);
+  return scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile).score;
+}
+
+async function tailoredBadge(db: Db, userId: string, applicationId: string): Promise<ReadyView["tailored"]> {
+  const [row, state, subject] = await Promise.all([
+    getLatestTailored(db, userId, applicationId),
+    getTailoringState(db, userId, applicationId),
+    getTailorSubject(db, userId, applicationId),
+  ]);
+  if (row?.status !== "APPROVED" || !subject || (state?.resumeUsed !== "TAILORED" && state?.resumeUsed !== "SWAPPED")) return null;
+  const { allVerified, needsLook, ownClaims } = draftView(row, subject.source, subject.company).verification;
+  return { allVerified, needsLook, ownClaims };
+}
+
+export async function getReadyView(db: Db, userId: string, applicationId: string, keyring: EeoKeyring | null, now = new Date()): Promise<ReadyView | null> {
+  const state = await getSubmitState(db, userId, applicationId);
+  if (!state) return null;
+  const [fit, report, tailored] = await Promise.all([
+    fitFor(db, userId, applicationId, now),
+    getRunReport(db, userId, applicationId, keyring),
+    tailoredBadge(db, userId, applicationId),
+  ]);
+  return { ...state, fit, report, tailored };
+}
+
+export type SubmitOffer = { offer: true } | { offer: false; why: string };
+
+/** Whether "Submit" may be offered. The worker reads the form again before it presses anything. */
+export function submitOffer(s: Pick<SubmitState, "status" | "humanActionReason" | "canSubmit" | "pressed">, report: RunReport | null): SubmitOffer {
+  const no = (why: string): SubmitOffer => ({ offer: false, why });
+  if (s.status !== "AWAITING_HUMAN" || s.humanActionReason !== "FINAL_REVIEW") return no("This application isn't waiting at the final review.");
+  if (s.pressed) return no("Submit was already pressed once. Check your email before pressing it again.");
+  if (!s.canSubmit) return no("Submit this one in the live view.");
+  if (!report?.readable) return no("The filled answers can't be read, so check the form in the live view.");
+  const left = requiredLeft(report.view);
+  if (left > 0) return no(`${left} required ${left === 1 ? "field is" : "fields are"} still empty.`);
+  return { offer: true };
+}

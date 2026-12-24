@@ -1,7 +1,7 @@
 import { runSignal, type RunSignal } from "@/queue/signals";
 import type { PageLike } from "./automation/types";
 
-export type HumanOutcome = "RESOLVED" | "RESUME" | "CANCEL" | "TIMEOUT" | "ABORTED";
+export type HumanOutcome = "RESOLVED" | "RESUME" | "CANCEL" | "TIMEOUT" | "ABORTED" | "RELEASED" | "SUBMITTED";
 
 export interface WaitDeps {
   /** Blocking read of new signals after `lastId`; returns parsed signals and the new cursor. */
@@ -12,12 +12,18 @@ export interface WaitDeps {
   timeoutMs: number;
   /** Ends the wait (TIMEOUT) sooner once this long has passed with no activity. `timeoutMs` stays the hard limit. */
   idle?: { ms: number; lastActivityAt(): number };
+  /** Asked on every poll. True = the run was parked to free its runner; ends the wait with RELEASED. */
+  release?(): Promise<boolean>;
   signal: AbortSignal;
   startId: string;
   pollMs?: number;
   now?: () => number;
   /** A SWAP_RESUME signal. Awaited, so two swaps never overlap. */
   onSwapResume?(tailoredResumeId: string): Promise<void>;
+  /** A SUBMIT_NOW signal. True = the site confirmed the submission, which ends the wait with SUBMITTED. */
+  onSubmitNow?(signal: Extract<RunSignal, { kind: "SUBMIT_NOW" }>): Promise<boolean>;
+  /** A FILL_FIELD signal (inline fix). Awaited, so the page only ever takes one at a time. */
+  onFillField?(signal: Extract<RunSignal, { kind: "FILL_FIELD" }>): Promise<void>;
   /**
    * The user's answer to a Workday account prompt. Present only on that handoff; true when the choice was accepted
    * (their own run, the tenant the handoff named), which ends the wait like Resume.
@@ -26,8 +32,9 @@ export interface WaitDeps {
 }
 
 /**
- * While a human acts, automation is READ-ONLY: it only polls the page and listens for signals. The single exception is
- * a resume swap the user asked for (SWAP_RESUME).
+ * While a human acts, automation is READ-ONLY: it only polls the page and listens for signals. The three exceptions are
+ * things the user asked for: a resume swap (SWAP_RESUME), filling one field they answered (FILL_FIELD) and pressing
+ * Submit for them (SUBMIT_NOW).
  * Signals for other attempts are ignored.
  */
 export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
@@ -47,6 +54,8 @@ export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
       if (s.kind === "CANCEL") return "CANCEL";
       if (s.kind === "RESUME") return "RESUME";
       if (s.kind === "SWAP_RESUME") await d.onSwapResume?.(s.tailoredResumeId);
+      if (s.kind === "FILL_FIELD") await d.onFillField?.(s);
+      if (s.kind === "SUBMIT_NOW" && (await d.onSubmitNow?.(s))) return "SUBMITTED";
       if ((s.kind === "CREATE_ACCOUNT" || s.kind === "USE_SAVED_ACCOUNT") && d.onAccountChoice?.(s)) return "RESUME";
     }
     try {
@@ -54,6 +63,7 @@ export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
     } catch {
       /* page may be mid-navigation; try again */
     }
+    if (await d.release?.()) return "RELEASED";
   }
   return "TIMEOUT";
 }

@@ -3,17 +3,18 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import type { Db } from "@/db/application-transitions";
 import { getFitProfile, getJobCriteria } from "@/db/jobs";
+import { getOvernightSettings } from "@/db/overnight-settings";
 import { listPrepared, type PreparedItem } from "@/db/prepared";
 import { getReviewQueue } from "@/db/review-queue";
 import { getRunReport, type RunReport } from "@/db/run-reports";
 import { applications, jobPostings, tailoredResumes } from "@/db/schema";
-import { mergeBatch, type BatchEntry } from "@/domain/batch-review";
+import { isFromLastNight, mergeBatch, morningStack, type BatchEntry, type BatchSort } from "@/domain/batch-review";
 import { scoreFit } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { detectAts } from "@/domain/job-url";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 
-/** Cards loaded at once, oldest first. The rest move up as these are dealt with. */
+/** Cards loaded at once, in the chosen order. The rest move up as these are dealt with. */
 export const BATCH_LIMIT = 50;
 
 export interface BatchCard extends BatchEntry {
@@ -25,11 +26,13 @@ export interface BatchCard extends BatchEntry {
   /** The worker's handoff note, including why it was not submitted automatically. Waiting cards only. */
   detail: string | null;
   prepared: PreparedItem | null;
+  postingClosed: boolean;
 }
 
 export interface Batch {
   cards: BatchCard[];
   total: number;
+  sort: BatchSort;
 }
 
 async function entries(db: Db, userId: string): Promise<{ all: BatchEntry[]; prepared: PreparedItem[] }> {
@@ -46,40 +49,50 @@ function withoutEeoValues(report: RunReport | null): RunReport | null {
   return { ...report, view: { ...v, needsYou: strip(v.needsYou), ai: strip(v.ai), filled: strip(v.filled), autoAck: strip(v.autoAck), skipped: strip(v.skipped) } };
 }
 
-export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | null, now = new Date()): Promise<Batch> {
+/** `wanted` absent: the morning stack when something was parked last night, else oldest first. */
+export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | null, now = new Date(), wanted?: BatchSort): Promise<Batch> {
   const { all, prepared } = await entries(db, userId);
-  const shown = all.slice(0, BATCH_LIMIT);
-  if (shown.length === 0) return { cards: [], total: 0 };
-  const ids = shown.map((e) => e.id);
+  const overnight = await getOvernightSettings(db, userId);
+  const sort: BatchSort = wanted ?? (prepared.some((p) => isFromLastNight(overnight, p.preparedAt, now)) ? "morning" : "oldest");
+  if (all.length === 0) return { cards: [], total: 0, sort };
 
   const apps = await db
     .select({ id: applications.id, jobUrl: applications.jobUrl, key: applications.jobUrlNormalized })
     .from(applications)
-    .where(and(eq(applications.userId, userId), inArray(applications.id, ids)));
+    .where(and(eq(applications.userId, userId), inArray(applications.id, all.map((e) => e.id))));
   const postings = await db
     .select()
     .from(jobPostings)
     .where(inArray(jobPostings.urlNormalized, apps.map((a) => a.key)));
-  const tailored = await db
-    .select({ applicationId: tailoredResumes.applicationId, status: tailoredResumes.status })
-    .from(tailoredResumes)
-    .where(and(eq(tailoredResumes.userId, userId), inArray(tailoredResumes.applicationId, ids)))
-    .orderBy(desc(tailoredResumes.createdAt));
   const [criteria, profile] = postings.length > 0 ? await Promise.all([getJobCriteria(db, userId), getFitProfile(db, userId, now)]) : [null, null];
 
-  const cards: BatchCard[] = [];
-  for (const entry of shown) {
+  // Ranked before the limit, so the best cards are never cut off.
+  const ranked = all.flatMap((entry) => {
     const app = apps.find((a) => a.id === entry.id);
-    if (!app) continue;
-    const posting = postings.find((p) => p.urlNormalized === app.key);
+    if (!app) return [];
+    const copies = postings.filter((p) => p.urlNormalized === app.key);
+    // Closed only when no copy of the posting is still open.
+    const posting = copies.find((p) => p.closedAt === null) ?? copies[0];
     let fit: number | null = null;
     if (posting && criteria && profile) {
       const signals = jobSignalsSchema.safeParse(posting.signals);
       fit = scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile).score;
     }
+    return [{ ...entry, app, fit, posting: posting ? { postedAt: posting.postedAt, lastSeenAt: posting.lastSeenAt, closed: posting.closedAt !== null } : null }];
+  });
+  const shown = (sort === "morning" ? morningStack(ranked, now) : ranked).slice(0, BATCH_LIMIT);
+  const tailored = await db
+    .select({ applicationId: tailoredResumes.applicationId, status: tailoredResumes.status })
+    .from(tailoredResumes)
+    .where(and(eq(tailoredResumes.userId, userId), inArray(tailoredResumes.applicationId, shown.map((e) => e.id))))
+    .orderBy(desc(tailoredResumes.createdAt));
+
+  const cards: BatchCard[] = [];
+  for (const { app, posting, fit, ...entry } of shown) {
     const summary = entry.kind === "waiting" ? await getOwnedLiveSummary(db, userId, entry.id) : null;
     cards.push({
       ...entry,
+      postingClosed: posting?.closed ?? false,
       ats: URL.canParse(app.jobUrl) ? detectAts(new URL(app.jobUrl)) : null,
       fit,
       report: withoutEeoValues(await getRunReport(db, userId, entry.id, keyring)),
@@ -88,5 +101,5 @@ export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | nul
       prepared: prepared.find((p) => p.id === entry.id) ?? null,
     });
   }
-  return { cards, total: all.length };
+  return { cards, total: all.length, sort };
 }

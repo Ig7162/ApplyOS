@@ -1,4 +1,8 @@
 /** Batch review mode (/review/batch): queue order, position keeping, keys and swipes. Pure. */
+import type { HumanReason } from "./application-transition";
+import { nightOf } from "./overnight";
+
+type Window = Parameters<typeof nightOf>[0];
 
 export interface BatchEntry {
   id: string;
@@ -33,6 +37,52 @@ export function mergeBatch(waiting: readonly WaitingSource[], prepared: readonly
     ...prepared.map(({ id, company, role, preparedAt }) => ({ id, company, role, kind: "prepared" as const, since: preparedAt })),
   ];
   return all.sort((a, b) => a.since.getTime() - b.since.getTime() || a.id.localeCompare(b.id));
+}
+
+export type BatchSort = "morning" | "oldest";
+
+const DAY_MS = 24 * 60 * 60_000;
+
+/** Parked during an overnight window in the last day. */
+export function isFromLastNight(w: Window & { enabled: boolean }, preparedAt: Date, now: Date): boolean {
+  return w.enabled && now.getTime() - preparedAt.getTime() < DAY_MS && nightOf(w, preparedAt) !== null;
+}
+
+export interface RankInput extends BatchEntry {
+  /** Null when the job feed does not know the posting. */
+  fit: number | null;
+  posting: { postedAt: Date | null; lastSeenAt: Date; closed: boolean } | null;
+}
+
+/** An open posting still listed lately but posted long ago may close soon: a few points on top of fit. */
+export function closingSoonBoost(posting: RankInput["posting"], now: Date): number {
+  if (!posting || posting.closed || !posting.postedAt || now.getTime() - posting.lastSeenAt.getTime() > 2 * DAY_MS) return 0;
+  const days = (now.getTime() - posting.postedAt.getTime()) / DAY_MS;
+  return days >= 21 ? 10 : days >= 14 ? 5 : 0;
+}
+
+/** An unknown fit counts as middling. */
+const UNKNOWN_FIT = 50;
+
+/** Closed postings last; then fit plus the closing-soon points; then oldest. */
+export function morningStack<T extends RankInput>(cards: readonly T[], now: Date): T[] {
+  const rank = (c: T) => (c.fit ?? UNKNOWN_FIT) + closingSoonBoost(c.posting, now);
+  return [...cards].sort(
+    (a, b) =>
+      Number(a.posting?.closed ?? false) - Number(b.posting?.closed ?? false) ||
+      rank(b) - rank(a) ||
+      a.since.getTime() - b.since.getTime() ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+/** What is left for the user, in plain words. */
+export function whatsLeft(reason: HumanReason | null, needs: readonly string[]): string {
+  if (reason === "CAPTCHA") return "CAPTCHA to solve";
+  if (reason === "LOGIN_REQUIRED") return "Sign-in needed";
+  if (reason === "WORKDAY_ACCOUNT") return "Workday account to approve";
+  if (needs.length > 0) return needs.length === 1 ? "1 question" : `${needs.length} questions`;
+  return reason === "UNKNOWN_FIELD" ? "Questions to answer" : "Final review";
 }
 
 /** Where to be after the list changed: the same card, else whatever now sits where it was. -1 when empty. */

@@ -7,6 +7,7 @@ import { ReviewPanel } from "./review-panel";
 import { RunStepsProvider } from "./run-steps";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }), useSearchParams: () => new URLSearchParams(), usePathname: () => "/" }));
+vi.mock("@/app/applications/[id]/live/inline-fix-actions", () => ({ getInlineFixStateAction: vi.fn(), submitInlineFixAction: vi.fn() }));
 vi.mock("@/app/applications/[id]/live/actions", () => ({ getLiveStatusAction: vi.fn(), issueViewerTokenAction: vi.fn(), sendRunSignalAction: vi.fn() }));
 
 const viewer = (status: "RUNNING" | "AWAITING_HUMAN" | "SUBMITTED" | "FAILED", failureCode: string | null = null) =>

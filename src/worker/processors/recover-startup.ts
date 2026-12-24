@@ -90,7 +90,7 @@ export async function recoverLostRuns(d: RecoverDeps, only?: (app: RecoverApp & 
   for (const a of actions) {
     try {
       if (a.kind === "SUBMITTED") {
-        await transitionApplication(d.db, { id: a.id, from: a.from, to: "SUBMITTED", actor: "SYSTEM", expectedAttempt: a.attempt, message: "Submitted automatically", onCommitted: publish });
+        await transitionApplication(d.db, { id: a.id, from: a.from, to: "SUBMITTED", actor: "SYSTEM", expectedAttempt: a.attempt, message: "Submitted (the site confirmed it)", onCommitted: publish });
         continue;
       }
       const from = a.kind === "FAIL" ? a.from : "RUNNING";

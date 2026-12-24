@@ -16,6 +16,9 @@ import { getFitProfile, getJobCriteria, listJobMatches } from "@/db/jobs";
 import { listPrepared } from "@/db/prepared";
 import { countSubmittedSince, getReviewCardDetails, getReviewQueue } from "@/db/review-queue";
 import { getWorkdayPrompt } from "@/db/workday-accounts";
+import { loadForecasts } from "@/db/question-forecast";
+import { UpcomingQuestions } from "@/components/live/upcoming-questions";
+import { reportKeyring } from "@/lib/report-keyring";
 import { mergeBatch } from "@/domain/batch-review";
 import { FRESH_WINDOW_MS, freshnessOf, postedLabel } from "@/domain/freshness";
 import { scoreFit } from "@/domain/job-match";
@@ -61,6 +64,17 @@ async function ReviewContent() {
   for (const a of queue.awaiting.filter((x) => x.reason === "WORKDAY_ACCOUNT")) {
     const prompt = await getWorkdayPrompt(db, userId, a.id);
     if (prompt) prompts.set(a.id, <WorkdayCard key={prompt.handoffId} applicationId={a.id} prompt={prompt} canCreate={canCreate} />);
+  }
+  for (const [id, questions] of await loadForecasts(db, userId, queue.awaiting.map((a) => a.id), reportKeyring())) {
+    prompts.set(id, (
+      <>
+        {prompts.get(id)}
+        <details className="w-full">
+          <summary className="tap cursor-pointer text-sm font-medium">Questions coming up ({questions.length})</summary>
+          <UpcomingQuestions applicationId={id} questions={questions} />
+        </details>
+      </>
+    ));
   }
   const batch = mergeBatch(queue.awaiting, prepared).length;
   const notify = queue.awaiting.map((a) => ({ key: `${a.id}:${a.waitingSince?.getTime() ?? 0}`, title: `${a.role} at ${a.company}` }));

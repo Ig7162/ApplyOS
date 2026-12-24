@@ -1,26 +1,36 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { BulletApply } from "@/app/resume-tailor/actions";
 import { buttonClass } from "@/components/ui/button";
 import { fieldClass } from "@/components/ui/field";
 import type { BulletCheck } from "@/domain/claim-verification";
-import type { LintIssue } from "@/domain/resume-lint";
+import { isBypassable, type ClaimRef, type LintIssue } from "@/domain/resume-lint";
 import type { TailoredBullet } from "@/domain/resume-tailor";
 import { lintChip } from "@/domain/lint-copy";
 import { diffWords, type DiffPart } from "@/domain/word-diff";
 import type { Proposal } from "@/lib/rewrite-proposals";
+import { claimRef, KeepClaim } from "./confirm-claims";
+import { OwnFact } from "./own-fact";
 import { VerifiedChip } from "./verification";
 
 const small = (pressed = false) =>
   `inline-flex min-h-11 items-center rounded-[10px] border px-3 text-sm disabled:opacity-60 ${pressed ? "border-primary bg-soft font-semibold text-link" : "border-line-strong bg-card text-secondary-ink"}`;
 
-export function Chips({ issues }: { issues: LintIssue[] }) {
+export function Chips({ issues, onKeep, disabled, fix }: {
+  issues: LintIssue[];
+  onKeep?: (claim: ClaimRef) => void;
+  disabled?: boolean;
+  /** The "Apply it" control of a finding that has one. */
+  fix?: (issue: LintIssue) => ReactNode;
+}) {
   if (issues.length === 0) return null;
   return (
     <ul className="flex flex-col gap-1">
       {issues.map((issue, i) => {
         const chip = lintChip(issue);
         const error = chip.severity === "error";
+        const ref = isBypassable(issue) ? claimRef(issue) : null;
         return (
           <li key={i} className="text-xs">
             <details open={error}>
@@ -32,6 +42,8 @@ export function Chips({ issues }: { issues: LintIssue[] }) {
               </summary>
               <p className="pt-1 text-muted">{chip.detail}</p>
             </details>
+            {ref && onKeep ? <KeepClaim message={issue.message} disabled={disabled} onConfirm={() => onKeep(ref)} /> : null}
+            {fix?.(issue)}
           </li>
         );
       })}
@@ -79,6 +91,8 @@ export interface BulletActions {
   rewrite(at: string): void;
   remove(at: string): void;
   resolve(at: string, accept: boolean): void;
+  keep(claim: ClaimRef): void;
+  apply(change: BulletApply): void;
 }
 
 /** One bullet: the original beside what will be printed, with its findings right under it. */
@@ -121,7 +135,12 @@ export function BulletRow({ at, bullet, check, pending, issues, proposal, busy, 
             <p className="pt-1 text-xs text-warn-ink">Kept your wording: the rewrite dropped {bullet.dropped.join(", ")}.</p>
           ) : !editing && isOriginal ? (
             <p className="pt-1 text-xs text-muted">
-              Unchanged. {bullet.modelText === bullet.original ? "The AI kept your wording. Rewrite this bullet to aim it at the job." : "You chose your original wording."}
+              {bullet.modelText === bullet.original ? "The AI kept your wording." : "Unchanged. You chose your original wording."}
+              {bullet.modelText === bullet.original ? (
+                <button type="button" className={`${small()} ml-2`} disabled={busy || writing || pending !== undefined} onClick={() => actions.rewrite(at)}>
+                  Unchanged — rewrite this bullet
+                </button>
+              ) : null}
             </p>
           ) : null}
           {editing && text.trim() === "" ? <p className="text-xs text-warn-ink">An empty bullet is not saved. Use Remove to drop it.</p> : null}
@@ -158,7 +177,19 @@ export function BulletRow({ at, bullet, check, pending, issues, proposal, busy, 
         )}
       </div>
       <VerifiedChip check={check} saving={pending !== undefined} />
-      <Chips issues={issues} />
+      <Chips
+        issues={issues}
+        onKeep={actions.keep}
+        disabled={busy || pending !== undefined}
+        fix={(issue) => {
+          const off = busy || writing || pending !== undefined;
+          if (issue.code === "missing_metric") return <OwnFact question="What was the number?" example="cutting triage time by 30%" needsNumber disabled={off} bullet={text} onApply={(words) => actions.apply({ kind: "append", at, text: words })} />;
+          if (issue.code === "missing_tech") return <OwnFact question="Which tool did you use?" example="using Python" disabled={off} bullet={text} onApply={(words) => actions.apply({ kind: "append", at, text: words })} />;
+          if (issue.code === "weak_verb") return <button type="button" className={small()} disabled={off} onClick={() => actions.rewrite(at)}>Rewrite this bullet</button>;
+          if (issue.code === "dropped_number") return <button type="button" className={small()} disabled={off} onClick={() => actions.apply({ kind: "original", at })}>Apply it: use your wording</button>;
+          return null;
+        }}
+      />
       {proposal?.status === "READY" && proposal.text ? (
         <div role="status" className="flex flex-col gap-2 rounded-[10px] border border-line-strong bg-soft p-3">
           <p className="text-xs font-semibold">Suggested rewrite (checked against your data)</p>
@@ -167,7 +198,7 @@ export function BulletRow({ at, bullet, check, pending, issues, proposal, busy, 
           </p>
           <div className="flex gap-2">
             <button type="button" className={small(true)} disabled={busy} onClick={() => actions.resolve(at, true)}>
-              Use it
+              Apply it
             </button>
             <button type="button" className={small()} disabled={busy} onClick={() => actions.resolve(at, false)}>
               Keep mine

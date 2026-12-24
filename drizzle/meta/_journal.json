@@ -155,6 +155,20 @@
       "when": 1798072263277,
       "tag": "0021_rare_mac_gargan",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798080417851,
+      "tag": "0022_low_thunderball",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798081886991,
+      "tag": "0023_one_link_done",
+      "breakpoints": true
     }
   ]
 }

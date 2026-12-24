@@ -84,6 +84,14 @@ export function nightOf(w: Window, now: Date): string | null {
   return minute < w.endMinute ? dayBefore(day) : null;
 }
 
+/**
+ * Inside the window a handoff parks the form at once instead of waiting, so the night keeps moving. Not for a run the
+ * user is attending (they answered it, or opened it from a prepared one): that one waits for them as usual.
+ */
+export function parksAtHandoff(s: Window & { enabled: boolean }, now: Date, attended: boolean): boolean {
+  return s.enabled && !attended && nightOf(s, now) !== null;
+}
+
 /** Counts only: nothing here names a company or a role. */
 export interface NightCounts {
   filled: number;

@@ -4,8 +4,8 @@ import { getPostingText } from "@/db/ats-mirror";
 import type { Db } from "@/db/application-transitions";
 import { getFitProfile, getJobCriteria } from "@/db/jobs";
 import { applications } from "@/db/schema";
-import { getApprovedTailoredId, getProfileFacts, getTailoredById } from "@/db/tailored-resumes";
-import { simResumeFromSource, simResumeFromTailored, simulateFit, type FitSim, type SimResume } from "@/domain/job-fit-sim";
+import { getApprovedTailoredId, getLatestTailored, getProfileFacts, getTailoredById } from "@/db/tailored-resumes";
+import { simResumeFromSource, simResumeFromTailored, simulateFit, type FitSim, type Fix, type SimResume } from "@/domain/job-fit-sim";
 
 export interface FitVariant {
   id: "profile" | "tailored";
@@ -13,9 +13,16 @@ export interface FitVariant {
   sim: FitSim;
 }
 
+/** The tailored resume an "Apply it" would change, and the one fix for what it says now. */
+export interface FitDraft {
+  rowId: string;
+  version: number;
+  fix: Fix;
+}
+
 export type FitOutcome =
   /** The version that would be uploaded comes first. */
-  | { ok: true; variants: FitVariant[] }
+  | { ok: true; variants: FitVariant[]; draft?: FitDraft }
   | { ok: false; reason: "not_found" | "no_profile" | "no_posting" };
 
 export async function runJobFit(
@@ -24,10 +31,10 @@ export async function runJobFit(
   request: { applicationId?: string; posting?: string; title?: string },
   now: Date,
 ): Promise<FitOutcome> {
-  let application: { company: string; role: string } | null = null;
+  let application: { company: string; role: string; status: string } | null = null;
   if (request.applicationId) {
     const [row] = await db
-      .select({ company: applications.company, role: applications.role })
+      .select({ company: applications.company, role: applications.role, status: applications.status })
       .from(applications)
       .where(and(eq(applications.id, request.applicationId), eq(applications.userId, userId)))
       .limit(1);
@@ -60,5 +67,8 @@ export async function runJobFit(
   if (tailored) {
     variants.unshift({ id: "tailored", label: "Approved tailored resume", sim: run(simResumeFromTailored(profile.source.basics.fullName, tailored.content)) });
   }
-  return { ok: true, variants };
+  const latest = application && application.status !== "SUBMITTED" ? await getLatestTailored(db, userId, request.applicationId!) : null;
+  if (!latest || latest.status === "REJECTED") return { ok: true, variants };
+  const { fix } = run(simResumeFromTailored(profile.source.basics.fullName, latest.content));
+  return { ok: true, variants, draft: { rowId: latest.id, version: latest.updatedAt.getTime(), fix } };
 }

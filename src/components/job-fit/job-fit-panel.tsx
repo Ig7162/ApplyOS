@@ -10,7 +10,7 @@ export async function JobFitPanel({ userId, applicationId }: { userId: string; a
     <section aria-labelledby="job-fit" className="flex flex-col gap-3">
       <h2 id="job-fit" className="text-lg font-semibold">Job fit</h2>
       {outcome.ok ? (
-        <JobFitReport variants={outcome.variants} />
+        <JobFitReport variants={outcome.variants} request={{ applicationId, title: "", posting: "" }} draft={outcome.draft} />
       ) : (
         <p className="text-sm text-muted">
           {outcome.reason === "no_profile" ? "Add your resume details on your profile to see this." : "No job description was captured for this application."}{" "}

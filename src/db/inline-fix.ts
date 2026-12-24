@@ -1,0 +1,68 @@
+/** Inline fixes on a PREPARED application: the answer is saved for "Open & finish". Scoped by `userId`. */
+import { and, eq } from "drizzle-orm";
+import type { Db } from "@/db/application-transitions";
+import { getRunReport, saveRunReport } from "@/db/run-reports";
+import { applications, preparedApplications } from "@/db/schema";
+import { reportEntry } from "@/domain/fill-report";
+import { normalizeLabel } from "@/domain/form-field-mapping";
+import { checkFixValues, inlineFix } from "@/domain/inline-fix";
+import { preparedAnswerSchema } from "@/domain/prepared";
+import type { EeoKeyring } from "@/lib/eeo-crypto";
+import { decryptPrepared, encryptPrepared } from "@/lib/prepared-crypto";
+
+export type PreparedFix =
+  | { ok: true; label: string; kind: string; values: string[]; options: string[] | undefined }
+  | { ok: false; reason: "no_key" | "not_pending" | "invalid" };
+
+export async function savePreparedFix(
+  db: Db,
+  userId: string,
+  applicationId: string,
+  input: { label: string; values: readonly string[]; at: string },
+  keyring: EeoKeyring | null,
+): Promise<PreparedFix> {
+  if (!keyring) return { ok: false, reason: "no_key" };
+  return db.transaction(async (tx): Promise<PreparedFix> => {
+    // Locked: two answers at once, or "Open & finish" in between, must not lose one.
+    const [app] = await tx
+      .select({ attempt: applications.attemptCount })
+      .from(applications)
+      .where(and(eq(applications.id, applicationId), eq(applications.userId, userId), eq(applications.status, "FAILED"), eq(applications.failureCode, "PREPARED")))
+      .for("update");
+    const mine = and(eq(preparedApplications.applicationId, applicationId), eq(preparedApplications.userId, userId));
+    const [row] = await tx.select().from(preparedApplications).where(mine);
+    const report = app && row ? await getRunReport(tx, userId, applicationId, keyring) : null;
+    if (!app || !row || !report?.readable) return { ok: false, reason: "not_pending" };
+    const { needsYou, ai, filled, autoAck, skipped } = report.view;
+    const entries = [...needsYou, ...ai, ...filled, ...autoAck, ...skipped];
+    const entry = entries.find((e) => e.label === input.label);
+    const fix = entry ? inlineFix(entry, entries) : null;
+    if (!entry || !fix) return { ok: false, reason: "not_pending" };
+    const values = checkFixValues(fix, input.values);
+    const answer = preparedAnswerSchema.safeParse({ labelKey: normalizeLabel(entry.label), kind: entry.kind, values, origin: "you" });
+    if (!values || !answer.success) return { ok: false, reason: "invalid" };
+
+    const before = row.answers === null ? [] : decryptPrepared(row.answers, { userId, applicationId }, keyring);
+    // Unreadable answers are never overwritten.
+    if (!before) return { ok: false, reason: "no_key" };
+    const answers = [...before.filter((a) => a.labelKey !== answer.data.labelKey || a.kind !== answer.data.kind), answer.data];
+    await tx
+      .update(preparedApplications)
+      .set({
+        answers: encryptPrepared(answers, { userId, applicationId }, keyring),
+        needs: row.needs.filter((n) => n !== entry.label),
+        // The user has had a say in this form, so it is never submitted without them.
+        humanTouched: true,
+        autoEligible: false,
+        // Retention counts from the last answer written.
+        createdAt: new Date(),
+      })
+      .where(mine);
+    const saved = reportEntry({
+      label: entry.label, kind: entry.kind, required: entry.required, outcome: "FILLED", source: "you", value: values,
+      fix: { state: "SAVED", at: input.at },
+    });
+    await saveRunReport(tx, { userId, applicationId, attempt: app.attempt, entries: entries.map((e) => (e === entry ? saved : e)) }, keyring);
+    return { ok: true, label: entry.label, kind: entry.kind, values, options: entry.options };
+  });
+}

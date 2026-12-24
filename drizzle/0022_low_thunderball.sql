@@ -1,0 +1,2 @@
+ALTER TABLE "user_settings" ADD COLUMN "free_slot_after_minutes" integer DEFAULT 2;--> statement-breakpoint
+ALTER TABLE "user_settings" ADD CONSTRAINT "user_settings_free_slot_range" CHECK ("user_settings"."free_slot_after_minutes" between 0 and 30);

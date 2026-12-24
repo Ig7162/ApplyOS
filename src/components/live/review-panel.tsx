@@ -1,6 +1,8 @@
 import type { RunReport } from "@/db/run-reports";
 import { formatReportCounts, requiredLeft, reviewSections, type FillReportEntry } from "@/domain/fill-report";
 import { CopyButton } from "./copy-button";
+import { inlineFix } from "@/domain/inline-fix";
+import { BUSY_NOTE, FAILED_NOTE, InlineFixForm } from "./inline-fix";
 
 const heading = "text-sm font-semibold";
 const list = "flex flex-col divide-y divide-line x";
@@ -24,7 +26,8 @@ function Section({ title, entries, children, danger }: { title: string; entries:
       <h3 className={`${heading} ${danger ? "text-danger-ink" : ""}`}>{title}</h3>
       <ul className={list}>
         {entries.map((e, i) => (
-          <li key={`${i}-${e.label}`} className="flex flex-col gap-1 p-3">
+          // Keyed by label (not place), so a half-typed answer stays with its field when the list changes.
+          <li key={`${e.label}-${entries.slice(0, i).filter((x) => x.label === e.label).length}`} className="flex flex-col gap-1 p-3">
             {children(e)}
           </li>
         ))}
@@ -34,7 +37,18 @@ function Section({ title, entries, children, danger }: { title: string; entries:
 }
 
 /** What the run filled, to read before pressing Submit. Server-rendered from an owner-scoped load. */
-export function ReviewPanel({ report, awaiting, submitted = false }: { report: RunReport | null; awaiting: boolean; submitted?: boolean }) {
+export function ReviewPanel({
+  report, awaiting, submitted = false, fix,
+}: {
+  report: RunReport | null;
+  awaiting: boolean;
+  submitted?: boolean;
+  /** Offers inline fixes: the run is waiting for the user, or the application is prepared. */
+  fix?: { applicationId: string; prepared: boolean } | undefined;
+}) {
+  const all = report?.readable ? [...report.view.needsYou, ...report.view.ai, ...report.view.filled, ...report.view.autoAck, ...report.view.skipped] : [];
+  // Saving for later needs the key; filling a live form does not.
+  const offer = fix && report?.readable && (awaiting || (fix.prepared && report.valuesStored)) ? fix : null;
   const sections = report?.readable ? reviewSections(report.view) : null;
   const done = awaiting && report?.readable === true && requiredLeft(report.view) === 0;
   return (
@@ -57,15 +71,29 @@ export function ReviewPanel({ report, awaiting, submitted = false }: { report: R
             </p>
           )}
           <Section title={submitted ? "Left blank" : "Needs you"} entries={sections.needsYou} danger={!submitted}>
-            {(e) => (
-              <p className={`break-words ${e.required && !submitted ? "text-danger-ink" : ""}`}>
-                {e.label}
-                <span className={muted}>
-                  {" "}
-                  ({e.required ? "required" : "optional"}, {e.outcome === "FAILED" ? "could not fill" : "left blank"})
-                </span>
-              </p>
-            )}
+            {(e) => {
+              const input = offer ? inlineFix(e, all) : null;
+              const last = e.fix?.state === "FAILED" || e.fix?.state === "BUSY" ? e.fix.state : undefined;
+              return (
+                <>
+                  <p className={`break-words ${e.required && !submitted ? "text-danger-ink" : ""}`}>
+                    {e.label}
+                    <span className={muted}>
+                      {" "}
+                      ({e.required ? "required" : "optional"}, {e.outcome === "FAILED" ? "could not fill" : "left blank"})
+                    </span>
+                  </p>
+                  {offer && input ? (
+                    <InlineFixForm applicationId={offer.applicationId} label={e.label} fix={input} prepared={offer.prepared} {...(last ? { last } : {})} />
+                  ) : offer && e.required ? (
+                    <>
+                      {last ? <p className="text-sm text-danger-ink">{last === "BUSY" ? BUSY_NOTE : FAILED_NOTE}</p> : null}
+                      <p className={muted}>Do this one in the browser.</p>
+                    </>
+                  ) : null}
+                </>
+              );
+            }}
           </Section>
           <Section title={submitted ? "AI wrote these" : "AI wrote these — read before submitting"} entries={report.view.ai}>
             {(e) => (
@@ -94,6 +122,8 @@ export function ReviewPanel({ report, awaiting, submitted = false }: { report: R
             {(e) => (
               <p className="break-words">
                 <span className="font-medium">{e.label}</span> → {e.value ?? <span className={muted}>(value not shown)</span>}
+                {e.fix?.state === "FILLED" ? <span className="text-link"> · Filled ✓</span> : null}
+                {e.fix?.state === "SAVED" ? <span className="text-link"> · Saved ✓, goes in when you open it</span> : null}
                 {SOURCES[e.source] ? <span className={muted}> · {SOURCES[e.source]}</span> : null}
               </p>
             )}

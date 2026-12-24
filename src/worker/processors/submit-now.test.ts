@@ -1,0 +1,245 @@
+/** "One link, done" through the run processor: the ready push, SUBMIT_NOW and the fast lane (PGlite, real Redis). */
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { eq } from "drizzle-orm";
+import { DelayedError } from "bullmq";
+import { Redis } from "ioredis";
+import pino from "pino";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { retryApplication, SubmitUnknownError } from "@/db/applications";
+import { getSubmitState } from "@/db/ready";
+import { applicationEvents, applications, submissions, users } from "@/db/schema";
+import { countAutoSubmitsToday } from "@/db/submissions";
+import { reportEntry } from "@/domain/fill-report";
+import { controlInputKey } from "@/lib/redis";
+import { LocalDiskStorage } from "@/lib/storage";
+import { createRunQueue, enqueueApplicationRun, sendRunSignal } from "@/queue/enqueue";
+import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
+import type { FormFiller, LocatorLike, PageLike, StepResult } from "../automation/types";
+import type { DockerClient } from "../docker/client";
+import { loadWorkerEnv } from "../env";
+import { processApplicationRun, type RunDeps } from "./application-run";
+
+const PORT = 7960 + Math.floor(Math.random() * 30);
+let redisProc: ChildProcess;
+let redis: Redis;
+let ctx: Awaited<ReturnType<typeof createTestDb>>;
+let db: TestDb;
+let dir: string;
+
+beforeAll(async () => {
+  redisProc = spawn("redis-server", ["--port", String(PORT), "--save", "", "--appendonly", "no"], { stdio: "ignore" });
+  redis = new Redis(`redis://127.0.0.1:${PORT}`, { maxRetriesPerRequest: null, retryStrategy: () => 100 });
+  await redis.ping();
+  ctx = await createTestDb();
+  db = ctx.db;
+  dir = await mkdtemp(path.join(tmpdir(), "applyos-now-"));
+});
+afterAll(async () => {
+  redis.disconnect();
+  redisProc.kill("SIGTERM");
+  await ctx.close();
+  await rm(dir, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  await db.delete(users);
+});
+
+const env = loadWorkerEnv({
+  DATABASE_URL: "postgres://x", REDIS_URL: `redis://127.0.0.1:${PORT}`, RUNNER_SECRET_KEY: "k".repeat(32),
+  HUMAN_WAIT_TIMEOUT_MS: "3000", RUN_TIMEOUT_MS: "60000", MAX_ACTIVE_RUNS: "1000", MAX_RUNNERS: "1000",
+} as never);
+
+const docker: DockerClient = {
+  createAndStart: async () => "cid-1",
+  waitHealthy: async () => {},
+  inspectRunner: async () => ({ status: "running", exitCode: null, oomKilled: false, logTail: "" }),
+  runnerAddress: async () => "172.30.0.5",
+  stopAndRemove: async () => {},
+  forceRemove: async () => {},
+  listManaged: async () => [],
+};
+
+interface Form {
+  after?: "confirm" | "nothing";
+  captcha?: boolean;
+  emptyRequired?: boolean;
+  submittable?: boolean;
+}
+
+function fakeRun(form: Form) {
+  const state = { clicks: 0, claimsAtClick: -1 };
+  const done = () => state.clicks > 0 && (form.after ?? "confirm") === "confirm";
+  const page = {
+    url: () => `https://job-boards.greenhouse.io/acme/jobs/1${done() ? "/confirmation" : ""}`,
+    content: async () => "<form></form>",
+    evaluate: async (fn: { name: string }) => (fn.name === "hasValidationErrors" ? false : fn.name === "visibleChallenge" ? true : undefined),
+    screenshot: async () => Buffer.from("jpeg"),
+    locator: (selector: string) => {
+      const captcha = form.captcha === true && /captcha|challenges/.test(selector);
+      const submit = selector.includes('button[type="submit"]');
+      return {
+        count: async () => (submit || captcha ? 1 : 0),
+        nth: () => ({
+          allTextContents: async () => ["Submit application"],
+          getAttribute: async () => null,
+          click: async () => {
+            state.claimsAtClick = (await db.select().from(submissions)).length;
+            state.clicks += 1;
+          },
+        }),
+      } as unknown as LocatorLike;
+    },
+  } as unknown as PageLike;
+  const filler: FormFiller = {
+    matches: () => true,
+    async *run(c): AsyncGenerator<StepResult> {
+      c.report?.(reportEntry({ label: "Resume", kind: "file", required: true, outcome: "FILLED", source: "profile" }));
+      yield {
+        kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: async (p) => p.url().endsWith("/confirmation"),
+        ...(form.submittable === false ? {} : {
+          submit: {
+            ats: "greenhouse" as const,
+            recheck: async () => [
+              { label: "Resume", kind: "file", required: true, filled: true, eeo: false },
+              ...(form.emptyRequired ? [{ label: "Why us?", kind: "text", required: true, filled: false, eeo: false }] : []),
+            ],
+          },
+        }),
+      };
+      yield { kind: "SUBMITTED" };
+    },
+  };
+  return { page, filler, state };
+}
+
+const waitFor = async (check: () => Promise<boolean>) => {
+  for (let i = 0; i < 300; i++) {
+    if (await check()) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error("timed out");
+};
+
+async function start(form: Form = {}, app: Partial<typeof applications.$inferInsert> = {}) {
+  const seeded = await seedApplication(db, app);
+  const f = fakeRun(form);
+  const push = vi.fn(async () => ({ sent: 1, removed: 0, failed: 0 }));
+  const deps: RunDeps = {
+    db, redis, createBlockingRedis: () => new Redis(`redis://127.0.0.1:${PORT}`, { maxRetriesPerRequest: null }),
+    docker, env, seccompProfileJson: "{}", filler: f.filler, storage: new LocalDiskStorage(dir), confirmTimeoutMs: 1000,
+    loadResume: async () => null, connectBrowser: async () => ({ page: async () => f.page, close: async () => {} }),
+    log: pino({ level: "silent" }), active: new Map(), push,
+  };
+  const done = processApplicationRun({ data: { applicationId: seeded.app.id, attempt: 0 } } as never, undefined, deps);
+  const load = async () => (await db.select().from(applications).where(eq(applications.id, seeded.app.id)))[0]!;
+  await waitFor(async () => (await load()).status === "AWAITING_HUMAN");
+  const tap = (userId = seeded.user.id, at = new Date().toISOString()) =>
+    sendRunSignal(redis, seeded.app.id, { kind: "SUBMIT_NOW", attempt: 0, actor: "USER", userId, at });
+  const state = () => getSubmitState(db, seeded.user.id, seeded.app.id);
+  return { ...seeded, ...f, deps, done, load, tap, state, push };
+}
+const rows = () => db.select().from(submissions);
+
+describe("the ready push", () => {
+  it.each([[true, { urgent: true }], [false, {}]])("fast lane %s", async (fastLane, extra) => {
+    const r = await start({}, { fastLane });
+    expect(r.push.mock.calls[0]).toEqual([
+      r.user.id,
+      { title: "Acme is ready — tap to review", body: "Engineer", url: `/applications/${r.app.id}/ready`, ...extra },
+    ]);
+    expect(await r.state()).toMatchObject({ canSubmit: true, pressed: false, note: null });
+    await r.done;
+  });
+});
+
+describe("SUBMIT_NOW", () => {
+  it("claims before the click, presses once and records the user as the source, with auto-submit off", async () => {
+    const r = await start();
+    await r.tap();
+    await r.tap();
+    await r.done;
+    expect((await r.load()).status).toBe("SUBMITTED");
+    const [row, ...others] = await rows();
+    expect(others).toEqual([]);
+    expect(row).toMatchObject({ auto: false, applicationId: r.app.id });
+    expect(row!.submittedAt).not.toBeNull();
+    expect(row!.beforeKey).toBeTruthy();
+    expect(row!.afterKey).toBeTruthy();
+    expect(await countAutoSubmitsToday(db, r.user.id)).toBe(0);
+    const events = await db.select().from(applicationEvents).where(eq(applicationEvents.applicationId, r.app.id));
+    expect(events.find((e) => e.toStatus === "SUBMITTED")).toMatchObject({ actor: "USER", message: "Submitted by you from the ready page" });
+  });
+
+  it.each([
+    ["a CAPTCHA", { captcha: true }, /CAPTCHA/],
+    ["an empty required field", { emptyRequired: true }, /Why us\?/],
+  ])("refuses on %s and clicks nothing", async (_name, form, why) => {
+    const r = await start(form);
+    await r.tap();
+    await waitFor(async () => (await r.state())?.note != null);
+    expect((await r.state())?.note).toMatchObject({ result: "BLOCKED", reasons: [expect.stringMatching(why)] });
+    await r.done;
+    expect(r.page.url()).not.toContain("confirmation");
+    expect(await rows()).toEqual([]);
+  });
+
+  it("does nothing for someone else's tap, or while the user is using the live view", async () => {
+    const r = await start();
+    await r.tap("00000000-0000-4000-8000-000000000000");
+    await redis.set(controlInputKey(r.app.id), String(Date.now()), "PX", 5000);
+    await r.tap();
+    await waitFor(async () => (await r.state())?.note != null);
+    expect((await r.state())?.note?.reasons[0]).toMatch(/live view/);
+    await r.done;
+    expect(await rows()).toEqual([]);
+  });
+
+  it("ends as SUBMIT_UNKNOWN after an unconfirmed press, with no second click and no plain retry", async () => {
+    const r = await start({ after: "nothing" });
+    await r.tap();
+    await waitFor(async () => (await r.state())?.note != null);
+    expect(await r.state()).toMatchObject({ status: "AWAITING_HUMAN", pressed: true, note: { result: "UNCONFIRMED" } });
+    await r.tap();
+    await r.done;
+    expect(r.page.url()).not.toContain("confirmation");
+    expect(await rows()).toHaveLength(1);
+    expect((await rows())[0]?.submittedAt).toBeNull();
+    expect(await r.load()).toMatchObject({ status: "FAILED", failureCode: "SUBMIT_UNKNOWN" });
+    await expect(retryApplication(db, r.user.id, r.app.id)).rejects.toBeInstanceOf(SubmitUnknownError);
+  });
+
+  it("is not offered when the form has no submit target", async () => {
+    const r = await start({ submittable: false });
+    expect((await r.state())?.canSubmit).toBe(false);
+    await r.tap();
+    await r.done;
+    expect(await rows()).toEqual([]);
+  });
+});
+
+describe("fast lane claim", () => {
+  it("is ahead of earlier normal jobs in the queue itself, under the application id", async () => {
+    const queue = createRunQueue(redis);
+    const first = await seedApplication(db);
+    const fast = await seedApplication(db, { fastLane: true });
+    await enqueueApplicationRun(queue, db, first.app.id, 0);
+    await enqueueApplicationRun(queue, db, fast.app.id, 0);
+    expect((await queue.getPrioritized()).map((j) => j.id)).toEqual([fast.app.id, first.app.id]);
+    await queue.obliterate({ force: true });
+    await queue.close();
+  });
+
+  it("a normal run leaves the runner to a queued fast one", async () => {
+    await seedApplication(db, { fastLane: true });
+    const normal = await seedApplication(db);
+    const moveToDelayed = vi.fn(async () => {});
+    const deps = { db, docker, env, log: pino({ level: "silent" }) } as unknown as RunDeps;
+    await expect(
+      processApplicationRun({ data: { applicationId: normal.app.id, attempt: 0 }, moveToDelayed } as never, "t", deps),
+    ).rejects.toBeInstanceOf(DelayedError);
+    expect(moveToDelayed).toHaveBeenCalledOnce();
+  });
+});

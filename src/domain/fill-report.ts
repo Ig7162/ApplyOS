@@ -12,11 +12,17 @@ export const REPORT_VALUE_MAX = 1000;
 /** AI answers are shown in full so the user can read them; a 150-word draft can pass 1000 characters. */
 export const REPORT_AI_VALUE_MAX = 2000;
 export const REPORT_MAX_ENTRIES = 300;
+export const REPORT_MAX_OPTIONS = 60;
+export const REPORT_OPTION_MAX = 300;
 
 export const fillOutcomeSchema = z.enum(["FILLED", "AI_FILLED", "AI_DRAFT", "SKIPPED", "NEEDS_YOU", "FAILED", "AUTO_ACK"]);
 export const fillSourceSchema = z.enum(["profile", "saved_answer", "past_answer", "eeo", "ai", "page", "you", "none"]);
 export type FillOutcome = z.infer<typeof fillOutcomeSchema>;
 export type FillSource = z.infer<typeof fillSourceSchema>;
+
+/** How the last inline fix of this field ended (domain/inline-fix.ts). `at` names the request it answers. */
+const fixSchema = z.object({ state: z.enum(["FILLED", "FAILED", "BUSY", "SAVED"]), at: z.string().max(40) });
+export type FixMark = z.infer<typeof fixSchema>;
 
 export const fillReportEntrySchema = z.object({
   label: z.string().max(REPORT_LABEL_MAX),
@@ -27,6 +33,9 @@ export const fillReportEntrySchema = z.object({
   value: z.string().max(REPORT_AI_VALUE_MAX).optional(),
   /** How sure the model was of a choice. Held in memory for the auto-submit gate only: `reportEntry` drops it, so it is never stored. */
   confidence: z.enum(["high", "medium", "low"]).optional(),
+  /** Option texts of a choice field left to the user (page text, never an answer). */
+  options: z.array(z.string().max(REPORT_OPTION_MAX)).max(REPORT_MAX_OPTIONS).optional(),
+  fix: fixSchema.optional(),
 });
 export type FillReportEntry = z.infer<typeof fillReportEntrySchema>;
 export const fillReportEntriesSchema = z.array(fillReportEntrySchema).max(REPORT_MAX_ENTRIES);
@@ -70,7 +79,7 @@ export function sanitizeReportValue(input: ReportValueInput): string | undefined
 }
 
 /** A validated, sanitized entry. Every filler builds its entries with this. */
-export function reportEntry(input: ReportValueInput & { required: boolean }): FillReportEntry {
+export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined }): FillReportEntry {
   const label = truncate(input.label.replace(/\s+/g, " ").trim(), REPORT_LABEL_MAX);
   // A rule only ever fills an agreement when the user opted in, so say so: the review lists these apart.
   const acks = input.outcome === "FILLED" && (input.source === "saved_answer" || input.source === "profile") ? ackCategories({ label: input.label }) : [];
@@ -82,6 +91,8 @@ export function reportEntry(input: ReportValueInput & { required: boolean }): Fi
     outcome: acks.length > 0 ? "AUTO_ACK" : input.outcome,
     source: acks.length > 0 ? "saved_answer" : input.source,
     ...(value !== undefined ? { value } : {}),
+    ...(input.options && (input.outcome === "NEEDS_YOU" || input.outcome === "FAILED") && !isEeoLabel(input.label) ? { options: input.options } : {}),
+    ...(input.fix ? { fix: input.fix } : {}),
   };
 }
 

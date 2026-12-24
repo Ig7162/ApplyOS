@@ -28,6 +28,7 @@ export function OvernightForm({ settings, held, lastNight, timeZones }: Props) {
       <h2 id="overnight-title" className="text-lg font-semibold">Overnight batch mode</h2>
       <div className="flex flex-col gap-2 text-sm text-muted">
         <p>ApplyOS works through jobs while you sleep and gives you a summary when the window ends.</p>
+        <p>Overnight it fills each form and saves it instead of waiting for you, so you review them all in the morning.</p>
         <p>
           It stops at review unless automatic submission is on, and then only for applications that pass its checks. It never
           solves CAPTCHAs or signs in for you; those wait for you. Your daily run limit still applies. During the window the

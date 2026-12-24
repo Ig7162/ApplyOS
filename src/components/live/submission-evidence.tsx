@@ -14,7 +14,7 @@ export async function SubmissionEvidence({ userId, applicationId }: { userId: st
   return (
     <section aria-labelledby="submission-title" className="flex flex-col gap-3">
       <h2 id="submission-title" className="text-lg font-semibold">
-        {row.submittedAt ? "Submitted automatically" : "Submit was pressed, but not confirmed"}
+        {!row.submittedAt ? "Submit was pressed, but not confirmed" : row.auto ? "Submitted automatically" : "Submitted"}
       </h2>
       <p className="text-sm text-muted">
         {row.submittedAt ? row.submittedAt.toLocaleString("en-US", { timeZone: "UTC" }) + " UTC" : "Check your email before submitting or retrying."}

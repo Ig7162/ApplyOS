@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nightOf, OVERNIGHT_DEFAULTS, overnightSettingsSchema, summaryText } from "./overnight";
+import { nightOf, OVERNIGHT_DEFAULTS, overnightSettingsSchema, summaryText, parksAtHandoff } from "./overnight";
 import { overnightMessage } from "./push-messages";
 
 const ny = OVERNIGHT_DEFAULTS; // 23:00–07:00 America/New_York
@@ -57,6 +57,21 @@ describe("overnight settings", () => {
   it("words the summary with counts only", () => {
     const counts = { filled: 5, submitted: 2, needsYou: 3, prepared: 1, failed: 4 };
     expect(summaryText(counts)).toBe("Overnight: 5 filled, 2 submitted, 3 need you (1 prepared)");
-    expect(overnightMessage(counts)).toEqual({ title: "ApplyOS", body: summaryText(counts), url: "/review" });
+    expect(overnightMessage({ ...counts, prepared: 0 })).toEqual({ title: "ApplyOS", body: summaryText({ ...counts, prepared: 0 }), url: "/review" });
+    expect(overnightMessage({ ...counts, prepared: 3 })).toEqual({ title: "ApplyOS", body: "3 applications ready to review", url: "/review/batch" });
+    expect(overnightMessage({ ...counts, prepared: 1 }).body).toBe("1 application ready to review");
+  });
+});
+
+describe("ready before you wake", () => {
+  const w = { enabled: true, startMinute: 23 * 60, endMinute: 7 * 60, timeZone: "America/New_York" };
+  const night = new Date("2026-12-23T23:30:00-05:00");
+  const day = new Date("2026-12-23T12:00:00-05:00");
+
+  it("parks at a handoff only inside the window, with the mode on and nobody attending", () => {
+    expect(parksAtHandoff(w, night, false)).toBe(true);
+    expect(parksAtHandoff(w, day, false)).toBe(false);
+    expect(parksAtHandoff(w, night, true)).toBe(false);
+    expect(parksAtHandoff({ ...w, enabled: false }, night, false)).toBe(false);
   });
 });

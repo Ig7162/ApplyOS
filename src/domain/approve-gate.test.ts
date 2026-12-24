@@ -15,7 +15,7 @@ describe("approveBlockedReason", () => {
   });
 
   it("blocks while the checks report an error, even after a preview", () => {
-    expect(approveBlockedReason({ status: "DRAFT", previewed: true, unsaved: false, errors: 1 })).toMatch(/Fix 1 error first/);
+    expect(approveBlockedReason({ status: "DRAFT", previewed: true, unsaved: false, errors: 1 })).toMatch(/Fix or confirm 1 error first/);
   });
 
   it("does not ask again for an already approved version", () => {

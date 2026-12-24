@@ -17,6 +17,8 @@ import { KnownLink } from "@/components/network/known-link";
 import { listApplications } from "@/db/applications";
 import { getOvernightSettings } from "@/db/overnight";
 import { listReportCounts } from "@/db/run-reports";
+import { loadForecasts } from "@/db/question-forecast";
+import { reportKeyring } from "@/lib/report-keyring";
 import { listSubmissions } from "@/db/submissions";
 import { listAutoTailored } from "@/db/tailored-resumes";
 import { PreparedActions } from "@/components/review/prepared-list";
@@ -55,6 +57,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const autoTailored = await listAutoTailored(db, userId, rows.map((r) => r.id));
   const known = await countContactsByCompany(db, userId, rows.map((r) => r.company));
   const counts = countStages(rows);
+  const upcoming = await loadForecasts(db, userId, rows.filter((r) => ["queued", "prepared"].includes(pipelineStage(r))).map((r) => r.id), reportKeyring());
   const shown = stage === "all" ? rows : rows.filter((r) => pipelineStage(r) === stage);
   return (
     <main className={pageClass}>
@@ -97,6 +100,9 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                           {formatReportCounts(report, r.status === "SUBMITTED")}
                         </Link>
                       ) : null}
+                      {upcoming.has(r.id) ? (
+                        <Link href={`/applications/${r.id}/live#upcoming`} className="tap text-xs text-link underline">Answer upcoming questions</Link>
+                      ) : null}
                     </div>
                   </div>
                   <Badge variant={badgeVariantFor(STAGE_BADGE[at])}>
@@ -125,7 +131,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                     </p>
                   ) : null}
                   {submission?.submittedAt ? (
-                    <Link href={`/applications/${r.id}/live`} className="tap w-full text-xs text-link underline">Submitted automatically · view screenshots</Link>
+                    <Link href={`/applications/${r.id}/live`} className="tap w-full text-xs text-link underline">{submission.auto ? "Submitted automatically" : "Submitted"} · view screenshots</Link>
                   ) : null}
                   {submission && r.status === "FAILED" ? (
                     <form action={retryApplicationAction} className="flex w-full flex-wrap items-center gap-3 text-xs">

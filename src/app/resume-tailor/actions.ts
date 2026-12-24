@@ -12,7 +12,9 @@ import { dailyCapMessage, withRunSlot } from "@/db/run-quota";
 import { getAutoSubmitAttempt } from "@/db/submissions";
 import { getLatestTailored, getProfileFacts, getTailoringState, rejectTailored, saveResumeFacts, saveTailorSettings, setTailoringState } from "@/db/tailored-resumes";
 import { cleanPostingText } from "@/domain/job-posting";
+import type { Apply } from "@/domain/draft-apply";
 import { resumeFactsSchema, workKey } from "@/domain/resume-facts";
+import type { ClaimRef } from "@/domain/resume-lint";
 import { logger } from "@/lib/logger";
 import { getRedis, getResumeTailorQueue, getRunQueue } from "@/lib/queue-server";
 import { consumeGenerationQuota } from "@/lib/generation-quota";
@@ -120,11 +122,23 @@ export interface DraftResult {
 const version = z.number().int().nonnegative();
 const editsSchema = z.record(bulletKeySchema, z.string().max(600));
 const CHANGED = "This draft changed somewhere else. Reload the page.";
+const claimRefsSchema = z
+  .array(z.object({ at: z.union([bulletKeySchema, z.literal("skills")]), code: z.enum(["unsupported_number", "unsupported_tech"]), message: z.string().max(600) }))
+  .min(1)
+  .max(100);
+
+const parseJson = (v: FormDataEntryValue): unknown => {
+  try {
+    return JSON.parse(String(v));
+  } catch {
+    return null;
+  }
+};
 
 /** Saves a change to a draft and returns it re-checked. No page reload: the card keeps its place. */
-async function saveDraft(userId: string, appId: string, rowId: string, change: { edits?: Record<string, string>; rewrite?: { at: string; text: string }; addSkill?: string; expectedVersion: number }): Promise<DraftResult> {
+async function saveDraft(userId: string, appId: string, rowId: string, change: { confirm?: ClaimRef[]; edits?: Record<string, string>; apply?: Apply; undo?: boolean; expectedVersion: number }): Promise<DraftResult> {
   const result = await reviewTailored(db, getStorage(), { userId, applicationId: appId, id: rowId, approve: false, edits: {}, ...change });
-  if (!result.ok) return { error: CHANGED };
+  if (!result.ok) return { error: result.reason === "REFUSED" ? `Not applied: ${result.detail}.` : CHANGED };
   const [row, subject] = await Promise.all([getLatestTailored(db, userId, appId), getTailorSubject(db, userId, appId)]);
   return row && subject ? { draft: draftView(row, subject.source, subject.company) } : { error: CHANGED };
 }
@@ -135,6 +149,14 @@ export async function saveTailoredEditsAction(applicationId: string, rowId: stri
   const input = z.tuple([uuid, uuid, version, editsSchema]).safeParse([applicationId, rowId, expectedVersion, edits]);
   if (!input.success) return { error: "Invalid request." };
   return saveDraft(userId, input.data[0], input.data[1], { edits, expectedVersion });
+}
+
+/** "This is true — keep it": records flagged findings as the user's own claims. The draft is not approved by this. */
+export async function confirmClaimsAction(applicationId: string, rowId: string, expectedVersion: number, claims: ClaimRef[], acknowledged: boolean): Promise<DraftResult> {
+  const { userId } = await verifySession();
+  const input = z.tuple([uuid, uuid, version, claimRefsSchema, z.literal(true)]).safeParse([applicationId, rowId, expectedVersion, claims, acknowledged]);
+  if (!input.success) return { error: "Invalid request." };
+  return saveDraft(userId, input.data[0], input.data[1], { confirm: input.data[3], expectedVersion });
 }
 
 /** The owner's latest draft of this application, or null when `rowId` is not it. */
@@ -181,7 +203,7 @@ export async function resolveRewriteAction(applicationId: string, rowId: string,
   }
   const proposal = await readProposal(redis, rowId, at);
   if (proposal?.status !== "READY" || !proposal.text) return { error: "That suggestion is gone. Ask again." };
-  const result = await saveDraft(userId, applicationId, rowId, { rewrite: { at, text: proposal.text }, expectedVersion });
+  const result = await saveDraft(userId, applicationId, rowId, { apply: { kind: "rewrite", at, text: proposal.text }, expectedVersion });
   if (result.draft) await clearProposal(redis, rowId, at);
   return result;
 }
@@ -191,7 +213,30 @@ export async function addKeywordAction(applicationId: string, rowId: string, key
   const { userId } = await verifySession();
   const input = z.tuple([uuid, uuid, z.string().min(1).max(60), version]).safeParse([applicationId, rowId, keyword, expectedVersion]);
   if (!input.success) return { error: "Invalid request." };
-  return saveDraft(userId, applicationId, rowId, { addSkill: keyword, expectedVersion });
+  const row = await ownedDraft(userId, applicationId, rowId);
+  if (!row?.lint.keywords.unused.includes(keyword)) return { error: CHANGED };
+  return saveDraft(userId, applicationId, rowId, { apply: { kind: "skill", keyword }, expectedVersion });
+}
+
+const bulletApplySchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("append"), at: bulletKeySchema, text: z.string().trim().min(1).max(200) }),
+  z.object({ kind: z.literal("original"), at: bulletKeySchema }),
+]);
+export type BulletApply = z.infer<typeof bulletApplySchema>;
+
+/** "Apply it" for a suggestion on one bullet: the user's own words added to it, or their wording put back. */
+export async function applyToBulletAction(applicationId: string, rowId: string, expectedVersion: number, apply: BulletApply): Promise<DraftResult> {
+  const { userId } = await verifySession();
+  const input = z.tuple([uuid, uuid, version, bulletApplySchema]).safeParse([applicationId, rowId, expectedVersion, apply]);
+  if (!input.success) return { error: "Invalid request." };
+  return saveDraft(userId, applicationId, rowId, { apply: input.data[3], expectedVersion });
+}
+
+export async function undoApplyAction(applicationId: string, rowId: string, expectedVersion: number): Promise<DraftResult> {
+  const { userId } = await verifySession();
+  const input = z.tuple([uuid, uuid, version]).safeParse([applicationId, rowId, expectedVersion]);
+  if (!input.success) return { error: "Invalid request." };
+  return saveDraft(userId, applicationId, rowId, { undo: true, expectedVersion });
 }
 
 /** Asks a run that is waiting for this user to put the approved resume on its form. Null when none is waiting. */
@@ -231,15 +276,23 @@ export async function reviewTailoredAction(applicationId: string, rowId: string,
   }
   // The version on screen: approving something that changed since would approve a resume nobody has seen.
   const seen = Number(text(fd, "version") || Number.NaN);
+  // "Approve anyway": only with the explicit acknowledgement. The service re-checks each finding itself.
+  let confirm: ClaimRef[] | undefined;
+  if (intent.data === "approve" && fd.has("confirm")) {
+    const refs = claimRefsSchema.safeParse(fd.getAll("confirm").map(parseJson));
+    if (!refs.success || fd.get("acknowledged") !== "yes") return { error: "Invalid request." };
+    confirm = refs.data;
+  }
   const result = await reviewTailored(db, getStorage(), {
     userId, applicationId: appId, id: tailoredId, edits, approve: intent.data === "approve",
+    ...(confirm ? { confirm } : {}),
     ...(Number.isInteger(seen) ? { expectedVersion: seen } : {}),
   });
   const swap = result.ok && intent.data === "approve" ? await requestResumeSwap(userId, appId, tailoredId) : null;
   revalidatePath(livePath(appId));
   if (swap === "SENT") return { ok: true, message: "Approved. Uploading to the form…" };
   if (swap === "FAILED") return { ok: true, message: "Approved, but the running form could not be reached. Upload it yourself." };
-  if (!result.ok) return { error: result.reason === "ERRORS" ? "Fix the items marked in red before approving." : "This draft changed. Reload the page." };
+  if (!result.ok) return { error: result.reason === "ERRORS" ? "Fix or confirm the items marked in red before approving." : "This draft changed. Reload the page." };
   return { ok: true, message: intent.data === "approve" ? "Approved. The next run uploads this version." : "Saved." };
 }
 
@@ -276,7 +329,7 @@ export async function runWithTailoredAction(applicationId: string, rowId: string
     if (fd.get("previewed") !== "yes") return { error: "Preview the PDF before approving" };
     const result = await reviewTailored(db, getStorage(), { userId, applicationId: appId, id: tailoredId, edits: {}, approve: true });
     revalidatePath(livePath(appId));
-    if (!result.ok) return { error: result.reason === "ERRORS" ? "Fix the red items before approving." : "This draft changed. Reload the page." };
+    if (!result.ok) return { error: result.reason === "ERRORS" ? "Fix or confirm the red items before approving." : "This draft changed. Reload the page." };
   }
 
   let queued: { id: string; attemptCount: number } | null = null;

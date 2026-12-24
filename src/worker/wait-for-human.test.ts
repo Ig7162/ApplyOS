@@ -98,3 +98,12 @@ describe("waitForHuman idle limit", () => {
     expect(w.reads()).toBe(13);
   });
 });
+
+describe("waitForHuman release", () => {
+  it("ends the wait once the run has been parked to free its slot", async () => {
+    let asked = 0;
+    const d = deps({ release: async () => ++asked === 3 });
+    expect(await waitForHuman(d)).toBe("RELEASED");
+    expect(asked).toBe(3);
+  });
+});

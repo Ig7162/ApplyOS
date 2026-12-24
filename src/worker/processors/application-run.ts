@@ -4,9 +4,17 @@ import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { applications, candidateProfiles } from "@/db/schema";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
-import { getAutoSubmitAttempt, getAutoSubmitSettings } from "@/db/submissions";
+import { loadForecasts } from "@/db/question-forecast";
+import { getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome } from "@/db/submissions";
+import { fastLaneAhead } from "@/db/fast-lane";
+import { FAST_LANE_RECHECK_MS } from "@/domain/fast-lane";
+import { CAN_SUBMIT_KEY } from "@/domain/submit-now";
+import { submitForUser } from "./submit-now";
 import { announcePrepared, getParkAfterMinutes, loadPrepared, savePrepared, type PriorPrepared } from "@/db/prepared";
-import { overnightHoldDelay } from "@/db/overnight";
+import { getOvernightSettings, overnightHoldDelay } from "@/db/overnight";
+import { getFreeSlotAfterMinutes } from "@/db/free-slot";
+import { parksAtHandoff } from "@/domain/overnight";
+import { slotReleaser } from "./free-slot";
 import { getApprovedTailoredId, getResumeFacts, getTailoringState } from "@/db/tailored-resumes";
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
 import { usableVaultKeyring, type VaultKeyring } from "@/lib/workday-crypto";
@@ -14,14 +22,14 @@ import { createPreparedCapture, findPrepared, neededLabels, PREPARED_ID_PREFIX, 
 import { reportLabelKey, type RecheckField } from "@/domain/fill-recheck";
 import type { HumanReason } from "@/domain/application-transition";
 import type { ObjectStorage } from "@/lib/storage";
-import { autoSubmit } from "../automation/auto-submit";
+import { autoSubmit, userSubmit } from "../automation/auto-submit";
 import { TransitionConflictError, transitionApplication, updateLiveRunnerFields, type Db } from "@/db/application-transitions";
 import { FAILURE_CODES, PREPARED_MESSAGE, type FailureCode } from "@/domain/application-transition";
 import { isLive } from "@/domain/application-status";
 import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, type ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
-import { needsYouMessage, preparedMessage, submittedMessage, type PushMessage } from "@/domain/push-messages";
+import { needsYouMessage, preparedMessage, readyMessage, submittedMessage, type PushMessage } from "@/domain/push-messages";
 import type { SendPush } from "@/lib/push";
 import type { AiRuntime } from "../ai/session";
 import type { RunTailoring } from "./resume-tailor";
@@ -30,6 +38,7 @@ import { createReportBuffer } from "./report-buffer";
 import { createRunRecorder } from "./run-recorder";
 import { tallyEntries } from "@/domain/run-timeline";
 import { swapResume } from "./resume-swap";
+import { fillFieldForUser } from "./field-fix";
 import { createWorkdayVault } from "./workday-vault";
 import { CAPACITY_RECHECK_MS, claimIfFree, hasFreeSlot } from "./run-capacity";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
@@ -46,6 +55,7 @@ import { needsEgressPreflight, preflightEgress, type PreflightResult } from "../
 import { buildRunnerContainerSpec, runnerCdpUrl, runnerHealthUrl } from "../docker/spec";
 import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike } from "../automation/types";
 import { parseSignalEntries, waitForHuman } from "../wait-for-human";
+import type { RunSignal } from "@/queue/signals";
 
 export interface BrowserHandle {
   page(): Promise<PageLike>;
@@ -83,6 +93,8 @@ export interface RunDeps {
   /** Aborted on SIGTERM so in-flight runs fail as WORKER_SHUTDOWN. */
   active: Map<string, AbortController>;
   recheckIntervalMs?: number;
+  /** How long one "Free the slot" minute lasts (tests shorten it). */
+  freeSlotMinuteMs?: number;
   /** Phone notifications (lib/push.ts). Absent = none. Never awaited: a run must not wait on a push service. */
   push?: SendPush;
   /** The clock for the overnight hold (tests inject one). */
@@ -162,7 +174,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       status: applications.status, attemptCount: applications.attemptCount, jobUrl: applications.jobUrl,
       candidateProfileId: applications.candidateProfileId,
       userId: applications.userId, company: applications.company, role: applications.role,
-      overnightHold: applications.overnightHold, overnightNight: applications.overnightNight,
+      overnightHold: applications.overnightHold, overnightNight: applications.overnightNight, fastLane: applications.fastLane,
     })
     .from(applications)
     .where(eq(applications.id, id));
@@ -173,7 +185,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
   // Capacity: the application stays QUEUED and the job looks again shortly (checked again, atomically, at the claim).
   const waitForSlot = async (): Promise<never> => {
-    await job.moveToDelayed(Date.now() + CAPACITY_RECHECK_MS, token);
+    await job.moveToDelayed(Date.now() + (app.fastLane ? FAST_LANE_RECHECK_MS : CAPACITY_RECHECK_MS), token);
     throw new DelayedError();
   };
   // Queued for tonight: only inside the user's window, once the overnight scheduler released it for this night.
@@ -185,6 +197,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       throw new DelayedError();
     }
   }
+  // A run the user is waiting on takes the next free runner first. A run already going is never interrupted.
+  const self = { id, fastLane: app.fastLane };
+  if (await fastLaneAhead(d.db, self, d.now?.() ?? new Date())) await waitForSlot();
   if (!(await hasFreeSlot(d))) await waitForSlot();
 
   const notify = (message: PushMessage) => void d.push?.(app.userId, message).catch(() => log.warn("push notification failed"));
@@ -295,6 +310,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           .catch((e: unknown) => log.debug({ errName: e instanceof Error ? e.name : "unknown" }, "form recheck skipped"));
       }
       const entries = report.entries();
+      parkedForReview = reason === "FINAL_REVIEW" && neededLabels(entries).length === 0;
       return await savePrepared(
         d.db,
         {
@@ -437,6 +453,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   let autoTried = false;
   let pressedSubmit = false;
   let autoConfirmed = false;
+  // The user's own "Submit" tap: confirmed by the site, or pressed and still waiting to be.
+  let userConfirmed = false;
+  let userClaimId: string | null = null;
+  let parkedForReview = false;
   let delayRun = false;
   let runnerHost = runnerHostName(id);
   let steps: ReturnType<FormFiller["run"]> | undefined;
@@ -595,6 +615,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     });
     const learned = {
       answers: pastAnswers,
+      reload: () => listLearnedAnswers(d.db, app.userId).catch(() => pastAnswers),
       used: (answerId: string) => {
         if (answerId.startsWith(PREPARED_ID_PREFIX)) return;
         void markLearnedAnswerUsed(d.db, app.userId, answerId).catch(() => log.warn("could not count a learned answer"));
@@ -663,6 +684,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       profile,
       eeo: eeoRead.eeo,
       learned,
+      upcoming: () =>
+        loadForecasts(d.db, app.userId, [id], readKeyring()).then((m) => (m.get(id) ?? []).map((q) => q.labelKey), () => []),
       ...(ai ? { ai } : {}),
       ...(autoSubmitOn ? { autoSubmit: true } : {}),
       ...(workday ? { workday } : {}),
@@ -709,7 +732,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           gateNotes = auto.reasons;
           // Only the user can finish this and nobody is here: park it now rather than hold a runner. Not for a run the
           // user opened themselves, and not without a key (the filled form would simply be lost).
-          if (auto.parkable && !everAwaited && !prior && readKeyring()) {
+          if (auto.parkable && !everAwaited && !prior && !app.fastLane && readKeyring()) {
             await report.flush();
             if (await park(page, step.reason, false)) {
               outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
@@ -719,7 +742,23 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         }
       }
 
+      // Overnight nobody is there: park the form now and let the next one run (domain/overnight.ts).
+      const attended = everAwaited || app.fastLane || (prior !== null && !app.overnightHold);
+      if (parksAtHandoff(await getOvernightSettings(d.db, app.userId), d.now?.() ?? new Date(), attended)) {
+        await report.flush();
+        if (await untilAborted(park(page, step.reason, everAwaited), ac.signal)) {
+          outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
+          break;
+        }
+      }
+
       const startId = await streamTip();
+      // The choices of what is left to the user, so the review panel can offer them (inline fixes).
+      if (d.filler.recheck && report.entries().some((e) => e.required && e.outcome === "NEEDS_YOU" && ["select", "radio", "checkboxes"].includes(e.kind))) {
+        await untilAborted(withTimeout(d.filler.recheck(page, app.jobUrl), RECHECK_TIMEOUT_MS, "form recheck"), ac.signal)
+          .then((fields) => report.options(fields))
+          .catch(() => ac.signal.throwIfAborted());
+      }
       await report.flush();
       // Only of a form: a login or CAPTCHA page has nothing worth keeping.
       const handoffShot = step.reason === "FINAL_REVIEW" || step.reason === "UNKNOWN_FIELD" ? await untilAborted(timeline.snapshot(page), ac.signal) : null;
@@ -727,13 +766,15 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: step.reason, expectedAttempt: attempt, onCommitted: publish,
         ...(detail ? { message: detail } : {}),
         ...(step.workday ? { metadata: { workdayTenant: step.workday.tenantHost } } : {}),
+        // The ready page offers "Submit" only when this run can press it and photograph the form first.
+        ...(step.reason === "FINAL_REVIEW" && step.submit && d.storage ? { metadata: { [CAN_SUBMIT_KEY]: true } } : {}),
       });
       current = "AWAITING_HUMAN";
       formChanged = false;
       userActed = false;
       timeline.step("WAITING_FOR_YOU", { label: step.reason, counts: tallyEntries(report.entries()), snapshotKey: handoffShot });
       everAwaited = true;
-      notify(needsYouMessage(pushRef));
+      notify(step.reason === "FINAL_REVIEW" ? readyMessage(pushRef, app.fastLane) : needsYouMessage(pushRef));
 
       const onSwapResume = async (tailoredResumeId: string) => {
         activeAt = Date.now();
@@ -748,6 +789,53 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           timeline.step("RESUME_UPLOADED", { label: "Resume" });
         }
       };
+      // Inline fixes: the user answered one field in the review panel (field-fix.ts).
+      const onFillField = async (request: Extract<RunSignal, { kind: "FILL_FIELD" }>) => {
+        activeAt = Date.now();
+        const result = await untilAborted(
+          fillFieldForUser({
+            db: d.db, redis: d.redis, userId: app.userId, applicationId: id, attempt, request, report, signal: ac.signal, log,
+            ...(step.fillField ? { fill: step.fillField } : {}),
+          }),
+          ac.signal,
+        );
+        if (result === "FILLED") formChanged = true;
+        if (result === "FILLED" || result === "FAILED") {
+          timeline.step(result === "FILLED" ? "FIELD_FILLED" : "WAITING_FOR_YOU", { label: request.label, counts: tallyEntries(report.entries()), acted: true });
+        }
+      };
+
+      // "Submit" on the ready page: the user's own click, made for them (submit-now.ts).
+      const storage = d.storage;
+      const target = step.reason === "FINAL_REVIEW" ? step.submit : undefined;
+      const onSubmitNow = async (request: Extract<RunSignal, { kind: "SUBMIT_NOW" }>): Promise<boolean> => {
+        activeAt = Date.now();
+        const result = await untilAborted(
+          submitForUser({
+            db: d.db, redis: d.redis, userId: app.userId, applicationId: id, attempt, request, log,
+            ...(storage && target
+              ? {
+                  submit: async () => {
+                    // Fold in what the form holds now before judging what is left.
+                    await rechecks.now();
+                    return userSubmit({
+                      db: d.db, storage, userId: app.userId, applicationId: id, attempt, company: app.company, jobUrl: app.jobUrl,
+                      page, target, isConfirmed: step.isResolved, entries: report.entries(), signal: ac.signal, log: autoLog,
+                      onPressed: () => { pressedSubmit = true; userActed = true; },
+                      onConfirmed: () => { userConfirmed = true; },
+                      ...(d.confirmTimeoutMs !== undefined ? { confirmTimeoutMs: d.confirmTimeoutMs } : {}),
+                    });
+                  },
+                }
+              : {}),
+          }),
+          ac.signal,
+        );
+        if (result?.kind === "UNCONFIRMED") userClaimId = result.claimId || null;
+        activeAt = Date.now();
+        return result?.kind === "SUBMITTED";
+      };
+
       // A swap approved just as the previous wait ended (other old signals stay ignored).
       const missed = parseSignalEntries((await d.redis.xrange(key, `(${swapCursor}`, startId)) as Array<[string, string[]]>);
       for (const s of missed.signals) {
@@ -759,6 +847,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       activeAt = Date.now();
       formSeen = undefined;
       const rechecks = startRechecks(page);
+      const release = slotReleaser({
+        deps: d, applicationId: id, afterMinutes: await getFreeSlotAfterMinutes(d.db, app.userId),
+        formActiveAt: () => activeAt, submitPressed: () => pressedSubmit,
+        look: () => untilAborted(rechecks.now(), ac.signal), park: () => park(page, step.reason, true), log,
+      });
       const res = await untilAborted(
         waitForHuman({
           readSignals: async (lastId, blockMs) => {
@@ -767,6 +860,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
             return read;
           },
           onSwapResume,
+          onFillField,
+          onSubmitNow,
           ...(step.workday
             ? {
                 onAccountChoice: (c: { kind: "CREATE_ACCOUNT" | "USE_SAVED_ACCOUNT"; tenantHost: string; userId: string }) => {
@@ -777,12 +872,21 @@ export async function processApplicationRun(job: Job, token: string | undefined,
               }
             : {}),
           idle: { ms: parkAfterMs, lastActivityAt: () => activeAt },
+          release,
           isResolved: step.isResolved, page, attempt, timeoutMs: d.env.HUMAN_WAIT_TIMEOUT_MS, signal: ac.signal, startId,
         }),
         ac.signal,
       ).finally(rechecks.stop);
       if (res === "CANCEL") abortWith("CANCELLED", "Cancelled by user");
       ac.signal.throwIfAborted();
+      if (res === "SUBMITTED") {
+        outcome = { to: "SUBMITTED" };
+        break;
+      }
+      if (res === "RELEASED") {
+        outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
+        break;
+      }
       if (res === "TIMEOUT") {
         // The user is away: keep the work as a prepared application instead of losing it.
         if (await untilAborted(park(page, step.reason, true), ac.signal)) {
@@ -814,7 +918,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     stopWatcher();
     clock.pause();
     // A confirmed submission stands, whatever was thrown after it.
-    if (autoConfirmed) outcome = { to: "SUBMITTED" };
+    if (autoConfirmed || userConfirmed) outcome = { to: "SUBMITTED" };
+    // Confirmed only later (the user solved what was in the way): the evidence should say so.
+    else if (outcome.to === "SUBMITTED" && userClaimId) {
+      await recordSubmitOutcome(d.db, app.userId, userClaimId, { confirmed: true, afterKey: null }).catch(() => log.warn("could not record the confirmation"));
+    }
     // Not awaited: a generator stuck inside a step would never answer.
     if (steps) void steps.return(undefined).catch((e: unknown) => log.debug({ err: e }, "filler did not close cleanly"));
 
@@ -858,8 +966,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     try {
       if (outcome.to === "SUBMITTED") {
         await transitionApplication(d.db, {
-          id, from: current, to: "SUBMITTED", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
+          id, from: current, to: "SUBMITTED", actor: userConfirmed ? "USER" : "WORKER", expectedAttempt: attempt, onCommitted: publish,
           ...(autoConfirmed ? { message: "Submitted automatically" } : {}),
+          ...(userConfirmed ? { message: "Submitted by you from the ready page" } : {}),
         });
         if (autoConfirmed) notify(submittedMessage(pushRef));
       } else {
@@ -886,7 +995,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not announce a prepared application");
         return 0;
       });
-      if (ready > 0) notify(preparedMessage(ready));
+      // Waited on: say this one is ready, and open it. Others get the count.
+      if (app.fastLane && parkedForReview) notify(readyMessage(pushRef, true));
+      else if (ready > 0) notify(preparedMessage(ready));
     }
     clearInterval(heartbeat);
     await d.redis.del(heartbeatKey(id)).catch((e: unknown) => log.warn({ err: e }, "could not clear the heartbeat"));

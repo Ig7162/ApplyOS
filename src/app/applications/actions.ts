@@ -50,7 +50,10 @@ export async function addApplicationAction(_prev: QueueFormState, formData: Form
   // Checked before anything is created: a row that cannot be held would otherwise sit queued with no run job.
   if (tonight && !(await getOvernightSettings(db, userId)).enabled) return { error: OVERNIGHT_OFF };
 
-  const slot = await withRunSlot(db, userId, new Date(), () => createApplication(db, userId, parsed.data), (r) => r.kind === "created");
+  // Ticked on the paste box. "Queue for tonight" is the opposite of now.
+  const fastLane = !tonight && formData.get("doItNow") === "yes";
+
+  const slot = await withRunSlot(db, userId, new Date(), () => createApplication(db, userId, parsed.data, { fastLane }), (r) => r.kind === "created");
   if (!slot.allowed) return { error: dailyCapMessage(slot.cap) };
   const result = slot.value;
   switch (result.kind) {
@@ -69,7 +72,7 @@ export async function addApplicationAction(_prev: QueueFormState, formData: Form
       }
       await enqueue(result.id, result.attemptCount);
       revalidatePath("/applications");
-      return { ok: true, message: "Queued." };
+      return { ok: true, message: fastLane ? "On it. You'll get a notification when it's ready." : "Queued." };
   }
 }
 

@@ -27,8 +27,9 @@ export interface Claim {
 /**
  * verified: no error and every claim is backed. yours: the unbacked claims are words the user typed. fix: a lint error.
  * check: something the model wrote that the current data does not show (the profile changed since the draft).
+ * claimed: flagged, and the user confirmed it as their own claim. Never counted as verified.
  */
-export type BulletStatus = "verified" | "yours" | "fix" | "check";
+export type BulletStatus = "verified" | "yours" | "claimed" | "fix" | "check";
 
 export interface BulletCheck {
   status: BulletStatus;
@@ -44,6 +45,9 @@ export interface Verification {
   needsLook: number;
   /** Where the first one is: a bullet key, or "general" for skills and resume-wide findings. */
   first: string | null;
+  /** Flagged claims the user confirmed as their own. */
+  ownClaims: number;
+  /** Nothing needs a look and nothing rests on the user's confirmation. */
   allVerified: boolean;
 }
 
@@ -95,14 +99,15 @@ function checkBullet(bullet: TailoredBullet, entry: SourceEntry | undefined, iss
   const sourceChanged = entry?.bullets[bullet.source]?.text !== bullet.original;
   // A changed profile may have put a different bullet at this index: it backs nothing here.
   const claims = claimsOf(bullet.text, sourceChanged ? undefined : entry, bullet.source, listed);
-  const unbacked = claims.filter((c) => c.sources.length === 0);
+  const confirmed = new Set(issues.filter((i) => i.confirmed).map(subject));
+  const unbacked = claims.filter((c) => c.sources.length === 0 && !confirmed.has(c.value));
   const errors = issues.filter((i) => i.severity === "error");
-  const typed = issues.filter((i) => i.severity === "warning" && (i.code === "unsupported_number" || i.code === "unsupported_tech"));
+  const typed = issues.filter((i) => i.severity === "warning" && !i.confirmed && (i.code === "unsupported_number" || i.code === "unsupported_tech"));
   const wrote = (c: Claim) => (c.kind === "number" ? numbersIn(bullet.modelText).includes(c.value) : containsWord(bullet.modelText, c.value) || mentions(bullet.modelText, findTerm(c.value) ?? { name: c.value }));
   const status: BulletStatus =
-    errors.length > 0 ? "fix" : sourceChanged || unbacked.some(wrote) ? "check" : unbacked.length > 0 || typed.length > 0 ? "yours" : "verified";
+    errors.length > 0 ? "fix" : sourceChanged || unbacked.some(wrote) ? "check" : confirmed.size > 0 ? "claimed" : unbacked.length > 0 || typed.length > 0 ? "yours" : "verified";
   const subjects = new Set([...unbacked.map((c) => c.value), ...[...errors, ...typed].map(subject)]);
-  return { status, claims, sourceChanged, count: status === "verified" ? 0 : Math.max(1, subjects.size) };
+  return { status, claims, sourceChanged, count: status === "verified" ? 0 : status === "claimed" ? subjects.size : Math.max(1, subjects.size) };
 }
 
 export function verifyClaims(content: TailoredResume, source: SourceResume, issues: LintIssue[]): Verification {
@@ -122,5 +127,13 @@ export function verifyClaims(content: TailoredResume, source: SourceResume, issu
       if (count > 0) first ??= at;
     }
   }
-  return { bullets, needsLook, first, allVerified: needsLook === 0 };
+  const ownClaims = new Set(issues.filter((i) => i.confirmed).map((i) => `${i.at}:${subject(i)}`)).size;
+  return { bullets, needsLook, first, ownClaims, allVerified: needsLook === 0 && ownClaims === 0 };
+}
+
+/** The draft's one-line status. */
+export function verificationLabel({ needsLook, ownClaims }: Pick<Verification, "needsLook" | "ownClaims">): string {
+  if (needsLook > 0) return `${needsLook} ${needsLook === 1 ? "claim needs" : "claims need"} a look`;
+  if (ownClaims > 0) return `Verified, with ${ownClaims} of your own claims`;
+  return "✓ Every claim verified";
 }

@@ -1,5 +1,6 @@
 import { ReviewPanel } from "@/components/live/review-panel";
 import type { BatchCard } from "@/db/batch-review";
+import { whatsLeft } from "@/domain/batch-review";
 import { formatWait } from "@/domain/wait-time";
 import { PreparedDetails } from "./prepared-list";
 
@@ -18,6 +19,9 @@ export function BatchCardBody({ card, now }: { card: BatchCard; now: Date }) {
           {card.fit !== null ? ` · fit ${card.fit}` : ""}
           {card.kind === "waiting" ? ` · ready for your review, waiting ${formatWait(card.since, now)}` : " · prepared"}
         </p>
+        <p className="text-sm font-medium">Left to do: {whatsLeft(card.prepared ? card.prepared.reason : "FINAL_REVIEW", card.prepared?.needs ?? [])}</p>
+        {/* The prepared details below say it for parked cards. */}
+        {card.postingClosed && !card.prepared?.postingClosed ? <p className="text-sm font-medium text-danger-ink">Posting closed</p> : null}
         <p className={muted}>{card.tailored ? RESUME[card.tailored] : "No tailored resume"}</p>
       </header>
       {card.prepared ? <PreparedDetails item={card.prepared} now={now} /> : null}

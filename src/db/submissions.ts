@@ -44,12 +44,12 @@ export async function countAutoSubmitsToday(db: Db, userId: string, now = new Da
   return row?.n ?? 0;
 }
 
-/** Null when ApplyOS never pressed Submit on this application. */
+/** Null when ApplyOS never pressed Submit on this application (automatically, or for the user). */
 export async function getAutoSubmitAttempt(db: Db, applicationId: string): Promise<{ confirmed: boolean } | null> {
   const [row] = await db
     .select({ submittedAt: submissions.submittedAt })
     .from(submissions)
-    .where(and(eq(submissions.applicationId, applicationId), eq(submissions.auto, true)))
+    .where(eq(submissions.applicationId, applicationId))
     .limit(1);
   return row ? { confirmed: row.submittedAt !== null } : null;
 }
@@ -60,7 +60,7 @@ export async function listAutoSubmitAttempts(db: Db, applicationIds: string[]): 
   const rows = await db
     .select({ id: submissions.applicationId, submittedAt: submissions.submittedAt })
     .from(submissions)
-    .where(and(inArray(submissions.applicationId, applicationIds), eq(submissions.auto, true)));
+    .where(inArray(submissions.applicationId, applicationIds));
   return new Map(rows.map((r) => [r.id, r.submittedAt !== null]));
 }
 
@@ -70,35 +70,52 @@ export interface SubmitClaim {
   attempt: number;
   beforeKey: string;
   gate: GateSnapshot;
+  /** "USER" = their own tap (SUBMIT_NOW): no setting or cap, and the run is waiting for them rather than RUNNING. */
+  source?: "USER";
 }
 
 export type ClaimResult = { ok: true; id: string } | { ok: false; why: "off" | "gone" | "cap" | "already" };
 
 /**
  * The durable "Submit is about to be pressed" marker, committed BEFORE the click. In one transaction: the run is still
- * RUNNING for this attempt, the setting is still on, the daily cap has room, and there was no earlier press.
+ * RUNNING for this attempt, the setting is still on, the daily cap has room, and there was no earlier press. For the
+ * user's own tap: the run is at the page to review for this attempt, and there was no earlier press.
  */
 export async function claimSubmit(db: Db, claim: SubmitClaim, now = new Date()): Promise<ClaimResult> {
   const { userId, applicationId, attempt } = claim;
+  const byUser = claim.source === "USER";
   return db.transaction(async (tx): Promise<ClaimResult> => {
-    // Locking the settings row serializes one user's claims, so parallel runs cannot pass the cap.
-    const [settings] = await tx
-      .select({ enabled: userSettings.autoSubmitEnabled, cap: userSettings.autoSubmitDailyCap })
-      .from(userSettings)
-      .where(eq(userSettings.userId, userId))
-      .for("update");
-    if (!settings?.enabled) return { ok: false, why: "off" };
+    let cap = 0;
+    if (!byUser) {
+      // Locking the settings row serializes one user's claims, so parallel runs cannot pass the cap.
+      const [settings] = await tx
+        .select({ enabled: userSettings.autoSubmitEnabled, cap: userSettings.autoSubmitDailyCap })
+        .from(userSettings)
+        .where(eq(userSettings.userId, userId))
+        .for("update");
+      if (!settings?.enabled) return { ok: false, why: "off" };
+      cap = settings.cap;
+    }
     // Locking the application orders this against a cancel or the reaper (transitionApplication reads the marker after).
     const [app] = await tx
       .select({ id: applications.id })
       .from(applications)
-      .where(and(eq(applications.id, applicationId), eq(applications.userId, userId), eq(applications.status, "RUNNING"), eq(applications.attemptCount, attempt)))
+      .where(
+        and(
+          eq(applications.id, applicationId),
+          eq(applications.userId, userId),
+          eq(applications.attemptCount, attempt),
+          byUser
+            ? and(eq(applications.status, "AWAITING_HUMAN"), eq(applications.humanActionReason, "FINAL_REVIEW"))
+            : eq(applications.status, "RUNNING"),
+        ),
+      )
       .for("update");
     if (!app) return { ok: false, why: "gone" };
-    if ((await countAutoSubmitsToday(tx, userId, now)) >= settings.cap) return { ok: false, why: "cap" };
+    if (!byUser && (await countAutoSubmitsToday(tx, userId, now)) >= cap) return { ok: false, why: "cap" };
     const [row] = await tx
       .insert(submissions)
-      .values({ userId, applicationId, attempt, auto: true, beforeKey: claim.beforeKey, gateSnapshot: claim.gate, createdAt: now })
+      .values({ userId, applicationId, attempt, auto: !byUser, beforeKey: claim.beforeKey, gateSnapshot: claim.gate, createdAt: now })
       .onConflictDoNothing()
       .returning({ id: submissions.id });
     return row ? { ok: true, id: row.id } : { ok: false, why: "already" };

@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { applications, runReports } from "@/db/schema";
 import {
@@ -11,6 +11,7 @@ import {
   type ReportCounts,
   type ReportView,
 } from "@/domain/fill-report";
+import type { PastReport } from "@/domain/question-forecast";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { decryptReport, encryptReport, reportEnvelopeSchema } from "@/lib/report-crypto";
 
@@ -39,7 +40,7 @@ export async function saveRunReport(db: Db, report: SaveRunReport, keyring: EeoK
   const clean = fillReportEntriesSchema.parse(report.entries.slice(0, REPORT_MAX_ENTRIES).map((e) => reportEntry(e)));
   const stored = keyring
     ? encryptReport(clean, { userId, applicationId, attempt }, keyring)
-    : clean.map((e) => ({ label: e.label, kind: e.kind, required: e.required, outcome: e.outcome, source: e.source }));
+    : clean.map((e) => ({ label: e.label, kind: e.kind, required: e.required, outcome: e.outcome, source: e.source, ...(e.options ? { options: e.options } : {}), ...(e.fix ? { fix: e.fix } : {}) }));
   const counts = buildReportView(clean).counts;
   await db
     .insert(runReports)
@@ -75,6 +76,38 @@ export async function getRunReport(db: Db, userId: string, applicationId: string
     if (plain.success) return { readable: true, view: buildReportView(plain.data), valuesStored: false, savedAt: row.savedAt };
   }
   return { readable: false, counts: reportCountsSchema.parse(row.counts), savedAt: row.savedAt };
+}
+
+const PAST_REPORTS_MAX = 200;
+
+/**
+ * The user's recent reports, newest first, for the question forecast: labels, kinds and outcomes only, never values.
+ * `wanted` skips a report before it is decrypted. Unreadable ones are left out.
+ */
+export async function listPastReports(db: Db, userId: string, keyring: EeoKeyring | null, wanted: (jobUrl: string) => boolean): Promise<PastReport[]> {
+  const rows = await db
+    .select({
+      applicationId: runReports.applicationId, attempt: runReports.attempt, entries: runReports.entries,
+      jobUrl: applications.jobUrl, company: applications.company,
+    })
+    .from(runReports)
+    .innerJoin(applications, eq(applications.id, runReports.applicationId))
+    .where(and(eq(runReports.userId, userId), eq(applications.userId, userId)))
+    .orderBy(desc(runReports.createdAt))
+    .limit(PAST_REPORTS_MAX);
+
+  return rows.flatMap(({ applicationId, attempt, entries: stored, jobUrl, company }) => {
+    if (!wanted(jobUrl)) return [];
+    const envelope = reportEnvelopeSchema.safeParse(stored);
+    const entries = envelope.success
+      ? decryptReport(envelope.data, { userId, applicationId, attempt }, keyring)
+      : fillReportEntriesSchema.safeParse(stored).data;
+    if (!entries) return [];
+    return [{
+      applicationId, jobUrl, company,
+      entries: entries.map((e) => ({ label: e.label, kind: e.kind, required: e.required, outcome: e.outcome, source: e.source })),
+    }];
+  });
 }
 
 /** Counts of each listed application's current attempt, for this user only. */

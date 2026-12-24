@@ -1,0 +1,57 @@
+/** Loads what domain/question-forecast.ts needs. Scoped by `userId` throughout. */
+import { and, eq, inArray } from "drizzle-orm";
+import type { Db } from "@/db/application-transitions";
+import { listLearnedAnswers } from "@/db/learned-answers";
+import { getRunReport, listPastReports } from "@/db/run-reports";
+import { applications, candidateProfiles } from "@/db/schema";
+import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema } from "@/db/types";
+import { buildCandidateAnswers, type CandidateAnswers } from "@/domain/candidate-answers";
+import { normalizeLabel } from "@/domain/form-field-mapping";
+import { forecastQuestions, siteMatch, type ForecastQuestion } from "@/domain/question-forecast";
+import type { EeoKeyring } from "@/lib/eeo-crypto";
+
+/** Never selects the EEO column. Null when the stored profile does not validate. */
+function answersOf(p: { resumeData: unknown; preferences: unknown; commonAnswers: unknown }): CandidateAnswers | null {
+  const resume = resumeDataSchema.safeParse(p.resumeData);
+  if (!resume.success) return null;
+  return buildCandidateAnswers(
+    resume.data,
+    applicationPreferencesSchema.safeParse(p.preferences).data ?? {},
+    commonAnswersSchema.safeParse(p.commonAnswers).data,
+  );
+}
+
+/**
+ * The forecast of each listed application that has one. While a run is live, questions already in its report are left
+ * out: they are on the form in front of the user.
+ */
+export async function loadForecasts(db: Db, userId: string, applicationIds: readonly string[], keyring: EeoKeyring | null): Promise<Map<string, ForecastQuestion[]>> {
+  const out = new Map<string, ForecastQuestion[]>();
+  if (applicationIds.length === 0) return out;
+  const targets = await db
+    .select({
+      id: applications.id, status: applications.status, jobUrl: applications.jobUrl, company: applications.company,
+      resumeData: candidateProfiles.resumeData, preferences: candidateProfiles.preferences, commonAnswers: candidateProfiles.commonAnswers,
+    })
+    .from(applications)
+    .innerJoin(candidateProfiles, and(eq(candidateProfiles.id, applications.candidateProfileId), eq(candidateProfiles.userId, applications.userId)))
+    .where(and(eq(applications.userId, userId), inArray(applications.id, [...applicationIds])));
+  if (targets.length === 0) return out;
+
+  const history = await listPastReports(db, userId, keyring, (url) => targets.some((t) => siteMatch(t.jobUrl, url) !== null));
+  if (history.length === 0) return out;
+  const learned = await listLearnedAnswers(db, userId);
+
+  for (const t of targets) {
+    const live = t.status === "RUNNING" || t.status === "AWAITING_HUMAN";
+    const report = live ? await getRunReport(db, userId, t.id, keyring) : null;
+    const view = report?.readable ? report.view : null;
+    const onForm = view ? [...view.needsYou, ...view.ai, ...view.filled, ...view.autoAck, ...view.skipped] : [];
+    const questions = forecastQuestions({
+      target: t, history, learned, answers: answersOf(t),
+      exclude: new Set(onForm.map((e) => normalizeLabel(e.label))),
+    });
+    if (questions.length > 0) out.set(t.id, questions);
+  }
+  return out;
+}

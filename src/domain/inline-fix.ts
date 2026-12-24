@@ -1,0 +1,114 @@
+/**
+ * "Inline fixes": which "Needs you" items the user may answer in the review panel instead of in the browser, and what of
+ * that answer is accepted. Pure. Used by the panel, the Server Action AND the worker. Values are personal data: never
+ * log them.
+ */
+import { z } from "zod";
+import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
+import { aiBlockReason, type AiBlockReason, type AiQuestionKind } from "./ai-answer";
+import { reportLabelKey, type RecheckField } from "./fill-recheck";
+import { DEMOGRAPHIC_RE, REPORT_MAX_OPTIONS, REPORT_OPTION_MAX, SECRET_RE, type FillReportEntry } from "./fill-report";
+import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
+import { exactOptionIndex } from "./learned-answers";
+
+export const INLINE_TEXT_MAX = 2000;
+export const INLINE_VALUES_MAX = 20;
+
+export interface InlineFix {
+  input: "text" | "textarea" | "url" | "email" | "tel" | "date" | "select" | "checklist";
+  /** Empty for typed answers. */
+  options: string[];
+}
+
+/** Not here: file, password, lone checkbox, yes/no button pairs (they need a button click). */
+const KINDS: ReadonlySet<string> = new Set(["text", "textarea", "url", "email", "tel", "date", "select", "radio", "combobox", "checkboxes"]);
+/** Never typed here, whatever else the question asks (a salary question can also ask about clearance). */
+const BROWSER_ONLY_RE = /\b(citizen\w*|export control\w*|itar|u s person|sanction\w*|embargo\w*|immigration status|clearance|polygraph)\b/;
+const LINK_RE = /\b(linkedin|github|gitlab|portfolio|website|url)\b/;
+/** As learned-answers.ts: work authorization and similar are the user's facts; every other block still applies. */
+const FACTS = { workAuthorization: true, sponsorship: true, relocation: true, previouslyEmployed: true };
+
+const isLinkLabel = (n: string): boolean => LINK_RE.test(n) && n.split(" ").length <= 8 && !/\b(hear|source)\b/.test(n);
+
+/** Blocked for the AI, but the user's own to type: salary, start date, links, and email or phone boxes. */
+function userMayType(reason: AiBlockReason, kind: string, n: string): boolean {
+  if (reason === "COMPENSATION" || reason === "DATE") return true;
+  return reason === "PERSONAL" && (kind === "email" || kind === "tel" || kind === "url" || isLinkLabel(n));
+}
+
+/**
+ * The input to show for this entry, or null: the user does it in the browser. `all` is the whole report: two fields
+ * sharing a label cannot be told apart on the page.
+ */
+export function inlineFix(e: FillReportEntry, all: readonly FillReportEntry[] = [e]): InlineFix | null {
+  if (!e.required || (e.outcome !== "NEEDS_YOU" && e.outcome !== "FAILED")) return null;
+  if (e.source === "eeo" || !KINDS.has(e.kind)) return null;
+  const n = normalizeLabel(e.label);
+  // A cut label would not match the field again.
+  if (n === "" || e.label.endsWith("…") || /captcha|not a robot|verify you are human/.test(n)) return null;
+  if (isEeoLabel(e.label) || DEMOGRAPHIC_RE.test(n) || SECRET_RE.test(n)) return null;
+  if (isSignatureLabel(e.label) || isSignatureDateLabel(e.label)) return null;
+  // A bare "Date" box is usually the date next to a signature.
+  if (BROWSER_ONLY_RE.test(n) || (e.kind === "date" && n === "date")) return null;
+  const kind = (e.kind === "url" || e.kind === "email" || e.kind === "tel" || e.kind === "date" ? "text" : e.kind) as AiQuestionKind;
+  const reason = aiBlockReason({ label: e.label, kind, ...(e.options ? { options: e.options } : {}) }, FACTS);
+  if (reason !== null && !userMayType(reason, e.kind, n)) return null;
+  if (all.filter((other) => other.label === e.label).length > 1) return null;
+
+  const options = e.options ?? [];
+  if (e.kind === "textarea") return { input: "textarea", options: [] };
+  if (e.kind === "url" || e.kind === "email" || e.kind === "tel" || e.kind === "date") return { input: e.kind, options: [] };
+  if (e.kind === "text") return { input: reason === "PERSONAL" && isLinkLabel(n) ? "url" : "text", options: [] };
+  if (options.length === 0) return { input: "text", options: [] };
+  return { input: e.kind === "checkboxes" ? "checklist" : "select", options };
+}
+
+const linkSchema = z.string().url().regex(/^https:\/\/\S+$/i);
+const emailSchema = z.string().email();
+const phoneSchema = z.string().max(40).regex(/^[\d\s+()-]+$/).refine((v) => /^\D*(\d\D*){7,15}$/.test(v));
+
+/** A date input's YYYY-MM-DD (or an already converted value) as MM/DD/YYYY, which the form's date boxes take. */
+function formDate(value: string): string | null {
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const us = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
+  const [y, m, d] = iso ? [iso[1], iso[2], iso[3]] : us ? [us[3], us[1], us[2]] : [];
+  if (!y || !m || !d || !z.string().date().safeParse(`${y}-${m}-${d}`).success) return null;
+  return `${m}/${d}/${y}`;
+}
+
+/** A typed answer in the shape its input asks for, or null. */
+function typedValue(input: InlineFix["input"], value: string): string | null {
+  if (input === "url") return linkSchema.safeParse(value).success ? value : null;
+  if (input === "email") return emailSchema.safeParse(value).success ? value : null;
+  if (input === "tel") return phoneSchema.safeParse(value).success ? value : null;
+  return input === "date" ? formDate(value) : value;
+}
+
+/** The values to fill, or null when the answer does not fit the input. Safe to apply twice. */
+export function checkFixValues(fix: InlineFix, values: readonly string[]): string[] | null {
+  const clean = values.map((v) => (fix.input === "textarea" ? v : v.replace(/[\r\n\t]+/g, " ")).trim()).filter((v) => v !== "");
+  if (clean.length === 0 || clean.length > INLINE_VALUES_MAX || clean.some((v) => v.length > INLINE_TEXT_MAX)) return null;
+  if (fix.input !== "checklist" && clean.length !== 1) return null;
+  if (fix.input !== "select" && fix.input !== "checklist") {
+    const typed = typedValue(fix.input, clean[0] ?? "");
+    return typed === null ? null : [typed];
+  }
+  const picked = clean.map((v) => fix.options[exactOptionIndex(fix.options, v) ?? -1]);
+  return picked.every((v): v is string => v !== undefined) ? picked : null;
+}
+
+/** Adds the page's option texts to choice entries still open, so the panel can offer them. Nothing else changes. */
+export function withFixOptions(entries: readonly FillReportEntry[], fields: readonly RecheckField[]): { entries: FillReportEntry[]; changed: boolean } {
+  let changed = false;
+  const next = entries.map((e) => {
+    if (e.options || (e.outcome !== "NEEDS_YOU" && e.outcome !== "FAILED")) return e;
+    const matches = fields.filter((f) => reportLabelKey(f.label) === e.label);
+    const options = matches.length === 1 && !matches[0]?.eeo ? matches[0]?.options : undefined;
+    // A partial list would hide the right answer, so a long one is left out.
+    if (!options || options.length === 0 || options.length > REPORT_MAX_OPTIONS || options.some((o) => o.length > REPORT_OPTION_MAX)) return e;
+    if (e.source === "eeo" || isEeoLabel(e.label)) return e;
+    changed = true;
+    return { ...e, options: [...options] };
+  });
+  return { entries: next, changed };
+}

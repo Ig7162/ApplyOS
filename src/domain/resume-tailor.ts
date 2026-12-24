@@ -180,13 +180,24 @@ const bulletSchema = z.object({
 export type TailoredBullet = z.infer<typeof bulletSchema>;
 const entryFields = { id: z.string(), bullets: z.array(bulletSchema) };
 
+const experienceSchema = z.array(z.object({ ...entryFields, company: z.string(), title: z.string(), dates: z.string(), location: z.string().optional() }));
+const projectsSchema = z.array(z.object({ ...entryFields, name: z.string(), technologies: z.array(z.string()).optional() }));
+const skillsSchema = z.array(z.object({ name: z.string(), keywords: z.array(z.string()) }));
+const confirmationsSchema = z
+  .array(z.object({ at: z.string(), code: z.enum(["unsupported_number", "unsupported_tech"]), message: z.string(), text: z.string(), confirmedAt: z.string().datetime() }))
+  .optional();
+
 export const tailoredResumeSchema = z.object({
   summary: z.string().max(600).optional(),
   summaryModel: z.string().max(600).optional(),
-  experience: z.array(z.object({ ...entryFields, company: z.string(), title: z.string(), dates: z.string(), location: z.string().optional() })),
-  projects: z.array(z.object({ ...entryFields, name: z.string(), technologies: z.array(z.string()).optional() })),
-  skills: z.array(z.object({ name: z.string(), keywords: z.array(z.string()) })),
+  experience: experienceSchema,
+  projects: projectsSchema,
+  skills: skillsSchema,
   education: z.array(z.object({ institution: z.string(), degree: z.string().optional(), field: z.string().optional(), startDate: z.string().optional(), endDate: z.string().optional(), gpa: z.string().optional() })),
+  /** Flagged claims the user confirmed as true. `text` is the bullet they were confirmed on ("" for skills). */
+  confirmations: confirmationsSchema,
+  /** What the last "Apply it" replaced. Any other change drops it. */
+  undo: z.object({ experience: experienceSchema, projects: projectsSchema, skills: skillsSchema, confirmations: confirmationsSchema }).optional(),
 });
 export type TailoredResume = z.infer<typeof tailoredResumeSchema>;
 
@@ -261,6 +272,13 @@ export function assembleTailored(source: SourceResume, reply: TailorReply): Tail
   });
 }
 
+/** A bullet that was reworded or removed loses its confirmations, so the linter judges it again. */
+function dropStaleConfirmations(content: TailoredResume): TailoredResume {
+  if (!content.confirmations) return content;
+  const texts = new Map<string, string>([...content.experience, ...content.projects].flatMap((e) => e.bullets.map((b) => [`${e.id}:${b.source}`, b.text] as const)));
+  return { ...content, confirmations: content.confirmations.filter((c) => c.at === "skills" || texts.get(c.at) === c.text) };
+}
+
 /** The user's inline edits, keyed `<entryId>:<source>`. An emptied bullet is removed. */
 export function applyEdits(content: TailoredResume, edits: Record<string, string>): TailoredResume {
   const edit = <E extends { id: string; bullets: TailoredBullet[] }>(e: E): E => ({
@@ -272,7 +290,7 @@ export function applyEdits(content: TailoredResume, edits: Record<string, string
       return text ? [{ ...b, text }] : [];
     }),
   });
-  return tailoredResumeSchema.parse({ ...content, experience: content.experience.map(edit), projects: content.projects.map(edit) });
+  return dropStaleConfirmations(tailoredResumeSchema.parse({ ...content, experience: content.experience.map(edit), projects: content.projects.map(edit) }));
 }
 
 /** Puts an accepted one-bullet rewrite in place. It is the model's text, so the linter judges its claims as the model's. */
@@ -281,7 +299,7 @@ export function applyRewrite(content: TailoredResume, at: string, text: string):
     ...e,
     bullets: e.bullets.map((b) => (`${e.id}:${b.source}` === at ? { ...b, text, modelText: text, dropped: undefined } : b)),
   });
-  return tailoredResumeSchema.parse({ ...content, experience: content.experience.map(put), projects: content.projects.map(put) });
+  return dropStaleConfirmations(tailoredResumeSchema.parse({ ...content, experience: content.experience.map(put), projects: content.projects.map(put) }));
 }
 
 /** Adds a keyword to the skills list, in its technologies group when there is one. The caller checks the data backs it. */

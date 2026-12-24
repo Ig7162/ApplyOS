@@ -19,10 +19,11 @@ import { formatSignatureDate, isBesideSignature, isSignatureDateLabel, type AckC
 import { mapCombinedRaceOption, type EeoAnswers } from "@/domain/eeo-mapping";
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
-import { findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
+import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { AshbyActor } from "./ashby/actions";
 import { ashbyConfirmation, ashbyFieldsSchema, enumerateAshbyFields, FIELD_ENTRY_SELECTOR, type AshbyField } from "./ashby/enumerate";
+import { fixField, withFieldFix } from "./field-fix";
 import { ActionError } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
 import { ASHBY_DESCRIPTION, visitForDescription } from "./job-description";
@@ -253,7 +254,26 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     matches: isAshbyUrl,
     recheck: async (page) => withValues(page, await readAshbyFields(page, false)),
 
-    run: (ctx) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)),
+    run: (ctx) => {
+      const actor = new AshbyActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
+      /** AshbyActor's fill and check only: Yes/No buttons and suggestion boxes need clicks, so they stay the user's. */
+      const write = (f: AshbyField) => async (values: string[]) => {
+        const [first = ""] = values;
+        if (values.length !== 1 && f.kind !== "checkboxes") throw new ActionError("REFUSED");
+        if (f.kind === "text" || f.kind === "textarea" || f.kind === "url" || f.kind === "email" || f.kind === "tel" || f.kind === "date") return actor.fillText(f.selector, first);
+        if (f.kind !== "radio" && f.kind !== "checkboxes") throw new ActionError("REFUSED");
+        const indexes = values.map((v) => exactOptionIndex(f.options ?? [], v));
+        if (!indexes.every((i): i is number => i !== null)) throw new ActionError("NO_OPTION");
+        for (const i of indexes) await actor.checkChoice(f.selector, i);
+      };
+      return withFieldFix(withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)), (request) =>
+        fixField(request, {
+          sleep,
+          read: async () => withValues(ctx.page, await readAshbyFields(ctx.page, false)),
+          targets: async () => (await readAshbyFields(ctx.page, false)).map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection, write: write(f) })),
+        }),
+      );
+    },
   };
 
   async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {

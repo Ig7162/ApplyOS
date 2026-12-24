@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { applications } from "@/db/schema";
+import { applications, tailoredResumes } from "@/db/schema";
 import { getLatestTailored, getTailoringState, insertDraft } from "@/db/tailored-resumes";
 import { LocalDiskStorage, newResumeKey } from "@/lib/storage";
 import { createTestDb, seedApplication } from "@/test/pglite";
-import { reviewTailoredAction, runWithTailoredAction } from "./actions";
+import { applyToBulletAction, confirmClaimsAction, undoApplyAction, addKeywordAction, reviewTailoredAction, runWithTailoredAction } from "./actions";
 
 const state = vi.hoisted(() => ({ userId: "", db: undefined as unknown, storage: undefined as unknown, send: vi.fn(), enqueue: vi.fn() }));
 vi.mock("@/db", () => ({
@@ -130,5 +130,104 @@ describe("reopening or retrying with the tailored resume", () => {
     expect(await statusOf(theirs.applicationId)).toBe("FAILED");
     expect(await resumeStatus(theirs)).toBe("DRAFT");
     expect(state.enqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe("approving with flagged claims", () => {
+  async function flagged(text: string) {
+    const s = await seed(false);
+    state.userId = s.userId;
+    const row = await getLatestTailored(t.db, s.userId, s.applicationId);
+    const bullet = { text, modelText: text, original: "Built it", source: 0 };
+    await t.db
+      .update(tailoredResumes)
+      .set({ content: { ...row!.content, projects: [{ id: "p0", name: "App", bullets: [bullet] }] } })
+      .where(eq(tailoredResumes.id, s.rowId));
+    // Saving once records the findings the page would show.
+    await submit(s, "save");
+    const saved = (await getLatestTailored(t.db, s.userId, s.applicationId))!;
+    const refs = saved.lint.issues.filter((i) => i.severity === "error").map((i) => ({ at: i.at!, code: i.code as "unsupported_number", message: i.message }));
+    return { ...s, version: saved.updatedAt.getTime(), refs };
+  }
+  const anyway = (s: Awaited<ReturnType<typeof flagged>>, extra: Record<string, string> = { acknowledged: "yes" }) => {
+    const fd = new FormData();
+    fd.set("intent", "approve");
+    fd.set("version", String(s.version));
+    for (const [k, v] of Object.entries(extra)) fd.set(k, v);
+    for (const ref of s.refs) fd.append("confirm", JSON.stringify(ref));
+    return reviewTailoredAction(s.applicationId, s.rowId, {}, fd);
+  };
+  const latest = async (s: { userId: string; applicationId: string }) => (await getLatestTailored(t.db, s.userId, s.applicationId))!;
+
+  it("refuses errors that are not confirmed, or confirmed without the acknowledgement", async () => {
+    const s = await flagged("Built it for 900 users");
+    expect(s.refs).not.toHaveLength(0);
+    expect((await submit(s)).error).toContain("Fix or confirm");
+    expect((await anyway({ ...s, version: (await latest(s)).updatedAt.getTime() }, {})).error).toBe("Invalid request.");
+    expect((await latest(s)).status).toBe("DRAFT");
+  });
+
+  it("approves once every error is confirmed for the version on screen", async () => {
+    const s = await flagged("Built it for 900 users");
+    expect((await anyway({ ...s, version: s.version - 1 })).error).toBeDefined();
+    expect((await latest(s)).content.confirmations).toBeUndefined();
+    expect((await anyway(s)).ok).toBe(true);
+    const row = await latest(s);
+    expect(row.status).toBe("APPROVED");
+    expect(row.content.confirmations).toHaveLength(s.refs.length);
+  });
+
+  it("keeps blocking a placeholder", async () => {
+    const s = await flagged("Built it for [X] users");
+    expect(s.refs.map((r) => r.message)).toContain("Contains a placeholder");
+    expect((await anyway({ ...s, refs: s.refs.map((r) => ({ ...r, code: "unsupported_number" as const })) })).error).toContain("Fix or confirm");
+    expect((await latest(s)).status).toBe("DRAFT");
+  });
+
+  it("records one kept claim without approving, and only for the owner", async () => {
+    const s = await flagged("Built it for 900 users");
+    state.userId = (await seed(false)).userId;
+    expect((await confirmClaimsAction(s.applicationId, s.rowId, s.version, s.refs, true)).draft).toBeUndefined();
+    state.userId = s.userId;
+    expect((await confirmClaimsAction(s.applicationId, s.rowId, s.version, s.refs, false)).error).toBe("Invalid request.");
+    const result = await confirmClaimsAction(s.applicationId, s.rowId, s.version, s.refs, true);
+    expect(result.draft).toMatchObject({ status: "DRAFT", verification: { ownClaims: s.refs.length, allVerified: false } });
+  });
+});
+
+describe("apply it", () => {
+  async function drafted() {
+    const s = await seed(false);
+    state.userId = s.userId;
+    const row = (await getLatestTailored(t.db, s.userId, s.applicationId))!;
+    const bullet = { text: "Built the app", modelText: "Built the app", original: "Built the app", source: 0 };
+    await t.db
+      .update(tailoredResumes)
+      .set({ content: { ...row.content, projects: [{ id: "p0", name: "App", bullets: [bullet] }] }, lint: { ...row.lint, keywords: { used: [], unused: ["Kubernetes"], missing: [] } } })
+      .where(eq(tailoredResumes.id, s.rowId));
+    return { ...s, version: (await getLatestTailored(t.db, s.userId, s.applicationId))!.updatedAt.getTime() };
+  }
+
+  it("adds the user's own words to a bullet, saves, and undoes", async () => {
+    const s = await drafted();
+    const applied = await applyToBulletAction(s.applicationId, s.rowId, s.version, { kind: "append", at: "p0:0", text: "used by 40 students" });
+    expect(applied.draft).toMatchObject({ status: "DRAFT", canUndo: true });
+    expect(applied.draft!.content.projects[0]!.bullets[0]!.text).toBe("Built the app, used by 40 students");
+    const undone = await undoApplyAction(s.applicationId, s.rowId, applied.draft!.version);
+    expect(undone.draft).toMatchObject({ canUndo: false });
+    expect(undone.draft!.content.projects[0]!.bullets[0]!.text).toBe("Built the app");
+  });
+
+  it("refuses a skill the data does not back, and saves nothing", async () => {
+    const s = await drafted();
+    expect((await addKeywordAction(s.applicationId, s.rowId, "Kubernetes", s.version)).error).toContain("Not applied");
+    expect((await getLatestTailored(t.db, s.userId, s.applicationId))!.updatedAt.getTime()).toBe(s.version);
+  });
+
+  it("is only for the owner", async () => {
+    const s = await drafted();
+    state.userId = (await seed(false)).userId;
+    expect((await applyToBulletAction(s.applicationId, s.rowId, s.version, { kind: "original", at: "p0:0" })).draft).toBeUndefined();
+    expect((await undoApplyAction(s.applicationId, s.rowId, s.version)).draft).toBeUndefined();
   });
 });

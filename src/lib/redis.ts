@@ -10,4 +10,14 @@ export const APP_STATUS_CHANNEL = "applyos:app-status";
 export const heartbeatKey = (applicationId: string) => `applyos:run:${applicationId}:heartbeat`;
 /** When the user asked to cancel this attempt (epoch ms). */
 export const cancelRequestKey = (applicationId: string, attempt: number) => `applyos:run:${applicationId}:${attempt}:cancel-requested`;
+/** Epoch ms of the last input the gateway forwarded from a CONTROL session. Expires by itself. */
+export const controlInputKey = (applicationId: string) => `applyos:run:${applicationId}:control-input`;
+export const CONTROL_INPUT_TTL_S = 60 * 60;
+/** The gateway records input at most this often, so a stored time can be this stale. */
+const CONTROL_INPUT_REPORT_MS = 5000;
+/** True when a CONTROL session sent input in the last 10 s (or may have): inline fixes wait. */
+export async function controlInputRecent(redis: { get(key: string): Promise<string | null> }, applicationId: string, now = Date.now()): Promise<boolean> {
+  const at = Number(await redis.get(controlInputKey(applicationId)));
+  return at > 0 && now - at < 10_000 + CONTROL_INPUT_REPORT_MS;
+}
 export const signalsStreamKey = (applicationId: string) => `applyos:run:${applicationId}:signals`;

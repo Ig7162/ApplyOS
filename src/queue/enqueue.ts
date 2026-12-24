@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import { applications } from "@/db/schema";
 import type { Db } from "@/db/application-transitions";
+import { runPriority } from "@/domain/fast-lane";
 import { signalsStreamKey } from "@/lib/redis";
 import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, BULLET_REWRITE_JOB, STARTUP_DISCOVERY_JOB } from "./names";
 import { applicationRunPayload, bulletRewritePayload, type BulletRewritePayload, jobSyncPayload, outreachSendPayload, referralDraftPayload, resumeTailorPayload } from "./payloads";
@@ -23,8 +24,10 @@ export const RUN_JOB_ATTEMPTS = 5;
 export const RUN_JOB_BACKOFF_MS = 15_000;
 export async function enqueueApplicationRun(queue: Queue, db: Db, applicationId: string, attempt: number) {
   const payload = applicationRunPayload.parse({ applicationId, attempt });
+  const [app] = await db.select({ fastLane: applications.fastLane }).from(applications).where(eq(applications.id, applicationId));
   const job = await queue.add("run", payload, {
     jobId: applicationId,
+    priority: runPriority(app?.fastLane ?? false),
     attempts: RUN_JOB_ATTEMPTS,
     backoff: { type: "exponential", delay: RUN_JOB_BACKOFF_MS },
     removeOnComplete: true,

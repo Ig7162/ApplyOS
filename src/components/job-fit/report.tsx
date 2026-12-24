@@ -1,7 +1,9 @@
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { cardClass } from "@/components/ui/card";
 import type { FitSim, FitStatus, SkimLine } from "@/domain/job-fit-sim";
-import type { FitVariant } from "@/lib/job-fit-load";
+import type { FitRequest } from "@/app/job-fit/actions";
+import type { FitDraft, FitVariant } from "@/lib/job-fit-load";
+import { ApplyFix } from "./apply-fix";
 
 const STATUS: Record<FitStatus, { word: string; variant: BadgeVariant }> = {
   pass: { word: "Pass", variant: "active" },
@@ -66,7 +68,7 @@ function Variant({ variant }: { variant: FitVariant }) {
 }
 
 /** The first variant is the one that would be uploaded, so the one fix and the gaps are taken from it. */
-export function JobFitReport({ variants }: { variants: FitVariant[] }) {
+export function JobFitReport({ variants, request, draft }: { variants: FitVariant[]; request?: FitRequest; draft?: FitDraft }) {
   const main = variants[0];
   if (!main) return null;
   const { fix, gaps } = main.sim;
@@ -75,6 +77,7 @@ export function JobFitReport({ variants }: { variants: FitVariant[] }) {
       <section className={cardClass}>
         <h3 className="text-sm font-semibold text-muted">The one fix{variants.length > 1 ? ` (${main.label.toLowerCase()})` : ""}</h3>
         <p className="mt-1 text-base font-medium break-words">{fix.text}</p>
+        {request?.applicationId ? <ApplyFix request={request} fix={fix} draft={draft} /> : null}
         {gaps.length > 0 ? (
           <div className="mt-3 text-sm">
             <h4 className="font-semibold">Honest gaps</h4>

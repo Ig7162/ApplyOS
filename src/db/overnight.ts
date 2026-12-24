@@ -35,7 +35,7 @@ export async function queueForTonight(db: Db, userId: string, applicationId: str
   const hold = async () => {
     const rows = await db
       .update(applications)
-      .set({ overnightHold: true, overnightNight: null })
+      .set({ overnightHold: true, overnightNight: null, fastLane: false })
       .where(and(owned, eq(applications.status, "QUEUED")))
       .returning({ id: applications.id });
     return rows.length > 0;

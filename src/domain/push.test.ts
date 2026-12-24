@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isAllowedPushEndpoint, pushSubscriptionSchema } from "./push-subscription";
-import { isAppPath, jobAlertMessage, needsYouMessage, preparedMessage, submittedMessage, testMessage } from "./push-messages";
+import { isAppPath, jobAlertMessage, needsYouMessage, preparedMessage, readyMessage, submittedMessage, testMessage } from "./push-messages";
 
 const keys = { p256dh: "B".repeat(87), auth: "a".repeat(22) };
 
@@ -66,5 +66,14 @@ describe("push messages", () => {
 
   it("only accepts paths inside the app", () => {
     for (const bad of ["https://evil.example", "//evil.example", "/\\evil.example", "review", "/a b"]) expect(isAppPath(bad)).toBe(false);
+  });
+});
+
+describe("readyMessage", () => {
+  const ref = { applicationId: "a1", company: "Acme", role: "Engineer" };
+  it("links to the ready page with company and role only, urgent only when asked", () => {
+    expect(readyMessage(ref, false)).toEqual({ title: "Acme is ready — tap to review", body: "Engineer", url: "/applications/a1/ready" });
+    expect(readyMessage(ref, true)).toEqual({ ...readyMessage(ref, false), urgent: true });
+    expect(isAppPath(readyMessage(ref, true).url)).toBe(true);
   });
 });
