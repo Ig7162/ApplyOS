@@ -138,6 +138,7 @@ export function reviewSections(view: ReportView): Pick<ReportView, "needsYou" | 
   return requiredLeft(view) > 0 ? { needsYou: view.needsYou, skipped: view.skipped } : { needsYou: [], skipped: [...view.needsYou, ...view.skipped] };
 }
 
-export function formatReportCounts(c: ReportCounts): string {
-  return `${c.filled} filled · ${c.ai} AI · ${c.needsYou} ${c.needsYou === 1 ? "needs" : "need"} you`;
+export function formatReportCounts(c: ReportCounts, submitted = false): string {
+  const rest = submitted ? "left blank" : `${c.needsYou === 1 ? "needs" : "need"} you`;
+  return `${c.filled} filled · ${c.ai} AI · ${c.needsYou} ${rest}`;
 }

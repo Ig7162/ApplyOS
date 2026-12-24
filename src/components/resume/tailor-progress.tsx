@@ -4,7 +4,7 @@ import { useActionState, useEffect, useState } from "react";
 import { tailorResumeAction, type TailorActionState } from "@/app/resume-tailor/actions";
 import { buttonClass, type ButtonVariant } from "@/components/ui/button";
 import { fieldClass } from "@/components/ui/field";
-import { STAGE_LABELS, TAILOR_STAGES, type TailorStage } from "@/domain/tailored-card-state";
+import { NO_JOB_DESCRIPTION, STAGE_LABELS, TAILOR_STAGES, type TailorStage } from "@/domain/tailored-card-state";
 
 /** The four steps of writing a draft, with the current one marked and the time so far. */
 export function TailorProgress({ stage, startedMs }: { stage: TailorStage; startedMs: number | null }) {
@@ -40,15 +40,15 @@ export function TailorProgress({ stage, startedMs }: { stage: TailorStage; start
   );
 }
 
-/** Starts a draft. The job description box is open when the job link could not be read. */
-export function WriteForm({ applicationId, label, variant, needsPosting = false }: { applicationId: string; label: string; variant: ButtonVariant; needsPosting?: boolean }) {
+/** Starts a draft, with room to paste the job description the page could not give. */
+export function WriteForm({ applicationId, label, variant, hasPosting }: { applicationId: string; label: string; variant: ButtonVariant; hasPosting: boolean }) {
   const [state, action, busy] = useActionState<TailorActionState, FormData>(tailorResumeAction.bind(null, applicationId), {});
   return (
     <form action={action} className="flex flex-col gap-2">
-      <details open={needsPosting}>
-        <summary className="flex min-h-11 cursor-pointer items-center text-sm text-muted">Paste the job description (optional)</summary>
-        <textarea name="posting" rows={6} aria-label="Job description" className={fieldClass} />
-      </details>
+      <label className="flex flex-col gap-1 text-sm">
+        <span className={hasPosting ? "text-muted" : "font-medium"}>{hasPosting ? "Paste a different job description (optional)" : NO_JOB_DESCRIPTION}</span>
+        <textarea name="posting" rows={hasPosting ? 3 : 6} className={fieldClass} />
+      </label>
       <button type="submit" className={buttonClass(variant, "self-start max-sm:w-full")} disabled={busy}>
         {busy ? "Starting…" : label}
       </button>

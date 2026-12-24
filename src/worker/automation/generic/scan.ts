@@ -116,8 +116,13 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
     el.tagName === "INPUT" && (attr(el, "role") === "combobox" || /^(list|both)$/.test(attr(el, "aria-autocomplete")) || attr(el, "aria-haspopup") === "listbox");
 
   const labelElements = (el: Element): Element[] => Array.from((el as HTMLInputElement).labels || []);
+  /** An input's name or id shown as text ("multiQuestionAnswer2002462") says nothing about the question. */
+  const machine = (t: string): boolean => !/\s/.test(t) && /[A-Za-z]/.test(t) && (/\d{4,}/.test(t) || /^[a-z]+(?:[A-Z][a-z]*)+[_-]?\d+$/.test(t));
+  const readable = (...texts: string[]): string => texts.find((t) => t !== "" && !machine(t)) || "";
   const directLabel = (el: Element): string =>
-    clean(labelElements(el).map(textOf).join(" ")) || clean(attr(el, "aria-label")) || byIds(attr(el, "aria-labelledby"));
+    readable(clean(labelElements(el).map(textOf).join(" ")), clean(attr(el, "aria-label")), byIds(attr(el, "aria-labelledby")));
+  /** The machine id a field was labelled with: the last resort. */
+  const rawLabel = (el: Element): string => clean(labelElements(el).map(textOf).join(" ")) || clean(attr(el, "aria-label"));
 
   /** Legend, heading or text just before the element; never climbs into a container that holds other fields. */
   const nearbyText = (start: Element, own: Element[]): string => {
@@ -126,13 +131,13 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
       for (let s: Element | null = el.previousElementSibling; s; s = s.previousElementSibling) {
         if (s.matches(CONTROLS) || s.querySelector(CONTROLS)) break;
         const t = textOf(s);
-        if (t && t.length <= 300) return t;
+        if (t && t.length <= 300 && !machine(t)) return t;
       }
       const parent: Element | null = el.parentElement;
       if (!parent) break;
       if (all(NATIVE, parent).some((c) => !own.includes(c))) break;
       if (parent.tagName === "FIELDSET") {
-        const legend = textOf(parent.querySelector("legend"));
+        const legend = readable(textOf(parent.querySelector("legend")));
         if (legend) return legend;
       }
       el = parent;
@@ -148,7 +153,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
     const box = commonAncestor(els);
     const holder = box.closest('fieldset, [role="group"], [role="radiogroup"]');
     if (holder && all(NATIVE, holder).every((c) => els.includes(c))) {
-      const t = textOf(holder.querySelector("legend")) || byIds(attr(holder, "aria-labelledby")) || clean(attr(holder, "aria-label"));
+      const t = readable(textOf(holder.querySelector("legend")), byIds(attr(holder, "aria-labelledby")), clean(attr(holder, "aria-label")));
       if (t) return t;
     }
     return nearbyText(box, els);
@@ -248,12 +253,12 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
         group = all('input[type="checkbox"]', fieldset);
       }
       group.forEach((g) => done.add(g));
-      const optionLabel = (r: Element): string => directLabel(r) || clean(r.nextElementSibling?.textContent) || clean(attr(r, "value"));
+      const optionLabel = (r: Element): string => directLabel(r) || clean(r.nextElementSibling?.textContent) || rawLabel(r) || clean(attr(r, "value"));
       if (type === "checkbox" && group.length === 1) {
-        const label = directLabel(el) || nearbyText(el, [el]) || name;
+        const label = directLabel(el) || byIds(attr(el, "aria-describedby")) || nearbyText(el, [el]) || rawLabel(el) || name;
         push(el, { kind: "checkbox", label, required: isRequired(label, el), filled: (el as HTMLInputElement).checked });
       } else {
-        const label = groupQuestion(group) || name;
+        const label = groupQuestion(group) || readable(byIds(attr(el, "aria-describedby"))) || name;
         push(el, {
           kind: type === "radio" ? "radio" : "checkboxes",
           label,
@@ -271,9 +276,12 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number }
       if (role === "listbox" && el.id && document.querySelector(`[aria-controls="${CSS.escape(el.id)}"], [aria-owns="${CSS.escape(el.id)}"]`)) continue;
       if (role === "radiogroup" && el.querySelector("input, button[aria-pressed]")) continue; // listed through its inputs
       if (role === "checkbox" && tag === "INPUT") continue;
+      // A description is only the question when the field's own label is a machine id.
+      const described = machine(rawLabel(el)) ? readable(byIds(attr(el, "aria-describedby"))) : "";
       const label =
-        directLabel(el) || (role === "radiogroup" ? textOf(el.querySelector("legend")) : "") || nearbyText(el, [el]) ||
-        clean(attr(el, "placeholder")) || clean(attr(el, "title")) || clean(attr(el, "name").replace(/[_\-[\].]+/g, " "));
+        directLabel(el) || described || (role === "radiogroup" ? textOf(el.querySelector("legend")) : "") || nearbyText(el, [el]) ||
+        readable(clean(attr(el, "placeholder")), clean(attr(el, "title"))) || rawLabel(el) ||
+        clean(attr(el, "name").replace(/[_\-[\].]+/g, " "));
       const required = isRequired(label, el);
       const value = clean((el as HTMLInputElement).value);
       const limit = Number(attr(el, "maxlength"));

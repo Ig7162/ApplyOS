@@ -45,6 +45,19 @@ describe("the actor", () => {
   });
 });
 
+describe("a sign-in that navigates", () => {
+  it("keeps polling while the page cannot be read", async () => {
+    const { p } = page(`https://${HOST}/login`);
+    let reads = 0;
+    p.evaluate = (async () => {
+      reads += 1;
+      if (reads === 5) throw new Error("Execution context was destroyed");
+      return { ...form, mode: reads > 5 ? "NONE" : "SIGN_IN" };
+    }) as PageLike["evaluate"];
+    expect(await signInToWorkday(wall(p), creds)).toBe("OK");
+  });
+});
+
 describe("terms boxes", () => {
   const terms = "Yes, I have read and consent to the terms and conditions";
   it("are ticked only under the acknowledgment opt-in", () => {

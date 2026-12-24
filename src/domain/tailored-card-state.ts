@@ -92,6 +92,9 @@ const FAILURE_MESSAGES: Record<string, string> = {
 export const tailorFailureMessage = (code: string): string =>
   FAILURE_MESSAGES[code] ?? (code.startsWith("AI_") ? "The AI service could not be reached." : "Writing the resume failed.");
 
+/** Said wherever a draft has, or would have, no posting to aim at. */
+export const NO_JOB_DESCRIPTION = "No job description yet — paste it for better tailoring";
+
 /** The card's one state. Exactly one primary action belongs to each. */
 export type TailorPhase = "not_started" | "writing" | "failed" | "ready" | "approved" | "swapped" | "original" | "submitted";
 

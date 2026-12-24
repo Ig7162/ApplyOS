@@ -24,7 +24,9 @@ import { usableVaultKeyring } from "@/lib/workday-crypto";
 import { LiveViewer } from "@/components/live/live-viewer";
 import { SubmissionEvidence } from "@/components/live/submission-evidence";
 import { TailoredResumeCard } from "@/components/resume/tailored-section";
+import { JobFitPanel } from "@/components/job-fit/job-fit-panel";
 import { ReferralPanel } from "@/components/network/referral-panel";
+import { CompanyBriefCard } from "@/components/company-brief/company-brief-card";
 import { verifySession } from "@/lib/session";
 
 async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
@@ -71,8 +73,10 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
       </RunStepsProvider>
       {app.failureCode === "SUBMIT_UNKNOWN" ? <p role="alert" className="text-sm text-danger-ink">{SUBMIT_UNKNOWN_MESSAGE}</p> : null}
       <SubmissionEvidence userId={userId} applicationId={app.id} />
-      {prepared && !report ? null : <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} />}
+      {prepared && !report ? null : <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} submitted={app.status === "SUBMITTED"} />}
       <TailoredResumeCard userId={userId} applicationId={app.id} />
+      <CompanyBriefCard userId={userId} applicationId={app.id} />
+      <JobFitPanel userId={userId} applicationId={app.id} />
       <ReferralPanel userId={userId} company={app.company} role={app.role} />
       <CopyDiagnostics applicationId={app.id} />
     </main>

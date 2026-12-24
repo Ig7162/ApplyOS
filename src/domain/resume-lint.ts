@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { sourceText, type SourceResume } from "./resume-facts";
+import { bulletBacking, sourceText, type SourceResume } from "./resume-facts";
 import { hasNumber, numbersIn } from "./resume-numbers";
-import { MAX_BULLETS_PER_ENTRY, type TailoredResume } from "./resume-tailor";
-import { containsWord, findTerm, isSupported, mentions, normalizeText, TERMS, termsIn } from "./resume-terms";
+import { droppedNumbers, MAX_BULLETS_PER_ENTRY, type TailoredResume } from "./resume-tailor";
+import { containsWord, findTerm, isCompanyName, isSupported, mentions, normalizeText, TERMS, termsIn } from "./resume-terms";
 
 /** Deterministic checks of a tailored resume against the candidate's own data. Pure. Errors block approval. */
 
@@ -12,7 +12,7 @@ export const MAX_RESUME_WORDS = 650;
 
 export const lintIssueSchema = z.object({
   severity: z.enum(["error", "warning"]),
-  code: z.enum(["weak_verb", "missing_tech", "missing_metric", "unsupported_number", "unsupported_tech", "placeholder", "too_long", "too_many_bullets"]),
+  code: z.enum(["weak_verb", "missing_tech", "missing_metric", "unsupported_number", "unsupported_tech", "dropped_number", "placeholder", "too_long", "too_many_bullets"]),
   message: z.string(),
   /** `<entryId>:<source>` for a bullet, "summary", "skills"; absent = the whole resume. */
   at: z.string().optional(),
@@ -41,7 +41,7 @@ const WEAK_PHRASE_RE = /\b(worked on|responsible for|helped with|assisted (with|
 const IRREGULAR_VERBS = new Set(["built", "led", "wrote", "cut", "drove", "made", "ran", "set", "rebuilt", "rewrote", "won", "grew", "taught", "brought", "sped", "shrank", "spun", "oversaw", "build", "lead", "write", "design", "develop", "automate", "maintain", "engineer", "architect", "migrate", "reduce", "create", "implement", "ship"]);
 
 /** What the data backs. A "one" in the data ("one service", not "one of") also backs "1". */
-function backedNumbers(source: string): Set<string> {
+export function backedNumbers(source: string): Set<string> {
   const out = new Set(numbersIn(source));
   if (/\bone\b(?![- ](?:of|on|another)\b)/i.test(normalizeText(source))) out.add("1");
   return out;
@@ -65,7 +65,7 @@ function unknownNames(text: string, source: string): string[] {
  * Claims in `text` that the data does not back. `typed` is what the user added by hand: their own words are their data,
  * so those are warnings; anything the model wrote is an error.
  */
-function supportIssues(text: string, modelText: string, numberSource: string, allText: string, at: string): LintIssue[] {
+function supportIssues(text: string, modelText: string, numberSource: string, allText: string, at: string, bullet?: BulletScope): LintIssue[] {
   const issues: LintIssue[] = [];
   const add = (code: "unsupported_number" | "unsupported_tech", claim: string, fromModel: boolean) =>
     issues.push({
@@ -78,9 +78,37 @@ function supportIssues(text: string, modelText: string, numberSource: string, al
   const modelNumbers = new Set(numbersIn(modelText));
   for (const n of new Set(numbersIn(text))) if (!allowed.has(n)) add("unsupported_number", n, modelNumbers.has(n));
   const bad = new Set([...termsIn(text).filter((t) => !isSupported(t, allText)).map((t) => t.name), ...unknownNames(text, allText).filter((w) => !findTerm(w))]);
-  for (const name of bad) add("unsupported_tech", name, containsWord(modelText, name) || (findTerm(name) !== undefined && termsIn(modelText).some((t) => t.name === name)));
+  const fromModel = (name: string) => containsWord(modelText, name) || (findTerm(name) !== undefined && termsIn(modelText).some((t) => t.name === name));
+  for (const name of bad) add("unsupported_tech", name, fromModel(name));
+  // Known to the candidate, but not shown for THIS bullet: its job's list or the skills list never counts.
+  if (bullet) {
+    const elsewhere = [
+      ...termsIn(text).filter((t) => !isSupported(t, bullet.backing)).map((t) => t.name),
+      ...bullet.listed.filter((w) => !findTerm(w) && containsWord(text, w) && !containsWord(bullet.backing, w)),
+    ].filter((name) => !bad.has(name));
+    // "GitHub Actions" is reported once, not also as "GitHub".
+    for (const name of new Set(elsewhere)) {
+      if (elsewhere.some((other) => other !== name && containsWord(other, name))) continue;
+      const wrote = fromModel(name);
+      issues.push({
+        severity: wrote ? "error" : "warning",
+        code: "unsupported_tech",
+        at,
+        message: wrote
+          ? `"${name}" is not shown for this bullet (not in its text, impact or project technologies)`
+          : `You added "${name}": keep it only if this work used it`,
+      });
+    }
+  }
   if (/\[[^\]]{0,20}\]|\bX\s?%|\bXX+\b|\bTBD\b/.test(normalizeText(text))) issues.push({ severity: "error", code: "placeholder", at, message: "Contains a placeholder" });
   return issues;
+}
+
+interface BulletScope {
+  /** The only text that may back a technology named in this bullet. */
+  backing: string;
+  /** Technologies and skills the candidate lists anywhere, for names the vocabulary does not know. */
+  listed: string[];
 }
 
 function styleIssues(text: string, hasTech: boolean, hasMetric: boolean, at: string): LintIssue[] {
@@ -109,13 +137,14 @@ export function resumeText(t: TailoredResume): string {
   ].join("\n");
 }
 
-function keywordCoverage(tailored: TailoredResume, source: SourceResume, posting: string): LintReport["keywords"] {
+function keywordCoverage(tailored: TailoredResume, source: SourceResume, posting: string, company: string): LintReport["keywords"] {
   const all = sourceText(source);
   const printed = resumeText(tailored);
   const out: LintReport["keywords"] = { used: [], unused: [], missing: [] };
   const seen = new Set<string>();
   for (const term of termsIn(posting)) {
     seen.add(term.name.toLowerCase());
+    if (isCompanyName(term.name, company)) continue;
     // Exact terminology counts: the posting's own spelling must be on the page.
     const wording = [term.name, ...(term.aliases ?? [])].filter((w) => containsWord(posting, w, term.caseSensitive === true));
     if (wording.some((w) => containsWord(printed, w))) out.used.push(term.name);
@@ -124,17 +153,18 @@ function keywordCoverage(tailored: TailoredResume, source: SourceResume, posting
   }
   // The candidate's own skills that the vocabulary does not know.
   for (const keyword of source.skills.flatMap((s) => s.keywords)) {
-    if (seen.has(keyword.toLowerCase()) || findTerm(keyword) || !containsWord(posting, keyword)) continue;
+    if (seen.has(keyword.toLowerCase()) || findTerm(keyword) || isCompanyName(keyword, company) || !containsWord(posting, keyword)) continue;
     seen.add(keyword.toLowerCase());
     (containsWord(printed, keyword) ? out.used : out.unused).push(keyword);
   }
   return out;
 }
 
-export function lintTailoredResume(tailored: TailoredResume, source: SourceResume, posting: string): LintReport {
+export function lintTailoredResume(tailored: TailoredResume, source: SourceResume, posting: string, company = ""): LintReport {
   const all = sourceText(source);
   const issues: LintIssue[] = [];
   const entries = [...tailored.experience, ...tailored.projects];
+  const listed = [...new Set([...source.skills.flatMap((s) => s.keywords), ...[...source.experience, ...source.projects].flatMap((e) => e.technologies)])];
   for (const entry of entries) {
     const src = [...source.experience, ...source.projects].find((e) => e.id === entry.id);
     if (entry.bullets.length > MAX_BULLETS_PER_ENTRY) {
@@ -147,7 +177,10 @@ export function lintTailoredResume(tailored: TailoredResume, source: SourceResum
       const numberSource = from ? `${from.text}\n${from.impact}` : "";
       // A job or project that lists its technologies already shows the tech: only warn when there is none to see.
       const hasTech = termsIn(b.text).length > 0 || (src?.technologies.length ?? 0) > 0 || source.skills.some((s) => s.keywords.some((k) => containsWord(b.text, k)));
-      issues.push(...supportIssues(b.text, b.modelText, numberSource, all, at), ...styleIssues(b.text, hasTech, hasNumber(b.text) || (from !== undefined && hasNumber(from.text)), at));
+      const scope = { backing: src ? bulletBacking(src, b.source) : "", listed };
+      const lost = from && b.text === b.modelText ? droppedNumbers(from.text, b.text) : [];
+      if (lost.length > 0) issues.push({ severity: "error", code: "dropped_number", at, message: `The rewrite dropped ${lost.join(", ")}` });
+      issues.push(...supportIssues(b.text, b.modelText, numberSource, all, at, scope), ...styleIssues(b.text, hasTech, hasNumber(b.text) || (from !== undefined && hasNumber(from.text)), at));
     }
   }
   for (const keyword of tailored.skills.flatMap((s) => s.keywords)) {
@@ -158,5 +191,5 @@ export function lintTailoredResume(tailored: TailoredResume, source: SourceResum
   }
   const wordCount = resumeText(tailored).split(/\s+/).filter(Boolean).length;
   if (wordCount > MAX_RESUME_WORDS) issues.push({ severity: "warning", code: "too_long", message: `${wordCount} words: aim for one page (550-650)` });
-  return { issues, wordCount, keywords: keywordCoverage(tailored, source, posting) };
+  return { issues, wordCount, keywords: keywordCoverage(tailored, source, posting, company) };
 }

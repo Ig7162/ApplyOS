@@ -96,6 +96,17 @@ export function buildSourceResume(resume: ResumeData, facts: ResumeFacts): Sourc
   return { basics: resume.basics, experience, projects, skills: resume.skills, education: resume.education, certifications: resume.certifications };
 }
 
+/**
+ * What may back a technology named in ONE bullet: that bullet's own words and impact fact, plus a project's own
+ * technology list. A job's technology list never counts: it does not say which work used what.
+ */
+export function bulletBacking(entry: SourceEntry, index: number): string {
+  const bullet = entry.bullets[index];
+  if (!bullet) return "";
+  const project = !("company" in entry);
+  return [bullet.text, bullet.impact, ...(project ? entry.technologies : [])].join("\n");
+}
+
 /** Everything the candidate has said about themselves, as one string, for support checks. */
 export function sourceText(source: SourceResume): string {
   const entries = [...source.experience, ...source.projects];

@@ -1,15 +1,15 @@
 /**
- * The posting's keywords as the review screen shows them. Pure. A keyword may only be put into a bullet when that job's
- * or project's own data supports it: a technology used at one job is never claimed for another.
+ * The posting's keywords as the review screen shows them. Pure. A keyword may only be put into a bullet when that
+ * bullet's own data supports it (see bulletBacking).
  */
-import { sourceText, type SourceEntry, type SourceResume } from "./resume-facts";
+import { bulletBacking, sourceText, type SourceResume } from "./resume-facts";
 import type { LintReport } from "./resume-lint";
 import type { TailoredResume } from "./resume-tailor";
 import { containsWord, findTerm, isSupported } from "./resume-terms";
 
 export interface UsableKeyword {
   keyword: string;
-  /** `<entryId>:<source>` of the bullets whose job or project shows this keyword. Empty = only your skills list does. */
+  /** `<entryId>:<source>` of the bullets whose own data shows this keyword. Empty = it can only go under Skills. */
   bullets: string[];
 }
 
@@ -25,8 +25,6 @@ export function supports(text: string, keyword: string): boolean {
   return term ? isSupported(term, text) : containsWord(text, keyword);
 }
 
-export const entryText = (e: SourceEntry): string => [...e.technologies, ...e.bullets.flatMap((b) => [b.text, b.impact])].join("\n");
-
 export function keywordPanel(content: TailoredResume, source: SourceResume, keywords: LintReport["keywords"]): KeywordPanel {
   const entries = [...source.experience, ...source.projects];
   const shown = [...content.experience, ...content.projects];
@@ -37,7 +35,7 @@ export function keywordPanel(content: TailoredResume, source: SourceResume, keyw
       keyword,
       bullets: shown.flatMap((e) => {
         const from = entries.find((s) => s.id === e.id);
-        return from && supports(entryText(from), keyword) ? e.bullets.map((b) => `${e.id}:${b.source}`) : [];
+        return from ? e.bullets.filter((b) => supports(bulletBacking(from, b.source), keyword)).map((b) => `${e.id}:${b.source}`) : [];
       }),
     }));
   return { used: keywords.used, usable, missing: keywords.missing };

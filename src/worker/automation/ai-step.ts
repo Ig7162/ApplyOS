@@ -55,7 +55,11 @@ const draftMaxTokens = (n: number): number => WRITE_MAX_TOKENS + TOKENS_PER_EXTR
 
 type Confidence = "high" | "medium" | "low";
 /** What the model's reply says about one field. */
-type Verdict = { kind: "ANSWER"; values: string[]; confidence?: Confidence } | { kind: "DECLINED" } | { kind: "INVALID" };
+type Verdict =
+  | { kind: "ANSWER"; values: string[]; confidence?: Confidence }
+  | { kind: "UNSUPPORTED"; code: string }
+  | { kind: "DECLINED" }
+  | { kind: "INVALID" };
 /** A field with the short id it has in the prompt. */
 interface Item {
   candidate: AiCandidate;
@@ -181,6 +185,7 @@ export async function runAiStep(
       const verdict = verdicts.get(question.id) ?? { kind: "DECLINED" };
       if (verdict.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence);
       else if (verdict.kind === "DECLINED") report(candidate.question, "AI_DECLINED", res.provider);
+      else if (verdict.kind === "UNSUPPORTED") report(candidate.question, "AI_BLOCKED", res.provider, verdict.code);
       else report(candidate.question, "AI_ERROR", res.provider, "INVALID_REPLY");
     }
     return { ok: true, code: null, provider: res.provider };

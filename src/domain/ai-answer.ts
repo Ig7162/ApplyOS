@@ -5,6 +5,8 @@ import type { CandidateAnswers } from "./candidate-answers";
 import { isComplianceTopic } from "./compliance-answers";
 import { DECLINE_RE } from "./eeo-mapping";
 import { offerDeadlineText } from "./saved-answers";
+import { draftEvidence, unsupportedClaim, type DraftClaim, type DraftEvidence } from "./draft-claims";
+import { workKey, type ResumeFacts } from "./resume-facts";
 import { isEeoLabel, isOfficeAttendanceLabel, isOfficeChoiceLabel, isRankedPreferenceLabel, isStartDateLabel, normalizeLabel } from "./form-field-mapping";
 
 /**
@@ -110,9 +112,11 @@ export interface AiContext {
     state?: string;
     summary?: string;
     education: Array<Record<string, string>>;
-    experience: Array<{ company: string; title: string; start: string; end: string; highlights: string[] }>;
+    experience: Array<{ company: string; title: string; start: string; end: string; highlights: string[]; measuredImpacts?: string[] }>;
     skills: Array<{ name: string; keywords: string[] }>;
-    projects: Array<{ name: string; description?: string; highlights: string[] }>;
+    projects: Array<{ name: string; description?: string; highlights: string[]; technologies?: string[] }>;
+    /** Technologies the candidate lists for their work, not tied to any one bullet. */
+    otherTechnologies?: string[];
     certifications: string[];
     links: string[];
     commonAnswers: Record<string, string | boolean>;
@@ -128,14 +132,41 @@ export function scrubContact(text: string, max = 600): string {
   return text.replace(EMAIL_RE, "[removed]").replace(PHONE_RE, "[removed]").slice(0, max);
 }
 
+/** The full data a context was cut from, for checking drafts. Never serialized, so never sent. */
+const EVIDENCE = new WeakMap<AiContext["candidate"], DraftEvidence>();
+
+/** A context made by hand (tests) is checked against what it holds. */
+function evidenceOf(context: AiContext): DraftEvidence {
+  const known = EVIDENCE.get(context.candidate);
+  if (known) return known;
+  const c = context.candidate;
+  const roles = c.experience.map((e) => ({ company: e.company, title: e.title, backing: [...e.highlights, ...(e.measuredImpacts ?? [])].join("\n") }));
+  return {
+    all: [
+      c.summary ?? "",
+      ...c.education.flatMap((e) => Object.entries(e).map(([k, v]) => (k === "start" || k === "end" ? v.slice(0, 4) : v))),
+      ...c.experience.flatMap((e) => [e.company, e.title, e.start.slice(0, 4), e.end.slice(0, 4)]),
+      ...roles.map((r) => r.backing),
+      ...c.skills.flatMap((s) => [s.name, ...s.keywords]),
+      ...c.projects.flatMap((p) => [p.name, p.description ?? "", ...p.highlights, ...(p.technologies ?? [])]),
+      ...c.certifications,
+      ...(c.otherTechnologies ?? []),
+      ...Object.values(c.commonAnswers).filter((v): v is string => typeof v === "string"),
+    ].join("\n"),
+    roles,
+  };
+}
+
 /** Built from the resume and non-EEO answers only. Email, phone, street, postal code and salary are never copied. */
 export function buildAiContext(input: {
   resume: ResumeData;
   answers: CandidateAnswers;
   common?: CommonAnswers;
+  /** The user's facts for tailored resumes: more of their own technologies, projects and impacts. */
+  facts?: ResumeFacts;
   job: { company: string; title: string; posting?: string };
 }): AiContext {
-  const { resume, answers, common, job } = input;
+  const { resume, answers, common, facts, job } = input;
   const t = (v: string, max?: number) => scrubContact(v, max);
   const commonAnswers: Record<string, string | boolean> = {};
   const put = (k: string, v: string | boolean | undefined) => {
@@ -156,7 +187,15 @@ export function buildAiContext(input: {
   put("openToAnyOfficeLocation", answers.openToAnyLocation);
   put("engineeringInterestsInOrder", answers.engineeringInterests?.join(", "));
 
-  return {
+  const factProjects = facts?.projects ?? [];
+  const projects = [
+    ...resume.projects,
+    ...factProjects
+      .filter((f) => !resume.projects.some((p) => p.name.toLowerCase() === f.name.toLowerCase()))
+      .map((f) => ({ name: f.name, description: undefined, highlights: f.bullets.map((b) => b.text) })),
+  ];
+  const otherTechnologies = [...new Set((facts?.work ?? []).filter((f) => resume.work.some((w) => workKey(w) === f.key)).flatMap((f) => f.technologies))];
+  const context: AiContext = {
     candidate: {
       name: t(resume.basics.fullName, 100),
       ...(resume.basics.location.city ? { city: t(resume.basics.location.city, 80) } : {}),
@@ -175,19 +214,35 @@ export function buildAiContext(input: {
         start: w.startDate,
         end: w.endDate ?? "present",
         highlights: w.highlights.slice(0, 4).map((h) => t(h, 250)),
+        ...impactsOf(facts?.work.find((f) => f.key === workKey(w)), w.highlights.slice(0, 4), t),
       })),
       skills: resume.skills.slice(0, 12).map((s) => ({ name: t(s.name, 60), keywords: s.keywords.slice(0, 15).map((k) => t(k, 40)) })),
-      projects: resume.projects.slice(0, 5).map((p) => ({
-        name: t(p.name, 100),
-        ...(p.description ? { description: t(p.description, 300) } : {}),
-        highlights: p.highlights.slice(0, 3).map((h) => t(h, 250)),
-      })),
+      projects: projects.slice(0, 5).map((p) => {
+        const technologies = factProjects.find((f) => f.name.toLowerCase() === p.name.toLowerCase())?.technologies ?? [];
+        return {
+          name: t(p.name, 100),
+          ...(p.description ? { description: t(p.description, 300) } : {}),
+          highlights: p.highlights.slice(0, 3).map((h) => t(h, 250)),
+          ...(technologies.length > 0 ? { technologies: technologies.map((k) => t(k, 40)) } : {}),
+        };
+      }),
+      ...(otherTechnologies.length > 0 ? { otherTechnologies: otherTechnologies.slice(0, 40).map((k) => t(k, 40)) } : {}),
       certifications: resume.certifications.slice(0, 8).map((c) => t(c.name, 100)),
       links: resume.basics.links.filter((l) => /^https?:\/\//i.test(l.url)).slice(0, 6).map((l) => l.url.slice(0, 200)),
       commonAnswers,
     },
     job: { company: t(job.company, 200), title: t(job.title, 200), ...(job.posting ? { posting: t(job.posting, MAX_POSTING_CHARS) } : {}) },
   };
+  EVIDENCE.set(context.candidate, draftEvidence(resume, facts, Object.values(commonAnswers).filter((v): v is string => typeof v === "string")));
+  return context;
+}
+
+function impactsOf(fact: ResumeFacts["work"][number] | undefined, highlights: readonly string[], t: (v: string, max: number) => string): { measuredImpacts?: string[] } {
+  const impacts = highlights.flatMap((h) => {
+    const impact = fact?.impacts.find((i) => i.bullet === h)?.impact;
+    return impact ? [t(impact, 250)] : [];
+  });
+  return impacts.length > 0 ? { measuredImpacts: impacts } : {};
 }
 
 /** The context with the job description added (contact details cut, length capped); unchanged without one. */
@@ -240,6 +295,8 @@ function writeRules(context: AiContext, shape: string, length: string): string {
   return [
         ...BASE_RULES,
         "Draft the candidate's answer from DATA.candidate. Never invent facts about the candidate (employers, titles, dates, numbers, skills, credentials, projects): use only what DATA.candidate contains.",
+        "Use only facts stated in DATA.candidate. Never name a technology, tool, platform or number that DATA.candidate does not contain, not even one the job asks for.",
+        "Never attribute a technology to a job or internship unless that role's own highlights name it. Skills and otherTechnologies are not tied to any role: mention them without saying where they were used.",
         "Motivation and fit questions (why this company or role, what interests you, why you are a good fit) ARE answerable: connect the candidate's real background, skills and projects in DATA.candidate to what the company and role do. Give these confidence \"medium\" or \"high\".",
         "Answer null only when the question asks for a specific fact DATA.candidate does not contain (e.g. a list of tools they have used that is not in DATA, a number, a date, a credential).",
         shape,
@@ -373,7 +430,7 @@ export function parseChoiceReply(
 const PLACEHOLDER_RE = /\[[^\]]*\]|\{\{|\}\}|<[^>]+>|\blorem ipsum\b|\bTODO\b/;
 const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
 
-export type WriteReply = { kind: "DRAFT"; text: string } | { kind: "DECLINED" } | { kind: "INVALID" };
+export type WriteReply = { kind: "DRAFT"; text: string } | { kind: "UNSUPPORTED"; code: DraftClaim } | { kind: "DECLINED" } | { kind: "INVALID" };
 
 export function parseWriteReply(raw: string, q: AiQuestion, context: AiContext): WriteReply {
   return checkDraft(parseModelJson(raw), q, context);
@@ -414,5 +471,6 @@ function checkDraft(value: unknown, q: AiQuestion, context: AiContext): WriteRep
   ) {
     return { kind: "INVALID" };
   }
-  return { kind: "DRAFT", text };
+  const claim = unsupportedClaim(text, evidenceOf(context), context.job);
+  return claim ? { kind: "UNSUPPORTED", code: claim } : { kind: "DRAFT", text };
 }

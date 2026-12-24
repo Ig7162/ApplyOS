@@ -106,6 +106,13 @@ export function findTerm(keyword: string): Term | undefined {
   return TERMS.find((t) => [t.name, ...(t.aliases ?? [])].some((w) => w.toLowerCase() === k));
 }
 
+/** The employer's own name is not a keyword to aim at, even when it is also a product ("Salesforce"). */
+export function isCompanyName(keyword: string, company: string): boolean {
+  const plainName = (v: string) => normalizeText(v).toLowerCase().replace(/[^a-z0-9+#]+/g, " ").trim().replace(/( (inc|llc|ltd|corp|corporation|co|company))+$/, "");
+  const name = plainName(company);
+  return name !== "" && [keyword, ...(findTerm(keyword)?.aliases ?? [])].some((w) => plainName(w) === name);
+}
+
 export function isSupported(term: Term, sourceText: string): boolean {
   // Source data is the candidate's own typing, so capitalisation does not matter there.
   const has = (t: Term) => [t.name, ...(t.aliases ?? [])].some((w) => containsWord(sourceText, w));

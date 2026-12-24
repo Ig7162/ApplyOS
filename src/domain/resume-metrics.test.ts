@@ -46,8 +46,8 @@ describe("numbers already in a bullet", () => {
   });
 
   it("still rejects a number the bullet does not have", () => {
-    expect(run(CI, CI.replace("52%", "80%")).issues.map((i) => i.code)).toContain("unsupported_number");
-    expect(run(CI, CI.replace("2.1×", "×10")).issues.map((i) => i.code)).toContain("unsupported_number");
+    expect(run(CI, `${CI}, saving 80%`).issues.map((i) => i.code)).toContain("unsupported_number");
+    expect(run(CI, `${CI}, ×10 throughput`).issues.map((i) => i.code)).toContain("unsupported_number");
   });
 
   it("sends the numbers to the model unchanged", () => {

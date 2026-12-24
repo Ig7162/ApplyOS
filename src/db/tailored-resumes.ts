@@ -53,6 +53,17 @@ export async function getProfileFacts(db: Db, userId: string): Promise<{ profile
   return { profileId: row.id, facts, source: buildSourceResume(resume, facts), work: resume.work };
 }
 
+/** One profile's facts for tailored resumes; empty when there are none or they cannot be read. */
+export async function getResumeFacts(db: Db, userId: string, profileId: string): Promise<ResumeFacts> {
+  const [row] = await db
+    .select({ data: resumeFacts.data })
+    .from(resumeFacts)
+    .where(and(eq(resumeFacts.candidateProfileId, profileId), eq(resumeFacts.userId, userId)))
+    .limit(1);
+  const facts = resumeFactsSchema.safeParse(row?.data ?? EMPTY_RESUME_FACTS);
+  return facts.success ? facts.data : EMPTY_RESUME_FACTS;
+}
+
 export async function saveResumeFacts(db: Db, userId: string, facts: ResumeFacts): Promise<boolean> {
   const data = resumeFactsSchema.parse(facts);
   const [profile] = await db

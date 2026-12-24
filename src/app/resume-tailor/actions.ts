@@ -126,7 +126,7 @@ async function saveDraft(userId: string, appId: string, rowId: string, change: {
   const result = await reviewTailored(db, getStorage(), { userId, applicationId: appId, id: rowId, approve: false, edits: {}, ...change });
   if (!result.ok) return { error: CHANGED };
   const [row, subject] = await Promise.all([getLatestTailored(db, userId, appId), getTailorSubject(db, userId, appId)]);
-  return row && subject ? { draft: draftView(row, subject.source) } : { error: CHANGED };
+  return row && subject ? { draft: draftView(row, subject.source, subject.company) } : { error: CHANGED };
 }
 
 /** Autosave of inline edits. An edited draft is a DRAFT again: unreviewed text is never uploaded. */
@@ -151,8 +151,8 @@ export async function rewriteBulletAction(applicationId: string, rowId: string, 
   const row = await ownedDraft(userId, applicationId, rowId);
   const subject = row ? await getTailorSubject(db, userId, applicationId) : null;
   if (!row || !subject || !findBullet(row.content, at)) return { error: CHANGED };
-  if (keyword && !draftView(row, subject.source).panel.usable.some((k) => k.keyword === keyword && k.bullets.includes(at))) {
-    return { error: `Nothing about that job or project shows "${keyword}".` };
+  if (keyword && !draftView(row, subject.source, subject.company).panel.usable.some((k) => k.keyword === keyword && k.bullets.includes(at))) {
+    return { error: `Nothing about that bullet shows "${keyword}".` };
   }
   const redis = getRedis();
   if ((await readProposal(redis, rowId, at))?.status === "PENDING") return {};

@@ -95,6 +95,21 @@ describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
     expect((await read("<h1>Review your application</h1>")).reviewPage).toBe(true);
   }, 60_000);
 
+  it("does not label a field with its machine id", async () => {
+    const page = await browser.newPage();
+    const id = (n: number) => `multiQuestionAnswer${2002460 + n}`;
+    await page.setContent(`<form>
+      <div><label for="${id(1)}">${id(1)}</label><textarea id="${id(1)}" name="${id(1)}" aria-describedby="h1"></textarea><p id="h1">Why this team?</p></div>
+      <div><p>Describe a project you shipped</p><label for="${id(2)}">${id(2)}</label><textarea id="${id(2)}"></textarea></div>
+      <fieldset><legend>Preferred office</legend><input aria-label="${id(3)}" name="${id(3)}"></fieldset>
+      <div><input aria-label="${id(4)}" placeholder="Nickname"></div>
+      <div><input name="${id(5)}" aria-label="${id(5)}"></div>
+    </form>`);
+    await page.evaluate(installNameShim);
+    const scan = pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 }));
+    expect(scan.fields.map((f) => f.label)).toEqual(["Why this team?", "Describe a project you shipped", "Preferred office", "Nickname", id(5)]);
+  }, 60_000);
+
   it("lists inline and lazy iframes", async () => {
     const page = await browser.newPage();
     await page.setContent('<iframe srcdoc="<p>hi</p>" style="width:1px;height:1px"></iframe><iframe data-src="https://forms.example.test/embed?x=1" style="height:300px"></iframe><iframe></iframe>');

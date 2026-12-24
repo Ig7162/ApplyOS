@@ -50,7 +50,7 @@ const cleanReply = JSON.stringify({
 
 async function seed(auto = true) {
   const s = await seedApplication(t.db);
-  await t.db.update(candidateProfiles).set({ resumeData: sampleResume }).where(eq(candidateProfiles.id, s.profile.id));
+  await t.db.update(candidateProfiles).set({ resumeData: { ...sampleResume, work: [sampleResume.work[0]!, { ...sampleResume.work[1]!, highlights: ["Built a TypeScript menu site for 300 users"] }] } }).where(eq(candidateProfiles.id, s.profile.id));
   await saveResumeFacts(t.db, s.user.id, sampleFacts);
   await saveTailorSettings(t.db, s.user.id, { tailorResume: true, autoUse: auto });
   return { userId: s.user.id, applicationId: s.app.id };
@@ -114,6 +114,7 @@ describe("tailor and use automatically", () => {
   it("keeps the draft and uses the normal resume on any lint finding", async () => {
     const ids = await seed();
     // A warning only: entry w1 keeps the user's own bullet, which names no technology.
+    await t.db.update(candidateProfiles).set({ resumeData: sampleResume });
     const { api } = tailoring({ reply: sampleReply("Reduced CI time from 20 to 8 min with Playwright", []) });
     expect(await api.tailorNow(ids.userId, ids.applicationId, posting, signal())).toEqual({ kind: "DEFAULT", reason: "LINT_FINDING" });
     expect(await getLatestTailored(t.db, ids.userId, ids.applicationId)).toMatchObject({ status: "DRAFT", autoApproved: false });

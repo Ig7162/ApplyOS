@@ -1,5 +1,6 @@
 import { fieldShowsValue, resolveOwnMenu } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
+import { inspectWorkdaySession } from "../workday-auth";
 import { inspectTarget, type Target } from "./actions";
 import { scanPage, type GenericKind, type PageControl, type PageScan } from "./scan";
 
@@ -39,6 +40,8 @@ export interface FakeSite {
   iframes?: string[];
   password?: boolean;
   captcha?: boolean;
+  /** The page shows a signed-in Workday candidate. */
+  signedIn?: boolean;
   content?: string;
   /** Values the site's resume parser writes after an upload, by field id. */
   prefill?: Record<string, string>;
@@ -252,6 +255,7 @@ export function createFakeSite(sites: Record<string, FakeSite>, options: { redir
     locator,
     evaluate: (async (fn: unknown, arg: unknown) => {
       if (fn === scanPage) return scan();
+      if (fn === inspectWorkdaySession) return site().signedIn ?? false;
       if (fn === inspectTarget) return inspect((arg as { selector: string }).selector);
       if (fn === resolveOwnMenu) {
         const field = find((arg as { inputSelector: string }).inputSelector)?.field;

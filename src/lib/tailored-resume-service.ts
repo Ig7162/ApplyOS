@@ -2,6 +2,7 @@
 import type { Db } from "@/db/application-transitions";
 import { getLatestTailored, getTailoringState, getTailorSubject, insertDraft, updateTailored, type TailorSubject } from "@/db/tailored-resumes";
 import { hasErrors, lintTailoredResume, type LintReport } from "@/domain/resume-lint";
+import { realPosting } from "@/domain/job-posting";
 import { addSkill, applyEdits, applyRewrite, type TailoredResume } from "@/domain/resume-tailor";
 import { renderResumePdf } from "./resume-pdf";
 import { newResumeKey, resumeKeyOwner, type ObjectStorage } from "./storage";
@@ -14,7 +15,7 @@ export interface RenderTiming {
 
 async function renderAndStore(storage: ObjectStorage, userId: string, content: TailoredResume, subject: TailorSubject, posting: string) {
   const t0 = performance.now();
-  const lint: LintReport = lintTailoredResume(content, subject.source, posting);
+  const lint: LintReport = lintTailoredResume(content, subject.source, realPosting(posting, subject.company), subject.company);
   const t1 = performance.now();
   const pdf = await renderResumePdf(content, subject.source.basics);
   lint.pages = pdf.pages;

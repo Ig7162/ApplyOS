@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { cardClass } from "@/components/ui/card";
 import type { ApplicationStatus } from "@/db/schema";
-import { PHASE_LABELS, stateLine, tailorFailureMessage, tailorPhase, type CardState, type Generation, type TailorPhase } from "@/domain/tailored-card-state";
+import { NO_JOB_DESCRIPTION, PHASE_LABELS, stateLine, tailorFailureMessage, tailorPhase, type CardState, type Generation, type TailorPhase } from "@/domain/tailored-card-state";
 import type { Proposal } from "@/lib/rewrite-proposals";
 import type { TailorStatus } from "@/lib/tailor-status";
 import type { DraftView } from "@/lib/tailor-view";
@@ -37,9 +37,11 @@ export interface TailoredCardProps {
   fallback: string | null;
   /** The posting this resume is aimed at. */
   job: { company: string; role: string; url: string };
+  /** A real job description is stored for this application. */
+  hasPosting: boolean;
 }
 
-function JobContext({ job, draft }: { job: TailoredCardProps["job"]; draft: DraftView | null }) {
+function JobContext({ job, draft, hasPosting }: { job: TailoredCardProps["job"]; draft: DraftView | null; hasPosting: boolean }) {
   const targets = draft ? [...draft.panel.used, ...draft.panel.usable.map((k) => k.keyword)] : [];
   return (
     <div className="flex flex-col gap-1 rounded-[10px] bg-soft px-3 py-2 text-sm">
@@ -52,7 +54,9 @@ function JobContext({ job, draft }: { job: TailoredCardProps["job"]; draft: Draf
           </>
         ) : null}
       </p>
-      {draft ? (
+      {!hasPosting ? (
+        <p className="text-warn-ink">{NO_JOB_DESCRIPTION}</p>
+      ) : draft ? (
         <p className="text-muted">{targets.length > 0 ? `Targets: ${targets.join(", ")}` : "No keywords from the job description matched your data."}</p>
       ) : null}
     </div>
@@ -101,7 +105,7 @@ export function TailoredCard(props: TailoredCardProps) {
         <Badge variant={BADGE[phase]}>{PHASE_LABELS[phase]}</Badge>
       </div>
       <p role="status" className="text-sm">{stateLine({ phase, card, status: appStatus, resumeUsed, autoUsed: props.autoUsed, fallback: props.fallback })}</p>
-      <JobContext job={props.job} draft={draft} />
+      <JobContext job={props.job} draft={draft} hasPosting={props.hasPosting} />
       {phase !== "writing" && failed ? <p role="alert" className="text-sm font-medium text-danger-ink">{tailorFailureMessage(failed)}</p> : null}
 
       {generation.kind === "working" && phase === "writing" ? (
@@ -112,14 +116,14 @@ export function TailoredCard(props: TailoredCardProps) {
       ) : null}
 
       {phase === "not_started" || phase === "failed" ? (
-        <WriteForm applicationId={applicationId} label={phase === "failed" ? "Try again" : "Tailor resume"} variant="primary" needsPosting={failed === "NO_POSTING"} />
+        <WriteForm applicationId={applicationId} label={phase === "failed" ? "Try again" : "Tailor resume"} variant="primary" hasPosting={props.hasPosting} />
       ) : null}
 
       {editor && draft && phase !== "writing" ? (
         <DraftReview key={draft.rowId} applicationId={applicationId} appStatus={appStatus} card={card} phase={phase} editor={editor} swapPending={resumeUsed === "SWAPPING" || resumeUsed === "SWAP_WAITING"} />
       ) : null}
       {draft && phase !== "writing" && phase !== "submitted" ? (
-        <WriteForm applicationId={applicationId} label={failed ? "Try again" : "Write a new draft"} variant="secondary" needsPosting={failed === "NO_POSTING"} />
+        <WriteForm applicationId={applicationId} label={failed ? "Try again" : "Write a new draft"} variant="secondary" hasPosting={props.hasPosting} />
       ) : null}
     </section>
   );

@@ -1,6 +1,7 @@
 "use client";
 
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
+import { failureWording } from "@/domain/failure-wording";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import type RFBType from "@novnc/novnc";
@@ -355,7 +356,7 @@ export function LiveViewer({ applicationId, initial, preparedAction }: {
             })}
           </span>
         ) : null}
-        {status.status === "FAILED" && status.failureCode !== "PREPARED" ? <span>Failed: {status.failureCode === "SUBMIT_UNKNOWN" ? SUBMIT_UNKNOWN_MESSAGE : (status.failureCode ?? "unknown")}</span> : null}
+        {status.status === "FAILED" && status.failureCode !== "PREPARED" ? <span>Failed: {status.failureCode === "SUBMIT_UNKNOWN" ? SUBMIT_UNKNOWN_MESSAGE : failureWording(status.failureCode ?? "unknown")}</span> : null}
         {conn === "connected" ? <span className="font-medium text-link">Live ({scope === "CONTROL" ? "you are in control" : "view only"})</span> : null}
       </div>
 
@@ -370,22 +371,29 @@ export function LiveViewer({ applicationId, initial, preparedAction }: {
       ) : null}
       {parked ? null : (
       <>
-      <div
-        role="group"
-        aria-label="Run actions"
-        className={`flex flex-wrap gap-2 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-40 max-sm:border-t max-sm:border-line max-sm:bg-card max-sm:p-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] max-sm:*:flex-1 ${!live && !preparedAction ? "max-sm:hidden" : ""}`}
-      >
-        {preparedAction ? <div className="sm:hidden">{preparedAction}</div> : null}
-        <button type="button" className={`${primaryBtn} ${live ? "" : "max-sm:hidden"}`} disabled={!awaiting || busy || conn === "connecting"} onClick={() => userConnect("CONTROL")}>
-          Take control
-        </button>
-        <button type="button" className={`${btn} ${live ? "" : "max-sm:hidden"}`} disabled={!awaiting || busy} onClick={resume}>
-          I&apos;m done, resume
-        </button>
-        <button type="button" className={`${btn} ${live ? "" : "max-sm:hidden"}`} disabled={cancel.disabled} onClick={cancelRun}>
-          {cancel.label}
-        </button>
-      </div>
+      {/* Run controls exist only while there is a run to control. */}
+      {live || preparedAction ? (
+        <div
+          role="group"
+          aria-label="Run actions"
+          className="flex flex-wrap gap-2 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-40 max-sm:border-t max-sm:border-line max-sm:bg-card max-sm:p-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] max-sm:*:flex-1"
+        >
+          {preparedAction ? <div className="sm:hidden">{preparedAction}</div> : null}
+          {live ? (
+            <>
+              <button type="button" className={primaryBtn} disabled={!awaiting || busy || conn === "connecting"} onClick={() => userConnect("CONTROL")}>
+                Take control
+              </button>
+              <button type="button" className={btn} disabled={!awaiting || busy} onClick={resume}>
+                I&apos;m done, resume
+              </button>
+              <button type="button" className={btn} disabled={cancel.disabled} onClick={cancelRun}>
+                {cancel.label}
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
 
       {message ? <p role="status" className="text-sm text-muted">{message}</p> : null}
 
@@ -393,9 +401,11 @@ export function LiveViewer({ applicationId, initial, preparedAction }: {
       <Tabs label="Run views" tabs={VIEWS}>
         <TabSection tab="browser" className="flex flex-col gap-3 pt-4">
           <div className="flex flex-wrap gap-2">
-            <button type="button" className={btn} disabled={!live || busy || conn === "connecting"} onClick={() => userConnect("VIEW")}>
+            {live ? (
+            <button type="button" className={btn} disabled={busy || conn === "connecting"} onClick={() => userConnect("VIEW")}>
               {conn === "connected" ? "Reconnect (view)" : "Watch"}
             </button>
+            ) : null}
             {canDisconnect(conn, autoPending) ? (
               <button type="button" className={btn} onClick={userDisconnect}>Disconnect</button>
             ) : null}
@@ -411,9 +421,11 @@ export function LiveViewer({ applicationId, initial, preparedAction }: {
           {awaiting && conn === "connected" && scope === "CONTROL" ? (
             <RemoteKeyboard send={(keysym) => rfb.current?.sendKey(keysym, null)} />
           ) : null}
-          <p className="text-xs text-muted">
-            Automation pauses while you act, and CAPTCHAs are never solved for you. Click “I&apos;m done, resume” when finished.
-          </p>
+          {live ? (
+            <p className="text-xs text-muted">
+              Automation pauses while you act, and CAPTCHAs are never solved for you. Click “I&apos;m done, resume” when finished.
+            </p>
+          ) : null}
         </TabSection>
         <TabSection tab="theater" className="pt-4">
           <RunTheater />

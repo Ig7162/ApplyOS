@@ -15,9 +15,10 @@ import {
 } from "@/db/tailored-resumes";
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
-import { cleanPostingText, isUsablePosting, jinaReaderUrl, postingTargetUrl } from "@/domain/job-posting";
-import { assembleTailored, buildTailorPrompt, parseTailorReply, TailorOutputError, type TailoredResume } from "@/domain/resume-tailor";
+import { cleanPostingText, isUsablePosting, jinaReaderUrl, looksLikePosting, postingTargetUrl, realPosting } from "@/domain/job-posting";
+import { assembleTailored, parseTailorReply, TailorOutputError, type TailoredResume } from "@/domain/resume-tailor";
 import { BULLET_MAX_TOKENS, buildBulletMessages, checkRewrite, findBullet, parseBulletReply } from "@/domain/bullet-rewrite";
+import { planTailorCall } from "@/domain/tailor-provider";
 import { readGeneration, stageValue, type TailorStage } from "@/domain/tailored-card-state";
 import { saveProposal, type ProposalStore } from "@/lib/rewrite-proposals";
 import type { PostingFetcher } from "@/lib/job-posting-fetcher";
@@ -41,10 +42,18 @@ export interface TailorDeps {
   signal?: AbortSignal;
   /** Overall limit for one queued draft. */
   timeoutMs?: number;
+  /** Longest wait for the reader service; the draft is then written without a posting. */
+  fetchTimeoutMs?: number;
+  /** Job links that could not be read, and when. Defaults to this process's own. */
+  unreadable?: Map<string, number>;
 }
 
 /** One model request. A slow provider is dropped for the next one rather than waited on. */
-export const TAILOR_CALL_TIMEOUT_MS = 25_000;
+export const TAILOR_CALL_TIMEOUT_MS = 18_000;
+export const POSTING_FETCH_TIMEOUT_MS = 6_000;
+/** A link that gave nothing is not read again for this long. */
+export const POSTING_RETRY_AFTER_MS = 30 * 60_000;
+const unreadableLinks = new Map<string, number>();
 /** One queued draft, start to finish: the card never shows "Writing" for longer. */
 export const TAILOR_JOB_TIMEOUT_MS = 75_000;
 
@@ -79,13 +88,15 @@ async function writeTailored(
 ): Promise<Written> {
   const { userId, applicationId, subject, posting, signal, timing } = input;
   const session = sessionFor(d.ai, userId, subject);
-  const prompt = buildTailorPrompt(subject.source, { company: subject.company, title: subject.role, posting });
+  const { task, prompt } = planTailorCall(subject.source, { company: subject.company, title: subject.role, posting }, session.tokenBudget?.("FAST"));
   const started = performance.now();
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       // A second try gets more room: the usual cause of unreadable output is a reply cut off at the limit.
       const maxTokens = attempt === 0 ? prompt.maxTokens : Math.round(prompt.maxTokens * 1.4);
-      const reply = await session.ask("WRITE", prompt.messages, maxTokens, signal, { interactive: true, timeoutMs: TAILOR_CALL_TIMEOUT_MS });
+      // Unusable output: the second try goes to the other provider first.
+      const order = attempt === 0 ? task : task === "FAST" ? "WRITE" : "FAST";
+      const reply = await session.ask(order, prompt.messages, maxTokens, signal, { interactive: true, timeoutMs: TAILOR_CALL_TIMEOUT_MS });
       timing.provider = reply.provider;
       if (!reply.ok) return { ok: false, code: `AI_${reply.code}` };
       try {
@@ -126,16 +137,20 @@ export async function processResumeTailor(job: Pick<Job, "data"> & { timestamp?:
     if (!hasBullets(subject)) return await fail("NO_EXPERIENCE");
     if (!d.ai) return await fail("NOT_CONFIGURED");
 
-    // The text a run captured, or the user pasted, is reused: the link is read only when there is none.
-    let posting = state?.postingText ?? "";
-    if (!posting && d.fetcher) {
+    // The text a run captured, or the user pasted, is reused: the link is read only when there is none. A sign-in page
+    // or an empty shell is not a posting, and without one the draft is still written from the role title.
+    let posting = realPosting(state?.postingText, subject.company);
+    const unreadable = d.unreadable ?? unreadableLinks;
+    const failedAt = unreadable.get(subject.jobUrl);
+    if (!posting && d.fetcher && (failedAt === undefined || Date.now() - failedAt >= POSTING_RETRY_AFTER_MS)) {
       const target = postingTargetUrl(subject.jobUrl);
       if (target.ok) {
         await stage("READING");
         const reading = performance.now();
+        const limit = AbortSignal.any([signal, AbortSignal.timeout(d.fetchTimeoutMs ?? POSTING_FETCH_TIMEOUT_MS)]);
         try {
-          const text = cleanPostingText(await untilAborted(d.fetcher.fetchText(jinaReaderUrl(target.target)), signal));
-          if (isUsablePosting(text)) {
+          const text = cleanPostingText(await untilAborted(d.fetcher.fetchText(jinaReaderUrl(target.target)), limit));
+          if (isUsablePosting(text) && looksLikePosting(text, subject.company)) {
             posting = text;
             await setTailoringState(d.db, userId, applicationId, { postingText: text });
           }
@@ -143,10 +158,10 @@ export async function processResumeTailor(job: Pick<Job, "data"> & { timestamp?:
           if (signal.aborted) throw e;
           d.log.warn({ applicationId, errName: e instanceof Error ? e.name : "unknown" }, "resume.posting_fetch_failed");
         }
+        if (!posting) unreadable.set(subject.jobUrl, Date.now());
         timing.postingFetchMs = since(reading);
       }
     }
-    if (!posting) return await fail("NO_POSTING");
 
     await stage("WRITING");
     const written = await untilAborted(writeTailored({ ai: d.ai, log: d.log }, { userId, applicationId, subject, posting, signal, timing }), signal);
@@ -189,7 +204,7 @@ export async function processBulletRewrite(job: Pick<Job, "data"> & { timestamp?
     const found = findBullet(row.content, at);
     if (!subject || !found) return await fail("That bullet changed. Try again.");
     if (!d.ai) return await fail("No AI provider is set up.");
-    const posting = (await getTailoringState(d.db, userId, applicationId))?.postingText ?? "";
+    const posting = realPosting((await getTailoringState(d.db, userId, applicationId))?.postingText, subject.company);
     const messages = buildBulletMessages(subject.source, found, { company: subject.company, title: subject.role, posting }, keyword);
     if (!messages) return await fail("That bullet changed. Try again.");
     const deadline = AbortSignal.timeout(TAILOR_CALL_TIMEOUT_MS);
@@ -274,8 +289,16 @@ export function createRunTailoring(d: {
     return saved.lint.issues.length > 0 ? "LINT_FINDING" : saved;
   }
 
+  /** A captured sign-in page must not replace a description the user pasted. */
+  async function keepPosting(userId: string, applicationId: string, posting: string): Promise<boolean> {
+    const company = (await getTailorSubject(d.db, userId, applicationId))?.company ?? "";
+    const real = looksLikePosting(posting, company);
+    if (real) await setTailoringState(d.db, userId, applicationId, { postingText: posting });
+    return real;
+  }
+
   async function captured(userId: string, applicationId: string, posting: string): Promise<void> {
-    await setTailoringState(d.db, userId, applicationId, { postingText: posting });
+    await keepPosting(userId, applicationId, posting);
     if (!(await isTailoringEnabled(d.db, userId)) || (await getLatestTailored(d.db, userId, applicationId))) return;
     await setTailoringState(d.db, userId, applicationId, { generation: stageValue("QUEUED", Date.now()) });
     await enqueueResumeTailor(d.queue, userId, applicationId);
@@ -308,8 +331,8 @@ export function createRunTailoring(d: {
       const stop = AbortSignal.any([signal, timeout]);
       try {
         const posting = cleanPostingText(raw);
-        await setTailoringState(d.db, userId, applicationId, { postingText: posting });
-        if (!isUsablePosting(posting)) return await fallback("NO_POSTING");
+        const real = await keepPosting(userId, applicationId, posting);
+        if (!real || !isUsablePosting(posting)) return await fallback("NO_POSTING");
         const draft = await untilAborted(draftNow(userId, applicationId, posting, stop), stop);
         if (typeof draft === "string") return await fallback(draft);
         const file = await loadResumeFile(d.storage, draft.fileKey);

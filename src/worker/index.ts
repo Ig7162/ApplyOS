@@ -36,6 +36,8 @@ import { createJinaFetcher } from "@/lib/job-posting-fetcher";
 import { createRunTailoring, processBulletRewrite, processResumeTailor } from "./processors/resume-tailor";
 import { processPortfolioPolish } from "./processors/portfolio-polish";
 import { PORTFOLIO_POLISH_JOB } from "@/queue/portfolio";
+import { processCompanyBrief } from "./processors/company-brief";
+import { COMPANY_BRIEF_JOB } from "@/queue/company-brief";
 import { LocalDiskStorage } from "@/lib/storage";
 import { createDockerClient } from "./docker/client";
 import { loadWorkerEnv } from "./env";
@@ -106,7 +108,12 @@ async function main() {
   const tailorWorker = new Worker(
     QUEUE_RESUME_TAILOR,
     (job) =>
-      job.name === PORTFOLIO_POLISH_JOB
+      job.name === COMPANY_BRIEF_JOB
+        ? processCompanyBrief(job, {
+            db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal,
+            fetcher: env.JOB_POSTING_FETCH ? createJinaFetcher({ apiKey: env.JINA_API_KEY, timeoutMs: 12_000 }) : null,
+          })
+        : job.name === PORTFOLIO_POLISH_JOB
         ? processPortfolioPolish(job, { db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal })
         : job.name === BULLET_REWRITE_JOB
         ? processBulletRewrite(job, { db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal })

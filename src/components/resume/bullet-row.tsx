@@ -114,7 +114,9 @@ export function BulletRow({ at, bullet, pending, issues, proposal, busy, actions
               <Highlighted parts={diff.after} added />
             </p>
           )}
-          {!editing && isOriginal ? (
+          {!editing && isOriginal && bullet.dropped ? (
+            <p className="pt-1 text-xs text-warn-ink">Kept your wording: the rewrite dropped {bullet.dropped.join(", ")}.</p>
+          ) : !editing && isOriginal ? (
             <p className="pt-1 text-xs">
               <span className="rounded-full bg-neutral-badge px-2.5 py-1 font-medium text-neutral-badge-ink">Unchanged</span>{" "}
               <span className="text-muted">{bullet.modelText === bullet.original ? "The AI kept your wording. Rewrite this bullet to aim it at the job." : "You chose your original wording."}</span>

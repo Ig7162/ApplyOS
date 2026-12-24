@@ -1,4 +1,5 @@
 import { normalizeJobUrl } from "./job-url";
+import { isCompanyName, termsIn } from "./resume-terms";
 
 export const MAX_POSTING_CHARS = 20_000;
 /** Below this the page is almost certainly not a posting (a login wall, an error, an empty shell). */
@@ -49,6 +50,20 @@ export function cleanPostingText(raw: string): string {
 export function isUsablePosting(text: string): boolean {
   return text.length >= MIN_POSTING_CHARS;
 }
+
+const POSTING_SIGNALS =
+  /responsibilit|requirements?\b|qualifications?\b|what you(['’]ll| will| bring)|you(['’]ll| will)\b|we(['’]re| are)? (need|looking for)|years? of [a-z ]{0,30}experience|experience (with|in|building)|job description|experience required/i;
+
+/**
+ * False for what a reader returns from a sign-in wall or an empty app shell: menus and the company's name, with nothing
+ * a posting says. The employer's own name never counts as a technology signal.
+ */
+export function looksLikePosting(text: string, company: string): boolean {
+  return POSTING_SIGNALS.test(text) || termsIn(text).filter((t) => !isCompanyName(t.name, company)).length >= 2;
+}
+
+/** `text` when it is a posting, else "". */
+export const realPosting = (text: string | null | undefined, company: string): string => (text && looksLikePosting(text, company) ? text : "");
 
 /** Where the posting text came from, or why there is none. Shown to the user after a draft is written. */
 export type PostingStatus = "PASTED" | "FETCHED" | "UNAVAILABLE" | "SKIPPED_BLOCKED_SITE" | "NOT_REQUESTED";

@@ -3,6 +3,7 @@ import type { TailoredRow } from "@/db/tailored-resumes";
 import { keywordPanel, type KeywordPanel } from "@/domain/keyword-panel";
 import type { SourceResume } from "@/domain/resume-facts";
 import type { LintReport } from "@/domain/resume-lint";
+import { isCompanyName } from "@/domain/resume-terms";
 import type { TailoredResume } from "@/domain/resume-tailor";
 
 export interface DraftView {
@@ -16,7 +17,9 @@ export interface DraftView {
   panel: KeywordPanel;
 }
 
-export function draftView(row: TailoredRow, source: SourceResume): DraftView {
+export function draftView(row: TailoredRow, source: SourceResume, company: string): DraftView {
+  const notCompany = (list: string[]) => list.filter((k) => !isCompanyName(k, company));
+  const { used, unused, missing } = row.lint.keywords;
   return {
     rowId: row.id,
     version: row.updatedAt.getTime(),
@@ -25,6 +28,6 @@ export function draftView(row: TailoredRow, source: SourceResume): DraftView {
     content: row.content,
     // Drafts saved before summaries were dropped may carry findings about one: nothing prints it.
     lint: { ...row.lint, issues: row.lint.issues.filter((i) => i.at !== "summary") },
-    panel: keywordPanel(row.content, source, row.lint.keywords),
+    panel: keywordPanel(row.content, source, { used: notCompany(used), unused: notCompany(unused), missing: notCompany(missing) }),
   };
 }

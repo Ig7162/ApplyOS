@@ -5,7 +5,7 @@ import type { PageControl } from "./scan";
  * control, never widen this. Anything not recognised is refused.
  */
 
-export type ClickKind = "apply" | "apply_manually" | "tab" | "next" | "add" | "cookie_reject";
+export type ClickKind = "apply" | "apply_manually" | "resume_application" | "tab" | "next" | "add" | "cookie_reject";
 
 /** Never clicked, whatever else the text says: sending the application, accounts, payments, consenting. */
 export const FORBIDDEN_TEXT =
@@ -21,6 +21,9 @@ const TAB_TEXT = /^(application|apply( now)?)$/i;
 const ADD_TEXT = /^(\+\s*)?add( another| more)?( (education|school|degree|experience|work experience|employment|position|job))?$/i;
 const REJECT_TEXT = /^(reject( all)?( cookies| non.?essential( cookies)?)?|decline( all)?( cookies)?|deny( all)?( cookies)?|(use )?(only )?(strictly )?(necessary|essential)( cookies)?( only)?|continue without accepting|close|dismiss|\u00d7|\u2715|x)$/i;
 
+/** Workday's way back into an application already started. Never a bare "Resume": that is the upload. */
+const RESUME_APPLICATION_TEXT = /^(continue|resume)( (my|your))? application$/i;
+
 const EDUCATION_RE = /\b(education|school|degree)\b/i;
 const EXPERIENCE_RE = /\b(experience|employment|work history|position|job)\b/i;
 
@@ -31,6 +34,8 @@ export interface ClickContext {
   entries: { education: number; experience: number };
   /** The page is a Workday tenant's and there is a vault: its "Apply Manually" step leads to the sign-in wall. */
   workday?: boolean;
+  /** That tenant also has an account in the vault: an application in progress may be continued. */
+  workdayAccount?: boolean;
   /** "Add" clicks already made per section kind. */
   added: { education: number; experience: number };
 }
@@ -59,6 +64,7 @@ export function classifyClick(c: PageControl, ctx: ClickContext): ClickKind | nu
   if (c.type === "submit" && c.inForm) return null;
   if (c.role === "tab") return TAB_TEXT.test(text) ? "tab" : null;
   if (!ctx.hasForm && ctx.workday && /^apply manually$/i.test(text)) return "apply_manually";
+  if (!ctx.hasForm && ctx.workday && ctx.workdayAccount && c.region === "main" && RESUME_APPLICATION_TEXT.test(text)) return "resume_application";
   if (!ctx.hasForm && APPLY_TEXT.test(text) && !/\b(with|using|via|filters?)\b/i.test(text)) return "apply";
   if (ADD_TEXT.test(text) && c.region === "main" && c.href === null) {
     const section = addSection(c);

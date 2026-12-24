@@ -1,6 +1,6 @@
 import { isBesideSignature } from "@/domain/acknowledgments";
 import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind } from "@/domain/ai-answer";
-import { MAX_SIGN_IN_ATTEMPTS, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
+import { isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, matchLanguageOptions, normalizeLabel, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
@@ -9,7 +9,7 @@ import { chooseSavedOption } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
 import { GenericActor } from "./generic/actions";
 import { classifyClick, isSubmitControl, addSection, type ClickKind } from "./generic/clicks";
-import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
+import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
 import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
 import { accountSite, isAtsUrl, isForbidden, sameOrigin } from "./generic/urls";
 import { ActionError } from "./greenhouse/actions";
@@ -20,7 +20,7 @@ import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike, StepResult } from "./types";
-import { createWorkdayAccountOnPage, signInToWorkday, type WorkdayPage } from "./workday-auth";
+import { createWorkdayAccountOnPage, isSignedInToWorkday, signInToWorkday, type WorkdayPage } from "./workday-auth";
 
 /**
  * The page-agnostic agent ("AI filler v2"), for any job page no dedicated adapter claims. A bounded loop: snapshot the
@@ -273,6 +273,23 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       // Workday: accounts the user told this run to use (by tenant), and sign-in presses so far.
       const approved = new Set<string>();
       let signIns = 0;
+      // Getting back to the job after a sign-in: tenants signed in to, and the first page seen on each.
+      const signedIn = new Set<string>();
+      const entered = new Map<string, string>();
+      let returns = 0;
+      let accountHere = false;
+      const returnUrl = (tenantHost: string) => workdayReturnUrl(tenantHost, [jobUrl, entered.get(tenantHost)]);
+      /** Opens the job again (same tenant, https). False when there is nowhere to go or the trips are used up. */
+      const returnToJob = async (tenantHost: string): Promise<boolean> => {
+        const url = returnUrl(tenantHost);
+        if (!url || returns >= MAX_RETURN_ATTEMPTS) return false;
+        returns += 1;
+        // The way to the form leads over the same Apply buttons again.
+        used.clear();
+        log("workday.return", { attempt: returns });
+        await open(url);
+        return true;
+      };
       const tenantHere = () => (ctx.workday ? workdayTenantHost(page.url()) : null);
 
       const step = (pageState: PageState, actions: number, clicked: ClickKind | "none", outcome: string) =>
@@ -283,7 +300,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       };
       // Once something is filled an "Apply" button may well be what sends it, however small the form looks.
       const classify = (s: PageScan, c: PageControl) =>
-        classifyClick(c, { hasForm: hasForm(s) || filledAny || s.fields.some((f) => f.filled), entries, added, workday: tenantHere() !== null });
+        classifyClick(c, { hasForm: hasForm(s) || filledAny || s.fields.some((f) => f.filled), entries, added, workday: tenantHere() !== null, workdayAccount: accountHere });
       const find = (s: PageScan, kind: ClickKind): PageControl | undefined => s.controls.find((c) => classify(s, c) === kind);
 
       /** Clicks an allowed control and follows what it tried to open in a new tab. False when the click failed. */
@@ -339,9 +356,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         // Never resolves by itself: only the user knows the email is verified.
         yield askAccount(tenantHost, detail, async () => false).handoff;
         approved.add(tenantHost);
-        if (!(await scan(page, false)).password) {
+        const url = returnUrl(tenantHost);
+        if (url && !(await scan(page, false)).password) {
           used.clear();
-          await open(jobUrl);
+          await open(url);
         }
       }
 
@@ -354,13 +372,19 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         const mayUse = account !== null && (account.status === "ACTIVE" || approved.has(tenantHost));
         if (mayUse && signIns < MAX_SIGN_IN_ATTEMPTS) {
           const credentials = await vault.credentials(tenantHost);
-          const result = credentials ? await signInToWorkday(wall, credentials) : "UNAVAILABLE";
+          let result = credentials ? await signInToWorkday(wall, credentials) : "UNAVAILABLE";
+          if (result === "FAILED") {
+            // A slow sign-in can look like a failed one: believe what the page shows now.
+            await settle();
+            if (await isSignedInToWorkday(page)) result = "OK";
+          }
           log("workday.sign_in", { outcome: result });
           if (result === "OK" || result === "FAILED" || result === "UNVERIFIED") signIns += 1;
           if (result === "OK") {
             await vault.setStatus(tenantHost, "ACTIVE");
-            // The way to the form may lead over the same Apply buttons again.
-            used.clear();
+            signedIn.add(tenantHost);
+            // Workday may land anywhere (usually Candidate Home): always go back to the job.
+            if (!(await returnToJob(tenantHost))) used.clear();
             return;
           }
           approved.delete(tenantHost);
@@ -432,6 +456,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           s = await scan(page, true);
         }
         sawCaptcha ||= s.captcha;
+        const workdayHost = workdayTenantHost(here);
+        if (workdayHost && !entered.has(workdayHost) && !isWorkdayHomePath(here)) entered.set(workdayHost, here);
         // Many pages load an invisible CAPTCHA: it is a wall only when the page offers nothing else.
         if (s.captcha && s.fields.length === 0 && !embeds(s) && !s.controls.some((c) => c.region === "main" && classify(s, c) !== null)) {
           reachHandoff();
@@ -443,6 +469,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           continue;
         }
         const tenant = tenantHere();
+        accountHere = tenant !== null && (await ctx.workday?.find(tenant)) != null;
         if (s.password && tenant) {
           const banner = find(s, "cookie_reject");
           if (banner && !used.has(`cookie:${here}`)) {
@@ -477,6 +504,25 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           continue;
         }
 
+        // Signed in, but on Candidate Home or another page that is not the job: go back to it.
+        if (workdayHost && !s.password) {
+          const url = returnUrl(workdayHost);
+          const astray =
+            isWorkdayHomePath(here) ||
+            (url !== null && isWorkdayJobPath(url) && !isWorkdayJobPath(here) && !hasForm(s) && (signedIn.has(workdayHost) || (await isSignedInToWorkday(page))));
+          if (astray) {
+            signedIn.add(workdayHost);
+            if (await returnToJob(workdayHost)) continue;
+            reachHandoff();
+            step("landing", 0, "none", "handoff");
+            yield human("UNKNOWN_FIELD", WORKDAY_MESSAGES.returnFailed, async (p) => {
+              const now = await scan(p, false);
+              return now.password || (hasForm(now) && !isWorkdayHomePath(p.url()));
+            });
+            continue;
+          }
+        }
+
         // Signed in without a wall after the user verified the email: the account works.
         if (tenant && approved.has(tenant) && hasForm(s)) {
           approved.delete(tenant);
@@ -491,7 +537,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             step("landing", 0, "none", "iframe");
             continue;
           }
-          const entry = find(s, "apply_manually") ?? find(s, "apply") ?? find(s, "tab");
+          const entry = find(s, "resume_application") ?? find(s, "apply_manually") ?? find(s, "apply") ?? find(s, "tab");
           const kind = entry ? classify(s, entry) : null;
           if (entry && kind && !used.has(`${kind}:${here}`)) {
             used.add(`${kind}:${here}`);
@@ -568,7 +614,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               cookieBanner: seen.cookieBanner,
             });
             const onTenant = tenant !== null;
-            yield human("UNKNOWN_FIELD", MSG.noForm, async (p) => {
+            yield human("UNKNOWN_FIELD", workdayHost && signedIn.has(workdayHost) ? WORKDAY_MESSAGES.returnFailed : MSG.noForm, async (p) => {
               const now = await scan(p, false);
               // On Workday the user may only get as far as the sign-in wall: the loop takes it from there.
               return hasForm(now) || (onTenant && now.password) || now.iframes.some((src) => adapterFor(src) !== undefined);
@@ -877,7 +923,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 const answer = acceptValue(action, question, ai.context);
                 const provider: ProviderName | "none" = reply.provider ?? "none";
                 if (!answer) {
-                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_ERROR", provider, code: "INVALID_REPLY" });
+                  const claim = draftRefusal(action, question, ai.context);
+                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: claim ? "AI_BLOCKED" : "AI_ERROR", provider, code: claim ?? "INVALID_REPLY" });
                   continue;
                 }
                 const result: MappingResult = { kind: "VALUE", value: question.kind === "checkboxes" || answer.length > 1 ? answer : (answer[0] ?? "") };

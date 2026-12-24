@@ -40,7 +40,7 @@ describe("number words and typography", () => {
 
   it("still rejects invented numbers, spelled or not", () => {
     for (const claim of ["5 workers", "five workers", "thirteen workers", "three hundred workers", "dozens of workers"]) {
-      expect(hasErrors(lint("Built 3 workers", `Built ${claim}`))).toBe(true);
+      expect(hasErrors(lint("Built 3 workers", `Built 3 workers, then ${claim}`))).toBe(true);
     }
     expect(hasErrors(lint("Built one of the workers", "Built 1 worker"))).toBe(true);
   });
@@ -67,7 +67,7 @@ describe("ambiguous technology names", () => {
     }
   });
   it("accepts them when the candidate lists them", () => {
-    const report = lint("Built services", "Built services in Go", "Go required", ["go"]);
+    const report = lint("Built services (Go)", "Built services in Go", "Go required", ["go"]);
     expect(hasErrors(report)).toBe(false);
     expect(report.keywords.used).toContain("Go");
   });

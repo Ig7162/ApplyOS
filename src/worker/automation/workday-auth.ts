@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ackAllowed, ackCategories, type AckSettings } from "@/domain/acknowledgments";
 import { workdayTenantHost } from "@/domain/workday-account";
 import { abortablePage, ActionError } from "./greenhouse/actions";
+import { installNameShim } from "./greenhouse-filler";
 import type { PageLike, WorkdayCredentials } from "./types";
 
 /**
@@ -123,6 +124,32 @@ export function inspectAuthForm(): unknown {
   return { mode, emails: emails.length, submits: submits.length, switches: switches.length, foreignAction, boxes, ...flags };
 }
 
+/**
+ * Read-only: does this page show a signed-in candidate (user menu, Sign Out, Candidate Home)? Self-contained: it runs
+ * inside the page and changes nothing. Menu entries count while closed; a visible "Sign In" always means no.
+ */
+export function inspectWorkdaySession(): unknown {
+  const all = (sel: string): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>(sel));
+  const clean = (s: string | null | undefined): string => (s || "").replace(/\s+/g, " ").trim();
+  const shown = (el: Element): boolean => el.getClientRects().length > 0 && window.getComputedStyle(el).visibility !== "hidden";
+  if (all('input[type="password"]').some(shown) || all('[data-automation-id="utilityButtonSignIn"]').some(shown)) return false;
+  if (document.querySelector('[data-automation-id="utilityButtonSignOut"], [data-automation-id="signOutButton"], [data-automation-id="utilityButtonAccountTasks"]')) return true;
+  if (all('button, a, [role="button"], [role="menuitem"]').some((el) => shown(el) && /^sign out$/i.test(clean(el.textContent)))) return true;
+  // The header's account button carries the candidate's email address.
+  if (all('header button, [data-automation-id^="utilityButton"]').some((el) => shown(el) && /^\S+@\S+\.\S+$/.test(clean(el.textContent)))) return true;
+  return all("h1, h2, h3").some((el) => shown(el) && /candidate home ?page/i.test(clean(el.textContent)));
+}
+
+export async function isSignedInToWorkday(page: PageLike): Promise<boolean> {
+  try {
+    await page.evaluate(installNameShim, undefined);
+    return (await page.evaluate(inspectWorkdaySession, undefined)) === true;
+  } catch {
+    // A page in mid-navigation says nothing: not signed in as far as we know.
+    return false;
+  }
+}
+
 const marked = (name: string): string => `[data-applyos-auth="${name}"]`;
 
 /** Terms boxes the user's opt-ins cover. Anything that names something riskier stays theirs. */
@@ -212,6 +239,16 @@ class WorkdayAuthActor {
   }
 }
 
+/** Null while the page cannot be read because it is navigating. Leaving the tenant still throws. */
+async function readDuringLoad(actor: WorkdayAuthActor): Promise<AuthForm | null> {
+  try {
+    return await actor.read();
+  } catch (e) {
+    if (e instanceof ActionError && e.code === "FAILED") return null;
+    throw e;
+  }
+}
+
 const POLLS = 30;
 const POLL_MS = 500;
 
@@ -232,7 +269,11 @@ export async function signInToWorkday(ctx: WorkdayPage, credentials: WorkdayCred
   try {
     await ctx.settle();
     for (let i = 0; i < POLLS; i++) {
-      const form = await actor.read();
+      const form = await readDuringLoad(actor);
+      if (!form) {
+        await ctx.sleep(POLL_MS);
+        continue;
+      }
       if (form.mode === "NONE") return form.verify ? "UNVERIFIED" : "OK";
       if (form.error) return form.verify ? "UNVERIFIED" : "FAILED";
       if (form.captcha) return "CAPTCHA";
@@ -294,7 +335,11 @@ export async function createWorkdayAccountOnPage(
   try {
     await ctx.settle();
     for (let i = 0; i < POLLS; i++) {
-      const after = await actor.read();
+      const after = await readDuringLoad(actor);
+      if (!after) {
+        await ctx.sleep(POLL_MS);
+        continue;
+      }
       if (after.exists) return "EXISTS";
       if (after.captcha) return "CAPTCHA";
       if (after.mode === "CREATE" && after.error) return "REJECTED";

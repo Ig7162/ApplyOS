@@ -4,7 +4,7 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { candidateProfiles } from "@/db/schema";
+import { applications, candidateProfiles } from "@/db/schema";
 import { getLatestTailored, getTailoringState, saveResumeFacts, setTailoringState } from "@/db/tailored-resumes";
 import { sampleFacts, samplePosting, sampleReply, sampleResume } from "@/domain/resume-test-data";
 import { readProposal } from "@/lib/rewrite-proposals";
@@ -52,7 +52,7 @@ describe("tailoring speed", () => {
     await processResumeTailor({ data: ids, timestamp: Date.now() - 50 }, d);
     const timing = d.lines.find((l) => l.msg === "resume.tailor_timing")!;
     for (const key of ["queueWaitMs", "postingFetchMs", "modelMs", "lintMs", "pdfMs", "totalMs"]) expect(timing[key]).toEqual(expect.any(Number));
-    expect(timing.provider).toBe("gemini");
+    expect(timing.provider).toBe("groq");
     const logged = JSON.stringify(d.lines);
     for (const content of ["Playwright", "Ohana", "Kubernetes", "Jane"]) expect(logged).not.toContain(content);
     expect((await getTailoringState(t.db, ids.userId, ids.applicationId))?.generation).toBeNull();
@@ -60,7 +60,7 @@ describe("tailoring speed", () => {
 
   it("moves to the next provider at once instead of sleeping on a rate limit", async () => {
     const ids = await seed();
-    const d = deps((req) => (req.url.includes("googleapis") ? new Response("", { status: 429, headers: { "retry-after": "30" } }) : good()));
+    const d = deps((req) => (req.url.includes("groq") ? new Response("", { status: 429, headers: { "retry-after": "30" } }) : good()));
     await processResumeTailor({ data: ids }, d);
     expect(d.sent).toHaveLength(2);
     expect(d.clock.sleeps).toEqual([]);
@@ -116,5 +116,33 @@ describe("rewriting one bullet", () => {
     await processBulletRewrite({ data: { ...other, rowId: ids.rowId, at: "w0:0" } }, { ...d, redis });
     expect(d.sent).toHaveLength(0);
     expect(redis.values.size).toBe(0);
+  });
+});
+
+describe("a posting that cannot be read", () => {
+  const stored = async (ids: { userId: string; applicationId: string }) => (await getTailoringState(t.db, ids.userId, ids.applicationId))?.postingText;
+
+  it.each([
+    ["a hung reader", () => new Promise<string>(() => undefined)],
+    ["a sign-in wall", async () => "Acme Careers. Sign In. Search for Jobs. ".repeat(20)],
+  ])("writes the draft anyway after %s, and does not read it again", async (_name, fetchText) => {
+    const ids = await seed();
+    await setTailoringState(t.db, ids.userId, ids.applicationId, { postingText: null });
+    const jobUrl = `https://acme.wd1.myworkdayjobs.com/careers/job/${ids.applicationId}`;
+    await t.db.update(applications).set({ jobUrl }).where(eq(applications.id, ids.applicationId));
+    let reads = 0;
+    const d = { ...deps(good), fetcher: { fetchText: () => (reads++, fetchText()) }, fetchTimeoutMs: 20, unreadable: new Map<string, number>() };
+    await processResumeTailor({ data: ids }, d);
+    expect(await getLatestTailored(t.db, ids.userId, ids.applicationId)).not.toBeNull();
+    expect(await stored(ids)).toBeNull();
+    await processResumeTailor({ data: ids }, d);
+    expect(reads).toBe(1);
+  });
+
+  it("asks the fast provider first when the request fits", async () => {
+    const ids = await seed();
+    const d = deps(good);
+    await processResumeTailor({ data: ids }, d);
+    expect(d.sent[0]!.url).toContain("groq");
   });
 });

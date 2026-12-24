@@ -7,7 +7,7 @@ import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers"
 import { getAutoSubmitAttempt, getAutoSubmitSettings } from "@/db/submissions";
 import { announcePrepared, getParkAfterMinutes, loadPrepared, savePrepared, type PriorPrepared } from "@/db/prepared";
 import { overnightHoldDelay } from "@/db/overnight";
-import { getApprovedTailoredId, getTailoringState } from "@/db/tailored-resumes";
+import { getApprovedTailoredId, getResumeFacts, getTailoringState } from "@/db/tailored-resumes";
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
 import { usableVaultKeyring, type VaultKeyring } from "@/lib/workday-crypto";
 import { createPreparedCapture, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedOrigin } from "@/domain/prepared";
@@ -574,10 +574,16 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     const replayed = new Map<string, PreparedOrigin>();
 
     // The app stores no job posting text for an application, so only the company and title are sent.
+    const facts = d.ai
+      ? await getResumeFacts(d.db, app.userId, prof.profileId).catch((e: unknown) => {
+          log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load the resume facts");
+          return undefined;
+        })
+      : undefined;
     const ai = d.ai?.createSession(
       app.userId,
       buildAiContext({
-        resume, answers, ...(commonParsed.success ? { common: commonParsed.data } : {}),
+        resume, answers, ...(commonParsed.success ? { common: commonParsed.data } : {}), ...(facts ? { facts } : {}),
         job: { company: app.company, title: app.role },
       }),
       knownFacts(answers),

@@ -22,6 +22,7 @@ import { listAutoTailored } from "@/db/tailored-resumes";
 import { PreparedActions } from "@/components/review/prepared-list";
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
+import { failureWording } from "@/domain/failure-wording";
 import { formatReportCounts } from "@/domain/fill-report";
 import { AddApplicationForm } from "@/components/applications/add-application-form";
 import { verifySession } from "@/lib/session";
@@ -84,21 +85,23 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                 <li key={r.id} className={`${cardClass} flex flex-wrap items-center gap-4`}>
                   <Initial name={r.company} />
                   <div className="min-w-0 flex-[1_1_15rem]">
-                    <h3 className="font-sans text-base font-semibold">{r.role}</h3>
+                    <h3 className="font-sans text-base font-semibold">
+                      <Link href={`/applications/${r.id}/live`} className="tap hover:underline">{r.role}</Link>
+                    </h3>
                     <p className="text-sm text-muted">{r.company}</p>
                     <a href={r.jobUrl} target="_blank" rel="noopener noreferrer" className="block truncate text-xs text-muted underline">{r.jobUrl}</a>
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       {known.has(r.company) ? <KnownLink count={known.get(r.company)!} company={r.company} role={r.role} /> : null}
                       {report ? (
                         <Link href={`/applications/${r.id}/live`} className={`tap text-xs underline ${report.needsYou > 0 ? "text-danger-ink" : "text-muted"}`}>
-                          {formatReportCounts(report)}
+                          {formatReportCounts(report, r.status === "SUBMITTED")}
                         </Link>
                       ) : null}
                     </div>
                   </div>
                   <Badge variant={badgeVariantFor(STAGE_BADGE[at])}>
                     {PIPELINE_LABELS[at]}
-                    {at === "failed" && r.failureCode ? ` · ${r.failureCode}` : ""}
+                    {at === "failed" && r.failureCode ? ` · ${failureWording(r.failureCode)}` : ""}
                   </Badge>
                   {r.status === "QUEUED" && r.overnightHold ? <Badge variant="submitted">Tonight</Badge> : null}
                   <div className="flex flex-wrap items-center gap-2">

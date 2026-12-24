@@ -21,6 +21,20 @@ export function workdayTenantHost(url: string): string | null {
   return isWorkdayTenantHost(u.hostname) ? u.hostname : null;
 }
 
+/** Trips back to the job after a sign-in before the user is asked. */
+export const MAX_RETURN_ATTEMPTS = 2;
+
+const path = (url: string): string => (URL.canParse(url) ? new URL(url).pathname : "");
+/** The Candidate Home page Workday likes to land on after a sign-in. */
+export const isWorkdayHomePath = (url: string): boolean => /\/userHome(\/|$)/i.test(path(url));
+/** A posting or its application (the apply pages live under the posting's path). */
+export const isWorkdayJobPath = (url: string): boolean => /\/(job|details)\//i.test(path(url));
+
+/** Where to go back to on this tenant: the first candidate that is an https page of exactly this host. */
+export function workdayReturnUrl(tenantHost: string, candidates: ReadonlyArray<string | undefined>): string | null {
+  return candidates.find((u): u is string => u !== undefined && workdayTenantHost(u) === tenantHost && !isWorkdayHomePath(u)) ?? null;
+}
+
 export const WORKDAY_STATUS_LABEL: Readonly<Record<WorkdayAccountStatus, string>> = {
   PENDING_VERIFICATION: "Waiting for email verification",
   ACTIVE: "Active",
@@ -38,4 +52,5 @@ export const WORKDAY_MESSAGES = {
   signInFailed: "Signing in with the saved account did not work. Sign in yourself, then press I'm done, resume.",
   captcha: "The sign-in page has a CAPTCHA. Sign in yourself, then press I'm done, resume.",
   unrecognised: "Sign in or create the account yourself, then press I'm done, resume.",
+  returnFailed: "Signed in to Workday, but couldn't get back to the application. Open the job and press Apply, then I'm done, resume.",
 } as const;

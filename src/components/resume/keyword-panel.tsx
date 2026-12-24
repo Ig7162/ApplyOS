@@ -34,7 +34,7 @@ function Usable({ item, labels, busy, onRewrite, onAddSkill }: {
           </button>
         </div>
       ) : (
-        <p className="text-xs text-muted">No job or project shows it, so it is not put into a bullet.</p>
+        <p className="text-xs text-muted">No bullet of yours shows it, so it is not put into one.</p>
       )}
       <button type="button" className={buttonClass("ghost", "self-start")} disabled={busy} onClick={() => onAddSkill(item.keyword)}>
         Add to skills

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { cardClass } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { handoffLabel } from "@/domain/handoff-labels";
 import type { StepKind } from "@/domain/run-timeline";
 import { formatDuration, groupTimeline, type TimelineEntry } from "@/domain/run-view";
 import { useRunSteps } from "./run-steps";
@@ -67,7 +68,7 @@ function Entry({ entry, snapshots }: { entry: TimelineEntry; snapshots: Readonly
     <Row kind={step.kind} at={entry.offsetMs}>
       <p className="break-words font-medium">
         {KIND[step.kind].label}
-        {step.label ? <span className="font-normal text-muted"> · {step.label}</span> : null}
+        {step.label ? <span className="font-normal text-muted"> · {handoffLabel(step.label)}</span> : null}
       </p>
       {step.kind === "WAITING_FOR_YOU" ? (
         <p className="text-muted">{entry.waitedMs === null ? "Still waiting" : `Waited ${formatDuration(entry.waitedMs)}`}</p>

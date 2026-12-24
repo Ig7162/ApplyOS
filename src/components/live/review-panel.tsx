@@ -34,14 +34,14 @@ function Section({ title, entries, children, danger }: { title: string; entries:
 }
 
 /** What the run filled, to read before pressing Submit. Server-rendered from an owner-scoped load. */
-export function ReviewPanel({ report, awaiting }: { report: RunReport | null; awaiting: boolean }) {
+export function ReviewPanel({ report, awaiting, submitted = false }: { report: RunReport | null; awaiting: boolean; submitted?: boolean }) {
   const sections = report?.readable ? reviewSections(report.view) : null;
   const done = awaiting && report?.readable === true && requiredLeft(report.view) === 0;
   return (
     <section aria-labelledby="review-title" className="flex flex-col gap-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="review-title" className="text-lg font-semibold">Review</h2>
-        {report ? <p className="text-sm font-medium">{formatReportCounts(report.readable ? report.view.counts : report.counts)}</p> : null}
+        {report ? <p className="text-sm font-medium">{formatReportCounts(report.readable ? report.view.counts : report.counts, submitted)}</p> : null}
       </div>
       {done ? <p role="status" className="text-sm font-medium text-link">All required fields are filled — review and press Submit yourself.</p> : null}
       {!report ? (
@@ -50,13 +50,15 @@ export function ReviewPanel({ report, awaiting }: { report: RunReport | null; aw
         <p className="text-sm text-danger-ink">The saved details can&apos;t be read (the encryption key changed or is missing). Check the form itself.</p>
       ) : (
         <>
-          <p className={muted}>
-            Updates every few seconds while the run is waiting for you.
-            {report.valuesStored ? "" : " Answers were not saved because no encryption key is set."}
-          </p>
-          <Section title="Needs you" entries={sections.needsYou} danger>
+          {submitted && report.valuesStored ? null : (
+            <p className={muted}>
+              {submitted ? "" : "Updates every few seconds while the run is waiting for you."}
+              {report.valuesStored ? "" : " Answers were not saved because no encryption key is set."}
+            </p>
+          )}
+          <Section title={submitted ? "Left blank" : "Needs you"} entries={sections.needsYou} danger={!submitted}>
             {(e) => (
-              <p className={`break-words ${e.required ? "text-danger-ink" : ""}`}>
+              <p className={`break-words ${e.required && !submitted ? "text-danger-ink" : ""}`}>
                 {e.label}
                 <span className={muted}>
                   {" "}
@@ -65,7 +67,7 @@ export function ReviewPanel({ report, awaiting }: { report: RunReport | null; aw
               </p>
             )}
           </Section>
-          <Section title="AI wrote these — read before submitting" entries={report.view.ai}>
+          <Section title={submitted ? "AI wrote these" : "AI wrote these — read before submitting"} entries={report.view.ai}>
             {(e) => (
               <>
                 <p className="font-medium">{e.label}</p>
