@@ -7,7 +7,8 @@ describe("badgeVariantFor", () => {
   it.each([
     ["UNKNOWN_FIELD", "needs-you"],
     ["LOGIN_REQUIRED", "needs-you"],
-    ["FINAL_REVIEW", "active"],
+    ["FINAL_REVIEW", "needs-you"],
+    ["APPROVED", "verified"],
     ["RUNNING", "active"],
     ["SUBMITTED", "submitted"],
     ["FAILED", "failed"],

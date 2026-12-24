@@ -32,3 +32,16 @@ export function countStages(rows: readonly Parameters<typeof pipelineStage>[0][]
   for (const row of rows) counts[pipelineStage(row)] += 1;
   return counts;
 }
+
+/** The three buckets the applications page lists. */
+export const PIPELINE_GROUPS = ["needs-you", "in-progress", "done"] as const;
+export type PipelineGroup = (typeof PIPELINE_GROUPS)[number];
+
+export const GROUP_LABELS: Readonly<Record<PipelineGroup, string>> = {
+  "needs-you": "Needs you",
+  "in-progress": "In progress",
+  done: "Done",
+};
+
+export const groupOf = (stage: PipelineStage): PipelineGroup =>
+  stage === "needs-you" ? "needs-you" : stage === "submitted" || stage === "failed" ? "done" : "in-progress";

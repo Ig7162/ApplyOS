@@ -142,9 +142,9 @@ export function MatchList({ items, empty, overnight }: { items: readonly MatchIt
         action={action}
         aria-label="Selected roles"
         hidden={chosen.length === 0}
-        className="on-dark sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-20 self-center md:bottom-5"
+        className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-20 self-center md:bottom-5"
       >
-        <div className="flex flex-wrap items-center justify-center gap-3 rounded-[14px] bg-sidebar py-3 pl-5 pr-3.5 text-white shadow-lg">
+        <div className="flex flex-wrap items-center justify-center gap-3 rounded-xl border border-line-strong bg-card py-3 pl-5 pr-3.5 shadow-lg">
           <span role="status" className="text-[0.9375rem] font-medium">{chosen.length} {chosen.length === 1 ? "job" : "jobs"} selected</span>
           <button
             type="submit"
@@ -155,17 +155,17 @@ export function MatchList({ items, empty, overnight }: { items: readonly MatchIt
               const count = `${chosen.length} ${chosen.length === 1 ? "application" : "applications"}`;
               if (!window.confirm(`Queue ${count}? Each one is filled in and then waits for you to review and submit.`)) e.preventDefault();
             }}
-            className="min-h-11 rounded-[10px] bg-[#2dd4bf] px-4 text-sm font-semibold text-[#042f2e] disabled:opacity-60"
+            className="min-h-11 rounded-lg bg-primary px-4 text-sm font-semibold text-on-primary disabled:opacity-60"
           >
             {pending ? "Working…" : "Queue selected"}
           </button>
           {overnight ? (
-            <button type="submit" name="intent" value="tonight" disabled={pending} className="min-h-11 rounded-[10px] border border-white/40 px-3 text-sm font-medium hover:bg-white/10">
+            <button type="submit" name="intent" value="tonight" disabled={pending} className="min-h-11 rounded-[10px] border border-line-strong px-3 text-sm font-medium hover:bg-inset">
               Queue for tonight
             </button>
           ) : null}
-          <button type="submit" name="intent" value="save" disabled={pending} className="min-h-11 rounded-[10px] px-3 text-sm font-medium hover:bg-white/10">Save</button>
-          <button type="submit" name="intent" value="dismiss" disabled={pending} className="min-h-11 rounded-[10px] px-3 text-sm font-medium hover:bg-white/10">Dismiss</button>
+          <button type="submit" name="intent" value="save" disabled={pending} className="min-h-11 rounded-[10px] px-3 text-sm font-medium hover:bg-inset">Save</button>
+          <button type="submit" name="intent" value="dismiss" disabled={pending} className="min-h-11 rounded-[10px] px-3 text-sm font-medium hover:bg-inset">Dismiss</button>
         </div>
       </form>
     </div>

@@ -31,6 +31,7 @@ import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
 import { demoSource, getDemoSettings, loadDemo } from "@/db/demo-mode";
 import { getProfileFacts, isTailorAutoUse, isTailoringEnabled } from "@/db/tailored-resumes";
 import { PrivacySection } from "@/components/demo/privacy-section";
+import { AppearanceSection } from "@/components/theme/appearance-section";
 import { DemoNote } from "@/components/demo/demo-note";
 import { ResumePreview } from "@/components/resume/resume-preview";
 import { getFirstHourSettings } from "@/db/first-hour";
@@ -181,6 +182,7 @@ async function ProfileContent() {
             </SettingsGroup>
             <SettingsGroup title="Privacy">
               <PrivacySection settings={demoSettings} />
+              <AppearanceSection />
             </SettingsGroup>
             <SettingsGroup title="Accounts">
               <WorkdayAccounts

@@ -6,7 +6,7 @@ const pill = "inline-flex items-center rounded-full px-3 py-1 text-xs font-mediu
 const summary = "flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-2";
 
 const STATUS: Record<BulletStatus, { label: string; tone: string }> = {
-  verified: { label: "✓ Verified", tone: "bg-teal-badge text-teal-badge-ink" },
+  verified: { label: "✓ Verified", tone: "bg-info text-info-ink" },
   yours: { label: "Your wording", tone: "bg-warn text-warn-ink" },
   claimed: { label: "Your claim", tone: "bg-warn text-warn-ink" },
   fix: { label: "Needs a fix", tone: "bg-danger text-danger-ink" },
@@ -54,7 +54,7 @@ export function ClaimSummary({ verification, rowId, saving }: { verification: Ve
         {saving ? (
           <span className={`${pill} bg-neutral-badge text-neutral-badge-ink`}>Checking claims…</span>
         ) : allVerified ? (
-          <span className={`${pill} bg-teal-badge text-teal-badge-ink`}>{label}</span>
+          <span className={`${pill} bg-info text-info-ink`}>{label}</span>
         ) : needsLook === 0 ? (
           <span className={`${pill} bg-warn text-warn-ink`}>{label}</span>
         ) : (

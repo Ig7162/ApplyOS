@@ -72,7 +72,7 @@ export function FeatureCard({ title, status, badge, action, collapsible = false,
 
   const head = (
     <span className="min-w-0 flex-1">
-      <Heading id={titleId} className="text-[1.0625rem] font-semibold">{title}</Heading>
+      <Heading id={titleId} className="text-base font-semibold">{title}</Heading>
       {status ? <span className="mt-0.5 block text-sm text-muted">{status}</span> : null}
     </span>
   );

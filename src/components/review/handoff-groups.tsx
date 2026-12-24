@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { getInlineFixStateAction } from "@/app/applications/[id]/live/inline-fix-actions";
 import { answerHandoffGroupAction, type GroupMemberResult } from "@/app/review/group-actions";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { fieldClass } from "@/components/ui/field";
 import { MoreList } from "@/components/ui/more-list";
@@ -93,13 +93,25 @@ function GroupForm({ group, onAnswered }: { group: GroupView; onAnswered: (resul
   );
 }
 
-/** Stays mounted across page refreshes, so results remain after their question has left the list. */
-export function HandoffGroups({ groups }: { groups: readonly GroupView[] }) {
+export interface TopSummary {
+  questions: number;
+  applications: number;
+  /** The first few labels. */
+  labels: string[];
+}
+
+const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
+
+/**
+ * Stays mounted across page refreshes, so results remain after their question has left the list. With `banner` it is
+ * one collapsed line that opens onto the same forms, plus the way to the top questions.
+ */
+export function HandoffGroups({ groups, banner = false, top = null }: { groups: readonly GroupView[]; banner?: boolean; top?: TopSummary | null }) {
   const router = useRouter();
   const [answered, setAnswered] = useState<Record<string, Answered>>({});
   const open = groups.filter((g) => !answered[g.key]);
   const done = Object.entries(answered);
-  if (open.length === 0 && done.length === 0) return null;
+  if (open.length === 0 && done.length === 0 && !top) return null;
 
   async function follow(group: GroupView, results: GroupMemberResult[]) {
     const rows: Row[] = results.map((r) => ({ ...r, outcome: r.status === "sent" ? "PENDING" : r.status === "saved" ? "SAVED" : "FAILED" }));
@@ -120,9 +132,9 @@ export function HandoffGroups({ groups }: { groups: readonly GroupView[] }) {
   }
 
   const count = open.length > 0 ? Math.max(...open.map((g) => g.members.length)) : 0;
-  return (
-    <section aria-labelledby="handoff-groups-title" className="flex flex-col gap-3">
-      <h2 id="handoff-groups-title" className="text-lg font-semibold">{count > 0 ? `Answer once for ${count} applications` : "Answered"}</h2>
+  const unblocked = new Set(open.flatMap((g) => g.members.map((m) => m.applicationId))).size;
+  const forms = (
+    <>
       {open.length > 0 ? (
         <MoreList
           as="div"
@@ -149,6 +161,47 @@ export function HandoffGroups({ groups }: { groups: readonly GroupView[] }) {
           </ul>
         </div>
       ))}
-    </section>
+    </>
+  );
+
+  if (!banner) {
+    return (
+      <section aria-labelledby="handoff-groups-title" className="flex flex-col gap-3">
+        <h2 id="handoff-groups-title" className="text-base font-semibold">{count > 0 ? `Answer once for ${count} applications` : "Answered"}</h2>
+        {forms}
+      </section>
+    );
+  }
+
+  const summary =
+    open.length > 0
+      ? `${plural(open.length, "question")} would unblock ${plural(unblocked, "application")}`
+      : done.length > 0
+        ? "Answers sent"
+        : top
+          ? `${plural(top.questions, "question")} stopped ${plural(top.applications, "application")} in the last 30 days`
+          : "";
+  return (
+    <details className="group rounded-xl border border-warn-solid/40 bg-card">
+      <summary className="flex min-h-13 cursor-pointer list-none items-center gap-3 px-4 py-2.5 text-sm [&::-webkit-details-marker]:hidden">
+        <span className="flex-1">
+          <strong className="font-semibold text-warn-ink">Answer once:</strong> {summary}
+        </span>
+        <span className="shrink-0 text-[0.8125rem] text-link group-open:hidden">Answer now</span>
+        <span className="hidden shrink-0 text-[0.8125rem] text-muted group-open:inline">Close</span>
+      </summary>
+      <div className="flex flex-col gap-3 border-t border-line p-4">
+        {forms}
+        {top ? (
+          <div className="flex flex-col gap-1 text-sm">
+            <p className="font-medium">Top questions stopping your runs</p>
+            <ul className="text-muted">
+              {top.labels.map((label) => <li key={label}>{label}</li>)}
+            </ul>
+            <Link href="/review/questions" className={buttonClass("secondary", "mt-2 self-start")}>Answer them once</Link>
+          </div>
+        ) : null}
+      </div>
+    </details>
   );
 }

@@ -17,16 +17,16 @@ export interface FreshMatch {
 export function FreshMatches({ matches }: { matches: readonly FreshMatch[] }) {
   const [state, action, pending] = useActionState<JobsFormState, FormData>(jobMatchesAction, {});
   return (
-    <aside aria-labelledby="fresh-title" className={`${cardClass} flex flex-col gap-3.5`}>
+    <aside aria-labelledby="fresh-title" className={`${cardClass} flex flex-col gap-3`}>
       <div className="flex items-center justify-between gap-2">
-        <h2 id="fresh-title" className="text-[1.0625rem] font-semibold">Fresh matches</h2>
+        <h2 id="fresh-title" className="text-sm font-medium">Fresh matches</h2>
         <Link href="/jobs" className="inline-flex min-h-11 items-center text-sm text-link underline">See all</Link>
       </div>
       {matches.length === 0 ? <p className="text-sm text-muted">No new matches in the last 24 hours.</p> : null}
       <ul className="flex flex-col gap-3.5">
         {matches.map((m) => (
           <li key={m.id} className="flex items-center gap-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-[3px] border-bright text-[0.8125rem] font-semibold text-teal-badge-ink dark:text-ink">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line-strong font-mono text-[0.8125rem]">
               <span className="sr-only">Fit score </span>
               {m.score}
             </span>

@@ -1,5 +1,6 @@
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { transitionApplication, type Db } from "@/db/application-transitions";
+import type { HumanReason } from "@/domain/application-transition";
 import { getAutoSubmitAttempt } from "@/db/submissions";
 import { applications, candidateProfiles, jobMatches, type ApplicationStatus } from "@/db/schema";
 import { isBlockedSite } from "@/domain/job-posting";
@@ -74,7 +75,7 @@ export interface ApplicationRow {
   role: string;
   jobUrl: string;
   status: ApplicationStatus;
-  humanActionReason: string | null;
+  humanActionReason: HumanReason | null;
   failureCode: string | null;
   attemptCount: number;
   queuedAt: Date;

@@ -46,7 +46,7 @@ export function Tabs({ label, tabs, children }: { label: string; tabs: readonly 
 
   return (
     <ActiveTab value={{ active, select }}>
-      <div ref={list} role="tablist" aria-label={label} onKeyDown={onKeyDown} className="flex flex-wrap gap-1 border-b border-line">
+      <div ref={list} role="tablist" aria-label={label} onKeyDown={onKeyDown} className="flex flex-wrap gap-x-2 border-b border-line">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -57,7 +57,7 @@ export function Tabs({ label, tabs, children }: { label: string; tabs: readonly 
             aria-controls="tab-panel"
             tabIndex={t.id === active ? 0 : -1}
             onClick={() => select(t.id)}
-            className={`min-h-11 px-4 text-[0.9375rem] ${t.id === active ? "font-semibold text-link shadow-[inset_0_-3px_0_var(--accent)]" : "font-medium text-muted hover:text-ink"}`}
+            className={`min-h-11 px-2 text-[0.8125rem] font-medium ${t.id === active ? "text-ink shadow-[inset_0_-2px_0_var(--accent)]" : "text-muted hover:text-ink"}`}
           >
             {t.label}
           </button>

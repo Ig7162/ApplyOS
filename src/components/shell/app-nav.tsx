@@ -4,7 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useRef, type ReactNode } from "react";
 import { SignOutButton } from "@/components/auth/sign-out-button";
-import { activeSection, hasOwnBottomBar, hasShell, MORE_LINKS, SECTIONS, type SectionId } from "./nav";
+import { ThemeToggle } from "@/components/theme/theme-toggle";
+import { activeSection, hasOwnBottomBar, hasShell, isUnderMore, MORE_LINKS, SECTIONS, SIDEBAR_SECTIONS, type SectionId } from "./nav";
 
 interface Slots {
   /** Needs-you count, streamed from the server. Rendered twice (sidebar and tab bar). */
@@ -21,24 +22,33 @@ interface Slots {
 
 const Mark = () => (
   <Link href="/review" className="flex min-h-11 items-center gap-2.5">
-    <span aria-hidden className="flex h-8 w-8 items-center justify-center rounded-[9px] bg-brand-mark font-heading font-semibold text-[#042f2e]">A</span>
-    <span className="font-heading text-lg font-semibold text-white">ApplyOS</span>
+    <span aria-hidden className="h-[22px] w-[22px] rounded-md bg-primary" />
+    <span className="text-[0.9375rem] font-semibold text-ink">ApplyOS</span>
   </Link>
 );
 
-const moreLink = "flex min-h-11 items-center rounded-[10px] px-3 text-sm hover:bg-white/10";
+const item = "flex min-h-11 items-center rounded-md px-2.5 text-[0.8125rem] text-muted hover:bg-inset hover:text-ink aria-[current=page]:bg-inset aria-[current=page]:font-medium aria-[current=page]:text-ink";
 
-function More({ pathname, admin, demoToggle }: { pathname: string; admin: ReactNode; demoToggle: ReactNode }) {
+function More({ pathname, admin, demoToggle, network }: { pathname: string; admin: ReactNode; demoToggle: ReactNode; network?: boolean }) {
   return (
     <>
+      {network ? (
+        <Link href="/network" aria-current={activeSection(pathname) === "network" ? "page" : undefined} className={item}>Network</Link>
+      ) : null}
       {MORE_LINKS.map((l) => (
-        <Link key={l.href} href={l.href} aria-current={pathname === l.href ? "page" : undefined} className={`${moreLink} aria-[current=page]:font-semibold aria-[current=page]:text-white`}>
+        <Link key={l.href} href={l.href} aria-current={pathname === l.href ? "page" : undefined} className={item}>
           {l.label}
         </Link>
       ))}
       {admin}
-      {demoToggle}
-      <SignOutButton className={`${moreLink} w-full text-left`} />
+      <div className="mt-2 border-t border-line pt-2">
+        <p className="px-2.5 pb-1.5 text-xs text-faint">Appearance</p>
+        <ThemeToggle />
+      </div>
+      <div className="mt-2 flex flex-col border-t border-line pt-2">
+        {demoToggle}
+        <SignOutButton className={`${item} w-full text-left`} />
+      </div>
     </>
   );
 }
@@ -57,44 +67,46 @@ export function AppNav({ badge, admin, status, demoPill, demoToggle }: Slots) {
   const menu = useRef<HTMLDetailsElement>(null);
   if (!hasShell(pathname)) return null;
   const active = activeSection(pathname);
+  const underMore = isUnderMore(pathname);
 
   return (
     <>
-      <div className="on-dark hidden w-60 shrink-0 bg-sidebar text-sidebar-ink md:block">
-        <div className="sticky top-0 flex h-dvh flex-col gap-1.5 overflow-y-auto px-4 py-6">
-          <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-4">
+      <div className="hidden w-54 shrink-0 border-r border-line md:block">
+        <div className="sticky top-0 flex h-dvh flex-col gap-0.5 overflow-y-auto px-3 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-3">
             <Mark />
             {demoPill}
           </div>
-          <nav aria-label="Main" className="flex flex-col gap-1.5">
-            {SECTIONS.map((s) => (
-              <Link
-                key={s.id}
-                href={s.href}
-                aria-current={s.id === active ? "page" : undefined}
-                className="flex min-h-11 items-center justify-between rounded-[10px] px-3 text-[0.9375rem] hover:bg-white/10 aria-[current=page]:bg-nav-active aria-[current=page]:font-medium aria-[current=page]:text-white"
-              >
+          <nav aria-label="Main" className="flex flex-col gap-0.5">
+            {SIDEBAR_SECTIONS.map((s) => (
+              <Link key={s.id} href={s.href} aria-current={s.id === active ? "page" : undefined} className={`${item} justify-between`}>
                 {s.label}
                 {s.id === "review" ? badge : null}
               </Link>
             ))}
           </nav>
-          <nav aria-label="More" className="mt-4 flex flex-col border-t border-white/15 pt-3">
-            <p className="px-3 pb-1 text-xs uppercase tracking-wide opacity-80">More</p>
-            <More pathname={pathname} admin={admin} demoToggle={demoToggle} />
-          </nav>
+          {/* Keyed so that moving to a page inside More opens it. */}
+          <details key={String(underMore)} open={underMore} className="group">
+            <summary className={`${item} cursor-pointer list-none justify-between [&::-webkit-details-marker]:hidden ${underMore ? "font-medium text-ink" : ""}`}>
+              More
+              <span aria-hidden className="transition-transform group-open:rotate-90 motion-reduce:transition-none">›</span>
+            </summary>
+            <nav aria-label="More" className="mt-0.5 flex flex-col gap-0.5 pl-2">
+              <More pathname={pathname} admin={admin} demoToggle={demoToggle} network />
+            </nav>
+          </details>
           <div className="mt-auto pt-4">{status}</div>
         </div>
       </div>
 
-      <div className="on-dark sticky top-[env(safe-area-inset-top)] z-30 flex h-14 items-center justify-between bg-sidebar pl-4 pr-20 text-sidebar-ink md:hidden">
+      <div className="sticky top-[env(safe-area-inset-top)] z-30 flex h-14 items-center justify-between border-b border-line bg-page pl-4 pr-16 md:hidden">
         <Mark />
         {demoPill}
-        <details ref={menu} key={pathname} className="group">
-          <summary className="flex min-h-11 cursor-pointer list-none items-center rounded-[10px] px-3 text-sm font-medium">More</summary>
+        <details ref={menu} key={pathname}>
+          <summary className="flex min-h-11 cursor-pointer list-none items-center rounded-md px-3 text-[0.8125rem] font-medium text-muted">More</summary>
           <nav
             aria-label="More"
-            className="absolute inset-x-0 top-14 flex max-h-[70dvh] flex-col overflow-y-auto border-t border-white/15 bg-sidebar p-3 shadow-lg"
+            className="absolute inset-x-0 top-14 flex max-h-[70dvh] flex-col gap-0.5 overflow-y-auto border-b border-line-strong bg-card p-3 shadow-lg"
             onClick={(e) => {
               if ((e.target as Element).closest("a")) menu.current?.removeAttribute("open");
             }}
@@ -106,20 +118,20 @@ export function AppNav({ badge, admin, status, demoPill, demoToggle }: Slots) {
 
       <nav
         aria-label="Main"
-        className={`on-dark fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 bg-sidebar pb-[env(safe-area-inset-bottom)] text-sidebar-ink md:hidden ${hasOwnBottomBar(pathname) ? "max-sm:hidden" : ""}`}
+        className={`fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-card pb-[env(safe-area-inset-bottom)] md:hidden ${hasOwnBottomBar(pathname) ? "max-sm:hidden" : ""}`}
       >
         {SECTIONS.map((s) => (
           <Link
             key={s.id}
             href={s.href}
             aria-current={s.id === active ? "page" : undefined}
-            className="relative flex min-h-14 flex-col items-center justify-center gap-0.5 text-[0.6875rem] aria-[current=page]:bg-nav-active aria-[current=page]:font-semibold aria-[current=page]:text-white"
+            className="relative flex min-h-14 flex-col items-center justify-center gap-0.5 text-[0.6875rem] text-muted aria-[current=page]:font-semibold aria-[current=page]:text-link"
           >
-            <svg aria-hidden viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg aria-hidden viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
               <path d={ICON[s.id]} />
             </svg>
             {s.label}
-            {s.id === "review" ? <span className="absolute right-1.5 top-1">{badge}</span> : null}
+            {s.id === "review" ? <span className="absolute left-1/2 top-1 ml-2">{badge}</span> : null}
           </Link>
         ))}
       </nav>

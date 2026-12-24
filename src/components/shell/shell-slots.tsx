@@ -3,7 +3,6 @@ import Link from "next/link";
 import { DemoToggle } from "@/components/demo/demo-toggle";
 import { db } from "@/db";
 import { getDemoSettings } from "@/db/demo-mode";
-import { countPrepared } from "@/db/prepared";
 import { countAwaitingReview } from "@/db/review-queue";
 import { getAutoSubmitSettings } from "@/db/submissions";
 import { isOpsAdmin } from "@/lib/ops-access";
@@ -14,11 +13,11 @@ import { getSession } from "@/lib/session";
 export async function NeedsYouBadge() {
   const session = await getSession();
   if (!session) return null;
-  const [awaiting, prepared] = await Promise.all([countAwaitingReview(db, session.userId), countPrepared(db, session.userId)]);
-  const n = awaiting + prepared;
+  // Waiting right now. Prepared forms are counted beside it on /review, not in it.
+  const n = await countAwaitingReview(db, session.userId);
   if (n === 0) return null;
   return (
-    <span className="rounded-full bg-[#fbbf24] px-2 py-0.5 text-xs font-semibold text-[#422006]">
+    <span className="font-mono text-xs font-medium text-warn-ink">
       {n}
       <span className="sr-only"> need you</span>
     </span>
@@ -29,7 +28,7 @@ export async function SystemLink() {
   const session = await getSession();
   if (!session || !(await isOpsAdmin(db, session))) return null;
   return (
-    <Link href="/system" className="flex min-h-11 items-center rounded-[10px] px-3 text-sm hover:bg-white/10">
+    <Link href="/system" className="flex min-h-11 items-center rounded-md px-2.5 text-[0.8125rem] text-muted hover:bg-inset hover:text-ink">
       System
     </Link>
   );
@@ -41,7 +40,7 @@ export async function DemoPill() {
   if (!session || !(await getDemoSettings(db, session.userId)).on) return null;
   return (
     <Link href="/profile?tab=automation#privacy" className="inline-flex min-h-11 items-center">
-      <span className="rounded-full bg-[#fbbf24] px-2.5 py-1 text-xs font-semibold text-[#422006]">Demo mode</span>
+      <span className="rounded-full border border-warn-solid bg-warn px-2.5 py-0.5 text-xs font-medium text-warn-ink">Demo mode</span>
     </Link>
   );
 }
@@ -50,7 +49,7 @@ export async function DemoMenuToggle() {
   const session = await getSession();
   if (!session) return null;
   const { on } = await getDemoSettings(db, session.userId);
-  return <DemoToggle on={on} className="flex min-h-11 w-full items-center rounded-[10px] px-3 text-left text-sm hover:bg-white/10" />;
+  return <DemoToggle on={on} className="flex min-h-11 w-full items-center rounded-md px-2.5 text-left text-[0.8125rem] text-muted hover:bg-inset hover:text-ink" />;
 }
 
 /** Null when Redis cannot say within a second, so an outage never holds the page open. */
@@ -77,10 +76,10 @@ export async function StatusChip() {
   if (!session) return null;
   const [online, auto] = await Promise.all([workerOnline(), getAutoSubmitSettings(db, session.userId)]);
   return (
-    <div className="rounded-xl bg-white/10 p-3 text-[0.8125rem] leading-relaxed">
-      <p className="flex items-center gap-2 font-medium text-white">
-        <span aria-hidden className={`h-2 w-2 rounded-full ${online ? "bg-[#5eead4]" : online === false ? "bg-[#fca5a5]" : "bg-white/50"}`} />
-        {online === null ? "Server status unknown" : online ? "Server online" : "Worker offline"}
+    <div className="border-t border-line px-2 pt-3 text-xs leading-relaxed text-muted">
+      <p className="flex items-center gap-2 text-ink">
+        <span aria-hidden className={`h-2 w-2 rounded-full ${online ? "bg-success-solid" : online === false ? "bg-danger-solid" : "bg-control-off"}`} />
+        {online === null ? "Server status unknown" : online ? "Server online" : "Automation offline"}
       </p>
       <p>{auto.enabled ? `Auto-submit on · cap ${auto.dailyCap}/day` : "Auto-submit off"}</p>
     </div>

@@ -44,11 +44,11 @@ export function LinkTabs({ label, tabs, active, children }: { label: string; tab
               aria-selected={on}
               aria-controls="link-tab-panel"
               tabIndex={on ? 0 : -1}
-              className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-medium ${on ? "border-primary bg-primary text-on-primary" : "border-line-strong bg-card text-secondary-ink hover:bg-soft"}`}
+              className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-3.5 text-[0.8125rem] font-medium ${on ? "border-line-strong bg-inset text-ink" : "border-line text-muted hover:text-ink"}`}
             >
               {t.label}
               {t.count === undefined ? null : (
-                <span className={`rounded-full px-2 py-0.5 text-xs ${on ? "bg-card text-ink" : "bg-track text-teal-badge-ink dark:text-ink"}`}>{t.count}</span>
+                <span className="font-mono text-xs">{t.count}</span>
               )}
             </Link>
           );

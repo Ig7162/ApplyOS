@@ -30,7 +30,7 @@ export function ReviewNotifier({ items }: { items: readonly NotifyItem[] }) {
 
   if (permission === "default") {
     return (
-      <button type="button" className="tap self-start text-sm underline" onClick={() => void Notification.requestPermission().then(setAsked)}>
+      <button type="button" className="tap self-start text-xs text-muted underline" onClick={() => void Notification.requestPermission().then(setAsked)}>
         Notify me when something needs review
       </button>
     );

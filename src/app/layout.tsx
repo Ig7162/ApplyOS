@@ -1,19 +1,15 @@
 import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
-import { Geist_Mono, Inter, Space_Grotesk } from "next/font/google";
+import { Geist, Geist_Mono } from "next/font/google";
 import { NotificationBell } from "@/components/notifications/notification-bell";
 import { RegisterServiceWorker } from "@/components/pwa/register-sw";
 import { AppNav } from "@/components/shell/app-nav";
 import { DemoMenuToggle, DemoPill, NeedsYouBadge, StatusChip, SystemLink } from "@/components/shell/shell-slots";
+import { THEME_SCRIPT } from "@/domain/theme";
 import "./globals.css";
 
-const inter = Inter({
-  variable: "--font-inter",
-  subsets: ["latin"],
-});
-
-const spaceGrotesk = Space_Grotesk({
-  variable: "--font-space-grotesk",
+const geist = Geist({
+  variable: "--font-geist-sans",
   subsets: ["latin"],
 });
 
@@ -38,8 +34,8 @@ export const viewport: Viewport = {
   // Lets the page reach the screen edges; globals.css pads for the notch and the home indicator.
   viewportFit: "cover",
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#134e4a" },
-    { media: "(prefers-color-scheme: dark)", color: "#0f3a37" },
+    { media: "(prefers-color-scheme: light)", color: "#fafafa" },
+    { media: "(prefers-color-scheme: dark)", color: "#09090b" },
   ],
 };
 
@@ -47,10 +43,15 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${inter.variable} ${spaceGrotesk.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${geist.variable} ${geistMono.variable} h-full antialiased`}
+      // The theme script below sets data-theme before React hydrates.
+      suppressHydrationWarning
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body className="flex min-h-full flex-col md:flex-row">
-        <Suspense fallback={<div aria-hidden className="hidden w-60 shrink-0 bg-sidebar md:block" />}>
+        <Suspense fallback={<div aria-hidden className="hidden w-54 shrink-0 border-r border-line md:block" />}>
           <AppNav
             badge={<Suspense fallback={null}><NeedsYouBadge /></Suspense>}
             admin={<Suspense fallback={null}><SystemLink /></Suspense>}

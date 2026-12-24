@@ -2,32 +2,32 @@ import type { ReactNode } from "react";
 import { discardPreparedAction, openPreparedAction } from "@/app/review/actions";
 import { Button } from "@/components/ui/button";
 import { MoreList } from "@/components/ui/more-list";
-import { cardClass } from "@/components/ui/card";
 import type { PreparedItem } from "@/db/prepared";
 import { formatWait } from "@/domain/wait-time";
+import { SummaryBox } from "./summary-box";
 
 const muted = "text-sm text-muted";
 
 /** The "Open & finish" button on its own, for the phone action bar on the live page. */
-export function OpenPreparedForm({ id }: { id: string }) {
+export function OpenPreparedForm({ id, variant = "primary" }: { id: string; variant?: "primary" | "secondary" }) {
   return (
     <form action={openPreparedAction} className="flex">
       <input type="hidden" name="id" value={id} />
-      <Button type="submit" variant="primary" className="w-full">Open &amp; finish</Button>
+      <Button type="submit" variant={variant} className="w-full">Open &amp; finish</Button>
     </form>
   );
 }
 
-export function PreparedActions({ id }: { id: string }) {
+export function PreparedActions({ id, variant = "primary" }: { id: string; variant?: "primary" | "secondary" }) {
   return (
     <div className="flex items-center gap-3">
       <form action={openPreparedAction}>
         <input type="hidden" name="id" value={id} />
-        <Button type="submit" variant="primary">Open &amp; finish</Button>
+        <Button type="submit" variant={variant}>Open &amp; finish</Button>
       </form>
       <form action={discardPreparedAction}>
         <input type="hidden" name="id" value={id} />
-        <Button type="submit" variant="ghost">Discard</Button>
+        <Button type="submit" variant="danger">Discard</Button>
       </form>
     </div>
   );
@@ -59,29 +59,29 @@ export function PreparedDetails({ item, now }: { item: PreparedItem; now: Date }
   );
 }
 
-export function PreparedList({ items, now, prompts }: {
+export function PreparedList({ items, now, prompts, defaultOpen }: {
   items: readonly PreparedItem[];
   now: Date;
   /** Shown inside a row: the Workday account question. */
   prompts?: ReadonlyMap<string, ReactNode>;
+  defaultOpen?: boolean;
 }) {
   if (items.length === 0) return null;
   return (
-    <section className="flex flex-col gap-3">
-      <h2 className="text-lg font-semibold">Prepared ({items.length})</h2>
+    <SummaryBox title="Prepared" hint="Filled forms parked for you" count={items.length} defaultOpen={defaultOpen}>
       <MoreList
-        className={`${cardClass} flex flex-col divide-y divide-line py-1`}
+        className="flex flex-col divide-y divide-line"
         items={items.map((item) => (
-          <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
+          <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
             <div className="flex min-w-0 flex-col">
-              <span className="font-medium">{item.role} at {item.company}</span>
+              <span className="text-sm"><span className="font-medium">{item.company}</span> <span className="text-muted">{item.role}</span></span>
               <PreparedDetails item={item} now={now} />
             </div>
-            <PreparedActions id={item.id} />
-            {prompts?.get(item.id)}
+            <PreparedActions id={item.id} variant="secondary" />
+            {prompts?.get(item.id) ? <div className="w-full">{prompts.get(item.id)}</div> : null}
           </li>
         ))}
       />
-    </section>
+    </SummaryBox>
   );
 }

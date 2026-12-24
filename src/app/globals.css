@@ -1,78 +1,138 @@
 @import "tailwindcss";
 
 /* ApplyOS design tokens (see "UI design system" in CLAUDE.md). Every token has a light and a dark value. */
+/* The `dark:` variant follows the same choice as the tokens: the system, unless the user picked a theme. */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]) *) {
+      @slot;
+    }
+  }
+}
+
+/* ApplyOS design tokens (see "UI design system" in CLAUDE.md). Every token has a light and a dark value. */
 :root {
   color-scheme: light dark;
-  --page: #f4f8f7;
+  --page: #fafafa;
   --card: #ffffff;
-  --line: #dce9e6;
-  --line-strong: #b7d6d1;
-  --ink: #0f1f1e;
-  --muted: #4b6360;
-  /* Button fill and its text: #0f766e, not #0d9488, because white on #0d9488 is under 4.5:1. */
-  --primary: #0f766e;
-  --primary-hover: #115e59;
+  --inset: #f4f4f5;
+  --line: rgb(0 0 0 / 0.08);
+  --line-strong: rgb(0 0 0 / 0.14);
+  --ink: #09090b;
+  --muted: #52525b;
+  --faint: #71717a;
+  /* Indigo is the action colour. #4f46e5 in both themes: white on #6366f1 is under 4.5:1. */
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
   --on-primary: #ffffff;
-  --secondary-ink: #134e4a;
-  --link: #0f766e;
-  --accent: #0d9488;
-  --bright: #14b8a6;
-  --track: #e6f2f0;
-  --soft: #f0fdfa;
-  --control-off: #6b807d;
-  --sidebar: #134e4a;
-  --sidebar-ink: #ccfbf1;
-  --nav-active: #0f766e;
-  --brand-mark: #2dd4bf;
-  --warn: #fef3c7;
-  --warn-ink: #92400e;
-  --teal: #ccfbf1;
-  --teal-ink: #115e59;
-  --indigo: #e0e7ff;
-  --indigo-ink: #3730a3;
-  --danger: #fee2e2;
-  --danger-ink: #991b1b;
-  --neutral: #e8eeed;
-  --neutral-ink: #374745;
+  --link: #4f46e5;
+  --accent: #4f46e5;
+  --control-off: #71717a;
+  /* Status: one meaning each. amber = needs you, emerald = running, cyan = verified, rose = failed or destructive. */
+  --warn: #fffbeb;
+  --warn-ink: #b45309;
+  --warn-solid: #f59e0b;
+  --success: #ecfdf5;
+  --success-ink: #047857;
+  --success-solid: #10b981;
+  --info: #ecfeff;
+  --info-ink: #0e7490;
+  --info-solid: #06b6d4;
+  --indigo: #eef2ff;
+  --indigo-ink: #4338ca;
+  --danger: #fff1f2;
+  --danger-ink: #be123c;
+  --danger-solid: #f43f5e;
+  --neutral: #f4f4f5;
+  --neutral-ink: #52525b;
   --chart-started: #4f46e5;
   --chart-submitted: #0d9488;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
-    --page: #0b1413;
-    --card: #12201f;
-    --line: #24403d;
-    --line-strong: #356560;
-    --ink: #e6f2f0;
-    --muted: #9db8b4;
-    --primary: #2dd4bf;
-    --primary-hover: #5eead4;
-    --on-primary: #042f2e;
-    --secondary-ink: #ccfbf1;
-    --link: #5eead4;
-    --accent: #14b8a6;
-    --bright: #2dd4bf;
-    --track: #1d3432;
-    --soft: #132a28;
-    --control-off: #5d7773;
-    --sidebar: #0f3a37;
-    --sidebar-ink: #ccfbf1;
-    --nav-active: #0f766e;
-    --brand-mark: #2dd4bf;
-    --warn: #3d2a0a;
-    --warn-ink: #fcd34d;
-    --teal: #113c38;
-    --teal-ink: #99f6e4;
-    --indigo: #23224f;
-    --indigo-ink: #c7d2fe;
-    --danger: #43181a;
-    --danger-ink: #fecaca;
-    --neutral: #243331;
-    --neutral-ink: #cbdad8;
+  :root:not([data-theme="light"]) {
+    /* dark tokens */
+    --page: #09090b;
+    --card: #111113;
+    --inset: #18181b;
+    --line: rgb(255 255 255 / 0.08);
+    --line-strong: rgb(255 255 255 / 0.12);
+    --ink: #fafafa;
+    --muted: #a1a1aa;
+    /* Lighter than #71717a, which is under 4.5:1 on the canvas. */
+    --faint: #85858f;
+    --primary: #4f46e5;
+    --primary-hover: #4338ca;
+    --on-primary: #ffffff;
+    --link: #a5b4fc;
+    --accent: #6366f1;
+    --control-off: #52525b;
+    --warn: rgb(245 158 11 / 0.12);
+    --warn-ink: #f59e0b;
+    --warn-solid: #f59e0b;
+    --success: rgb(16 185 129 / 0.12);
+    --success-ink: #34d399;
+    --success-solid: #10b981;
+    --info: rgb(6 182 212 / 0.12);
+    --info-ink: #22d3ee;
+    --info-solid: #06b6d4;
+    --indigo: rgb(99 102 241 / 0.16);
+    --indigo-ink: #a5b4fc;
+    --danger: rgb(244 63 94 / 0.12);
+    --danger-ink: #fb7185;
+    --danger-solid: #f43f5e;
+    --neutral: rgb(255 255 255 / 0.07);
+    --neutral-ink: #a1a1aa;
     --chart-started: #818cf8;
     --chart-submitted: #0d9488;
+    /* end dark tokens */
   }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  /* dark tokens */
+  --page: #09090b;
+  --card: #111113;
+  --inset: #18181b;
+  --line: rgb(255 255 255 / 0.08);
+  --line-strong: rgb(255 255 255 / 0.12);
+  --ink: #fafafa;
+  --muted: #a1a1aa;
+  /* Lighter than #71717a, which is under 4.5:1 on the canvas. */
+  --faint: #85858f;
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
+  --on-primary: #ffffff;
+  --link: #a5b4fc;
+  --accent: #6366f1;
+  --control-off: #52525b;
+  --warn: rgb(245 158 11 / 0.12);
+  --warn-ink: #f59e0b;
+  --warn-solid: #f59e0b;
+  --success: rgb(16 185 129 / 0.12);
+  --success-ink: #34d399;
+  --success-solid: #10b981;
+  --info: rgb(6 182 212 / 0.12);
+  --info-ink: #22d3ee;
+  --info-solid: #06b6d4;
+  --indigo: rgb(99 102 241 / 0.16);
+  --indigo-ink: #a5b4fc;
+  --danger: rgb(244 63 94 / 0.12);
+  --danger-ink: #fb7185;
+  --danger-solid: #f43f5e;
+  --neutral: rgb(255 255 255 / 0.07);
+  --neutral-ink: #a1a1aa;
+  --chart-started: #818cf8;
+  --chart-submitted: #0d9488;
+  /* end dark tokens */
 }
 
 @theme inline {
@@ -80,39 +140,50 @@
   --color-foreground: var(--ink);
   --color-page: var(--page);
   --color-card: var(--card);
+  --color-inset: var(--inset);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
   --color-ink: var(--ink);
   --color-muted: var(--muted);
+  --color-faint: var(--faint);
   --color-primary: var(--primary);
   --color-primary-hover: var(--primary-hover);
   --color-on-primary: var(--on-primary);
-  --color-secondary-ink: var(--secondary-ink);
   --color-link: var(--link);
   --color-accent: var(--accent);
-  --color-bright: var(--bright);
-  --color-track: var(--track);
-  --color-soft: var(--soft);
   --color-control-off: var(--control-off);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-ink: var(--sidebar-ink);
-  --color-nav-active: var(--nav-active);
-  --color-brand-mark: var(--brand-mark);
   --color-warn: var(--warn);
   --color-warn-ink: var(--warn-ink);
-  --color-teal-badge: var(--teal);
-  --color-teal-badge-ink: var(--teal-ink);
-  --color-indigo-badge: var(--indigo);
-  --color-indigo-badge-ink: var(--indigo-ink);
+  --color-warn-solid: var(--warn-solid);
+  --color-success: var(--success);
+  --color-success-ink: var(--success-ink);
+  --color-success-solid: var(--success-solid);
+  --color-info: var(--info);
+  --color-info-ink: var(--info-ink);
+  --color-info-solid: var(--info-solid);
   --color-danger: var(--danger);
   --color-danger-ink: var(--danger-ink);
-  --color-neutral-badge: var(--neutral);
-  --color-neutral-badge-ink: var(--neutral-ink);
+  --color-danger-solid: var(--danger-solid);
   --color-chart-started: var(--chart-started);
   --color-chart-submitted: var(--chart-submitted);
-  --font-sans: var(--font-inter), system-ui, sans-serif;
-  --font-heading: var(--font-space-grotesk), var(--font-inter), sans-serif;
-  --font-mono: var(--font-geist-mono);
+  --color-secondary-ink: var(--ink);
+  --color-bright: var(--success-solid);
+  --color-track: var(--inset);
+  --color-soft: var(--inset);
+  --color-indigo-badge: var(--indigo);
+  --color-indigo-badge-ink: var(--indigo-ink);
+  --color-neutral-badge: var(--neutral);
+  --color-neutral-badge-ink: var(--neutral-ink);
+  /* Older name for the running/verified tint. */
+  --color-teal-badge: var(--success);
+  --color-teal-badge-ink: var(--success-ink);
+  --font-sans: var(--font-geist-sans), system-ui, sans-serif;
+  --font-heading: var(--font-geist-sans), system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-2xl: 10px;
 }
 
 body {
@@ -126,14 +197,14 @@ body {
   h2,
   h3 {
     font-family: var(--font-heading);
+    letter-spacing: -0.01em;
+  }
+  .font-mono {
+    font-variant-numeric: tabular-nums;
   }
   :focus-visible {
-    outline: 3px solid var(--accent);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
-  }
-  /* On the dark teal sidebar and bars the accent ring is too faint. */
-  .on-dark :focus-visible {
-    outline-color: #5eead4;
   }
   input[type="checkbox"],
   input[type="radio"] {

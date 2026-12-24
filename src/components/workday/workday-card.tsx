@@ -9,12 +9,14 @@ import { WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { RevealPassword } from "./reveal-password";
 
 /** "Create a Workday account for <Company>?" Nothing is created without the tap on "Create it for me". */
-export function WorkdayCard({ applicationId, prompt, canCreate, demo }: {
+export function WorkdayCard({ applicationId, prompt, canCreate, demo, flat }: {
   applicationId: string;
   prompt: WorkdayPrompt;
   canCreate: boolean;
   /** Demo mode: the stored password cannot be shown. */
   demo?: boolean;
+  /** Inside a list row: a hairline instead of a second card. */
+  flat?: boolean;
 }) {
   const [own, setOwn] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -59,14 +61,14 @@ export function WorkdayCard({ applicationId, prompt, canCreate, demo }: {
       : `Sign in to Workday for ${company}`;
 
   return (
-    <section aria-label={title} className={`${cardClass} flex w-full flex-col gap-3`}>
-      <h2 className="text-lg font-semibold">{title}</h2>
+    <section aria-label={title} className={`${flat ? "border-t border-line pt-3" : cardClass} flex w-full flex-col gap-3`}>
+      <h2 className={flat ? "text-sm font-medium" : "text-base font-semibold"}>{title}</h2>
       <p className="text-xs text-muted">{tenantHost}{account ? ` · ${account.email}` : ""}</p>
       {finish ? <p className="rounded-lg bg-warn p-3 text-sm font-medium text-warn-ink">{finish}</p> : null}
       {!finish && account?.status === "PENDING_VERIFICATION" ? <p className="text-sm">{WORKDAY_MESSAGES.verify}</p> : null}
       {account && !demo ? <RevealPassword accountId={account.id} label="Show password" firstTime={!account.passwordSeen} /> : null}
       {!canCreate ? (
-        <p className="text-sm text-muted">Set VAULT_ENCRYPTION_KEY on the server to let ApplyOS keep accounts. Until then, sign in yourself.</p>
+        <p className="text-sm text-muted">Saving accounts isn’t set up on this server yet. Until then, sign in yourself.</p>
       ) : null}
       {sent ? (
         <p role="status" className="text-sm text-link">{prepared ? "Reopening the application…" : finish ? "Checking…" : account ? "Signing in…" : "Creating the account…"}</p>

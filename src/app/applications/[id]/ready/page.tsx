@@ -58,7 +58,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
       </header>
 
       {tailored ? (
-        <p className={`self-start rounded-full px-3 py-1 text-xs font-medium ${tailored.allVerified || tailored.needsLook === 0 ? "bg-teal-badge text-teal-badge-ink" : "bg-warn text-warn-ink"}`}>
+        <p className={`self-start rounded-full px-3 py-1 text-xs font-medium ${tailored.allVerified || tailored.needsLook === 0 ? "bg-info text-info-ink" : "bg-warn text-warn-ink"}`}>
           {tailored.allVerified ? "✓ Tailored resume, every claim verified" : `Tailored resume: ${verificationLabel(tailored)}`}
         </p>
       ) : null}

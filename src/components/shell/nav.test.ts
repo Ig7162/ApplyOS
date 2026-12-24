@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeSection, hasOwnBottomBar, hasShell } from "./nav";
+import { activeSection, hasOwnBottomBar, hasShell, isUnderMore } from "./nav";
 
 describe("app shell", () => {
   it("marks the section a path belongs to", () => {
@@ -16,5 +16,12 @@ describe("app shell", () => {
     expect(hasOwnBottomBar("/applications/abc/live")).toBe(true);
     expect(hasOwnBottomBar("/review/batch")).toBe(true);
     expect(hasOwnBottomBar("/applications")).toBe(false);
+  });
+
+  it("opens More on the sidebar for the pages it holds", () => {
+    expect(isUnderMore("/network")).toBe(true);
+    expect(isUnderMore("/insights")).toBe(true);
+    expect(isUnderMore("/applications")).toBe(false);
+    expect(isUnderMore("/review")).toBe(false);
   });
 });

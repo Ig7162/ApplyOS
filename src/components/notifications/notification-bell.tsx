@@ -65,13 +65,15 @@ export function NotificationBell() {
         aria-label={`Notifications, ${data.unread} unread`}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full border border-line-strong bg-card px-3 text-ink shadow"
+        className="flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-lg border border-line bg-card px-3 text-muted hover:text-ink"
       >
-        <span aria-hidden>🔔</span>
-        {data.unread > 0 ? <span className="rounded-full bg-danger px-1.5 text-xs font-semibold text-danger-ink">{data.unread}</span> : null}
+        <svg aria-hidden viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6 9a6 6 0 1112 0c0 6 2 7 2 7H4s2-1 2-7M10 20a2 2 0 004 0" />
+        </svg>
+        {data.unread > 0 ? <span className="font-mono text-xs font-medium text-link">{data.unread}</span> : null}
       </button>
       {open ? (
-        <div className="flex max-h-96 w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-2 overflow-y-auto rounded-2xl border border-line bg-card p-3 text-ink shadow-lg">
+        <div className="flex max-h-96 w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-2 overflow-y-auto rounded-xl border border-line-strong bg-card p-3 text-ink shadow-lg">
           {permission === "default" ? (
             <button type="button" className="self-start underline" onClick={() => void Notification.requestPermission().then(setPermission)}>
               Turn on browser notifications

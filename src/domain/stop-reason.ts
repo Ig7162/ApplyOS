@@ -1,0 +1,75 @@
+/** Why an application stopped, in the words the lists show. Pure, client safe. */
+import type { HumanReason } from "./application-transition";
+import { failureWording } from "./failure-wording";
+import { pipelineStage } from "./pipeline";
+
+export interface StopFacts {
+  reason: HumanReason | null;
+  /** Fields left to the user, from the run report. */
+  needsYou?: number;
+  /** Their labels, where the page already has them. */
+  labels?: readonly string[];
+}
+
+const questions = (n: number) => (n === 1 ? "1 question" : n > 1 ? `${n} questions` : "Questions for you");
+
+export function stopReason({ reason, needsYou, labels = [] }: StopFacts): string {
+  switch (reason) {
+    case "FINAL_REVIEW":
+      return "Ready to submit";
+    case "CAPTCHA":
+      return "CAPTCHA";
+    case "LOGIN_REQUIRED":
+      return "Sign-in needed";
+    case "WORKDAY_ACCOUNT":
+      return "Workday account needed";
+    case "UNKNOWN_FIELD": {
+      if (labels.length > 0 && labels.every((l) => /transcript/i.test(l))) return "Transcript upload";
+      return questions(labels.length || needsYou || 0);
+    }
+    case null:
+      return "Waiting for you";
+  }
+}
+
+/** The one verb for that stop. */
+export function stopAction(reason: HumanReason | null): "Review" | "Answer" | "Open" {
+  if (reason === "FINAL_REVIEW") return "Review";
+  return reason === "UNKNOWN_FIELD" ? "Answer" : "Open";
+}
+
+export type StatusTone = "needs-you" | "active" | "submitted" | "failed" | "prepared";
+
+export interface StatusFacts {
+  status: "QUEUED" | "RUNNING" | "AWAITING_HUMAN" | "SUBMITTED" | "FAILED";
+  reason: HumanReason | null;
+  failureCode: string | null;
+  needsYou?: number;
+  tonight?: boolean;
+  /** Already formatted, e.g. "Dec 22". */
+  submittedOn?: string | null;
+}
+
+/** The one plain line under an application, and the status colour it takes. */
+export function statusLine(f: StatusFacts): { text: string; tone: StatusTone } {
+  switch (pipelineStage(f)) {
+    case "needs-you":
+      return { text: stopReason(f), tone: "needs-you" };
+    case "running":
+      return { text: "Filling now", tone: "active" };
+    case "queued":
+      return { text: f.tonight ? "Queued for tonight" : "Queued", tone: "prepared" };
+    case "prepared": {
+      const left = f.needsYou ?? 0;
+      return { text: left > 0 ? `Prepared · ${left === 1 ? "1 question" : `${left} questions`} left` : "Prepared · ready to finish", tone: "prepared" };
+    }
+    case "submitted":
+      return { text: f.submittedOn ? `Submitted · ${f.submittedOn}` : "Submitted", tone: "submitted" };
+    case "failed": {
+      const code = f.failureCode;
+      const words = code ? failureWording(code) : "";
+      // An unknown code is internal wording: never show it.
+      return { text: code === "CANCELLED" ? words : words && words !== code ? words : "Something went wrong", tone: code === "CANCELLED" ? "prepared" : "failed" };
+    }
+  }
+}
