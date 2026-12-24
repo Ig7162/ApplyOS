@@ -1,3 +1,5 @@
+import { summaryText, type NightCounts } from "./overnight";
+
 /**
  * Everything a push notification may say. It is shown on a locked phone and passes through Apple's or Google's
  * servers (encrypted), so it holds only a company, a role or posting title, a count and a path inside the app.
@@ -7,6 +9,8 @@ export interface PushMessage {
   body: string;
   /** A path in this app, never a full URL. */
   url: string;
+  /** Delivered even during overnight quiet hours (lib/push.ts). Never sent to the push service. */
+  urgent?: boolean;
 }
 
 const MAX_NAME = 80;
@@ -36,7 +40,7 @@ export function needsYouMessage(app: ApplicationRef): PushMessage {
 }
 
 export function submittedMessage(app: ApplicationRef): PushMessage {
-  return { title: `Submitted to ${clip(app.company)}`, body: clip(app.role), url: livePath(app.applicationId) };
+  return { title: `Submitted to ${clip(app.company)}`, body: clip(app.role), url: livePath(app.applicationId), urgent: true };
 }
 
 /** `matches` must not be empty. */
@@ -49,5 +53,10 @@ export function jobAlertMessage(matches: readonly { title: string; company: stri
 }
 
 export function testMessage(): PushMessage {
-  return { title: "ApplyOS", body: "Test notification. Notifications work on this device.", url: "/profile" };
+  return { title: "ApplyOS", body: "Test notification. Notifications work on this device.", url: "/profile", urgent: true };
+}
+
+/** The morning summary. Counts only (domain/overnight.ts). */
+export function overnightMessage(counts: NightCounts): PushMessage {
+  return { title: "ApplyOS", body: summaryText(counts), url: "/review" };
 }

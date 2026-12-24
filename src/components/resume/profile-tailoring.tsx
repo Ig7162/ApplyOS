@@ -4,8 +4,8 @@ import { cardClass } from "@/components/ui/card";
 import { TabButton } from "@/components/ui/tabs";
 import { db } from "@/db";
 import { getProfileFacts, isTailorAutoUse, isTailoringEnabled, listTailored } from "@/db/tailored-resumes";
-import { bulletsWithoutMetric } from "@/components/profile/completeness";
 import { workKey } from "@/domain/resume-facts";
+import { hasNumber } from "@/domain/resume-numbers";
 import { FactsForm } from "./facts-form";
 import { ResumePreview } from "./resume-preview";
 import { TailorSettings } from "./tailor-settings";
@@ -46,12 +46,12 @@ export async function ProfileTailoring({ userId, upload }: { userId: string; upl
     return {
       key,
       label: `${w.title}, ${w.company}`,
-      technologies: saved?.technologies.join(", ") ?? "",
+      technologies: saved?.technologies ?? [],
       bullets: w.highlights.map((text) => ({ text, impact: saved?.impacts.find((i) => i.bullet === text)?.impact ?? "" })),
     };
   });
-  const projects = (profile?.source.projects ?? []).map((p) => ({ name: p.name, technologies: p.technologies.join(", "), bullets: p.bullets }));
-  const unmeasured = bulletsWithoutMetric([...work, ...projects]);
+  const projects = (profile?.source.projects ?? []).map((p) => ({ name: p.name, technologies: p.technologies, bullets: p.bullets }));
+  const unmeasured = [...work, ...projects].flatMap((e) => e.bullets).filter((b) => !hasNumber(b.text) && !hasNumber(b.impact)).length;
   return (
     <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
       <div className="flex min-w-0 flex-col gap-6">
@@ -96,7 +96,7 @@ export async function ProfileTailoring({ userId, upload }: { userId: string; upl
         {unmeasured > 0 ? (
           <section aria-labelledby="stronger-title" className="flex flex-col gap-2 rounded-2xl border border-line-strong bg-soft p-5">
             <h2 id="stronger-title" className={h2}>Make your resume stronger</h2>
-            <p className="text-sm">Add a metric to {unmeasured} {unmeasured === 1 ? "bullet" : "bullets"} so tailored versions can use real numbers.</p>
+            <p className="text-sm">{unmeasured} {unmeasured === 1 ? "bullet has" : "bullets have"} no number. Adding one is optional; numbers already in your bullets are used as they are.</p>
             <a href="#facts" className="inline-flex min-h-11 items-center self-start text-sm font-semibold text-link underline">Add metrics</a>
           </section>
         ) : null}

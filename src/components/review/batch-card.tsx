@@ -3,7 +3,7 @@ import type { BatchCard } from "@/db/batch-review";
 import { formatWait } from "@/domain/wait-time";
 import { PreparedDetails } from "./prepared-list";
 
-const muted = "text-sm text-zinc-600 dark:text-zinc-400";
+const muted = "text-sm text-muted";
 const ATS: Readonly<Record<string, string>> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workday: "Workday" };
 const RESUME = { DRAFT: "Tailored resume: draft, not approved", APPROVED: "Tailored resume: approved", REJECTED: "Tailored resume: not used" };
 
@@ -21,9 +21,9 @@ export function BatchCardBody({ card, now }: { card: BatchCard; now: Date }) {
         <p className={muted}>{card.tailored ? RESUME[card.tailored] : "No tailored resume"}</p>
       </header>
       {card.prepared ? <PreparedDetails item={card.prepared} now={now} /> : null}
-      {card.detail ? <p className="whitespace-pre-wrap break-words rounded-lg border border-zinc-200 p-3 text-sm dark:border-zinc-800">{card.detail}</p> : null}
+      {card.detail ? <p className="whitespace-pre-wrap break-words rounded-lg border border-line p-3 text-sm">{card.detail}</p> : null}
       {/* Needs-you items come first in the panel; the AI-written section is tinted here. */}
-      <div className="[&_section[aria-label^='AI']_ul]:border-amber-400 [&_section[aria-label^='AI']_ul]:bg-amber-50 dark:[&_section[aria-label^='AI']_ul]:bg-amber-950/30">
+      <div className="[&_section[aria-label^='AI']_ul]:border-warn-ink [&_section[aria-label^='AI']_ul]:bg-warn [&_section[aria-label^='AI']_ul]:text-warn-ink">
         <ReviewPanel report={card.report} awaiting={false} />
       </div>
     </div>

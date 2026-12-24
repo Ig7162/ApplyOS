@@ -1,9 +1,19 @@
 import { Suspense } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
+import { buttonClass } from "@/components/ui/button";
+import { cardClass } from "@/components/ui/card";
+import { LinkTabs } from "@/components/ui/link-tabs";
+import { PageHeader } from "@/components/ui/page-header";
+import { pageClass, pillClass } from "@/components/ui/page";
+import { placeTags } from "@/domain/job-tags";
+import { startupTag } from "@/domain/startups";
 import { z } from "zod";
 import { db } from "@/db";
+import { listApplications } from "@/db/applications";
 import { countContactsByCompany } from "@/db/contacts";
+import { getOvernightSettings } from "@/db/overnight";
+import { normalizeJobUrl } from "@/domain/job-url";
 import { getFitProfile, getJobCriteria, listJobMatches, summarizeSources } from "@/db/jobs";
 import { ensureWatchlistSeeded } from "@/db/watchlist";
 import { getDailyRunCap, getRunsUsedToday } from "@/db/run-quota";
@@ -15,11 +25,8 @@ import { MarkSeen } from "@/components/jobs/mark-seen";
 import { AddCompanyForm, CriteriaForm } from "@/components/jobs/jobs-forms";
 import { MatchList, type MatchItem } from "@/components/jobs/match-list";
 import { RunCapForm } from "@/components/jobs/run-cap-form";
-import { ReviewNavLink } from "@/components/review/review-nav-link";
 import { verifySession } from "@/lib/session";
 import { refreshJobsAction } from "./actions";
-
-const small = "tap text-sm underline";
 
 function ago(d: Date | null): string {
   if (!d) return "never";
@@ -29,38 +36,57 @@ function ago(d: Date | null): string {
   return `${Math.round(mins / 1440)} days ago`;
 }
 
+const VIEWS = ["fresh", "all", "startups", "saved"] as const;
+type View = (typeof VIEWS)[number];
+const VIEW_LABEL: Readonly<Record<View, string>> = { fresh: "Fresh (24h)", all: "All matches", startups: "Startups", saved: "Saved" };
+
 const viewParams = z.object({
-  tab: z.enum(["fresh", "all"]).catch("fresh"),
+  tab: z.enum(VIEWS).catch("fresh"),
   stale: z.literal("1").optional().catch(undefined),
   sort: z.enum(["fit", "newest"]).catch("fit"),
   hide: z.literal("1").optional().catch(undefined),
 });
 
-const jobsHref = (sort: "fit" | "newest", hide: boolean, stale: boolean) => `/jobs?tab=all&sort=${sort}${hide ? "&hide=1" : ""}${stale ? "&stale=1" : ""}` as const;
+const jobsHref = (tab: View, sort: "fit" | "newest", hide: boolean, stale: boolean) =>
+  `/jobs?tab=${tab}&sort=${sort}${hide ? "&hide=1" : ""}${stale ? "&stale=1" : ""}` as const;
 
 /** How many matches are scored; the best or newest of them are shown. */
 const SCORED_LIMIT = 500;
 const SHOWN_LIMIT = 200;
 
+const EMPTY: Readonly<Record<View, string>> = {
+  fresh: "Nothing new in the last 24 hours. Try All matches, or press “Refresh now” under Companies.",
+  all: "The worker reads the company lists on a schedule; press “Refresh now” under Companies, or loosen your search.",
+  startups: "No open startup roles match your search yet.",
+  saved: "Roles you save are kept here.",
+};
+
 async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">["searchParams"] }) {
   const { userId } = await verifySession();
   const view = viewParams.parse(await searchParams);
-  const sort = view.sort;
+  const { sort, tab } = view;
   const hide = view.hide === "1";
-  const fresh = view.tab === "fresh";
+  const fresh = tab === "fresh";
   const showStale = view.stale === "1";
   const now = new Date();
   await ensureWatchlistSeeded(db, userId, now);
-  const [criteria, summary, matches, profile, cap, used] = await Promise.all([
+  const recent = showStale ? {} : { freshSince: new Date(now.getTime() - STALE_AFTER_MS) };
+  const [criteria, summary, lists, profile, cap, used] = await Promise.all([
     getJobCriteria(db, userId),
     summarizeSources(db),
-    fresh
-      ? listJobMatches(db, userId, ["NEW", "SAVED", "QUEUED"], SCORED_LIMIT, { freshSince: new Date(now.getTime() - FRESH_WINDOW_MS), newestFirst: true })
-      : listJobMatches(db, userId, undefined, SCORED_LIMIT, showStale ? {} : { freshSince: new Date(now.getTime() - STALE_AFTER_MS) }),
+    // All four views are read so that each tab can show its count.
+    Promise.all([
+      listJobMatches(db, userId, ["NEW", "SAVED", "QUEUED"], SCORED_LIMIT, { freshSince: new Date(now.getTime() - FRESH_WINDOW_MS), newestFirst: true }),
+      listJobMatches(db, userId, undefined, SCORED_LIMIT, recent),
+      listJobMatches(db, userId, undefined, SCORED_LIMIT, { ...recent, startupOnly: true }),
+      listJobMatches(db, userId, ["SAVED"], SCORED_LIMIT),
+    ]),
     getFitProfile(db, userId, now),
     getDailyRunCap(db, userId),
     getRunsUsedToday(db, userId, now),
   ]);
+  const byView: Record<View, (typeof lists)[number]> = { fresh: lists[0], all: lists[1], startups: lists[2], saved: lists[3] };
+  const matches = byView[tab];
   const scored = matches.map((m) => {
     const signals = jobSignalsSchema.safeParse(m.signals);
     return { match: m, fit: scoreFit({ ...m, signals: signals.success ? signals.data : null }, criteria, profile) };
@@ -68,6 +94,12 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
   const visible = hide ? scored.filter((x) => x.fit.score >= POOR_FIT_BELOW) : scored;
   const hidden = scored.length - visible.length;
   const known = await countContactsByCompany(db, userId, matches.map((m) => m.company));
+  const [overnight, applied] = await Promise.all([getOvernightSettings(db, userId), listApplications(db, userId)]);
+  const held = new Set(applied.filter((a) => a.status === "QUEUED" && a.overnightHold).map((a) => a.jobUrl));
+  const isHeld = (url: string) => {
+    const job = normalizeJobUrl(url);
+    return job.ok && held.has(job.url);
+  };
   const posted = (m: (typeof matches)[number]) => freshnessOf(m, now).at.getTime();
   const items: MatchItem[] = [...(fresh ? scored : visible)]
     .sort((a, b) =>
@@ -85,9 +117,12 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       url: m.url,
       score: fit.score,
       reasons: fit.reasons,
+      startup: m.startup ? startupTag(m.startup) : null,
+      places: placeTags(m),
       isNew: m.seenAt === null && m.status === "NEW",
       autoQueued: m.autoQueuedAt !== null,
       queued: m.status === "QUEUED",
+      tonight: m.status === "QUEUED" && isHeld(m.url),
       meta: [
         m.status === "SAVED" ? "Saved" : "",
         m.minYears === null ? (m.ats === "WORKDAY" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`,
@@ -95,73 +130,85 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       ].filter(Boolean).join(" · "),
     }));
   const links = buildSearchLinks(criteria);
+  const subtitle = [
+    criteria.titleKeywords.slice(0, 3).join(", "),
+    [...criteria.states, ...(criteria.includeRemote ? ["remote"] : [])].join(", "),
+    `skips more than ${criteria.maxYears} ${criteria.maxYears === 1 ? "year" : "years"}`,
+  ].filter(Boolean).join(" · ");
+  const disclosure = `${cardClass} [&[open]>summary]:mb-4`;
+  const summaryClass = "flex min-h-11 cursor-pointer items-center font-heading text-[1.0625rem] font-semibold";
 
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-semibold">Jobs</h1>
-        <nav className="flex flex-wrap gap-x-4">
-          <ReviewNavLink />
-          <Link href="/jobs/watchlist" className={small}>Watchlist &amp; alerts</Link>
-          <Link href="/applications" className={small}>Applications</Link>
-          <Link href="/dashboard" className={small}>Dashboard</Link>
-        </nav>
-      </header>
+    <main className={pageClass}>
+      <PageHeader
+        title="Jobs"
+        subtitle={subtitle}
+        actions={<Link href="/jobs/watchlist" className={buttonClass("secondary")}>Watchlist &amp; alerts</Link>}
+      />
 
-      <CriteriaForm criteria={criteria} />
+      <div className="flex flex-col gap-3">
+        <details className={disclosure}>
+          <summary className={summaryClass}>Edit search</summary>
+          <CriteriaForm criteria={criteria} />
+        </details>
+        <details className={disclosure}>
+          <summary className={summaryClass}>Companies, LinkedIn and Indeed</summary>
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-muted">
+                Watching {summary.enabled} of {summary.total} company job lists ({summary.openJobs.toLocaleString()} open roles). Last checked {ago(summary.lastSyncedAt)}
+                {summary.failing > 0 ? `. ${summary.failing} could not be read and are skipped until they work.` : "."}
+              </p>
+              <form action={refreshJobsAction}>
+                <button type="submit" className={buttonClass("secondary")}>Refresh now</button>
+              </form>
+            </div>
+            <AddCompanyForm />
+            <p className="border-t border-line pt-4 text-sm text-muted">
+              ApplyOS does not read LinkedIn or Indeed (they ban accounts that automate them). Open a search in your own browser, find a role, open its Apply button, and paste the company&apos;s application page link under
+              {" "}<Link href="/applications" className="text-link underline">Applications</Link>.
+            </p>
+            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+              {links.map((l) => (
+                <li key={`${l.site}-${l.label}`}>
+                  <a href={l.url} target="_blank" rel="noopener noreferrer" className="tap break-all text-link underline">{l.site}: {l.label}</a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </details>
+        <RunCapForm cap={cap} used={used} />
+      </div>
 
-      <section className="flex flex-col gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-medium">Companies</h2>
-          <form action={refreshJobsAction}>
-            <button type="submit" className={small}>Refresh now</button>
-          </form>
-        </div>
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">
-          Watching {summary.enabled} of {summary.total} company job lists ({summary.openJobs.toLocaleString()} open roles). Last checked {ago(summary.lastSyncedAt)}
-          {summary.failing > 0 ? `. ${summary.failing} could not be read and are skipped until they work.` : "."}
-        </p>
-        <AddCompanyForm />
-      </section>
-
-      <section className="flex flex-col gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-        <h2 className="text-lg font-medium">LinkedIn and Indeed</h2>
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">
-          ApplyOS does not read these sites (they ban accounts that automate them). Open a search in your own browser, find a role, open its Apply button, and paste the company&apos;s application page link under
-          {" "}<Link href="/applications" className="underline">Applications</Link>.
-        </p>
-        <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-          {links.map((l) => (
-            <li key={`${l.site}-${l.label}`}>
-              <a href={l.url} target="_blank" rel="noopener noreferrer" className="tap break-all underline">{l.site}: {l.label}</a>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <RunCapForm cap={cap} used={used} />
-
-      <section className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-4 text-sm">
-          <Link href="/jobs?tab=fresh" className={fresh ? "tap font-semibold" : "tap underline"}>Fresh (last 24h)</Link>
-          <Link href="/jobs?tab=all" className={fresh ? "tap underline" : "tap font-semibold"}>All matches</Link>
-        </div>
+      <LinkTabs
+        label="Job views"
+        active={tab}
+        tabs={VIEWS.map((v) => ({
+          id: v,
+          label: VIEW_LABEL[v],
+          href: jobsHref(v, sort, hide, showStale),
+          count: byView[v].length >= SCORED_LIMIT ? `${SCORED_LIMIT}+` : byView[v].length,
+        }))}
+      >
         {fresh ? null : (
-          <div className="flex flex-wrap items-center gap-4 text-sm">
-            <span>Sort:</span>
-            <Link href={jobsHref("fit", hide, showStale)} className={sort === "fit" ? "tap font-semibold" : "tap underline"}>Best fit</Link>
-            <Link href={jobsHref("newest", hide, showStale)} className={sort === "newest" ? "tap font-semibold" : "tap underline"}>Newest</Link>
-            <Link href={jobsHref(sort, !hide, showStale)} className="tap underline">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm text-muted">Sort:</span>
+            <Link href={jobsHref(tab, "fit", hide, showStale)} aria-current={sort === "fit"} className={pillClass}>Best fit</Link>
+            <Link href={jobsHref(tab, "newest", hide, showStale)} aria-current={sort === "newest"} className={pillClass}>Newest</Link>
+            <Link href={jobsHref(tab, sort, !hide, showStale)} className="tap text-sm text-link underline">
               {hide ? `Show poor fits (${hidden} hidden)` : `Hide poor fits (<${POOR_FIT_BELOW})`}
             </Link>
-            <Link href={jobsHref(sort, hide, !showStale)} className="tap underline">
-              {showStale ? "Hide jobs older than 30 days" : "Show jobs older than 30 days"}
-            </Link>
+            {tab === "saved" ? null : (
+              <Link href={jobsHref(tab, sort, hide, !showStale)} className="tap text-sm text-link underline">
+                {showStale ? "Hide jobs older than 30 days" : "Show jobs older than 30 days"}
+              </Link>
+            )}
           </div>
         )}
+        <h2 className="sr-only">{VIEW_LABEL[tab]}</h2>
         <MarkSeen ids={items.filter((i) => i.isNew).map((i) => i.id)} />
-        <MatchList items={items} />
-      </section>
+        <MatchList key={tab} items={items} empty={EMPTY[tab]} overnight={overnight.enabled} />
+      </LinkTabs>
     </main>
   );
 }

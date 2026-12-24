@@ -1,5 +1,8 @@
+import { cardClass } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
+import { pageClass } from "@/components/ui/page";
+import { buttonClass } from "@/components/ui/button";
 import { Suspense } from "react";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
@@ -26,8 +29,8 @@ import { verifySession } from "@/lib/session";
 import { fixAction, runChecksAction, setAutoUpdateAction } from "./actions";
 import { SelfImprovement } from "./self-improvement";
 
-const list = "flex flex-col divide-y divide-zinc-200 rounded-lg border border-zinc-200 text-sm dark:divide-zinc-800 dark:border-zinc-800";
-const button = "rounded-md border border-zinc-300 px-3 py-1 text-xs dark:border-zinc-700";
+const list = `${cardClass} flex flex-col divide-y divide-line !py-1 text-sm`;
+const button = buttonClass("secondary");
 
 const SERVICE_FIX: Record<string, OpsFixAction> = {
   worker: "restart_worker",
@@ -45,14 +48,14 @@ interface Row {
   fix?: OpsFixAction;
 }
 
-const LIGHT = { ok: "bg-green-500", bad: "bg-red-500", unknown: "bg-zinc-400" } as const;
+const LIGHT = { ok: "bg-bright", bad: "bg-danger-ink", unknown: "bg-control-off" } as const;
 
 function Light({ row }: { row: Row }) {
   return (
     <li className="flex items-center gap-3 p-3">
       <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${LIGHT[row.state]}`} role="img" aria-label={row.state} />
       <span className="font-medium">{row.name}</span>
-      <span className="flex-1 text-zinc-500">{row.detail}</span>
+      <span className="flex-1 text-muted">{row.detail}</span>
       {row.fix && row.state !== "ok" ? (
         <form action={fixAction}>
           <input type="hidden" name="action" value={row.fix} />
@@ -126,28 +129,29 @@ async function SystemContent() {
   const websiteRestart = update?.websiteRestartSince != null && update.websiteRestartSince > websiteStartedAt;
 
   return (
-    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
+    <main className={pageClass}>
       <AutoRefresh active />
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-semibold">System</h1>
-        <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
-      </header>
-      <form action={runChecksAction}>
-        <button type="submit" className={button}>Run checks now</button>
-      </form>
+      <PageHeader
+        title="System"
+        actions={
+          <form action={runChecksAction}>
+            <button type="submit" className={button}>Run checks now</button>
+          </form>
+        }
+      />
       <ul className={list}>
         {rows.map((row) => <Light key={row.name} row={row} />)}
       </ul>
 
-      <section aria-labelledby="update-title" className="flex flex-col gap-2 text-sm">
+      <section aria-labelledby="update-title" className={`${cardClass} flex flex-col items-start gap-2 text-sm`}>
         <h2 id="update-title" className="font-semibold">Auto-update: {autoOn ? "on" : "off"}</h2>
-        <p className="text-zinc-500">
+        <p className="text-muted">
           {update
             ? `Last check ${update.lastCheckAt ? new Date(update.lastCheckAt).toLocaleString() : "never"}, commit ${update.commit?.slice(0, 7) ?? "unknown"}: ${update.lastResult}`
             : "No check yet."}
         </p>
-        {websiteRestart ? <p className="text-red-600">Website restart needed: stop it, then run pnpm build && pnpm start.</p> : null}
-        {update?.manual ? <p className="text-red-600">Needs a manual step: {update.manual}</p> : null}
+        {websiteRestart ? <p className="text-danger-ink">Website restart needed: stop it, then run pnpm build && pnpm start.</p> : null}
+        {update?.manual ? <p className="text-danger-ink">Needs a manual step: {update.manual}</p> : null}
         <form action={setAutoUpdateAction}>
           <input type="hidden" name="value" value={autoOn ? "off" : "on"} />
           <button type="submit" className={button}>Turn auto-update {autoOn ? "off" : "on"}</button>
@@ -158,14 +162,14 @@ async function SystemContent() {
 
       <section aria-labelledby="events-title" className="flex flex-col gap-2">
         <h2 id="events-title" className="text-sm font-semibold">Recent activity</h2>
-        {events.length === 0 ? <p className="text-sm text-zinc-500">Nothing yet.</p> : (
+        {events.length === 0 ? <p className="text-sm text-muted">Nothing yet.</p> : (
           <ul className={list}>
             {events.map((e) => (
               <li key={e.id} className="flex flex-wrap gap-x-3 p-2">
-                <time className="text-zinc-500" dateTime={e.time.toISOString()}>{e.time.toLocaleString()}</time>
+                <time className="text-muted" dateTime={e.time.toISOString()}>{e.time.toLocaleString()}</time>
                 <span className="font-medium">{e.checkName}</span>
                 <span>{e.action}</span>
-                <span className="text-zinc-500">{e.result}</span>
+                <span className="text-muted">{e.result}</span>
               </li>
             ))}
           </ul>

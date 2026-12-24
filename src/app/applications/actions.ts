@@ -6,6 +6,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { TransitionConflictError } from "@/db/application-transitions";
 import { cancelQueuedApplication, createApplication, newApplicationInput, retryApplication, SubmitUnknownError } from "@/db/applications";
+import { getOvernightSettings, queueForTonight } from "@/db/overnight";
 import { dailyCapMessage, withRunSlot } from "@/db/run-quota";
 import { logger } from "@/lib/logger";
 import { getRunQueue } from "@/lib/queue-server";
@@ -20,6 +21,8 @@ export interface QueueFormState {
 }
 
 const id = z.string().uuid();
+const addIntent = z.enum(["tonight"]).nullable();
+const OVERNIGHT_OFF = "Overnight batch mode is off. Turn it on under Profile, Automation.";
 
 /** Best effort: if Redis is down the row stays QUEUED and the reaper re-enqueues it. */
 async function enqueue(applicationId: string, attempt: number) {
@@ -41,6 +44,12 @@ export async function addApplicationAction(_prev: QueueFormState, formData: Form
   });
   if (!parsed.success) return { fieldErrors: z.flattenError(parsed.error).fieldErrors };
 
+  const intent = addIntent.safeParse(formData.get("intent"));
+  if (!intent.success) return { error: "Invalid request." };
+  const tonight = intent.data === "tonight";
+  // Checked before anything is created: a row that cannot be held would otherwise sit queued with no run job.
+  if (tonight && !(await getOvernightSettings(db, userId)).enabled) return { error: OVERNIGHT_OFF };
+
   const slot = await withRunSlot(db, userId, new Date(), () => createApplication(db, userId, parsed.data), (r) => r.kind === "created");
   if (!slot.allowed) return { error: dailyCapMessage(slot.cap) };
   const result = slot.value;
@@ -52,6 +61,12 @@ export async function addApplicationAction(_prev: QueueFormState, formData: Form
     case "duplicate":
       return { message: "You already queued that posting." };
     case "created":
+      if (tonight) {
+        // No run job: the overnight scheduler makes it when it releases the application.
+        const held = await queueForTonight(db, userId, result.id);
+        revalidatePath("/applications");
+        return held.kind === "held" ? { ok: true, message: "Queued for tonight." } : { error: "Saved, but it could not be held for tonight." };
+      }
       await enqueue(result.id, result.attemptCount);
       revalidatePath("/applications");
       return { ok: true, message: "Queued." };
@@ -81,6 +96,23 @@ export async function retryApplicationAction(formData: FormData): Promise<void> 
     const slot = await withRunSlot(db, userId, new Date(), () => retryApplication(db, userId, parsed.data, { checkedNotSubmitted }), (app) => app !== null);
     if (!slot.allowed) redirect("/applications?limit=1");
     if (slot.value) await enqueue(slot.value.id, slot.value.attemptCount);
+  } catch (err) {
+    // SubmitUnknownError: the list shows the warning and the box to tick.
+    if (!(err instanceof TransitionConflictError || err instanceof SubmitUnknownError)) throw err;
+  }
+  revalidatePath("/applications");
+}
+
+/** Holds a queued application, or retries a failed one, for the overnight window. Never enqueues a run job. */
+export async function queueForTonightAction(formData: FormData): Promise<void> {
+  const { userId } = await verifySession();
+  const parsed = id.safeParse(formData.get("id"));
+  if (!parsed.success) return;
+  try {
+    const result = await queueForTonight(db, userId, parsed.data);
+    if (result.kind === "daily_cap") redirect("/applications?limit=1");
+    // Drop any run job already waiting: the hold, not the job, now decides when it runs.
+    if (result.kind === "held") await getRunQueue().remove(parsed.data).catch(() => undefined);
   } catch (err) {
     // SubmitUnknownError: the list shows the warning and the box to tick.
     if (!(err instanceof TransitionConflictError || err instanceof SubmitUnknownError)) throw err;

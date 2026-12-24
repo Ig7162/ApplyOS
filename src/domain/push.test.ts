@@ -48,7 +48,7 @@ describe("push messages", () => {
       testMessage(),
     ];
     for (const m of all) {
-      expect(Object.keys(m).sort()).toEqual(["body", "title", "url"]);
+      expect(Object.keys(m).filter((k) => k !== "urgent").sort()).toEqual(["body", "title", "url"]);
       expect(isAppPath(m.url)).toBe(true);
       for (const secret of Object.values(personal)) expect(JSON.stringify(m)).not.toContain(secret);
     }

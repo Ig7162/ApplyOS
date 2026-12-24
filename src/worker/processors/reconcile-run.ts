@@ -28,6 +28,7 @@ export async function runReconcile(d: ReconcileDeps, now = new Date()) {
     .select({
       id: applications.id, status: applications.status, attemptCount: applications.attemptCount,
       containerId: applications.containerId, awaitingHumanSince: applications.awaitingHumanSince, updatedAt: applications.updatedAt,
+      overnightHold: applications.overnightHold, overnightNight: applications.overnightNight,
     })
     .from(applications)
     .where(inArray(applications.status, ["QUEUED", "RUNNING", "AWAITING_HUMAN"]));
@@ -36,7 +37,8 @@ export async function runReconcile(d: ReconcileDeps, now = new Date()) {
     rows.map(async (r) => ({
       ...r,
       hasHeartbeat: (await d.redis.exists(heartbeatKey(r.id))) === 1,
-      hasJob: r.status === "QUEUED" ? Boolean(await d.runQueue.getJob(r.id)) : true,
+      // Held for tonight and not yet released: it has no job on purpose.
+      hasJob: r.status === "QUEUED" && !(r.overnightHold && r.overnightNight === null) ? Boolean(await d.runQueue.getJob(r.id)) : true,
     })),
   );
 

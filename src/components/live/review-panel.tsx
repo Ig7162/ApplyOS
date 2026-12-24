@@ -3,8 +3,8 @@ import { formatReportCounts, requiredLeft, reviewSections, type FillReportEntry 
 import { CopyButton } from "./copy-button";
 
 const heading = "text-sm font-semibold";
-const list = "flex flex-col divide-y divide-zinc-200 rounded-lg border border-zinc-200 text-sm dark:divide-zinc-800 dark:border-zinc-800";
-const muted = "text-xs text-zinc-500";
+const list = "flex flex-col divide-y divide-line x";
+const muted = "text-xs text-muted";
 
 const SOURCES: Record<FillReportEntry["source"], string> = {
   profile: "from your profile",
@@ -21,7 +21,7 @@ function Section({ title, entries, children, danger }: { title: string; entries:
   if (entries.length === 0) return null;
   return (
     <section aria-label={title} className="flex flex-col gap-2">
-      <h3 className={`${heading} ${danger ? "text-red-600" : ""}`}>{title}</h3>
+      <h3 className={`${heading} ${danger ? "text-danger-ink" : ""}`}>{title}</h3>
       <ul className={list}>
         {entries.map((e, i) => (
           <li key={`${i}-${e.label}`} className="flex flex-col gap-1 p-3">
@@ -43,11 +43,11 @@ export function ReviewPanel({ report, awaiting }: { report: RunReport | null; aw
         <h2 id="review-title" className="text-lg font-semibold">Review</h2>
         {report ? <p className="text-sm font-medium">{formatReportCounts(report.readable ? report.view.counts : report.counts)}</p> : null}
       </div>
-      {done ? <p role="status" className="text-sm font-medium text-green-700">All required fields are filled — review and press Submit yourself.</p> : null}
+      {done ? <p role="status" className="text-sm font-medium text-link">All required fields are filled — review and press Submit yourself.</p> : null}
       {!report ? (
         <p className={muted}>What was filled appears here when automation pauses or finishes.</p>
       ) : !report.readable || !sections ? (
-        <p className="text-sm text-red-600">The saved details can&apos;t be read (the encryption key changed or is missing). Check the form itself.</p>
+        <p className="text-sm text-danger-ink">The saved details can&apos;t be read (the encryption key changed or is missing). Check the form itself.</p>
       ) : (
         <>
           <p className={muted}>
@@ -56,7 +56,7 @@ export function ReviewPanel({ report, awaiting }: { report: RunReport | null; aw
           </p>
           <Section title="Needs you" entries={sections.needsYou} danger>
             {(e) => (
-              <p className={`break-words ${e.required ? "text-red-600" : ""}`}>
+              <p className={`break-words ${e.required ? "text-danger-ink" : ""}`}>
                 {e.label}
                 <span className={muted}>
                   {" "}
@@ -82,7 +82,7 @@ export function ReviewPanel({ report, awaiting }: { report: RunReport | null; aw
           </Section>
           <Section title="You agreed to these automatically" entries={report.view.autoAck}>
             {(e) => (
-              <p className={`break-words ${e.value?.includes("Arbitration") ? "font-medium text-amber-700 dark:text-amber-400" : ""}`}>
+              <p className={`break-words ${e.value?.includes("Arbitration") ? "font-medium text-warn-ink" : ""}`}>
                 {e.label}
                 <span className={muted}> · {e.value ?? "Acknowledged automatically"}</span>
               </p>

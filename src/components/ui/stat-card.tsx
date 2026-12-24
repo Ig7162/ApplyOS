@@ -8,7 +8,7 @@ const TONE: Readonly<Record<StatTone, string>> = {
 };
 
 /** One number with its label. Use inside a <dl>. */
-export function StatCard({ label, value, tone = "plain" }: { label: string; value: number; tone?: StatTone }) {
+export function StatCard({ label, value, tone = "plain" }: { label: string; value: number | string; tone?: StatTone }) {
   return (
     <div className={`flex flex-col rounded-[14px] px-4 py-4 ${TONE[tone]}`}>
       <dt className="text-[0.8125rem]">{label}</dt>

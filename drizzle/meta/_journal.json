@@ -134,6 +134,13 @@
       "when": 1798068255656,
       "tag": "0018_bent_marten_broadcloak",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798069400496,
+      "tag": "0019_futuristic_annihilus",
+      "breakpoints": true
     }
   ]
 }

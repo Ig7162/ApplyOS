@@ -16,7 +16,7 @@ export async function SubmissionEvidence({ userId, applicationId }: { userId: st
       <h2 id="submission-title" className="text-lg font-semibold">
         {row.submittedAt ? "Submitted automatically" : "Submit was pressed, but not confirmed"}
       </h2>
-      <p className="text-sm text-zinc-500">
+      <p className="text-sm text-muted">
         {row.submittedAt ? row.submittedAt.toLocaleString("en-US", { timeZone: "UTC" }) + " UTC" : "Check your email before submitting or retrying."}
         {shots.length === 0 ? " Screenshots are deleted after 90 days." : ""}
       </p>
@@ -24,7 +24,7 @@ export async function SubmissionEvidence({ userId, applicationId }: { userId: st
         <details key={s.title}>
           <summary className="text-sm underline">{s.title}</summary>
           {/* eslint-disable-next-line @next/next/no-img-element -- a private, signed, short-lived URL */}
-          <img src={s.url} alt={`Screenshot: ${s.title.toLowerCase()}`} className="mt-2 w-full border border-zinc-200 dark:border-zinc-800" />
+          <img src={s.url} alt={`Screenshot: ${s.title.toLowerCase()}`} className="mt-2 w-full border border-line" />
         </details>
       ))}
     </section>

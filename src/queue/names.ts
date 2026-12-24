@@ -5,5 +5,6 @@ export const QUEUE_JOB_SYNC = "job-sync";
 export const QUEUE_RESUME_TAILOR = "resume-tailor";
 export const QUEUE_JOB_FEED = "job-feed";
 export const QUEUE_REFERRAL_DRAFT = "referral-draft";
+export const QUEUE_OVERNIGHT = "overnight";
 /** Job name on the job-sync queue (the plain sync jobs are "sync" / "sync-now"). */
 export const STARTUP_DISCOVERY_JOB = "startup-discovery";

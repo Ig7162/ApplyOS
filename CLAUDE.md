@@ -361,7 +361,7 @@ User's guidelines (in the prompt, `TAILOR_GUIDELINES`, and checked by `src/domai
 
 Honesty rules (never weaken):
 - Employers, titles, dates and education are copied by code from the profile; the model only rewords existing bullets (each names its source bullet) and regroups skills.
-- Numbers must come from that bullet or its `impact` fact. No known metric = no number and a "add a metric" flag; never a placeholder.
+- Numbers must come from that bullet or its `impact` fact. No known metric = no number and a "add a metric" flag (never raised when the source bullet has a number); never a placeholder. A rewrite that drops every number of its source bullet is replaced by the source wording (`resume-numbers.ts` reads the numbers).
 - A technology or posting keyword is used only when the candidate's data lists or clearly implies it (`resume-terms.ts`); otherwise it is shown as a missing keyword.
 - Errors (unsupported number/technology, placeholder) block approval. Numbers and terms the user types into a bullet are warnings: they are the user's own claim.
 - Limits of the checks: invented claims with no number or technology name ("led a team") are not detected, and unknown technology is only spotted when capitalised. The user's review is the last line.
@@ -372,6 +372,8 @@ How it works:
 - Approving while the run is AWAITING_HUMAN sends `SWAP_RESUME`: the worker re-reads the row (same user and application, APPROVED) and calls the handoff's `replaceResume` (`automation/resume-swap.ts`): `setInputFiles` on the run's own resume field through the adapter's guarded actor, no key or other field, and no click except the Greenhouse one below. This is the single, user-triggered exception to "read-only while AWAITING_HUMAN".
 - Greenhouse removes the input after an upload: the swap then clicks the resume group's "Remove file" (see "Form filling" Hard rules), waits for the input, uploads, and confirms the group shows the file name. If there is no such button (or more than one), the input does not come back, or the upload cannot be confirmed, nothing else is tried ("Attach" and "Enter manually" are never clicked): event + report entry "Couldn't swap the resume automatically — upload <file> yourself". `application_tailoring.resume_used` holds SWAPPING / SWAPPED / SWAP_WAITING / SWAP_FAILED for the card. The profile's default resume never changes.
 - A run captures the description (`FillerContext.onDescription`, every filler must call it) and queues a draft; it never waits for it. `processors/application-run.ts` uploads the APPROVED PDF if there is one, else the original, and records which.
+- Profile section "Facts for tailored resumes": "Suggest from my bullets" (`domain/resume-suggest.ts`) offers technologies the bullets name; nothing is saved until the user adds them and saves.
+- Card actions follow the application (`domain/tailored-card-state.ts`): waiting = swap; prepared = "Reopen with tailored resume"; other failures = "Retry with tailored resume" (same daily cap and "I checked" rule as Retry); submitted = none. `runWithTailoredAction` approves the draft first if needed (preview required, lint errors block), then uses `resumePrepared` or `retryApplication`.
 - PDF only (`src/lib/resume-pdf.ts`, pdf-lib, WinAnsi Times), stored like other resumes. The layout follows the user's Overleaf "SWE Resume Template": Education, Experience, Projects, Technical Skills; no summary section; no location anywhere; one page at 10pt (9.5pt if that avoids a second page). UI: card on `/applications/<id>/live` and a section on `/profile`.
 - Preview: `GET /api/tailored-resumes/<id>/preview` (owner-scoped, inline, `no-store`) renders a draft from what is saved, stores nothing, and returns the stored file once APPROVED. Approve stays disabled until the preview was opened, and while edits are unsaved (`domain/approve-gate.ts`, client side only).
 
@@ -482,13 +484,16 @@ Finds startups on a public list and gets their open roles into the ordinary job 
 
 ## UI design system
 
-Stage 1 of the redesign: tokens, app shell, `/review`, `/profile`. Jobs, Applications, the live page and Network still use their old zinc styles (stage 2).
+Stage 1 of the redesign: tokens, app shell, `/review`, `/profile`. Stage 2: `/jobs`, watchlist, `/applications`, the live page, `/insights`, Network, Outreach, Batch review, System and Portfolio (login, signup, dashboard and share still use old styles).
 
 - Tokens are CSS variables in `src/app/globals.css`, each with a light and a dark value (`prefers-color-scheme`), exposed as Tailwind colours (`bg-card`, `text-muted`, `border-line`, `bg-primary`, `bg-warn text-warn-ink`, ...). Use tokens, not raw colours. Button fill is `#0F766E`: white on the lighter `#0D9488` fails 4.5:1, so `accent` is for indicators only.
 - Fonts: Inter (`font-sans`) and Space Grotesk (`font-heading`, default on h1-h3) via `next/font/google`.
 - Components in `src/components/ui/`: `Button`/`buttonClass`, `Card`/`cardClass`, `fieldClass`, `Badge` (`badgeVariantFor`: amber needs you, teal running/final review, indigo submitted, red failed, gray prepared/queued), `PageHeader`, `Tabs`/`TabSection` (`?tab=`), `Switch` (a native checkbox with `role="switch"`, so it posts with its form), `StatCard`, `ProgressBar`, `EmptyState`. Targets are at least 44px.
 - Tabs keep every section mounted and hide the rest: the profile form spans Basics, Experience and Answers and replaces the whole profile on save, so never render only the active tab's fields.
 - Shell (`src/components/shell/`): sidebar from `md`; on phones a top bar plus five-item tab bar, which is dropped under `sm` on pages with their own bottom bar (`hasOwnBottomBar`). The root layout renders it, so its server slots use `getSession()` and render nothing signed out (never `verifySession()`, which would redirect the login page).
+- Stage 2: `pageClass`/`pillClass` (`ui/page.ts`), `LinkTabs` (tabs that are URL links, for server-rendered views), `FitRing`, `Initial`. Chart series use `bg-chart-started` / `bg-chart-submitted` (checked with a colour-blindness validator, light and dark).
+- Live page views (`?tab=browser|theater|timeline`) stay mounted so switching keeps the noVNC connection. Steps come from the server render plus `GET /api/applications/[id]/steps` (SSE): owner-scoped read BEFORE subscribing, each message zod-validated (`lib/run-step-stream.ts`), closed on disconnect and after 15 min. Field bursts are staggered (`scheduleReveal`, none with reduced motion).
+- `/insights` (under More): "time saved" is always labelled Estimate with its editable assumptions; company names are in the shareable summary only with `?companies=1` (the tick box).
 
 ## Run timeline and analytics
 
@@ -507,3 +512,15 @@ Backend only; the screens are redesign stage 2. No values are ever stored or pub
 - Applications record no replies or interviews, so none are reported; `referrals` comes from the statuses set on referral asks.
 - "Time saved" is an ESTIMATE and must be shown as one with `timeSaved.assumptions`: per submitted application with recorded steps, `user_settings.manual_overhead_seconds` (180) + `manual_seconds_per_field` (20) × fields filled, minus waits the user acted in (never below 0 per application).
 
+
+## Overnight batch mode
+
+Works through a queue while the user sleeps and writes a morning summary. Off by default. It only decides WHEN a queued run may be claimed: capacity, the daily run cap, the submit gate and the no-retry-after-Submit rule apply unchanged.
+
+- Settings are `user_settings.overnight_*` (migration 0019): window as minutes after local midnight (default 23:00–07:00) in an IANA time zone (default America/New_York), nightly limit (10, 1–50), source `queued` | `queued_and_matches` with a fit threshold (80), parallel runs (2; effective value is the least of it, `MAX_ACTIVE_RUNS`, `MAX_RUNNERS`). Pure window math and validation: `domain/overnight.ts` (wall-clock, [start, end), may cross midnight; a night is named by the local date it started).
+- Hold: `applications.overnight_hold` + `overnight_night` (the night it was released for). The run processor delays (`DelayedError`, no attempt used) a held run unless it is inside the window and released for that night. A USER transition to QUEUED (retry, "Open & finish") clears the hold. The reaper does not enqueue held, never-released applications.
+- **`queueForTonight(db, userId, applicationId)`** (`db/overnight.ts`, owner-scoped) is what UI pages call: a QUEUED application is held, a FAILED one is retried (one daily slot) and held. Results: `held`, `not_found`, `overnight_off`, `not_queueable`, `daily_cap`; throws `SubmitUnknownError`. For a new link: `createApplication` inside `withRunSlot`, then `queueForTonight`, and do NOT enqueue a run job.
+- Scheduler: queue `overnight`, every 2 minutes (`processors/overnight.ts`). In the window it releases held applications oldest first, then (if asked) queues fresh NEW matches at or above the threshold through `queueJobMatches` (`topMatchIds`: never LinkedIn/Indeed; the feed's auto-queue setting is separate). `overnight_runs.released` is taken atomically, so the nightly limit holds.
+- Summary: one tick after the window ends (waits up to 20 min for runs still going), counts only, in `overnight_runs`, plus one `notifications` row (`kind = 'overnight'`), a push (`overnightMessage`) and, with `feed_email_alerts` on, an email. Nothing is sent for a night that released nothing.
+- Quiet hours: with the mode on, `createPushSender` drops messages during the window unless `PushMessage.urgent` (confirmed submissions and the test button). This also covers runs the user started by hand.
+- Turning the mode off keeps held applications held; "Run now instead" on `/profile` (Automation) releases them.

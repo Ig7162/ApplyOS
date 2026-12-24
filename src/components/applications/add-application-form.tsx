@@ -1,20 +1,24 @@
 "use client";
 
+import { buttonClass } from "@/components/ui/button";
+import { fieldClass } from "@/components/ui/field";
 import { useActionState, useId, useRef, useState } from "react";
 import { addApplicationAction, type QueueFormState } from "@/app/applications/actions";
 import { detectBridgeSite, parseBridgeLink } from "@/domain/job-bridge";
 import { BridgeFlow } from "./bridge-flow";
 
 const field =
-  "w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-black outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50";
+  fieldClass;
 
 interface Props {
   initialUrl?: string;
   initialCompany?: string;
   initialRole?: string;
+  /** Overnight batch mode is on. */
+  overnight?: boolean;
 }
 
-export function AddApplicationForm({ initialUrl = "", initialCompany = "", initialRole = "" }: Props) {
+export function AddApplicationForm({ initialUrl = "", initialCompany = "", initialRole = "", overnight = false }: Props) {
   const [url, setUrl] = useState(initialUrl);
   const formRef = useRef<HTMLFormElement>(null);
   const formId = useId();
@@ -31,8 +35,8 @@ export function AddApplicationForm({ initialUrl = "", initialCompany = "", initi
   const linkHints = parseBridgeLink(url);
   const hints = { company: linkHints.company || initialCompany, title: linkHints.title || initialRole };
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-      <h2 className="text-lg font-medium">Queue an application</h2>
+    <div className="flex flex-col gap-3 rounded-2xl border border-line bg-card p-5">
+      <h2 className="text-lg font-semibold">Queue an application</h2>
       <label className="flex flex-col gap-1 text-sm">
         Job posting URL
         {/* A LinkedIn/Indeed link has no name, so it is never submitted to the server. */}
@@ -46,7 +50,7 @@ export function AddApplicationForm({ initialUrl = "", initialCompany = "", initi
           placeholder="https://boards.greenhouse.io/… or a LinkedIn / Indeed job link"
           className={field}
         />
-        {!site && err.jobUrl ? <span role="alert" className="text-red-600">{err.jobUrl[0]}</span> : null}
+        {!site && err.jobUrl ? <span role="alert" className="text-danger-ink">{err.jobUrl[0]}</span> : null}
       </label>
       {site ? (
         <BridgeFlow key={url} formId={formId} site={site} hints={hints} />
@@ -56,24 +60,29 @@ export function AddApplicationForm({ initialUrl = "", initialCompany = "", initi
             <label className="flex flex-col gap-1 text-sm">
               Company
               <input name="company" required maxLength={200} defaultValue={initialCompany} className={field} />
-              {err.company ? <span role="alert" className="text-red-600">{err.company[0]}</span> : null}
+              {err.company ? <span role="alert" className="text-danger-ink">{err.company[0]}</span> : null}
             </label>
             <label className="flex flex-col gap-1 text-sm">
               Role
               <input name="role" required maxLength={200} defaultValue={initialRole} className={field} />
-              {err.role ? <span role="alert" className="text-red-600">{err.role[0]}</span> : null}
+              {err.role ? <span role="alert" className="text-danger-ink">{err.role[0]}</span> : null}
             </label>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="submit"
               disabled={pending}
-              className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-60 dark:bg-zinc-50 dark:text-black"
+              className={buttonClass("primary")}
             >
               {pending ? "Queuing…" : "Queue it"}
             </button>
-            {state.message ? <span role="status" className="text-sm text-zinc-600 dark:text-zinc-400">{state.message}</span> : null}
-            {state.error ? <span role="alert" className="text-sm text-red-600">{state.error}</span> : null}
+            {overnight ? (
+              <button type="submit" name="intent" value="tonight" disabled={pending} className={buttonClass("secondary")}>
+                Queue for tonight
+              </button>
+            ) : null}
+            {state.message ? <span role="status" className="text-sm text-muted">{state.message}</span> : null}
+            {state.error ? <span role="alert" className="text-sm text-danger-ink">{state.error}</span> : null}
           </div>
         </form>
       )}

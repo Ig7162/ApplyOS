@@ -1,9 +1,11 @@
 "use client";
 
+import { buttonClass } from "@/components/ui/button";
+import { fieldClass } from "@/components/ui/field";
 import { useState } from "react";
 import { KEYSYM, textToKeysyms } from "@/lib/keysym";
 
-const key = "rounded-md border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-700";
+const key = buttonClass("secondary");
 
 /**
  * A phone has no keyboard for a picture of a browser: type here and send it to whatever field is selected there.
@@ -31,7 +33,7 @@ export function RemoteKeyboard({ send }: { send: (keysym: number) => void }) {
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
-          className="w-full rounded-md border border-zinc-300 bg-transparent px-3 py-2 dark:border-zinc-700"
+          className={fieldClass}
         />
       </label>
       <label className="tap flex items-center gap-2 text-sm">

@@ -11,6 +11,7 @@ import {
   setMatchStatus,
 } from "@/db/jobs";
 import { markMatchesSeen } from "@/db/feed";
+import { getOvernightSettings, queueForTonight } from "@/db/overnight";
 import { dailyCapMessage, dailyRunCapSchema, getDailyRunCap, setDailyRunCap } from "@/db/run-quota";
 import { logger } from "@/lib/logger";
 import { getJobSyncQueue, getRunQueue } from "@/lib/queue-server";
@@ -74,7 +75,7 @@ export async function refreshJobsAction(): Promise<void> {
   revalidatePath("/jobs");
 }
 
-/** The buttons over the list: intent "queue", "dismiss" or "save". */
+/** The buttons over the list: intent "queue", "tonight", "dismiss" or "save". */
 export async function jobMatchesAction(_prev: JobsFormState, formData: FormData): Promise<JobsFormState> {
   const { userId } = await verifySession();
   const parsed = ids.safeParse(formData.getAll("ids").filter((v): v is string => typeof v === "string"));
@@ -85,9 +86,17 @@ export async function jobMatchesAction(_prev: JobsFormState, formData: FormData)
   let state: JobsFormState = {};
   if (intent === "dismiss") await setMatchStatus(db, userId, parsed.data, "DISMISSED");
   else if (intent === "save") await setMatchStatus(db, userId, parsed.data, "SAVED");
-  else if (intent === "queue") {
+  else if (intent === "queue" || intent === "tonight") {
+    const tonight = intent === "tonight";
+    // Checked first: queued rows that cannot be held would sit with no run job.
+    if (tonight && !(await getOvernightSettings(db, userId)).enabled) return { error: "Overnight batch mode is off. Turn it on under Profile, Automation." };
     const result = await queueJobMatches(db, userId, parsed.data);
     for (const q of result.queued) {
+      // Held for tonight: no run job, the overnight scheduler makes it.
+      if (tonight) {
+        await queueForTonight(db, userId, q.applicationId);
+        continue;
+      }
       try {
         await enqueueApplicationRun(getRunQueue(), db, q.applicationId, q.attemptCount);
       } catch (err) {
@@ -95,7 +104,7 @@ export async function jobMatchesAction(_prev: JobsFormState, formData: FormData)
       }
     }
     if (result.noProfile) return { error: "Save your profile first (Profile & resume), then queue applications." };
-    const parts = [`Queued ${result.queued.length}.`];
+    const parts = [`Queued ${result.queued.length}${tonight ? " for tonight" : ""}.`];
     if (result.skipped > 0) parts.push(`${result.skipped} skipped (already queued or not automatable).`);
     const limit = result.capped > 0 ? `${result.capped} not queued. ${dailyCapMessage(await getDailyRunCap(db, userId))}` : undefined;
     state = { ok: true, message: parts.join(" "), error: limit };

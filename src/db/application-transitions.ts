@@ -42,6 +42,12 @@ export async function transitionApplication(db: Db, p: TransitionParams): Promis
     if (patch.startedAtIfNull) set.startedAt = sql`coalesce(${applications.startedAt}, now())`;
     if (patch.incrementAttempt) set.attemptCount = sql`${applications.attemptCount} + 1`;
 
+    // Anything the user queues again themselves (retry, "Open & finish") runs now, not tonight.
+    if (p.to === "QUEUED" && p.actor === "USER") {
+      set.overnightHold = false;
+      set.overnightNight = null;
+    }
+
     const conditions = [eq(applications.id, p.id), eq(applications.status, p.from)];
     if (p.expectedAttempt !== undefined) conditions.push(eq(applications.attemptCount, p.expectedAttempt));
 

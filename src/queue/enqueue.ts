@@ -34,6 +34,14 @@ export async function enqueueApplicationRun(queue: Queue, db: Db, applicationId:
   return job;
 }
 
+/** Enqueue a run the overnight mode released; a job already sleeping on the hold is woken instead. */
+export async function enqueueOrWakeRun(queue: Queue, db: Db, applicationId: string, attempt: number) {
+  const existing = await queue.getJob(applicationId);
+  if (!existing) return void (await enqueueApplicationRun(queue, db, applicationId, attempt));
+  // Promote fails if the job stopped being delayed meanwhile: then it is already on its way.
+  if (await existing.isDelayed()) await existing.promote().catch(() => {});
+}
+
 export async function sendRunSignal(redis: Redis, applicationId: string, signal: RunSignal) {
   const parsed = runSignal.parse(signal);
   const key = signalsStreamKey(applicationId);

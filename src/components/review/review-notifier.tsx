@@ -35,6 +35,6 @@ export function ReviewNotifier({ items }: { items: readonly NotifyItem[] }) {
       </button>
     );
   }
-  if (permission === "denied") return <p className="text-xs text-zinc-500">Notifications are blocked for this site in your browser.</p>;
+  if (permission === "denied") return <p className="text-xs text-muted">Notifications are blocked for this site in your browser.</p>;
   return null;
 }

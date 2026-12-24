@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { scrubContact, type ChatMessage } from "./ai-answer";
 import { sourceText, type SourceEntry, type SourceResume } from "./resume-facts";
+import { hasNumber } from "./resume-numbers";
 import { findTerm, isSupported } from "./resume-terms";
 
 /**
@@ -8,7 +9,7 @@ import { findTerm, isSupported } from "./resume-terms";
  * skills: employers, titles, dates and education are copied from the candidate's data by code, never from the reply.
  */
 
-export const TAILOR_PROMPT_VERSION = "tailor-v1";
+export const TAILOR_PROMPT_VERSION = "tailor-v2";
 export const MAX_BULLETS_PER_ENTRY = 5;
 export const TAILOR_MAX_TOKENS = 6000;
 const MAX_POSTING = 8000;
@@ -28,6 +29,7 @@ const SYSTEM = [
   ...TAILOR_GUIDELINES.map((g) => `- ${g}`),
   "Honesty rules, which override the guidelines:",
   "- Never invent employers, titles, dates, technologies, achievements or NUMBERS. A number may appear in a bullet only if that bullet or its `impact` fact contains it. Do not calculate new numbers or percentages.",
+  "- When a source bullet or its `impact` fact has numbers, keep them in the rewritten bullet, written as given.",
   "- If a bullet has no known metric, write it without a number. Never write a placeholder such as [X] or X%.",
   "- Use a keyword from the posting only when the candidate's data supports it (a listed technology, or clearly implied by an existing bullet). Otherwise leave it out.",
   `- Rewrite existing bullets only: each output bullet names the index of the source bullet it rewrites. At most ${MAX_BULLETS_PER_ENTRY} per entry, most relevant first, keeping the whole resume to one page (about 550 to 650 words).`,
@@ -131,7 +133,9 @@ function assembleBullets(entry: SourceEntry, reply: TailorReply["experience"]): 
     if (!src) throw new TailorOutputError("reply names a source bullet that does not exist");
     if (used.has(b.source)) return [];
     used.add(b.source);
-    const text = clean(b.text);
+    const reworded = clean(b.text);
+    // A rewrite that lost every number of the candidate's own bullet is discarded: their wording keeps the metric.
+    const text = hasNumber(src.text) && !hasNumber(reworded) && src.text.length <= 600 ? src.text : reworded;
     return [{ text, modelText: text, original: src.text, source: b.source }];
   });
   if (bullets.length > 0) return bullets.slice(0, MAX_BULLETS_PER_ENTRY);

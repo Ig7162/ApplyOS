@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { buttonClass } from "@/components/ui/button";
 
 export function CopyText({ text, label }: { text: string; label: string }) {
   const [result, setResult] = useState<string | null>(null);
@@ -13,7 +14,7 @@ export function CopyText({ text, label }: { text: string; label: string }) {
     }
   }
   return (
-    <button type="button" onClick={copy} className="tap self-start rounded-md border border-zinc-300 px-3 py-1 text-sm dark:border-zinc-700">
+    <button type="button" onClick={copy} className={buttonClass("secondary", "self-start")}>
       <span aria-live="polite">{result ?? label}</span>
     </button>
   );

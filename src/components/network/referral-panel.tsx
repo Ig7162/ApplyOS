@@ -1,3 +1,4 @@
+import { cardClass } from "@/components/ui/card";
 import Link from "next/link";
 import { db } from "@/db";
 import { contactsAtCompany } from "@/db/contacts";
@@ -18,8 +19,8 @@ const STATUS_LABELS: Record<ReferralStatus, string> = {
 
 function Ask({ ask, name }: { ask: ReferralAsk; name: string }) {
   return (
-    <div className="flex flex-col gap-2 rounded-md bg-zinc-100 p-3 text-sm dark:bg-zinc-900">
-      <span className="text-xs text-zinc-500">{ask.channel === "EMAIL" ? "Email" : "LinkedIn note"} · {ask.role}</span>
+    <div className="flex flex-col gap-2 rounded-md bg-soft p-3 text-sm">
+      <span className="text-xs text-muted">{ask.channel === "EMAIL" ? "Email" : "LinkedIn note"} · {ask.role}</span>
       {ask.subject ? <span className="font-medium">{ask.subject}</span> : null}
       <p className="whitespace-pre-wrap break-words">{ask.message}</p>
       <div className="flex flex-wrap items-center gap-3">
@@ -27,14 +28,14 @@ function Ask({ ask, name }: { ask: ReferralAsk; name: string }) {
         <form action={setReferralStatusAction} className="flex flex-wrap items-center gap-2">
           <input type="hidden" name="id" value={ask.id} />
           {REFERRAL_STATUSES.map((s) => (
-            <button key={s} type="submit" name="status" value={s} aria-pressed={ask.status === s} className={`tap text-xs ${ask.status === s ? "font-semibold" : "underline"}`}>
+            <button key={s} type="submit" name="status" value={s} aria-pressed={ask.status === s} className={`min-h-11 rounded-full px-3 text-xs ${ask.status === s ? "bg-primary font-semibold text-on-primary" : "border border-line-strong bg-card"}`}>
               {STATUS_LABELS[s]}
             </button>
           ))}
         </form>
         <form action={deleteReferralAction}>
           <input type="hidden" name="id" value={ask.id} />
-          <button type="submit" className="tap text-xs text-red-600 underline">Delete draft</button>
+          <button type="submit" className="tap text-xs font-medium text-danger-ink underline">Delete draft</button>
         </form>
       </div>
     </div>
@@ -49,7 +50,7 @@ function Person({ contact, asks, role }: { contact: Contact; asks: ReferralAsk[]
         <span className="min-w-0 break-words text-sm">
           <span className="font-medium">{name}</span>
           {contact.title ? ` · ${contact.title}` : ""}
-          <span className="text-zinc-500">
+          <span className="text-muted">
             {contact.relationship === "other" ? "" : ` · ${contact.relationship}`}
             {contact.uncwAlum ? " · UNCW" : ""}
           </span>
@@ -58,7 +59,7 @@ function Person({ contact, asks, role }: { contact: Contact; asks: ReferralAsk[]
           {contact.profileUrl ? (
             <a href={contact.profileUrl} target="_blank" rel="noopener noreferrer" className="tap underline">Open profile</a>
           ) : null}
-          {contact.email ? <span className="break-all text-zinc-500">{contact.email}</span> : null}
+          {contact.email ? <span className="break-all text-muted">{contact.email}</span> : null}
         </span>
       </div>
       <DraftForm contactId={contact.id} role={role} hasProfile={contact.profileUrl !== null} />
@@ -77,12 +78,12 @@ export async function ReferralPanel({ userId, company, role, first }: { userId: 
   const top = people.slice(0, SHOWN);
   const asks = await listReferralAsks(db, userId, top.map((p) => p.id));
   return (
-    <section className="flex flex-col gap-2 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-      <h2 className="text-lg font-medium">
+    <section className={`${cardClass} flex flex-col gap-2`}>
+      <h2 className="text-lg font-semibold">
         You know {people.length} {people.length === 1 ? "person" : "people"} at {company}
       </h2>
-      <p className="text-xs text-zinc-500">ApplyOS never sends these. Copy the message and send it yourself.</p>
-      <ul className="flex flex-col divide-y divide-zinc-200 dark:divide-zinc-800">
+      <p className="text-xs text-muted">ApplyOS never sends these. Copy the message and send it yourself.</p>
+      <ul className="flex flex-col divide-y divide-line">
         {top.map((p) => (
           <Person key={p.id} contact={p} asks={asks.filter((a) => a.contactId === p.id)} role={role} />
         ))}

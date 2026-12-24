@@ -12,6 +12,8 @@ import {
   recordPushSuccess,
   type StoredSubscription,
 } from "@/db/push-subscriptions";
+import { getOvernightSettings } from "@/db/overnight-settings";
+import { nightOf } from "@/domain/overnight";
 import { isAllowedPushEndpoint } from "@/domain/push-subscription";
 import { isAppPath, type PushMessage } from "@/domain/push-messages";
 import type { VapidConfig } from "./push-env";
@@ -56,6 +58,10 @@ export function createPushSender({ db, vapid, log, transport = webPushTransport,
     if (!vapid) return { ...none, skipped: "not_configured" };
     try {
       if (!(await getPushEnabled(db, userId))) return { ...none, skipped: "disabled" };
+      if (!message.urgent) {
+        const night = await getOvernightSettings(db, userId);
+        if (night.enabled && nightOf(night, now()) !== null) return { ...none, skipped: "disabled" };
+      }
       const subscriptions = await listSubscriptions(db, userId);
       if (subscriptions.length === 0) return { ...none, skipped: "no_devices" };
       // Rebuilt field by field: whatever else the caller's object carries is not sent.

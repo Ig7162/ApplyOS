@@ -13,6 +13,9 @@ const feed = z.object({
 });
 type Feed = z.infer<typeof feed>;
 
+/** Alerts about the user's own queue: a title only, opening /review in the same tab. */
+const isTitleOnly = (kind: string) => kind === "prepared" || kind === "overnight";
+
 /** Bell with unread count; also raises browser notifications for alerts that arrive while a tab is open. */
 export function NotificationBell() {
   const [data, setData] = useState<Feed | null>(null);
@@ -33,8 +36,9 @@ export function NotificationBell() {
           for (const item of next.items) {
             // The tag stops several open tabs from stacking the same alert.
             if (item.readAt || known.current.has(item.id)) continue;
-            const prepared = item.kind === "prepared";
-            showBrowserNotification(prepared ? "ApplyOS needs you" : "New job match", { body: prepared ? item.title : `${item.title} at ${item.company}`, tag: item.id });
+            const plain = isTitleOnly(item.kind);
+            const heading = item.kind === "overnight" ? "Overnight summary" : plain ? "ApplyOS needs you" : "New job match";
+            showBrowserNotification(heading, { body: plain ? item.title : `${item.title} at ${item.company}`, tag: item.id });
           }
         }
       }
@@ -64,7 +68,7 @@ export function NotificationBell() {
         className="flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full border border-line-strong bg-card px-3 text-ink shadow"
       >
         <span aria-hidden>🔔</span>
-        {data.unread > 0 ? <span className="rounded-full bg-red-600 px-1.5 text-xs font-medium text-white">{data.unread}</span> : null}
+        {data.unread > 0 ? <span className="rounded-full bg-danger px-1.5 text-xs font-semibold text-danger-ink">{data.unread}</span> : null}
       </button>
       {open ? (
         <div className="flex max-h-96 w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-2 overflow-y-auto rounded-2xl border border-line bg-card p-3 text-ink shadow-lg">
@@ -80,8 +84,8 @@ export function NotificationBell() {
           ) : null}
           {data.items.length === 0 ? <p>No alerts yet.</p> : null}
           {data.items.map((i) => (
-            <a key={i.id} href={i.url} {...(i.kind === "prepared" ? {} : { target: "_blank", rel: "noopener noreferrer" })} className={i.readAt ? "text-muted" : "font-medium"}>
-              {i.kind === "prepared" ? i.title : `${i.title} at ${i.company} (${i.score})`}
+            <a key={i.id} href={i.url} {...(isTitleOnly(i.kind) ? {} : { target: "_blank", rel: "noopener noreferrer" })} className={i.readAt ? "text-muted" : "font-medium"}>
+              {isTitleOnly(i.kind) ? i.title : `${i.title} at ${i.company} (${i.score})`}
             </a>
           ))}
         </div>

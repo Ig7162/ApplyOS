@@ -232,16 +232,21 @@ export async function releaseDigest(db: Db, userId: string, ids: readonly string
 
 /* -------------------------------- auto-queue ------------------------------ */
 
+/** The matches worth queueing without being asked: NEW, at or above `minScore`, never LinkedIn or Indeed, best first. */
+export function topMatchIds(matches: readonly FreshMatch[], minScore: number): string[] {
+  return matches
+    .filter((m) => m.status === "NEW" && m.fit >= minScore && !isBlockedSite(new URL(m.url).hostname))
+    .sort((a, b) => b.fit - a.fit || b.freshness.at.getTime() - a.freshness.at.getTime())
+    .map((m) => m.matchId);
+}
+
 /**
  * For an opted-in user: queue fresh NEW matches at or above `minScore`, best first, through the ordinary queue path
  * (daily cap, duplicates). Runs end in /review like any other; nothing is submitted.
  */
 export async function autoQueueMatches(db: Db, userId: string, matches: readonly FreshMatch[], minScore: number, now: Date) {
   if (!(await getFeedSettings(db, userId)).autoQueue) return [];
-  const ids = matches
-    .filter((m) => m.status === "NEW" && m.fit >= minScore && !isBlockedSite(new URL(m.url).hostname))
-    .sort((a, b) => b.fit - a.fit || b.freshness.at.getTime() - a.freshness.at.getTime())
-    .map((m) => m.matchId);
+  const ids = topMatchIds(matches, minScore);
   const result = await queueJobMatches(db, userId, ids, now);
   if (result.queued.length > 0) {
     await db

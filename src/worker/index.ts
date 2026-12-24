@@ -15,7 +15,7 @@ import { loadPushEnv } from "@/lib/push-env";
 import { startHeartbeat, touchFile, WORKER_HEARTBEAT_FILE } from "@/lib/heartbeat";
 import { WORKER_BEAT_MS, WORKER_STATUS_KEY, type WorkerStatus } from "@/lib/ops-protocol";
 import { createRedis } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, STARTUP_DISCOVERY_JOB } from "@/queue/names";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_OVERNIGHT, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, STARTUP_DISCOVERY_JOB } from "@/queue/names";
 import { createJobFeedQueue, createJobSyncQueue, createOutreachQueue, createResumeTailorQueue, createRunQueue } from "@/queue/enqueue";
 import { jobSyncPayload } from "@/queue/payloads";
 import { FORCED_SYNC_MIN_AGE_MS, runJobSync } from "./processors/job-sync";
@@ -42,11 +42,12 @@ import { processReferralDraft } from "./processors/referral-draft";
 import { abortAllRuns, processApplicationRun, type BrowserHandle } from "./processors/application-run";
 import { closeWithin } from "./shutdown";
 import { createSmtpMailer } from "./mail/mailer";
+import { runOvernight } from "./processors/overnight";
 import { processOutreachSend } from "./processors/outreach-send";
 import { runOutreachReconcile } from "./processors/reconcile-outreach";
 import { runReconcile } from "./processors/reconcile-run";
 import { recoverLostRuns } from "./processors/recover-startup";
-import { enqueueApplicationRun } from "@/queue/enqueue";
+import { enqueueApplicationRun, enqueueOrWakeRun } from "@/queue/enqueue";
 import { Queue } from "bullmq";
 
 async function main() {
@@ -247,6 +248,22 @@ async function main() {
   }
   feedWorker?.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job feed failed"));
 
+  // Overnight batch mode: releases held runs inside each user's window and writes the morning summary.
+  const overnightQueue = new Queue(QUEUE_OVERNIGHT, { connection: createRedis(env.REDIS_URL, { blocking: true }) });
+  const overnightWorker = new Worker(
+    QUEUE_OVERNIGHT,
+    async () => {
+      await runOvernight({
+        db, log: logger, now: () => new Date(), push, mailer, mailFrom: env.MAIL_FROM_ADDRESS,
+        maxActiveRuns: env.MAX_ACTIVE_RUNS, maxRunners: env.MAX_RUNNERS,
+        enqueueRun: (id, attempt) => enqueueOrWakeRun(runQueue, db, id, attempt),
+      });
+    },
+    { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 1, lockDuration: 5 * 60_000, maxStalledCount: 0 },
+  );
+  overnightWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, errName: err.name }, "overnight job failed"));
+  await overnightQueue.upsertJobScheduler("overnight", { every: 2 * 60_000 }, { name: "tick", opts: { removeOnComplete: true, removeOnFail: true } });
+
   runWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job failed"));
   logger.info({ maxRunners: env.MAX_RUNNERS, maxActiveRuns: env.MAX_ACTIVE_RUNS, host: env.WORKER_HOST_ID }, "worker started");
 
@@ -269,7 +286,7 @@ async function main() {
     logger.info({ sig }, "shutting down");
     stopSignal.abort();
     abortAllRuns(active); // runs fail as WORKER_SHUTDOWN and their browsers and containers are removed at once
-    const clean = await closeWithin([runWorker.close(), maintWorker.close(), outreachWorker?.close(), jobSyncWorker?.close(), feedWorker?.close(), tailorWorker.close(), referralWorker.close()]);
+    const clean = await closeWithin([runWorker.close(), maintWorker.close(), outreachWorker?.close(), jobSyncWorker?.close(), feedWorker?.close(), tailorWorker.close(), referralWorker.close(), overnightWorker.close()]);
     if (!clean) logger.warn("shutdown cap reached; exiting with work still in flight");
     process.exit(0);
   };

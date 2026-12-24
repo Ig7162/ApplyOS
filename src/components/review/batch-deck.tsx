@@ -1,5 +1,8 @@
 "use client";
 
+import { cardClass } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { buttonClass } from "@/components/ui/button";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition, type ReactNode } from "react";
@@ -15,8 +18,8 @@ export interface DeckCard {
   body: ReactNode;
 }
 
-const primary = "tap rounded-md bg-zinc-900 px-3 py-2 text-center text-sm font-medium text-white disabled:opacity-50 dark:bg-zinc-50 dark:text-black max-sm:w-full max-sm:justify-center";
-const secondary = "tap rounded-md border border-zinc-300 px-3 py-2 text-sm font-medium disabled:opacity-50 dark:border-zinc-700 max-sm:justify-center";
+const primary = buttonClass("primary", "max-sm:w-full max-sm:justify-center");
+const secondary = buttonClass("secondary", "max-sm:justify-center");
 
 /** One card at a time. Skip is client-only; the position survives the page's refreshes. */
 export function BatchDeck({ cards }: { cards: readonly DeckCard[] }) {
@@ -74,9 +77,9 @@ export function BatchDeck({ cards }: { cards: readonly DeckCard[] }) {
 
   if (!card) {
     return (
-      <p className="text-sm text-zinc-600 dark:text-zinc-400">
-        Nothing left to review. <Link href="/review" className="underline">Back to Review</Link>
-      </p>
+      <EmptyState title="Nothing left to review.">
+        <Link href="/review" className="text-link underline">Back to Review</Link>
+      </EmptyState>
     );
   }
 
@@ -95,10 +98,10 @@ export function BatchDeck({ cards }: { cards: readonly DeckCard[] }) {
         if (command) run(command);
       }}
     >
-      <p className="text-sm text-zinc-500" aria-live="polite">{index + 1} of {visible.length}</p>
-      <article key={card.id} aria-label={card.name}>{card.body}</article>
-      {error ? <p role="alert" className="text-sm text-red-600">{error}</p> : null}
-      <div className="flex flex-wrap items-center gap-2 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-10 max-sm:grid max-sm:grid-cols-3 max-sm:border-t max-sm:border-zinc-200 max-sm:bg-background max-sm:p-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] max-sm:dark:border-zinc-800">
+      <p className="text-sm text-muted" aria-live="polite">{index + 1} of {visible.length}</p>
+      <article key={card.id} aria-label={card.name} className={cardClass}>{card.body}</article>
+      {error ? <p role="alert" className="text-sm text-danger-ink">{error}</p> : null}
+      <div className="flex flex-wrap items-center gap-2 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-10 max-sm:grid max-sm:grid-cols-3 max-sm:border-t max-sm:border-line max-sm:bg-card max-sm:p-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <div className="max-sm:col-span-3">
           {card.kind === "prepared" ? (
             <form ref={openForm} action={openPreparedAction} key={card.id}>
@@ -106,14 +109,14 @@ export function BatchDeck({ cards }: { cards: readonly DeckCard[] }) {
               <button type="submit" className={primary}>Open &amp; finish</button>
             </form>
           ) : (
-            <Link href={`/applications/${card.id}/live`} className={`${primary} flex`}>Open live view</Link>
+            <Link href={`/applications/${card.id}/live`} className={primary}>Open live view</Link>
           )}
         </div>
         <button type="button" className={secondary} onClick={() => run("prev")} disabled={visible.length < 2}>Previous</button>
         <button type="button" className={secondary} onClick={() => run("next")} disabled={visible.length < 2}>Skip</button>
-        <button type="button" className={`${secondary} text-red-600`} onClick={() => run("discard")} disabled={pending}>Discard</button>
+        <button type="button" className={buttonClass("danger", "border border-line-strong max-sm:justify-center")} onClick={() => run("discard")} disabled={pending}>Discard</button>
       </div>
-      <p className="text-xs text-zinc-500 max-sm:hidden">Keys: j next · k previous · o open · d discard</p>
+      <p className="text-xs text-muted max-sm:hidden">Keys: j next · k previous · o open · d discard</p>
     </div>
   );
 }

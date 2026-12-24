@@ -1,15 +1,17 @@
 "use client";
 
+import { buttonClass } from "@/components/ui/button";
+import { fieldClass } from "@/components/ui/field";
 import { useActionState } from "react";
 import { deleteAllContactsAction, importContactsAction, saveContactAction, type NetworkActionState } from "@/app/network/actions";
 import { RELATIONSHIPS } from "@/domain/company-match";
 
-const input = "tap w-full rounded-md border border-zinc-300 bg-transparent px-2 py-1 text-sm dark:border-zinc-700";
-const button = "tap self-start rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-zinc-50 dark:text-black";
+const input = fieldClass;
+const button = buttonClass("primary", "self-start");
 
 function Result({ state }: { state: NetworkActionState }) {
-  if (state.error) return <p role="alert" className="text-sm text-red-600">{state.error}</p>;
-  return state.message ? <p role="status" className="text-sm text-zinc-600 dark:text-zinc-400">{state.message}</p> : null;
+  if (state.error) return <p role="alert" className="text-sm text-danger-ink">{state.error}</p>;
+  return state.message ? <p role="status" className="text-sm text-muted">{state.message}</p> : null;
 }
 
 export function ImportForm() {
@@ -86,7 +88,7 @@ export function DeleteAllForm() {
         if (!window.confirm("Delete every contact and referral draft? This cannot be undone.")) e.preventDefault();
       }}
     >
-      <button type="submit" className="tap text-sm text-red-600 underline">Delete all contacts</button>
+      <button type="submit" className={buttonClass("danger", "self-start")}>Delete all contacts</button>
     </form>
   );
 }

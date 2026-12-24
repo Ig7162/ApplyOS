@@ -71,6 +71,8 @@ export interface ApplicationRow {
   failureCode: string | null;
   attemptCount: number;
   queuedAt: Date;
+  /** Held for the overnight window. */
+  overnightHold: boolean;
 }
 
 export async function listApplications(db: Db, userId: string, limit = 100): Promise<ApplicationRow[]> {
@@ -85,6 +87,7 @@ export async function listApplications(db: Db, userId: string, limit = 100): Pro
       failureCode: applications.failureCode,
       attemptCount: applications.attemptCount,
       queuedAt: applications.queuedAt,
+      overnightHold: applications.overnightHold,
     })
     .from(applications)
     .where(eq(applications.userId, userId))

@@ -1,11 +1,12 @@
+import { EmptyState } from "@/components/ui/empty-state";
+import { PageHeader } from "@/components/ui/page-header";
+import { pageClass } from "@/components/ui/page";
 import { Suspense } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
-import Link from "next/link";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { DraftCard } from "@/components/outreach/draft-card";
 import { GenerateDraftForm } from "@/components/outreach/generate-form";
 import { ManualDraftForm } from "@/components/outreach/manual-form";
-import { ReviewNavLink } from "@/components/review/review-nav-link";
 import { db } from "@/db";
 import { listApplications } from "@/db/applications";
 import { listOwnedOutreachDrafts } from "@/db/outreach-queries";
@@ -19,14 +20,8 @@ async function OutreachContent() {
   const inFlight = drafts.some((d) => d.status === "SENDING" || (d.status === "APPROVED" && d.channel === "EMAIL"));
 
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-semibold">Outreach</h1>
-        <nav className="flex gap-4">
-          <ReviewNavLink />
-          <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
-        </nav>
-      </header>
+    <main className={pageClass}>
+      <PageHeader title="Outreach" subtitle="Nothing is sent without your approval." />
       <AutoRefresh active={inFlight} />
       <GenerateDraftForm
         enabled={Boolean(env.ANTHROPIC_API_KEY)}
@@ -37,11 +32,11 @@ async function OutreachContent() {
         defaultOpen={!env.ANTHROPIC_API_KEY}
         applications={applications.map((a) => ({ id: a.id, label: `${a.role} at ${a.company}` }))}
       />
-      <p className="text-sm text-zinc-600 dark:text-zinc-400">
-        Nothing is sent without your approval. Editing an approved draft clears the approval, so what goes out is always the version you approved.
+      <p className="text-sm text-muted">
+        Editing an approved draft clears the approval, so what goes out is always the version you approved.
       </p>
       {drafts.length === 0 ? (
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">No drafts yet.</p>
+        <EmptyState title="No drafts yet." />
       ) : (
         <ul className="flex flex-col gap-4">
           {drafts.map((d) => (

@@ -13,6 +13,7 @@ export const MORE_LINKS: readonly { label: string; href: string }[] = [
   { label: "Review all", href: "/review/batch" },
   { label: "Watchlist", href: "/jobs/watchlist" },
   { label: "Outreach", href: "/outreach" },
+  { label: "Insights", href: "/insights" },
   { label: "Portfolio", href: "/portfolio" },
   { label: "Phone app", href: "/profile?tab=automation" },
   { label: "Dashboard", href: "/dashboard" },

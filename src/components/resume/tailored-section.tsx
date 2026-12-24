@@ -1,4 +1,7 @@
 import { db } from "@/db";
+import { getOwnedLiveSummary } from "@/db/application-queries";
+import { getAutoSubmitAttempt } from "@/db/submissions";
+import { tailoredCardState } from "@/domain/tailored-card-state";
 import { getLatestTailored, getTailoringState, listAutoTailored } from "@/db/tailored-resumes";
 import { signStorageKey } from "@/lib/storage";
 import { storageSigningSecret } from "@/lib/storage-server";
@@ -16,15 +19,25 @@ const STATUS = { DRAFT: "Draft: not used until you approve it (an earlier approv
 
 const SWAP: Record<string, { text: string; tone: string }> = {
   SWAPPING: { text: "Uploading to the form…", tone: "" },
-  SWAPPED: { text: "On the form", tone: "text-green-700" },
+  SWAPPED: { text: "On the form", tone: "text-link" },
   SWAP_WAITING: { text: "The run has not reached the resume field yet. It will attach this version; check it before you submit.", tone: "" },
-  SWAP_FAILED: { text: "Couldn't swap — upload it yourself", tone: "text-amber-700 dark:text-amber-400" },
+  SWAP_FAILED: { text: "Couldn't swap — upload it yourself", tone: "text-warn-ink" },
 };
 
 /** Server component. `userId` must come from verifySession() in the page that renders it. */
 export async function TailoredResumeCard({ userId, applicationId, awaiting = false }: { userId: string; applicationId: string; awaiting?: boolean }) {
   const [row, state] = await Promise.all([getLatestTailored(db, userId, applicationId), getTailoringState(db, userId, applicationId)]);
   const generation = state?.generation ?? null;
+  const app = await getOwnedLiveSummary(db, userId, applicationId);
+  const card = app
+    ? tailoredCardState({
+        status: app.status,
+        failureCode: app.failureCode,
+        resumeUsed: state?.resumeUsed ?? null,
+        hasResume: row !== null,
+        submitAttempted: (await getAutoSubmitAttempt(db, applicationId)) !== null,
+      })
+    : undefined;
   const autoUsed = (await listAutoTailored(db, userId, [applicationId])).get(applicationId);
   const fallback = state?.resumeUsed === "ORIGINAL" && generation?.startsWith("AUTO_") ? generation.slice(5) : null;
   const url = row ? `/api/files/${signStorageKey(storageSigningSecret(), row.fileKey, 300)}` : null;
@@ -43,35 +56,33 @@ export async function TailoredResumeCard({ userId, applicationId, awaiting = fal
           <a className="underline" href={`/api/tailored-resumes/${autoUsed}/preview`} target="_blank" rel="noopener noreferrer">Preview</a>
         </p>
       ) : null}
-      {fallback ? <p role="status" className="text-sm font-medium text-amber-700 dark:text-amber-400">Used your normal resume: {fallback}</p> : null}
-      {state?.resumeUsed === "ORIGINAL" && awaiting ? (
-        <p role="status" className="text-sm font-medium text-amber-700 dark:text-amber-400">
-          This run uploaded your original resume. Approve a tailored version to put it on this application instead.
+      {fallback ? <p role="status" className="text-sm font-medium text-warn-ink">Used your normal resume: {fallback}</p> : null}
+      {card?.message ? (
+        <p role="status" className={`text-sm font-medium ${card.kind === "swap" || card.kind === "retry" || card.kind === "reopen" ? "text-warn-ink" : ""}`}>
+          {card.message}
         </p>
-      ) : state?.resumeUsed === "ORIGINAL" ? (
-        <p role="status" className="text-sm font-medium text-amber-700 dark:text-amber-400">
-          The last run uploaded your original resume: no tailored version was approved when it reached the form. To swap it,
-          approve, download the PDF and attach it on the form yourself.
-        </p>
-      ) : state?.resumeUsed === "TAILORED" && !autoUsed ? (
-        <p role="status" className="text-sm text-green-700">The last run uploaded the approved tailored resume.</p>
+      ) : null}
+      {state?.resumeUsed === "TAILORED" && !autoUsed && card?.kind !== "submitted" ? (
+        <p role="status" className="text-sm text-link">The last run uploaded the approved tailored resume.</p>
       ) : null}
       {generation === "QUEUED" ? <p className="text-sm">Writing a draft. Reload in a minute.</p> : null}
       {generation && generation !== "QUEUED" && !generation.startsWith("AUTO_") ? (
-        <p role="alert" className="text-sm text-red-600">{FAILURES[generation] ?? "Tailoring failed. Try again later."}</p>
+        <p role="alert" className="text-sm text-danger-ink">{FAILURES[generation] ?? "Tailoring failed. Try again later."}</p>
       ) : null}
       {row && url ? (
         <>
           <p className="text-sm">
             {row.autoApproved && row.status === "APPROVED" ? "Approved automatically, not reviewed by you" : STATUS[row.status]} · <a className="underline" href={url}>Download PDF</a>
           </p>
-          <p className="text-xs text-zinc-500">Built only from your profile data: anything that is only in your uploaded file is not in it.</p>
+          <p className="text-xs text-muted">Built only from your profile data: anything that is only in your uploaded file is not in it.</p>
           <PdfPreview key={row.id} rowId={row.id} version={row.updatedAt.getTime()}>
-            <TailoredReview key={`${row.id}-${row.updatedAt.getTime()}`} applicationId={applicationId} rowId={row.id} status={row.status} content={row.content} lint={row.lint} awaiting={awaiting} />
+            {card?.kind === "submitted" ? null : (
+            <TailoredReview key={`${row.id}-${row.updatedAt.getTime()}`} applicationId={applicationId} rowId={row.id} status={row.status} content={row.content} lint={row.lint} awaiting={awaiting} {...(card ? { card } : {})} />
+            )}
           </PdfPreview>
         </>
       ) : null}
-      <TailorButton applicationId={applicationId} again={row !== null} pending={generation === "QUEUED"} />
+      {card?.kind === "submitted" ? null : <TailorButton applicationId={applicationId} again={row !== null} pending={generation === "QUEUED"} />}
     </section>
   );
 }

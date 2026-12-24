@@ -1,18 +1,26 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
-import { getProfileFacts, getTailoringState, rejectTailored, saveResumeFacts, saveTailorSettings, setTailoringState } from "@/db/tailored-resumes";
+import { TransitionConflictError } from "@/db/application-transitions";
+import { retryApplication, SubmitUnknownError } from "@/db/applications";
+import { resumePrepared } from "@/db/prepared";
+import { dailyCapMessage, withRunSlot } from "@/db/run-quota";
+import { getAutoSubmitAttempt } from "@/db/submissions";
+import { getLatestTailored, getProfileFacts, getTailoringState, rejectTailored, saveResumeFacts, saveTailorSettings, setTailoringState } from "@/db/tailored-resumes";
 import { cleanPostingText } from "@/domain/job-posting";
 import { resumeFactsSchema, workKey } from "@/domain/resume-facts";
-import { getRedis, getResumeTailorQueue } from "@/lib/queue-server";
+import { logger } from "@/lib/logger";
+import { getRedis, getResumeTailorQueue, getRunQueue } from "@/lib/queue-server";
 import { consumeGenerationQuota } from "@/lib/generation-quota";
 import { verifySession } from "@/lib/session";
 import { getStorage } from "@/lib/storage-server";
 import { reviewTailored } from "@/lib/tailored-resume-service";
-import { enqueueResumeTailor, sendRunSignal } from "@/queue/enqueue";
+import { enqueueApplicationRun, enqueueResumeTailor, sendRunSignal } from "@/queue/enqueue";
+import { tailoredCardState } from "@/domain/tailored-card-state";
 
 export interface TailorActionState {
   ok?: boolean;
@@ -128,4 +136,61 @@ export async function reviewTailoredAction(applicationId: string, rowId: string,
   if (swap === "FAILED") return { ok: true, message: "Approved, but the running form could not be reached. Upload it yourself." };
   if (!result.ok) return { error: result.reason === "ERRORS" ? "Fix the red items before approving. Your edits are saved." : "This draft changed. Reload the page." };
   return { ok: true, message: intent.data === "approve" ? "Approved. The next run uploads this version." : "Saved." };
+}
+
+/**
+ * "Reopen with tailored resume" (prepared) and "Retry with tailored resume" (failed): approves the draft if needed, then
+ * takes the same path as "Open & finish" or Retry. The next run uploads the approved PDF.
+ */
+export async function runWithTailoredAction(applicationId: string, rowId: string, _prev: TailorActionState, fd: FormData): Promise<TailorActionState> {
+  const { userId } = await verifySession();
+  const ids = z.tuple([uuid, uuid]).safeParse([applicationId, rowId]);
+  if (!ids.success) return { error: "Invalid request." };
+  const [appId, tailoredId] = ids.data;
+  const app = await getOwnedLiveSummary(db, userId, appId);
+  const row = app ? await getLatestTailored(db, userId, appId) : null;
+  if (!app || !row || row.id !== tailoredId) return { error: "This draft changed. Reload the page." };
+
+  const card = tailoredCardState({
+    status: app.status,
+    failureCode: app.failureCode,
+    resumeUsed: null,
+    hasResume: true,
+    submitAttempted: (await getAutoSubmitAttempt(db, appId)) !== null,
+  });
+  if (card.kind !== "reopen" && card.kind !== "retry") return { error: "This application can't be started again right now. Reload the page." };
+  const checkedNotSubmitted = fd.get("checkedNotSubmitted") === "yes";
+  if (card.kind === "retry" && card.mustConfirm && !checkedNotSubmitted) {
+    return { error: "It may already have been submitted. Check your email, then tick the box." };
+  }
+
+  if (row.status !== "APPROVED") {
+    if (fd.get("previewed") !== "yes") return { error: "Preview the PDF before approving" };
+    const result = await reviewTailored(db, getStorage(), { userId, applicationId: appId, id: tailoredId, edits: {}, approve: true });
+    revalidatePath(livePath(appId));
+    if (!result.ok) return { error: result.reason === "ERRORS" ? "Fix the red items before approving." : "This draft changed. Reload the page." };
+  }
+
+  let queued: { id: string; attemptCount: number } | null = null;
+  try {
+    if (card.kind === "reopen") {
+      queued = await resumePrepared(db, userId, appId);
+    } else {
+      const slot = await withRunSlot(db, userId, new Date(), () => retryApplication(db, userId, appId, { checkedNotSubmitted }), (a) => a !== null);
+      if (!slot.allowed) return { error: dailyCapMessage(slot.cap) };
+      queued = slot.value;
+    }
+  } catch (err) {
+    if (!(err instanceof TransitionConflictError || err instanceof SubmitUnknownError)) throw err;
+  }
+  if (!queued) return { error: "This application changed. Reload the page." };
+  // Best effort: if Redis is down the row stays QUEUED and the reaper re-enqueues it.
+  try {
+    await enqueueApplicationRun(getRunQueue(), db, queued.id, queued.attemptCount);
+  } catch (err) {
+    logger.warn({ err, applicationId: appId }, "enqueue failed; reaper will retry");
+  }
+  revalidatePath("/review");
+  revalidatePath("/applications");
+  redirect(livePath(appId));
 }

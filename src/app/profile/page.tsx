@@ -4,6 +4,7 @@ import { PageSkeleton } from "@/components/page-skeleton";
 import { AutoSubmitForm } from "@/components/profile/auto-submit-form";
 import { profileCompleteness, type Completeness } from "@/components/profile/completeness";
 import { LearnedAnswers } from "@/components/profile/learned-answers";
+import { OvernightForm } from "@/components/profile/overnight-form";
 import { ParkAfterForm } from "@/components/profile/park-after-form";
 import { PhoneApp } from "@/components/profile/phone-app";
 import { PortfolioSection } from "@/components/profile/portfolio-section";
@@ -17,6 +18,7 @@ import { ProgressBar } from "@/components/ui/progress-bar";
 import { Tabs, TabSection } from "@/components/ui/tabs";
 import { db } from "@/db";
 import { EeoKeyMissingError } from "@/db/eeo-storage";
+import { countHeld, getLastSummary, getOvernightSettings } from "@/db/overnight";
 import { getParkAfterMinutes } from "@/db/prepared";
 import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
 import { getPushEnabled } from "@/db/push-subscriptions";
@@ -67,6 +69,9 @@ async function ProfileContent() {
   const pushEnabled = await getPushEnabled(db, session.userId);
   const runCap = await getDailyRunCap(db, session.userId);
   const runsUsed = await getRunsUsedToday(db, session.userId, now);
+  const overnight = await getOvernightSettings(db, session.userId);
+  const held = await countHeld(db, session.userId);
+  const lastNight = await getLastSummary(db, session.userId);
   const resumeUrl = profile?.baseResumeKey
     ? `/api/files/${signStorageKey(storageSigningSecret(), profile.baseResumeKey, 300)}`
     : null;
@@ -102,6 +107,7 @@ async function ProfileContent() {
           <TabSection tab="automation" className="flex max-w-3xl flex-col gap-6">
             <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
             <ParkAfterForm minutes={parkAfter} />
+            <OvernightForm settings={overnight} held={held} lastNight={lastNight} timeZones={Intl.supportedValuesOf("timeZone")} />
             <section aria-labelledby="run-cap-title" className={`${cardClass} flex flex-col gap-3`}>
               <h2 id="run-cap-title" className="text-lg font-semibold">Daily run limit</h2>
               <RunCapForm cap={runCap} used={runsUsed} />

@@ -1,5 +1,7 @@
 "use client";
 
+import { buttonClass } from "@/components/ui/button";
+import { fieldClass } from "@/components/ui/field";
 import { useActionState, useState } from "react";
 import { addApplicationAction, type QueueFormState } from "@/app/applications/actions";
 import { findOnCompanySiteAction, watchFromBridgeAction, type BridgeState, type WatchState } from "@/app/applications/bridge-actions";
@@ -7,8 +9,8 @@ import type { BridgeHints, BridgeSite } from "@/domain/job-bridge";
 import type { Board, KnownPosting } from "@/lib/job-bridge-resolver";
 
 const field =
-  "w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-black outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50";
-const button = "rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-60 dark:bg-zinc-50 dark:text-black";
+  fieldClass;
+const button = buttonClass("primary");
 
 const ATS_NAME = { GREENHOUSE: "Greenhouse", LEVER: "Lever", ASHBY: "Ashby", WORKDAY: "Workday" } as const;
 
@@ -16,21 +18,21 @@ function Match({ match, company }: { match: KnownPosting; company: string }) {
   const [state, action, pending] = useActionState<QueueFormState, FormData>(addApplicationAction, {});
   const error = state.error ?? Object.values(state.fieldErrors ?? {})[0]?.[0];
   return (
-    <form action={action} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
+    <form action={action} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line p-3">
       <input type="hidden" name="jobUrl" value={match.url} />
       <input type="hidden" name="company" value={company} />
       <input type="hidden" name="role" value={match.title.slice(0, 200)} />
       <div className="flex min-w-0 flex-col text-sm">
         <span className="font-medium">{match.title} — {company} ({ATS_NAME[match.ats]})</span>
-        {match.location ? <span className="text-xs text-zinc-500">{match.location}</span> : null}
-        <a href={match.url} target="_blank" rel="noopener noreferrer" className="truncate text-xs text-zinc-500 underline">{match.url}</a>
+        {match.location ? <span className="text-xs text-muted">{match.location}</span> : null}
+        <a href={match.url} target="_blank" rel="noopener noreferrer" className="truncate text-xs text-muted underline">{match.url}</a>
       </div>
       {state.message ? (
         <span role="status" className="text-sm">{state.message}</span>
       ) : (
         <button type="submit" disabled={pending} className={button}>{pending ? "Queuing…" : "Queue"}</button>
       )}
-      {error ? <span role="alert" className="w-full text-sm text-red-600">{error}</span> : null}
+      {error ? <span role="alert" className="w-full text-sm text-danger-ink">{error}</span> : null}
     </form>
   );
 }
@@ -44,9 +46,9 @@ function Watch({ board, company }: { board: Board; company: string }) {
       {state.message ? (
         <span role="status" className="text-sm">{state.message}</span>
       ) : (
-        <button type="submit" disabled={pending} className="text-sm underline">Watch {company}</button>
+        <button type="submit" disabled={pending} className={buttonClass("ghost")}>Watch {company}</button>
       )}
-      {state.error ? <span role="alert" className="text-sm text-red-600">{state.error}</span> : null}
+      {state.error ? <span role="alert" className="text-sm text-danger-ink">{state.error}</span> : null}
     </form>
   );
 }
@@ -54,7 +56,7 @@ function Watch({ board, company }: { board: Board; company: string }) {
 function Results({ state }: { state: BridgeState }) {
   const { result, company = "" } = state;
   if (!result) return null;
-  if (result.kind === "unreachable") return <p role="alert" className="text-sm text-red-600">The job boards didn&apos;t answer. Try again in a minute.</p>;
+  if (result.kind === "unreachable") return <p role="alert" className="text-sm text-danger-ink">The job boards didn&apos;t answer. Try again in a minute.</p>;
   if (result.kind === "none") {
     return (
       <div className="flex flex-col gap-2">
@@ -81,19 +83,19 @@ export function BridgeFlow({ formId, site, hints }: { formId: string; site: Brid
   return (
     <div className="flex flex-col gap-3">
       <form id={formId} action={action} className="flex flex-col gap-3">
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+        <p className="text-sm text-muted">
           We&apos;ll find this job on {company.trim() || "the company"}&apos;s own site. ApplyOS never opens {site}.
         </p>
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="flex flex-col gap-1 text-sm">
             Company
             <input name="company" required maxLength={200} value={company} onChange={(e) => setCompany(e.target.value)} className={field} />
-            {err.company ? <span role="alert" className="text-red-600">{err.company[0]}</span> : null}
+            {err.company ? <span role="alert" className="text-danger-ink">{err.company[0]}</span> : null}
           </label>
           <label className="flex flex-col gap-1 text-sm">
             Job title
             <input name="title" required maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} className={field} />
-            {err.title ? <span role="alert" className="text-red-600">{err.title[0]}</span> : null}
+            {err.title ? <span role="alert" className="text-danger-ink">{err.title[0]}</span> : null}
           </label>
           <label className="flex flex-col gap-1 text-sm">
             Location (optional)

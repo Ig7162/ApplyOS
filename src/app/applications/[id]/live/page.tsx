@@ -1,12 +1,18 @@
 import { Suspense } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { getRunReport } from "@/db/run-reports";
 import { listPrepared } from "@/db/prepared";
+import { getRunTimeline } from "@/db/run-timeline";
+import { RunStepsProvider } from "@/components/live/run-steps";
+import { cardClass } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
+import { pageClass } from "@/components/ui/page";
+import { signStorageKey } from "@/lib/storage";
+import { storageSigningSecret } from "@/lib/storage-server";
 import { OpenPreparedForm, PreparedActions, PreparedDetails } from "@/components/review/prepared-list";
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { CopyDiagnostics } from "@/components/live/copy-diagnostics";
@@ -26,29 +32,39 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   if (!app) notFound();
   const report = await getRunReport(db, userId, app.id, reportKeyring());
   const prepared = app.failureCode === "PREPARED" ? (await listPrepared(db, userId, app.id))[0] : undefined;
+  const timeline = await getRunTimeline(db, userId, app.id);
+  const steps = (timeline?.steps ?? []).map((s) => ({
+    attempt: timeline!.attempt, seq: s.seq, at: s.at.toISOString(), kind: s.kind, label: s.label, counts: s.counts,
+  }));
+  // Screenshot keys stay on the server: the browser only gets signed links that expire.
+  const snapshots: Record<number, string> = {};
+  for (const s of timeline?.steps ?? []) {
+    if (s.snapshotKey) snapshots[s.seq] = `/api/files/${signStorageKey(storageSigningSecret(), s.snapshotKey, 300)}`;
+  }
 
   return (
-    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-4 pt-14 max-sm:pb-44 sm:p-8">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="min-w-0 break-words text-xl font-semibold sm:text-2xl">{app.role} at {app.company}</h1>
-        <nav className="flex gap-4">
-          <Link href="/review" className="tap text-sm underline">Review</Link>
-          <Link href="/dashboard" className="tap text-sm underline">Dashboard</Link>
-        </nav>
-      </header>
+    <main className={`${pageClass} max-sm:pb-44`}>
+      <PageHeader title={`${app.role} at ${app.company}`} />
       {prepared ? (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+        <section className={`${cardClass} flex flex-wrap items-center justify-between gap-3`}>
           <PreparedDetails item={prepared} now={new Date()} />
           <PreparedActions id={app.id} />
         </section>
       ) : null}
-      <LiveViewer
+      <RunStepsProvider
         key={app.attemptCount}
         applicationId={app.id}
-        {...(prepared ? { preparedAction: <OpenPreparedForm id={app.id} /> } : {})}
-        initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
-      />
-      {app.failureCode === "SUBMIT_UNKNOWN" ? <p role="alert" className="text-sm text-red-600">{SUBMIT_UNKNOWN_MESSAGE}</p> : null}
+        initial={steps}
+        snapshots={snapshots}
+        live={app.status !== "SUBMITTED" && app.status !== "FAILED"}
+      >
+        <LiveViewer
+          applicationId={app.id}
+          {...(prepared ? { preparedAction: <OpenPreparedForm id={app.id} /> } : {})}
+          initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
+        />
+      </RunStepsProvider>
+      {app.failureCode === "SUBMIT_UNKNOWN" ? <p role="alert" className="text-sm text-danger-ink">{SUBMIT_UNKNOWN_MESSAGE}</p> : null}
       <SubmissionEvidence userId={userId} applicationId={app.id} />
       <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} />
       <TailoredResumeCard userId={userId} applicationId={app.id} awaiting={app.status === "AWAITING_HUMAN"} />

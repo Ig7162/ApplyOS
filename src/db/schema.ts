@@ -15,6 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { OvernightSource } from "../domain/overnight";
 import {
   EEO_ALL_DECLINE,
   type ApplicationPreferences,
@@ -265,6 +266,10 @@ export const applications = pgTable(
     failureReason: text("failure_reason"),
 
     queuedAt: tstz("queued_at").notNull().defaultNow(),
+    /** "Queued for tonight": the run is only claimed inside the user's overnight window, once released for that night. */
+    overnightHold: boolean("overnight_hold").notNull().default(false),
+    /** The night (overnight_runs.night) it was last released for. */
+    overnightNight: text("overnight_night"),
     startedAt: tstz("started_at"),
     awaitingHumanSince: tstz("awaiting_human_since"),
     submittedAt: tstz("submitted_at"),
@@ -808,6 +813,15 @@ export const userSettings = pgTable(
     /** Assumptions behind the "time saved" ESTIMATE (domain/analytics.ts); the user can change them. */
     manualSecondsPerField: integer("manual_seconds_per_field").notNull().default(20),
     manualOverheadSeconds: integer("manual_overhead_seconds").notNull().default(180),
+    /** Overnight batch mode (domain/overnight.ts): off by default. Times are minutes after local midnight. */
+    overnightEnabled: boolean("overnight_enabled").notNull().default(false),
+    overnightStartMinute: integer("overnight_start_minute").notNull().default(1380),
+    overnightEndMinute: integer("overnight_end_minute").notNull().default(420),
+    overnightTimeZone: text("overnight_time_zone").notNull().default("America/New_York"),
+    overnightMaxPerNight: integer("overnight_max_per_night").notNull().default(10),
+    overnightSource: text("overnight_source").$type<OvernightSource>().notNull().default("queued"),
+    overnightFitThreshold: integer("overnight_fit_threshold").notNull().default(80),
+    overnightParallel: integer("overnight_parallel").notNull().default(2),
     updatedAt: updatedAt(),
   },
   (t) => [
@@ -817,7 +831,38 @@ export const userSettings = pgTable(
     check("user_settings_auto_submit_blocked_max", sql`cardinality(${t.autoSubmitBlockedCompanies}) <= 100`),
     check("user_settings_manual_field_range", sql`${t.manualSecondsPerField} between 1 and 600`),
     check("user_settings_manual_overhead_range", sql`${t.manualOverheadSeconds} between 0 and 3600`),
+    check(
+      "user_settings_overnight_window",
+      sql`${t.overnightStartMinute} between 0 and 1439 and ${t.overnightEndMinute} between 0 and 1439 and ${t.overnightStartMinute} <> ${t.overnightEndMinute}`,
+    ),
+    check("user_settings_overnight_max_range", sql`${t.overnightMaxPerNight} between 1 and 50`),
+    check("user_settings_overnight_source", sql`${t.overnightSource} in ('queued', 'queued_and_matches')`),
+    check("user_settings_overnight_fit_range", sql`${t.overnightFitThreshold} between 0 and 100`),
+    check("user_settings_overnight_parallel_range", sql`${t.overnightParallel} between 1 and 20`),
   ],
+);
+
+/** One row per user per night of overnight batch mode. Counts only. */
+export const overnightRuns = pgTable(
+  "overnight_runs",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The local date the window started, YYYY-MM-DD. */
+    night: text("night").notNull(),
+    /** Applications released to the run queue; never above the nightly limit. */
+    released: integer("released").notNull().default(0),
+    filled: integer("filled").notNull().default(0),
+    submitted: integer("submitted").notNull().default(0),
+    needsYou: integer("needs_you").notNull().default(0),
+    prepared: integer("prepared").notNull().default(0),
+    failed: integer("failed").notNull().default(0),
+    /** Null until the morning summary has been written. */
+    summarizedAt: tstz("summarized_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.night] })],
 );
 
 /** One row per browser or phone that asked for Web Push. The endpoint and keys are secrets: never log them. */

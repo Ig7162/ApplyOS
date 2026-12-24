@@ -1,3 +1,6 @@
+import { buttonClass } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
+import { pageClass } from "@/components/ui/page";
 import Link from "next/link";
 import { Suspense } from "react";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
@@ -15,13 +18,10 @@ async function BatchContent() {
   const { cards, total } = await getBatch(db, userId, reportKeyring(), now);
 
   return (
-    <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 p-4 pt-14 sm:p-8">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-semibold">Batch review</h1>
-        <Link href="/review" className="tap text-sm underline">Back to Review</Link>
-      </header>
+    <main className={`${pageClass} !max-w-3xl`}>
+      <PageHeader title="Batch review" actions={<Link href="/review" className={buttonClass("secondary")}>Back to Review</Link>} />
       <AutoRefresh active intervalMs={10_000} />
-      {total > cards.length ? <p className="text-xs text-zinc-500">The {cards.length} oldest of {total} are loaded.</p> : null}
+      {total > cards.length ? <p className="text-xs text-muted">The {cards.length} oldest of {total} are loaded.</p> : null}
       <BatchDeck
         cards={cards.map((c) => ({ id: c.id, kind: c.kind, name: `${c.role} at ${c.company}`, body: <BatchCardBody card={c} now={now} /> }))}
       />

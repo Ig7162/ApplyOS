@@ -11,11 +11,23 @@ import {
   type LiveStatus,
 } from "@/app/applications/[id]/live/actions";
 import { RemoteKeyboard } from "@/components/live/remote-keyboard";
+import { RunTheater } from "@/components/live/run-theater";
+import { RunTimelinePanel } from "@/components/live/run-timeline";
+import { Badge, badgeVariantFor, type BadgeStatus } from "@/components/ui/badge";
+import { buttonClass } from "@/components/ui/button";
+import { TabSection, Tabs } from "@/components/ui/tabs";
 import { canDisconnect, cancelButton, dropConnection, handoffLine } from "@/lib/live-controls";
 import { isLiveStatus, reconnectDelayMs, shouldAutoConnect, type LiveConn } from "@/lib/live-reconnect";
 
 const TERMINAL = new Set(["SUBMITTED", "FAILED"]);
-const btn = "rounded-md border border-zinc-300 px-3 py-1.5 text-sm disabled:opacity-50 dark:border-zinc-700";
+const btn = buttonClass("secondary");
+const primaryBtn = buttonClass("primary");
+const VIEWS = [
+  { id: "browser", label: "Live browser" },
+  { id: "theater", label: "Theater" },
+  { id: "timeline", label: "Timeline" },
+];
+const STATUS_LABEL: Record<string, string> = { QUEUED: "Queued", RUNNING: "Running", AWAITING_HUMAN: "Needs you", SUBMITTED: "Submitted", FAILED: "Failed" };
 
 const REASONS: Record<string, string> = {
   CAPTCHA: "A CAPTCHA needs you.",
@@ -325,7 +337,11 @@ export function LiveViewer({ applicationId, initial, preparedAction }: {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 font-medium dark:bg-zinc-800">{status.failureCode === "PREPARED" ? "Prepared — ready for you" : status.status}</span>
+        {status.failureCode === "PREPARED" ? (
+          <Badge variant="prepared">Prepared — ready for you</Badge>
+        ) : (
+          <Badge variant={badgeVariantFor(status.status as BadgeStatus)}>{STATUS_LABEL[status.status] ?? status.status}</Badge>
+        )}
         {awaiting ? (
           <span>
             {handoffLine({
@@ -337,52 +353,62 @@ export function LiveViewer({ applicationId, initial, preparedAction }: {
           </span>
         ) : null}
         {status.status === "FAILED" && status.failureCode !== "PREPARED" ? <span>Failed: {status.failureCode === "SUBMIT_UNKNOWN" ? SUBMIT_UNKNOWN_MESSAGE : (status.failureCode ?? "unknown")}</span> : null}
-        {conn === "connected" ? <span className="text-green-700">Live ({scope === "CONTROL" ? "you are in control" : "view only"})</span> : null}
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        <button className={btn} disabled={!live || busy || conn === "connecting"} onClick={() => userConnect("VIEW")}>
-          {conn === "connected" ? "Reconnect (view)" : "Watch"}
-        </button>
-        {canDisconnect(conn, autoPending) ? (
-          <button className={btn} onClick={userDisconnect}>Disconnect</button>
-        ) : null}
+        {conn === "connected" ? <span className="font-medium text-link">Live ({scope === "CONTROL" ? "you are in control" : "view only"})</span> : null}
       </div>
 
       {/* On a phone this is a bar fixed to the bottom of the screen; the page leaves room for it. */}
       <div
         role="group"
         aria-label="Run actions"
-        className={`flex flex-wrap gap-2 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-40 max-sm:border-t max-sm:border-zinc-200 max-sm:bg-(--background) max-sm:p-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] max-sm:*:flex-1 dark:max-sm:border-zinc-800 ${!live && !preparedAction ? "max-sm:hidden" : ""}`}
+        className={`flex flex-wrap gap-2 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-40 max-sm:border-t max-sm:border-line max-sm:bg-card max-sm:p-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] max-sm:*:flex-1 ${!live && !preparedAction ? "max-sm:hidden" : ""}`}
       >
         {preparedAction ? <div className="sm:hidden">{preparedAction}</div> : null}
-        <button className={`${btn} ${live ? "" : "max-sm:hidden"}`} disabled={!awaiting || busy || conn === "connecting"} onClick={() => userConnect("CONTROL")}>
+        <button type="button" className={`${primaryBtn} ${live ? "" : "max-sm:hidden"}`} disabled={!awaiting || busy || conn === "connecting"} onClick={() => userConnect("CONTROL")}>
           Take control
         </button>
-        <button className={`${btn} ${live ? "" : "max-sm:hidden"}`} disabled={!awaiting || busy} onClick={resume}>
+        <button type="button" className={`${btn} ${live ? "" : "max-sm:hidden"}`} disabled={!awaiting || busy} onClick={resume}>
           I&apos;m done, resume
         </button>
-        <button className={`${btn} ${live ? "" : "max-sm:hidden"}`} disabled={cancel.disabled} onClick={cancelRun}>
+        <button type="button" className={`${btn} ${live ? "" : "max-sm:hidden"}`} disabled={cancel.disabled} onClick={cancelRun}>
           {cancel.label}
         </button>
       </div>
 
-      {autoPending && !message && conn !== "connected" && live ? (
-        <p role="status" className="text-sm text-zinc-500">Connecting to the live view…</p>
-      ) : null}
-      {message ? <p role="status" className="text-sm text-zinc-600 dark:text-zinc-400">{message}</p> : null}
+      {message ? <p role="status" className="text-sm text-muted">{message}</p> : null}
 
-      <div
-        ref={screen}
-        className="aspect-[16/10] w-full overflow-hidden rounded-lg border border-zinc-300 bg-zinc-900 dark:border-zinc-700"
-        aria-label="Live browser"
-      />
-      {awaiting && conn === "connected" && scope === "CONTROL" ? (
-        <RemoteKeyboard send={(keysym) => rfb.current?.sendKey(keysym, null)} />
-      ) : null}
-      <p className="text-xs text-zinc-500">
-        Automation pauses while you act, and CAPTCHAs are never solved for you. Click “I&apos;m done, resume” when finished.
-      </p>
+      {/* Every view stays mounted, so switching never drops the live connection. */}
+      <Tabs label="Run views" tabs={VIEWS}>
+        <TabSection tab="browser" className="flex flex-col gap-3 pt-4">
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={btn} disabled={!live || busy || conn === "connecting"} onClick={() => userConnect("VIEW")}>
+              {conn === "connected" ? "Reconnect (view)" : "Watch"}
+            </button>
+            {canDisconnect(conn, autoPending) ? (
+              <button type="button" className={btn} onClick={userDisconnect}>Disconnect</button>
+            ) : null}
+          </div>
+          {autoPending && !message && conn !== "connected" && live ? (
+            <p role="status" className="text-sm text-muted">Connecting to the live view…</p>
+          ) : null}
+          <div
+            ref={screen}
+            className="aspect-[16/10] w-full overflow-hidden rounded-2xl border border-line-strong bg-[#111]"
+            aria-label="Live browser"
+          />
+          {awaiting && conn === "connected" && scope === "CONTROL" ? (
+            <RemoteKeyboard send={(keysym) => rfb.current?.sendKey(keysym, null)} />
+          ) : null}
+          <p className="text-xs text-muted">
+            Automation pauses while you act, and CAPTCHAs are never solved for you. Click “I&apos;m done, resume” when finished.
+          </p>
+        </TabSection>
+        <TabSection tab="theater" className="pt-4">
+          <RunTheater />
+        </TabSection>
+        <TabSection tab="timeline" className="pt-4">
+          <RunTimelinePanel />
+        </TabSection>
+      </Tabs>
     </div>
   );
 }

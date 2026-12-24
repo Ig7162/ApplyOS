@@ -6,6 +6,7 @@ import { applications, candidateProfiles } from "@/db/schema";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
 import { getAutoSubmitAttempt, getAutoSubmitSettings } from "@/db/submissions";
 import { announcePrepared, getParkAfterMinutes, loadPrepared, savePrepared, type PriorPrepared } from "@/db/prepared";
+import { overnightHoldDelay } from "@/db/overnight";
 import { getApprovedTailoredId, getTailoringState } from "@/db/tailored-resumes";
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
 import { createPreparedCapture, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedOrigin } from "@/domain/prepared";
@@ -80,6 +81,8 @@ export interface RunDeps {
   recheckIntervalMs?: number;
   /** Phone notifications (lib/push.ts). Absent = none. Never awaited: a run must not wait on a push service. */
   push?: SendPush;
+  /** The clock for the overnight hold (tests inject one). */
+  now?: () => Date;
   /** Aborted once shutdown starts, to catch a run claimed after abortAllRuns() already ran. */
   shutdown?: AbortSignal;
 }
@@ -155,6 +158,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       status: applications.status, attemptCount: applications.attemptCount, jobUrl: applications.jobUrl,
       candidateProfileId: applications.candidateProfileId,
       userId: applications.userId, company: applications.company, role: applications.role,
+      overnightHold: applications.overnightHold, overnightNight: applications.overnightNight,
     })
     .from(applications)
     .where(eq(applications.id, id));
@@ -168,6 +172,15 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     await job.moveToDelayed(Date.now() + CAPACITY_RECHECK_MS, token);
     throw new DelayedError();
   };
+  // Queued for tonight: only inside the user's window, once the overnight scheduler released it for this night.
+  if (app.overnightHold) {
+    const now = d.now?.() ?? new Date();
+    const delay = await overnightHoldDelay(d.db, app.userId, app.overnightNight, now);
+    if (delay !== null) {
+      await job.moveToDelayed(Date.now() + delay, token);
+      throw new DelayedError();
+    }
+  }
   if (!(await hasFreeSlot(d))) await waitForSlot();
 
   const notify = (message: PushMessage) => void d.push?.(app.userId, message).catch(() => log.warn("push notification failed"));

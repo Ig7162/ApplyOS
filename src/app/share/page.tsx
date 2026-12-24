@@ -18,7 +18,7 @@ async function ShareContent({ searchParams }: { searchParams: PageProps<"/share"
         <h1 className="text-2xl font-semibold">Shared job</h1>
         <Link href="/applications" className="text-sm underline">Applications</Link>
       </header>
-      {shared.url ? null : <p role="alert" className="text-sm text-red-600">No link was shared. Paste one below.</p>}
+      {shared.url ? null : <p role="alert" className="text-sm text-danger-ink">No link was shared. Paste one below.</p>}
       <AddApplicationForm key={shared.url} initialUrl={shared.url} initialCompany={shared.company} initialRole={shared.title} />
     </main>
   );
