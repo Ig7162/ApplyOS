@@ -1,5 +1,5 @@
 import { buttonClass } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import type { DraftView } from "@/lib/tailor-view";
 
 /**
@@ -15,9 +15,7 @@ export function DemoTailoredCard({ draft }: { draft: DraftView | null }) {
     : [];
   const src = draft ? `/api/tailored-resumes/${draft.rowId}/preview?v=${draft.version}&demo=1` : null;
   return (
-    <section id="tailored-resume" aria-labelledby="tailored-title" className={`${cardClass} flex scroll-mt-4 flex-col gap-4`}>
-      <h2 id="tailored-title" className="text-lg font-semibold">Tailored resume</h2>
-      <p className="text-sm text-muted">Demo mode: turn it off to write, edit or approve a resume.</p>
+    <FeatureCard collapsible id="tailored-resume" title="Tailored resume" status="Demo mode: turn it off to write, edit or approve a resume.">
       {draft && src ? (
         <>
           {entries.map((e) => (
@@ -36,6 +34,6 @@ export function DemoTailoredCard({ draft }: { draft: DraftView | null }) {
       ) : (
         <p className="text-sm text-muted">No tailored resume yet.</p>
       )}
-    </section>
+    </FeatureCard>
   );
 }

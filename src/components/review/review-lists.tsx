@@ -3,6 +3,7 @@ import { Badge, badgeVariantFor } from "@/components/ui/badge";
 import { buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { MoreList } from "@/components/ui/more-list";
 import type { QueueItem, ReviewCardDetail, ReviewItem, ReviewQueue } from "@/db/review-queue";
 import { detectAts } from "@/domain/job-url";
 import { formatWait } from "@/domain/wait-time";
@@ -61,12 +62,14 @@ function RunningRow({ item }: { item: QueueItem }) {
   );
 }
 
-export function ReviewLists({ queue, details, now, prompts }: {
+export function ReviewLists({ queue, details, now, prompts, children }: {
   queue: ReviewQueue;
   details: ReadonlyMap<string, ReviewCardDetail>;
   now: Date;
   /** Shown inside a card: the Workday account question. */
   prompts?: ReadonlyMap<string, ReactNode>;
+  /** Shown between what needs the user and what is only running or queued. */
+  children?: ReactNode;
 }) {
   const { awaiting, running, queued } = queue;
   return (
@@ -78,32 +81,32 @@ export function ReviewLists({ queue, details, now, prompts }: {
             Pick roles on the <Link href="/jobs" className="underline">Jobs</Link> page to queue more.
           </EmptyState>
         ) : (
-          <ul className="flex flex-col gap-3">
-            {awaiting.map((a) => <NeedsYouCard key={a.id} item={a} detail={details.get(a.id)} now={now} prompt={prompts?.get(a.id)} />)}
-          </ul>
+          <MoreList items={awaiting.map((a) => <NeedsYouCard key={a.id} item={a} detail={details.get(a.id)} now={now} prompt={prompts?.get(a.id)} />)} />
         )}
       </section>
+
+      {children}
 
       {running.length > 0 ? (
         <section aria-labelledby="running-title" className="flex flex-col gap-3">
           <h2 id="running-title" className={h2}>Running</h2>
-          <ul className="flex flex-col gap-3">
-            {running.map((r) => <RunningRow key={r.id} item={r} />)}
-          </ul>
+          <MoreList items={running.map((r) => <RunningRow key={r.id} item={r} />)} />
         </section>
       ) : null}
 
       {queued.length > 0 ? (
         <section aria-labelledby="queued-title" className="flex flex-col gap-3">
           <h2 id="queued-title" className={h2}>Queued ({queued.length})</h2>
-          <ol className={`${cardClass} flex flex-col divide-y divide-line py-1`}>
-            {queued.map((r, i) => (
+          <MoreList
+            as="ol"
+            className={`${cardClass} flex flex-col divide-y divide-line py-1`}
+            items={queued.map((r, i) => (
               <li key={r.id} className="flex items-center gap-3 py-3 text-sm">
                 <span className="text-muted">#{i + 1}</span>
                 <span className="font-medium">{r.role} at {r.company}</span>
               </li>
             ))}
-          </ol>
+          />
         </section>
       ) : null}
     </>

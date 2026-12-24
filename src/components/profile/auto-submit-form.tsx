@@ -3,7 +3,7 @@
 import { useActionState } from "react";
 import { saveAutoSubmitAction, type AutoSubmitFormState } from "@/app/profile/auto-submit-actions";
 import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { fieldClass } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 
@@ -16,11 +16,9 @@ export function AutoSubmitForm(props: {
 }) {
   const [state, action, pending] = useActionState<AutoSubmitFormState, FormData>(saveAutoSubmitAction, {});
   return (
-    <section aria-labelledby="auto-submit-title" className={`${cardClass} flex flex-col gap-4`}>
-      <h2 id="auto-submit-title" className="text-lg font-semibold">Automatic submission</h2>
+    <FeatureCard collapsible level={3} title="Automatic submission" status={props.enabled ? `On · at most ${props.dailyCap} a day` : "Off · you press Submit"}>
       <p className="rounded-[10px] bg-warn px-3 py-2.5 text-sm text-warn-ink">
-        Applications submitted automatically can&apos;t be undone. ApplyOS only submits when every check passes; anything else is saved
-        for you.
+        Automatic submissions can&apos;t be undone. Only applications that pass every check are sent; the rest wait for you.
       </p>
       <form action={action} className="flex flex-col gap-3">
         <Switch name="enabled" defaultChecked={props.enabled} label="Submit applications automatically" />
@@ -47,6 +45,6 @@ export function AutoSubmitForm(props: {
         {state.error ? <p role="alert" className="text-sm text-danger-ink">{state.error}</p> : null}
         {state.ok ? <p role="status" className="text-sm text-link">Saved.</p> : null}
       </form>
-    </section>
+    </FeatureCard>
   );
 }

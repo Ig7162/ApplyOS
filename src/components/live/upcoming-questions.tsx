@@ -10,7 +10,7 @@ export function UpcomingQuestions({ applicationId, questions }: { applicationId:
   return (
     <div className="flex flex-col gap-3">
       <p className="text-sm text-muted">
-        Forms on this site have asked you these before. Answer now and a later page can fill them in. Leave any you are unsure of blank.
+        Asked here before. Answer now to have a later page filled. Skip any you are unsure of.
       </p>
       {answerable.length > 0 ? (
         <form action={saveUpcomingAnswersAction} className="flex flex-col gap-3">

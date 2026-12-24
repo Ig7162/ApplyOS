@@ -165,7 +165,7 @@ describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
         projects: [],
       },
       { workAuthorization: "US citizen", requiresSponsorship: false },
-      { authorizedToWorkUS: null, needsSponsorshipNow: null, needsSponsorshipFuture: null, residenceState: null, referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: ["English"], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false },
+      { authorizedToWorkUS: null, needsSponsorshipNow: null, needsSponsorshipFuture: null, residenceState: null, referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: ["English"], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null },
     );
     const events: Array<Record<string, unknown>> = [];
     const ctx: FillerContext = {

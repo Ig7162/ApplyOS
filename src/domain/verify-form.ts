@@ -3,6 +3,7 @@ import { scrubContact, type AiContext, type ChatMessage } from "./ai-answer";
 import type { RecheckField } from "./fill-recheck";
 import type { FillReportEntry } from "./fill-report";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
+import { isPrivateScreeningLabel } from "./saved-screening";
 
 /**
  * The second AI check before an automatic submission. Pure: what is sent and what of the reply is believed. Anything
@@ -47,7 +48,7 @@ export function buildVerifyFields(entries: readonly FillReportEntry[], page: rea
     .filter(([k]) => !SECRET_RE.test(k))
     .map(([k, f]) => {
       const hidden =
-        f.value === "" || f.kind === "file" || f.kind === "email" || f.kind === "tel" || PRIVATE_RE.test(k) || EMAIL_OR_PHONE_RE.test(f.value);
+        f.value === "" || f.kind === "file" || f.kind === "email" || f.kind === "tel" || PRIVATE_RE.test(k) || isPrivateScreeningLabel(f.label) || EMAIL_OR_PHONE_RE.test(f.value);
       return { label: f.label.slice(0, 200), value: hidden ? HIDDEN_VALUE : scrubContact(f.value, 2000) };
     });
 }

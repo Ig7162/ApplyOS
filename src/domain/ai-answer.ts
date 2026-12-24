@@ -79,6 +79,8 @@ const PERSONAL_RE =
   /\b(e ?mail|phone|telephone|(mobile|cell) (number|phone)|(home|street|mailing|current|residential) address|zip|postal|postcode|ssn|social security|passport|driver ?s? licen[sc]e|password|referred|referrer|references? (name|contact|email|phone)|professional references?)\b|^address\b|^(your )?(middle )?name$|\b(first|last|full|legal|middle|preferred) name\b/;
 const LINK_RE = /\b(linkedin|github|gitlab|portfolio|website|url)\b/;
 const ALWAYS_LEGAL_RE = /\b(citizen\w*|export control\w*|itar|u s person|sanction\w*|embargo\w*|immigration status)\b/;
+/** Answered only by rules from one-time saved answers (saved-screening.ts). */
+const SAVED_ONLY_RE = /\bh ?1 ?b\b|\bnon ?compet\w*|\b(citizens?|nationals?|residents?) (of|in)\b|\btalent (community|pool|network)\b|\bfuture (job )?(opportunit\w+|openings)\b/;
 const SPONSORSHIP_RE = /\bsponsor\w*\b|\bvisa\b/;
 const AUTHORIZATION_RE = /\b(authori[sz]ed to work|authori[sz]ation to work|work authori[sz]ation|eligible to work|right to work|legally (eligible|entitled|authori[sz]ed))\b/;
 const PREVIOUS_EMPLOYER_RE = /\b(previously|ever|formerly) (been )?(employed|worked)\b|\bworked (here|for|at) .*before\b|\bformer employee\b/;
@@ -104,7 +106,7 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (COMPENSATION_RE.test(n) || /[$£€]\s?\d/.test(q.label)) return "COMPENSATION";
   if (PERSONAL_RE.test(n) || (LINK_RE.test(n) && n.split(" ").length <= 8)) return "PERSONAL";
   if (isStartDateLabel(n)) return "DATE";
-  if (ALWAYS_LEGAL_RE.test(n)) return "LEGAL_STATUS";
+  if (ALWAYS_LEGAL_RE.test(n) || SAVED_ONLY_RE.test(n)) return "LEGAL_STATUS";
   if (SPONSORSHIP_RE.test(n) && !facts.sponsorship) return "LEGAL_STATUS";
   if (AUTHORIZATION_RE.test(n) && !facts.workAuthorization) return "LEGAL_STATUS";
   if (/\brelocat/.test(n) && !facts.relocation) return "NOT_ESTABLISHED";

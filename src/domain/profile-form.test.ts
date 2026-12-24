@@ -133,7 +133,7 @@ describe("parseProfileForm: common application answers", () => {
     const r = parseProfileForm(form(base));
     expect(r.ok && r.value.commonAnswers).toEqual({
       authorizedToWorkUS: null, needsSponsorshipNow: null, needsSponsorshipFuture: null,
-      residenceState: null, referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+      residenceState: null, referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
       offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [],
     });
   });
@@ -145,7 +145,7 @@ describe("parseProfileForm: common application answers", () => {
     }));
     expect(r.ok && r.value.commonAnswers).toEqual({
       authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: true,
-      residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: false, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+      residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: false, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
       offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [],
     });
   });

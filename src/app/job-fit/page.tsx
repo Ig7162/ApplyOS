@@ -18,7 +18,7 @@ async function JobFitContent({ searchParams }: { searchParams: PageProps<"/job-f
 export default function JobFitPage({ searchParams }: PageProps<"/job-fit">) {
   return (
     <main className={pageClass}>
-      <PageHeader title="Job fit" subtitle="How a quick recruiter skim might read your resume for one job, and the one change worth making. Nothing is saved." />
+      <PageHeader title="Job fit" subtitle="One change worth making to your resume for a job. Nothing is saved." />
       <Suspense fallback={<PageSkeleton />}>
         <JobFitContent searchParams={searchParams} />
       </Suspense>

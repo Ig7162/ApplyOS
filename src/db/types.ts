@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AI_USAGE_LEVELS } from "@/domain/compliance-answers";
+import { COUNTRIES } from "@/domain/countries";
 
 /**
  * Zod schemas for every jsonb column. Drizzle's `$type<>()` is compile-time only,
@@ -150,6 +151,17 @@ export const commonAnswersSchema = z.object({
   autoAcceptArbitration: z.boolean().default(false),
   eSignatureName: optionalText(120),
   autoESign: z.boolean().default(false),
+  // One-time screening answers, used by rules only (domain/saved-screening.ts): never sent to the AI or logged.
+  usCitizen: z.boolean().nullable().default(null),
+  citizenshipCountries: z.array(z.string().refine((c) => COUNTRIES.includes(c), "Choose a country from the list")).max(3).default([]),
+  /** Ever held H-1B status or had a petition approved. */
+  heldH1B: z.boolean().nullable().default(null),
+  /** Bound by a non-compete or similar agreement. */
+  nonCompete: z.boolean().nullable().default(null),
+  /** Opt-in: consider me for future openings / talent community. */
+  futureOpportunities: z.boolean().nullable().default(null),
+  /** "I only apply through ApplyOS". */
+  noOutsideApplications: z.boolean().nullable().default(null),
 });
 export type CommonAnswers = z.infer<typeof commonAnswersSchema>;
 export const EMPTY_COMMON_ANSWERS: CommonAnswers = commonAnswersSchema.parse({});

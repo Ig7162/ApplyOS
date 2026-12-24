@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FillReportEntry } from "./fill-report";
 import { isLearnableQuestion } from "./learned-answers";
 import { reportEntry } from "./fill-report";
-import { checkFixValues, inlineFix, withFixOptions } from "./inline-fix";
+import { answerFix, changeFix, checkFixValues, inlineFix, prefillValues, withFixOptions } from "./inline-fix";
 
 const entry = (label: string, kind: string, over: Partial<FillReportEntry> = {}): FillReportEntry => ({
   label, kind, required: true, outcome: "NEEDS_YOU", source: "none", ...over,
@@ -93,11 +93,54 @@ describe("inlineFix", () => {
     expect(checkFixValues({ input: "text", options: [] }, ["  "])).toBeNull();
   });
 
-  it("records options only on open entries, and reportEntry keeps them", () => {
+  it("records options on open and answered entries, and reportEntry keeps them", () => {
     const fields = [{ label: "Preferred team", kind: "select", required: true, filled: false, eeo: false, options: ["Infra"] }];
     const result = withFixOptions([entry("Preferred team", "select")], fields);
     expect(result.changed).toBe(true);
     expect(reportEntry(result.entries[0]!).options).toEqual(["Infra"]);
-    expect(withFixOptions([entry("Preferred team", "select", { outcome: "FILLED" })], fields).changed).toBe(false);
+    for (const outcome of ["SKIPPED", "AUTO_ACK"] as const) expect(withFixOptions([entry("Preferred team", "select", { outcome })], fields).changed).toBe(false);
+  });
+});
+
+describe("changing an answer", () => {
+  const filled = (label: string, kind: string, over: Partial<FillReportEntry> = {}) => entry(label, kind, { outcome: "FILLED", source: "profile", ...over });
+
+  it("offers answered fields, required or not, from any source", () => {
+    for (const over of [{}, { required: false }, { outcome: "AI_DRAFT", source: "ai" }, { source: "past_answer" }, { source: "you" }] as const) {
+      expect(changeFix(filled("Favorite editor", "text", over))?.input).toBe("text");
+    }
+    expect(changeFix(filled("Desired salary", "text", { required: false }))?.input).toBe("text");
+    expect(changeFix(filled("Preferred team", "select", { options: ["Infra", "Web"] }))?.options).toEqual(["Infra", "Web"]);
+    expect(inlineFix(filled("Favorite editor", "text"))).toBeNull();
+  });
+
+  it("keeps blocked and unanswered fields out", () => {
+    for (const [label, kind] of [["Gender", "select"], ["Create a password", "text"], ["Resume", "file"], ["Signature", "text"], ["I agree to the privacy policy", "select"], ["First name", "text"]] as const) {
+      expect(changeFix(filled(label, kind))).toBeNull();
+    }
+    expect(changeFix(filled("Favorite editor", "text", { source: "eeo" }))).toBeNull();
+    for (const outcome of ["AUTO_ACK", "SKIPPED", "NEEDS_YOU"] as const) expect(changeFix(filled("Favorite editor", "text", { outcome }))).toBeNull();
+    expect(answerFix(entry("Favorite editor", "text", { required: false }))).toBeNull();
+  });
+
+  it("changes a checkbox group only on a prepared application", () => {
+    const e = filled("Teams you like", "checkboxes", { options: ["Infra", "Web"] });
+    expect(changeFix(e)).toBeNull();
+    expect(changeFix(e, [e], true)?.input).toBe("checklist");
+  });
+
+  it("starts from the current value only when it is whole and unmasked", () => {
+    const start = (e: FillReportEntry) => prefillValues(e, changeFix(e)!);
+    expect(start(filled("Favorite editor", "text", { value: "Vim" }))).toEqual(["Vim"]);
+    for (const value of [undefined, "***0100", "a***@b.co", "long…"]) expect(start(filled("Favorite editor", "text", { value }))).toEqual([]);
+    expect(start(filled("Preferred team", "select", { value: "web", options: ["Infra", "Web"] }))).toEqual(["Web"]);
+    expect(start(filled("Preferred team", "select", { value: "Data", options: ["Infra", "Web"] }))).toEqual([]);
+    expect(start(filled("Earliest start date", "date", { value: "01/04/2027" }))).toEqual(["2027-01-04"]);
+  });
+
+  it("keeps the options of an answered choice", () => {
+    expect(reportEntry({ label: "Team", kind: "select", required: true, outcome: "FILLED", source: "you", value: "Web", options: ["Web"] }).options).toEqual(["Web"]);
+    const open = filled("Team", "select", { value: "Web" });
+    expect(withFixOptions([open], [{ label: "Team", kind: "select", required: true, filled: true, eeo: false, options: ["Infra", "Web"] }]).entries[0]?.options).toEqual(["Infra", "Web"]);
   });
 });

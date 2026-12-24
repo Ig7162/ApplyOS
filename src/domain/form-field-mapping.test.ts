@@ -96,12 +96,15 @@ describe("mapField: screening questions", () => {
     expect(mapField(f("Desired salary", { kind: "select", options: ["$50k", "$80k"] }), answers).kind).toBe("NEEDS_HUMAN");
   });
 
-  it("how did you hear: job board, else other, else website; none -> human; unknown options -> human", () => {
+  it("how did you hear with nothing saved: only where ApplyOS found the job, never Other", () => {
     const label = "How did you hear about this job?";
-    expect(value(mapField(f(label, { kind: "select", options: ["LinkedIn", "Job Board", "Other"] }), answers))).toBe("Job Board");
-    expect(value(mapField(f(label, { kind: "select", options: ["LinkedIn", "Other"] }), answers))).toBe("Other");
-    expect(value(mapField(f(label, { kind: "select", options: ["LinkedIn", "Company website"] }), answers))).toBe("Company website");
-    expect(mapField(f(label, { kind: "select", options: ["LinkedIn", "Referral"] }), answers)).toEqual({ kind: "NEEDS_HUMAN", reason: "NO_ANSWER" });
+    const sel = (options: string[]) => f(label, { kind: "select", options });
+    const site = { ...answers, jobOrigin: "company_site" as const };
+    const list = { ...answers, jobOrigin: "job_board" as const };
+    expect(value(mapField(sel(["LinkedIn", "Company website", "Other"]), site))).toBe("Company website");
+    expect(value(mapField(sel(["Company Job Board", "Online Job Board", "Other"]), list))).toBe("Online Job Board");
+    expect(mapField(sel(["LinkedIn", "Other"]), site).kind).toBe("NEEDS_HUMAN");
+    expect(mapField(sel(["Job Board", "Other"]), answers).kind).toBe("NEEDS_HUMAN");
     expect(mapField(f(label, { kind: "combobox" }), answers).kind).toBe("NEEDS_HUMAN");
   });
 
@@ -297,10 +300,10 @@ describe("mapField: common application answers", () => {
   it("referral source: saved value, then synonyms in order, Other last; unset combobox -> human", () => {
     const q = "How did you first learn about Acme as an employer?";
     expect(mapField(f(q, combo), common)).toEqual({
-      kind: "VALUE", value: "LinkedIn", alt: ["Job Board", "Job Site", "Other"], match: "contains",
+      kind: "VALUE", value: "LinkedIn", alt: ["Job Board", "Online Job Board", "Job Posting Site", "Other"], match: "contains",
     });
     expect(mapField(f(q, combo), { ...common, referralSource: "Company website" })).toMatchObject({
-      value: "Company website", alt: ["Careers Page", "Company Career Site", "Corporate Website", "Website", "Other"],
+      value: "Company website", alt: ["Careers Page", "Company Careers Page", "Careers Site", "Career Site", "Company Career Site", "Careers Website", "Corporate Website", "Company Careers Site", "Website", "Other"],
     });
     // select: the saved spelling wins over looser synonyms, even if a looser one is listed first
     expect(value(mapField(f(q, sel(["Other", "Job Board", "LinkedIn"])), common))).toBe("LinkedIn");

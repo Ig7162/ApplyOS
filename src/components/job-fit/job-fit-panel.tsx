@@ -3,15 +3,19 @@ import { db } from "@/db";
 import { loadDemo } from "@/db/demo-mode";
 import { runJobFit } from "@/lib/job-fit-load";
 import { TopGapLink } from "@/components/skills/top-gap-link";
-import { JobFitReport } from "./report";
+import { FeatureCard } from "@/components/ui/feature-card";
+import { fitSummary, JobFitReport } from "./report";
 
 /** For the live page. `userId` must come from verifySession(). */
 export async function JobFitPanel({ userId, applicationId }: { userId: string; applicationId: string }) {
   const outcome = await runJobFit(db, userId, { applicationId }, new Date());
   const demo = await loadDemo(db, userId);
   return (
-    <section aria-labelledby="job-fit" className="flex flex-col gap-3">
-      <h2 id="job-fit" className="text-lg font-semibold">Job fit</h2>
+    <FeatureCard
+      collapsible
+      title="Job fit"
+      status={outcome.ok && outcome.variants[0] ? fitSummary(outcome.variants[0].sim) : "Not available yet"}
+    >
       {outcome.ok ? (
         // No "Apply it" in demo mode: it changes the tailored resume from text that is not what is on screen.
         demo.on ? <JobFitReport variants={demo.mask(outcome.variants)} project={demo.mask(outcome.project)} /> : <JobFitReport variants={outcome.variants} request={{ applicationId, title: "", posting: "" }} draft={outcome.draft} project={outcome.project} />
@@ -30,6 +34,6 @@ export async function JobFitPanel({ userId, applicationId }: { userId: string; a
         </Link>
       ) : null}
       <TopGapLink userId={userId} />
-    </section>
+    </FeatureCard>
   );
 }

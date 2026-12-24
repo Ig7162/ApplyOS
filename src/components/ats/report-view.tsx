@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { GLYPH_LABELS, type AtsReport, type Check, type CheckStatus, type DateRange, type SeenLine } from "@/domain/ats-mirror";
 
 const card = `${cardClass} flex min-w-0 flex-col gap-3`;
@@ -38,10 +39,20 @@ export function Checklist({ checks }: { checks: Check[] }) {
         {count("fail")} to fix, {count("warn")} to check, {count("pass")} fine. This is a checklist, not a score.
       </p>
       <ul className="flex flex-col gap-4">
-        {ORDER.flatMap((s) => checks.filter((c) => c.status === s)).map((c) => (
+        {ORDER.filter((s) => s !== "pass").flatMap((s) => checks.filter((c) => c.status === s)).map((c) => (
           <CheckItem key={c.id} check={c} />
         ))}
       </ul>
+      {count("pass") > 0 ? (
+        <details>
+          <summary className="cursor-pointer py-3 text-sm text-link underline">Show {count("pass")} that passed</summary>
+          <ul className="flex flex-col gap-4 pt-2">
+            {checks.filter((c) => c.status === "pass").map((c) => (
+              <CheckItem key={c.id} check={c} />
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </section>
   );
 }
@@ -65,9 +76,7 @@ function marked(line: SeenLine): ReactNode {
 
 export function SeenText({ lines }: { lines: SeenLine[] }) {
   return (
-    <section className={card} aria-labelledby="ats-text">
-      <h2 id="ats-text" className={h2}>What the ATS sees</h2>
-      <p className="text-sm text-muted">Plain text, top to bottom. Contact details are masked here. Highlights mark likely trouble.</p>
+    <FeatureCard collapsible title="What the ATS sees" status="Plain text · contact details masked · highlights mark likely trouble" className="min-w-0">
       <pre tabIndex={0} aria-label="Extracted resume text" className="max-h-[32rem] overflow-auto whitespace-pre-wrap break-words rounded-[10px] bg-soft p-4 font-mono text-xs leading-relaxed">
         {lines.length === 0 ? "(nothing)" : null}
         {lines.map((line, i) => (
@@ -77,7 +86,7 @@ export function SeenText({ lines }: { lines: SeenLine[] }) {
           </span>
         ))}
       </pre>
-    </section>
+    </FeatureCard>
   );
 }
 
@@ -103,9 +112,7 @@ function Rows({ caption, rows }: { caption: string; rows: [string, ReactNode][] 
 export function ParsedFields({ report }: { report: AtsReport }) {
   const { contact, roles, education, projects } = report;
   return (
-    <section className={card} aria-labelledby="ats-fields">
-      <h2 id="ats-fields" className={h2}>Parsed fields</h2>
-      <p className="text-sm text-muted">What would likely be filled into an application form from your file.</p>
+    <FeatureCard collapsible title="Parsed fields" status="What a form would likely be filled with" className="min-w-0">
       <Rows
         caption="Contact"
         rows={[
@@ -145,6 +152,6 @@ export function ParsedFields({ report }: { report: AtsReport }) {
         <Rows key={i} caption={`Education ${i + 1}`} rows={[["School", e.school ?? <Missing />], ["Degree", e.degree ?? <Missing />], ["Date", dates(e.dates)]]} />
       ))}
       {projects.length > 0 ? <Rows caption="Projects" rows={projects.map((p, i) => [`${i + 1}`, `${p.name ?? "(no name)"} (${p.bullets} bullet${p.bullets === 1 ? "" : "s"})`])} /> : null}
-    </section>
+    </FeatureCard>
   );
 }

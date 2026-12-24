@@ -1,12 +1,14 @@
 /** Inline fixes on a PREPARED application: the answer is saved for "Open & finish". Scoped by `userId`. */
-import { and, eq } from "drizzle-orm";
+import { and, eq, max } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { getRunReport, saveRunReport } from "@/db/run-reports";
-import { applications, preparedApplications } from "@/db/schema";
+import { insertRunSteps } from "@/db/run-timeline";
+import { applications, preparedApplications, runSteps } from "@/db/schema";
 import { reportEntry } from "@/domain/fill-report";
 import { normalizeLabel } from "@/domain/form-field-mapping";
-import { checkFixValues, inlineFix } from "@/domain/inline-fix";
+import { answerFix, checkFixValues } from "@/domain/inline-fix";
 import { preparedAnswerSchema } from "@/domain/prepared";
+import { sanitizeStepLabel, tallyEntries } from "@/domain/run-timeline";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { decryptPrepared, encryptPrepared } from "@/lib/prepared-crypto";
 
@@ -36,7 +38,7 @@ export async function savePreparedFix(
     const { needsYou, ai, filled, autoAck, skipped } = report.view;
     const entries = [...needsYou, ...ai, ...filled, ...autoAck, ...skipped];
     const entry = entries.find((e) => e.label === input.label);
-    const fix = entry ? inlineFix(entry, entries) : null;
+    const fix = entry ? answerFix(entry, entries, true) : null;
     if (!entry || !fix) return { ok: false, reason: "not_pending" };
     const values = checkFixValues(fix, input.values);
     const answer = preparedAnswerSchema.safeParse({ labelKey: normalizeLabel(entry.label), kind: entry.kind, values, origin: "you" });
@@ -60,9 +62,18 @@ export async function savePreparedFix(
       .where(mine);
     const saved = reportEntry({
       label: entry.label, kind: entry.kind, required: entry.required, outcome: "FILLED", source: "you", value: values,
-      fix: { state: "SAVED", at: input.at },
+      options: entry.options, fix: { state: "SAVED", at: input.at },
     });
-    await saveRunReport(tx, { userId, applicationId, attempt: app.attempt, entries: entries.map((e) => (e === entry ? saved : e)) }, keyring);
+    const next = entries.map((e) => (e === entry ? saved : e));
+    await saveRunReport(tx, { userId, applicationId, attempt: app.attempt, entries: next }, keyring);
+    const [last] = await tx
+      .select({ seq: max(runSteps.seq) })
+      .from(runSteps)
+      .where(and(eq(runSteps.userId, userId), eq(runSteps.applicationId, applicationId), eq(runSteps.attempt, app.attempt)));
+    await insertRunSteps(tx, [{
+      userId, applicationId, attempt: app.attempt, seq: (last?.seq ?? 0) + 1, at: new Date(input.at), kind: "FIELD_FILLED",
+      label: sanitizeStepLabel(entry.label) ?? null, counts: tallyEntries(next), acted: true, snapshotKey: null,
+    }]);
     return { ok: true, label: entry.label, kind: entry.kind, values, options: entry.options };
   });
 }

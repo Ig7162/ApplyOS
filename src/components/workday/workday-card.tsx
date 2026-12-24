@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { chooseWorkdayAction } from "@/app/applications/workday-actions";
+import { chooseWorkdayAction, signInMyselfAction } from "@/app/applications/workday-actions";
 import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import type { WorkdayPrompt } from "@/db/workday-accounts";
@@ -20,7 +20,21 @@ export function WorkdayCard({ applicationId, prompt, canCreate, demo }: {
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { account, company, tenantHost } = prompt;
+  const { account, company, tenantHost, finish, prepared } = prompt;
+
+  async function ownSignIn() {
+    if (!prepared) return setOwn(true);
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await signInMyselfAction(applicationId);
+      if (!res.ok) setError(res.error ?? "That didn't work.");
+    } catch {
+      setError("Couldn't reach ApplyOS. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function choose(choice: WorkdayChoice) {
     setBusy(true);
@@ -36,7 +50,9 @@ export function WorkdayCard({ applicationId, prompt, canCreate, demo }: {
     }
   }
 
-  const title = !account
+  const title = finish
+    ? `Finish the Workday account for ${company}`
+    : !account
     ? `Create a Workday account for ${company}?`
     : account.status === "PENDING_VERIFICATION"
       ? `Verify your Workday account for ${company}`
@@ -46,21 +62,22 @@ export function WorkdayCard({ applicationId, prompt, canCreate, demo }: {
     <section aria-label={title} className={`${cardClass} flex w-full flex-col gap-3`}>
       <h2 className="text-lg font-semibold">{title}</h2>
       <p className="text-xs text-muted">{tenantHost}{account ? ` · ${account.email}` : ""}</p>
-      {account?.status === "PENDING_VERIFICATION" ? <p className="text-sm">{WORKDAY_MESSAGES.verify}</p> : null}
+      {finish ? <p className="rounded-lg bg-warn p-3 text-sm font-medium text-warn-ink">{finish}</p> : null}
+      {!finish && account?.status === "PENDING_VERIFICATION" ? <p className="text-sm">{WORKDAY_MESSAGES.verify}</p> : null}
       {account && !demo ? <RevealPassword accountId={account.id} label="Show password" firstTime={!account.passwordSeen} /> : null}
       {!canCreate ? (
         <p className="text-sm text-muted">Set VAULT_ENCRYPTION_KEY on the server to let ApplyOS keep accounts. Until then, sign in yourself.</p>
       ) : null}
       {sent ? (
-        <p role="status" className="text-sm text-link">{account ? "Signing in…" : "Creating the account…"}</p>
+        <p role="status" className="text-sm text-link">{prepared ? "Reopening the application…" : finish ? "Checking…" : account ? "Signing in…" : "Creating the account…"}</p>
       ) : (
         <div className="flex flex-wrap gap-2">
           {canCreate ? (
             <Button variant="primary" disabled={busy} onClick={() => void choose(account ? "USE_SAVED_ACCOUNT" : "CREATE_ACCOUNT")}>
-              {account ? "Sign in with the saved account" : "Create it for me"}
+              {finish ? "I created it — continue" : account ? "Sign in with the saved account" : "Create it for me"}
             </Button>
           ) : null}
-          <Button disabled={busy} onClick={() => setOwn(true)}>I&apos;ll sign in myself</Button>
+          {finish ? null : <Button disabled={busy} onClick={() => void ownSignIn()}>I&apos;ll sign in myself</Button>}
         </div>
       )}
       {own ? <p role="status" className="text-sm">Open the live view, take control, sign in, then press I&apos;m done, resume.</p> : null}

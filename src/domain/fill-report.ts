@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ACK_DESCRIPTIONS, ackCategories } from "./acknowledgments";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
+import { isPrivateScreeningLabel } from "./saved-screening";
 
 /**
  * The review report: what a run filled, shown to the user before they press Submit. Pure. Entries hold personal data:
@@ -33,7 +34,7 @@ export const fillReportEntrySchema = z.object({
   value: z.string().max(REPORT_AI_VALUE_MAX).optional(),
   /** How sure the model was of a choice. Held in memory for the auto-submit gate only: `reportEntry` drops it, so it is never stored. */
   confidence: z.enum(["high", "medium", "low"]).optional(),
-  /** Option texts of a choice field left to the user (page text, never an answer). */
+  /** Option texts of a choice field (page text, never an answer). */
   options: z.array(z.string().max(REPORT_OPTION_MAX)).max(REPORT_MAX_OPTIONS).optional(),
   fix: fixSchema.optional(),
 });
@@ -62,7 +63,7 @@ const truncate = (value: string, max: number): string => (value.length <= max ? 
 export function sanitizeReportValue(input: ReportValueInput): string | undefined {
   const label = normalizeLabel(input.label);
   if (input.source === "eeo" || isEeoLabel(input.label) || DEMOGRAPHIC_RE.test(label)) return undefined;
-  if (input.kind === "password" || SECRET_RE.test(label)) return undefined;
+  if (input.kind === "password" || SECRET_RE.test(label) || isPrivateScreeningLabel(input.label)) return undefined;
   let value = (typeof input.value === "string" ? input.value : (input.value ?? []).join("; ")).trim();
   if (value === "") return undefined;
 
@@ -91,7 +92,7 @@ export function reportEntry(input: ReportValueInput & { required: boolean; optio
     outcome: acks.length > 0 ? "AUTO_ACK" : input.outcome,
     source: acks.length > 0 ? "saved_answer" : input.source,
     ...(value !== undefined ? { value } : {}),
-    ...(input.options && (input.outcome === "NEEDS_YOU" || input.outcome === "FAILED") && !isEeoLabel(input.label) ? { options: input.options } : {}),
+    ...(input.options && input.outcome !== "SKIPPED" && acks.length === 0 && input.source !== "eeo" && !isEeoLabel(input.label) ? { options: input.options } : {}),
     ...(input.fix ? { fix: input.fix } : {}),
   };
 }

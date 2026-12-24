@@ -8,6 +8,7 @@ import { answerHandoffGroupAction, type GroupMemberResult } from "@/app/review/g
 import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { fieldClass } from "@/components/ui/field";
+import { MoreList } from "@/components/ui/more-list";
 import type { InlineFix } from "@/domain/inline-fix";
 
 const POLLS = 20;
@@ -122,9 +123,14 @@ export function HandoffGroups({ groups }: { groups: readonly GroupView[] }) {
   return (
     <section aria-labelledby="handoff-groups-title" className="flex flex-col gap-3">
       <h2 id="handoff-groups-title" className="text-lg font-semibold">{count > 0 ? `Answer once for ${count} applications` : "Answered"}</h2>
-      {open.map((g) => (
-        <GroupForm key={g.key} group={g} onAnswered={(results) => follow(g, results)} />
-      ))}
+      {open.length > 0 ? (
+        <MoreList
+          as="div"
+          items={open.map((g) => (
+            <GroupForm key={g.key} group={g} onAnswered={(results) => follow(g, results)} />
+          ))}
+        />
+      ) : null}
       {done.map(([key, a]) => (
         <div key={key} className={`${cardClass} flex flex-col gap-1`} aria-live="polite">
           <p className="font-medium">{a.label}</p>

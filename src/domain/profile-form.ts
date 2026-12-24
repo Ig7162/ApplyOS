@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { findCountry } from "./countries";
 import { findRegion } from "./regions";
 import { normalizeGpa } from "./saved-choice";
 import {
@@ -93,6 +94,12 @@ function triOrNull(v: string): boolean | null | string {
   return v === "yes" ? true : v === "no" ? false : v === "" ? null : v;
 }
 
+/** The chosen countries, without blanks or repeats; a known spelling becomes the listed name. */
+function parseCountries(fd: FormData): string[] {
+  const chosen = fd.getAll("citizenshipCountries").filter((v): v is string => typeof v === "string" && v.trim() !== "");
+  return [...new Set(chosen.map((v) => findCountry(v) ?? v.trim()))];
+}
+
 export function parseProfileForm(fd: FormData): ProfileParseResult {
   const links = collectIndexed(fd, "link").map((l) => ({ label: l.label ?? "", url: l.url ?? "" }));
   const work = collectIndexed(fd, "work").map((w) => ({
@@ -173,6 +180,12 @@ export function parseProfileForm(fd: FormData): ProfileParseResult {
     autoAcceptArbitration: fd.get("autoAcceptArbitration") === "on",
     eSignatureName: opt(str(fd, "eSignatureName")) ?? null,
     autoESign: fd.get("autoESign") === "on",
+    usCitizen: triOrNull(str(fd, "usCitizen")),
+    citizenshipCountries: parseCountries(fd),
+    heldH1B: triOrNull(str(fd, "heldH1B")),
+    nonCompete: triOrNull(str(fd, "nonCompete")),
+    futureOpportunities: triOrNull(str(fd, "futureOpportunities")),
+    noOutsideApplications: fd.get("noOutsideApplications") === "on" ? true : null,
   });
 
   const consent = fd.get("eeoConsent") === "on";
@@ -204,6 +217,7 @@ export function parseProfileForm(fd: FormData): ProfileParseResult {
   };
   fieldIssue("locationPreferences", "Enter at most 5 locations, each 60 characters or fewer");
   fieldIssue("engineeringInterests", "Enter at most 6 interests, each 40 characters or fewer");
+  fieldIssue("citizenshipCountries", "Choose up to 3 countries from the list");
   fieldIssue("offerDeadline", "Enter a valid date and a note of 200 characters or fewer");
   if (stateInput !== "" && !region) fieldErrors["common.residenceState"] = "Enter a US state or Canadian province (name or two-letter code)";
   education.forEach((e, i) => {

@@ -1,6 +1,6 @@
 /**
- * "Inline fixes": which "Needs you" items the user may answer in the review panel instead of in the browser, and what of
- * that answer is accepted. Pure. Used by the panel, the Server Action AND the worker. Values are personal data: never
+ * "Inline fixes": which report items the user may answer ("Needs you") or change (already answered) in the review panel
+ * instead of in the browser, and what of that answer is accepted. Pure. Used by the panel, the Server Action AND the worker. Values are personal data: never
  * log them.
  */
 import { z } from "zod";
@@ -38,12 +38,49 @@ function userMayType(reason: AiBlockReason, kind: string, n: string): boolean {
   return reason === "PERSONAL" && (kind === "email" || kind === "tel" || kind === "url" || isLinkLabel(n));
 }
 
+/** Outcomes of a field that holds an answer. AUTO_ACK is an agreement, so it is never changed here. */
+export const isAnswered = (e: Pick<FillReportEntry, "outcome">): boolean => e.outcome === "FILLED" || e.outcome === "AI_FILLED" || e.outcome === "AI_DRAFT";
+
 /**
- * The input to show for this entry, or null: the user does it in the browser. `all` is the whole report: two fields
- * sharing a label cannot be told apart on the page.
+ * The input for a required field still left to the user, or null: the user does it in the browser. `all` is the whole
+ * report: two fields sharing a label cannot be told apart on the page.
  */
 export function inlineFix(e: FillReportEntry, all: readonly FillReportEntry[] = [e]): InlineFix | null {
   if (!e.required || (e.outcome !== "NEEDS_YOU" && e.outcome !== "FAILED")) return null;
+  return allowedFix(e, all);
+}
+
+/**
+ * The input to "Change" an answer already on the form, required or not. A checkbox group is only changed on a prepared
+ * application (its replay starts from a blank form): on a live page boxes are only ever ticked, never unticked.
+ */
+export function changeFix(e: FillReportEntry, all: readonly FillReportEntry[] = [e], prepared = false): InlineFix | null {
+  if (!isAnswered(e) || (!prepared && e.kind === "checkboxes")) return null;
+  return allowedFix(e, all);
+}
+
+/** Either of the two: what the Server Action and the worker accept. */
+export const answerFix = (e: FillReportEntry, all: readonly FillReportEntry[] = [e], prepared = false): InlineFix | null =>
+  inlineFix(e, all) ?? changeFix(e, all, prepared);
+
+/** The current answer to start the input with. Empty when the report does not hold it whole and unmasked. */
+export function prefillValues(e: FillReportEntry, fix: InlineFix): string[] {
+  const value = e.value;
+  if (!value || e.source === "eeo" || value.includes("***") || value.endsWith("…")) return [];
+  if (fix.input === "select" || fix.input === "checklist") {
+    const whole = exactOptionIndex(fix.options, value);
+    const parts = whole !== null ? [value] : fix.input === "checklist" ? value.split("; ") : [];
+    const picked = parts.map((v) => fix.options[exactOptionIndex(fix.options, v) ?? -1]);
+    return picked.every((v): v is string => v !== undefined) ? picked : [];
+  }
+  if (fix.input === "date") {
+    const date = formDate(value);
+    return date ? [`${date.slice(6)}-${date.slice(0, 2)}-${date.slice(3, 5)}`] : [];
+  }
+  return typedValue(fix.input, value) === null ? [] : [value];
+}
+
+function allowedFix(e: FillReportEntry, all: readonly FillReportEntry[]): InlineFix | null {
   if (e.source === "eeo" || !KINDS.has(e.kind)) return null;
   const n = normalizeLabel(e.label);
   // A cut label would not match the field again.
@@ -100,11 +137,11 @@ export function checkFixValues(fix: InlineFix, values: readonly string[]): strin
   return picked.every((v): v is string => v !== undefined) ? picked : null;
 }
 
-/** Adds the page's option texts to choice entries still open, so the panel can offer them. Nothing else changes. */
+/** Adds the page's option texts to choice entries, open or answered, so the panel can offer them. Nothing else changes. */
 export function withFixOptions(entries: readonly FillReportEntry[], fields: readonly RecheckField[]): { entries: FillReportEntry[]; changed: boolean } {
   let changed = false;
   const next = entries.map((e) => {
-    if (e.options || (e.outcome !== "NEEDS_YOU" && e.outcome !== "FAILED")) return e;
+    if (e.options || e.outcome === "SKIPPED" || e.outcome === "AUTO_ACK") return e;
     const matches = fields.filter((f) => reportLabelKey(f.label) === e.label);
     const options = matches.length === 1 && !matches[0]?.eeo ? matches[0]?.options : undefined;
     // A partial list would hide the right answer, so a long one is left out.

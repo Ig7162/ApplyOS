@@ -105,3 +105,35 @@ describe("fillFieldForUser", () => {
     expect(await listLearnedAnswers(t.db, s.userId)).toEqual([]);
   });
 });
+
+describe("changing an answered field", () => {
+  const answered = { label: "Favorite editor", kind: "text", required: false, outcome: "FILLED", source: "profile", value: "Old" } as const;
+
+  it("replaces the answer and records it as the user's", async () => {
+    const s = await seed();
+    s.report.replace((e) => e.label === answered.label, reportEntry(answered));
+    const page = fakePage();
+    page.values["#editor"] = "Old";
+    expect(await s.run({}, page.fill)).toBe("FILLED");
+    expect(page.values["#editor"]).toBe(SECRET);
+    expect(s.report.entries().find((e) => e.label === answered.label)).toMatchObject({ outcome: "FILLED", source: "you", value: SECRET });
+  });
+
+  it("stays answered, without a value, when the change fails", async () => {
+    const s = await seed();
+    s.report.replace((e) => e.label === answered.label, reportEntry(answered));
+    const fill = vi.fn(async () => false);
+    expect(await s.run({}, fill)).toBe("FAILED");
+    expect(fill).toHaveBeenCalledWith(expect.objectContaining({ replace: true }));
+    const after = s.report.entries().find((e) => e.label === answered.label);
+    expect(after).toMatchObject({ outcome: "FILLED", source: "profile", fix: { state: "FAILED" } });
+    expect(after?.value).toBeUndefined();
+  });
+
+  it("never adds to a many-valued field", async () => {
+    const write = vi.fn(async () => {});
+    const targets = async () => [{ label: "Teams", kind: "combobox", eeo: false, multi: true, write }];
+    expect(await fixField({ label: "Teams", kind: "combobox", values: ["Web"], replace: true }, { targets, read: async () => [] })).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+  });
+});

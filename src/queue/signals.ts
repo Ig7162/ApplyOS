@@ -11,6 +11,8 @@ export const runSignal = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("SUBMIT_NOW"), attempt: z.number().int(), actor: z.literal("USER"), userId: z.string().uuid(), at: z.string() }),
   /** The user answered one "Needs you" field in the review panel: fill that field (domain/inline-fix.ts). */
   z.object({ kind: z.literal("FILL_FIELD"), label: z.string().min(1).max(200), fieldKind: z.string().max(40), values: z.array(z.string().min(1).max(2000)).min(1).max(20), attempt: z.number().int(), actor: z.literal("USER"), userId: z.string().uuid(), at: z.string() }),
+  /** The user approved a cover letter while the run waits for them: put it in the cover letter field. */
+  z.object({ kind: z.literal("SET_COVER_LETTER"), coverLetterId: z.string().uuid(), version: z.number().int().nonnegative(), attempt: z.number().int(), actor: z.literal("USER"), userId: z.string().uuid(), at: z.string() }),
   /** The user approved a tailored resume while the run waits for them: put it on the form. */
   z.object({ kind: z.literal("SWAP_RESUME"), tailoredResumeId: z.string().uuid(), attempt: z.number().int(), actor: z.enum(["USER", "SYSTEM"]), userId: z.string().uuid().optional(), at: z.string() }),
 ]);

@@ -15,6 +15,7 @@ import {
   type FieldDescriptor,
   type MappingResult,
 } from "@/domain/form-field-mapping";
+import { fitsOrigin, originCandidates } from "@/domain/referral-source";
 import { formatSignatureDate, isBesideSignature, isSignatureDateLabel, type AckCategory } from "@/domain/acknowledgments";
 import { mapCombinedRaceOption, type EeoAnswers } from "@/domain/eeo-mapping";
 import type { CandidateAnswers } from "@/domain/candidate-answers";
@@ -22,6 +23,8 @@ import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSo
 import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { AshbyActor } from "./ashby/actions";
+import { isCoverLetterField } from "@/domain/cover-letter";
+import { withCoverLetter, type CoverSlot } from "./cover-letter";
 import { ashbyConfirmation, ashbyFieldsSchema, enumerateAshbyFields, FIELD_ENTRY_SELECTOR, type AshbyField } from "./ashby/enumerate";
 import { fixField, withFieldFix } from "./field-fix";
 import { ActionError } from "./greenhouse/actions";
@@ -166,10 +169,13 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
 
   if (f.kind === "checkboxes") {
     // Otherwise only "how did you hear", with the saved source (never a catch-all "Other").
-    if (!HEARD_RE.test(n) || !answers.referralSource) return unanswered;
-    for (const candidate of referralCandidates(answers.referralSource)) {
-      if (candidate === "Other" && normalizeLabel(answers.referralSource) !== "other") continue;
-      const hit = matchOption(options, [candidate]);
+    const saved = answers.referralSource;
+    const origin = answers.jobOrigin;
+    if (!HEARD_RE.test(n) || (!saved && !origin)) return unanswered;
+    const offered = saved ? options : options.filter((o) => origin !== undefined && fitsOrigin(o, origin));
+    for (const candidate of saved ? referralCandidates(saved) : originCandidates(origin ?? "company_site")) {
+      if (candidate === "Other" && normalizeLabel(saved ?? "") !== "other") continue;
+      const hit = matchOption(offered, [candidate]);
       if (hit) return choose(hit);
     }
     return unanswered;
@@ -269,7 +275,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         if (!indexes.every((i): i is number => i !== null)) throw new ActionError("NO_OPTION");
         for (const i of indexes) await actor.checkChoice(f.selector, i);
       };
-      return withFieldFix(withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)), (request) =>
+      return withFieldFix(withCoverLetter(ctx, sleep, (cover) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot, cover))), (request) =>
         fixField(request, {
           sleep,
           read: async () => withValues(ctx.page, await readAshbyFields(ctx.page, false)),
@@ -279,7 +285,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
       const actor = new AshbyActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("ashby.actor_stuck") });
@@ -388,11 +394,16 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         if (past) fromPast.set(field.id, past.id);
         return { field, plan: past?.plan ?? plan };
       });
+      const coverFields: AshbyField[] = [];
       for (const { field: f, plan } of [...plans].sort((a, b) => Number(b.plan.do === "resume") - Number(a.plan.do === "resume"))) {
         signal.throwIfAborted();
         if (f.filled) {
           outcomes.set(f.id, { outcome: "ALREADY_FILLED" });
           continue; // never overwrite something already there
+        }
+        if (cover.on && !f.eeoSection && isCoverLetterField(f)) {
+          coverFields.push(f);
+          continue;
         }
         if (plan.do === "skip") {
           outcomes.set(f.id, { outcome: "SKIPPED" });
@@ -438,6 +449,23 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       }
 
       slot.done();
+
+      // ---- cover letter: only an approved one (cover-letter.ts) ----
+      for (const f of coverFields) {
+        signal.throwIfAborted();
+        const outcome = await cover.handle({
+          label: f.label,
+          kind: f.kind === "file" ? "file" : "textarea",
+          required: f.required,
+          present: async () => (await readNow()).get(f.id)?.selector === f.selector,
+          write: (letter) => (f.kind === "file" ? actor.uploadResume(f.selector, letter.file) : actor.fillText(f.selector, letter.text)),
+          filled: async () => (await readNow()).get(f.id)?.filled === true,
+          parked: f.kind === "textarea" ? [prepared?.(f)?.value].flat()[0]?.toString() : undefined,
+        });
+        outcomes.set(f.id, { outcome });
+        if (outcome === "COVER_MISSING" || outcome === "COVER_FAILED") flagHuman(f);
+      }
+      cover.done();
 
       // ---- verify and refill ONCE ----
       signal.throwIfAborted();
@@ -554,7 +582,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
           ...(o.optionsSample !== undefined ? { optionsSample: o.optionsSample } : {}),
         });
         // AI answers were reported by the AI step itself.
-        if (report && o.outcome !== "AI_ANSWERED") {
+        if (report && o.outcome !== "AI_ANSWERED" && !o.outcome.startsWith("COVER_")) {
           const [outcome, source, value] = reviewOf(f, o.outcome);
           report(reportEntry({ label: f.label, kind: f.kind, required: f.required, outcome, source: f.eeoSection || isEeoLabel(f.label) ? "eeo" : source, value }));
         }

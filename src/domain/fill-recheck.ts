@@ -46,9 +46,10 @@ export function applyRecheck(entries: readonly FillReportEntry[], fields: readon
       updated = reportEntry({
         label: entry.label, kind: entry.kind, required: entry.required, outcome: "FILLED", source: "you",
         value: eeo || matches.length > 1 ? undefined : matches[0]?.value,
+        options: entry.options,
       });
     } else if (entry.source === "you") {
-      updated = reportEntry({ label: entry.label, kind: entry.kind, required: entry.required, outcome: "NEEDS_YOU", source: "none" });
+      updated = reportEntry({ label: entry.label, kind: entry.kind, required: entry.required, outcome: "NEEDS_YOU", source: "none", options: entry.options });
     } else {
       return entry;
     }

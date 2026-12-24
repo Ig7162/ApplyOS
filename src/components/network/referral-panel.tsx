@@ -1,4 +1,4 @@
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import Link from "next/link";
 import { db } from "@/db";
 import { contactsAtCompany } from "@/db/contacts";
@@ -72,7 +72,7 @@ function Person({ contact, asks, role, demo }: { contact: Contact; asks: Referra
 }
 
 /** Who the user knows at one company, best first. Renders nothing when there is nobody. */
-export async function ReferralPanel({ userId, company, role, first }: { userId: string; company: string; role: string; first?: string | undefined }) {
+export async function ReferralPanel({ userId, company, role, first, defaultOpen = false }: { userId: string; company: string; role: string; first?: string | undefined; defaultOpen?: boolean }) {
   // `first` is a contact the user picked: listed on top even when others rank higher.
   const people = (await contactsAtCompany(db, userId, company)).sort((a, b) => Number(b.id === first) - Number(a.id === first));
   if (people.length === 0) return null;
@@ -81,10 +81,12 @@ export async function ReferralPanel({ userId, company, role, first }: { userId: 
   const demo = await loadDemo(db, userId);
   const shown = top.map((p) => demoContact(demo, p, asks.filter((a) => a.contactId === p.id)));
   return (
-    <section className={`${cardClass} flex flex-col gap-2`}>
-      <h2 className="text-lg font-semibold">
-        You know {people.length} {people.length === 1 ? "person" : "people"} at {company}
-      </h2>
+    <FeatureCard
+      collapsible
+      defaultOpen={defaultOpen}
+      title="People you know"
+      status={`You know ${people.length} ${people.length === 1 ? "person" : "people"} at ${company}`}
+    >
       <p className="text-xs text-muted">ApplyOS never sends these. Copy the message and send it yourself.</p>
       <ul className="flex flex-col divide-y divide-line">
         {shown.map((p) => (
@@ -94,6 +96,6 @@ export async function ReferralPanel({ userId, company, role, first }: { userId: 
       {people.length > SHOWN ? (
         <Link href={`/network?q=${encodeURIComponent(company)}`} className="text-sm underline">See everyone</Link>
       ) : null}
-    </section>
+    </FeatureCard>
   );
 }

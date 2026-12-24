@@ -8,7 +8,7 @@ import { savePreparedFix } from "@/db/inline-fix";
 import { saveLearnedAnswers } from "@/db/learned-answers";
 import { getRunReport } from "@/db/run-reports";
 import { normalizeLabel } from "@/domain/form-field-mapping";
-import { checkFixValues, inlineFix, INLINE_TEXT_MAX, INLINE_VALUES_MAX } from "@/domain/inline-fix";
+import { answerFix, checkFixValues, INLINE_TEXT_MAX, INLINE_VALUES_MAX } from "@/domain/inline-fix";
 import { learnedKindSchema } from "@/domain/learned-answers";
 import { getRedis } from "@/lib/queue-server";
 import { controlInputRecent } from "@/lib/redis";
@@ -25,11 +25,11 @@ const inputSchema = z.object({
 export type InlineFixResult = { ok: true; saved: boolean; at: string } | { ok: false; error: string };
 
 const BUSY = "You're typing in the browser — try again in a moment";
-const GONE = "That field isn't waiting for you any more.";
+const GONE = "That field can't be answered here any more.";
 const INVALID = "Check the answer and try again.";
 
 /**
- * One answer for one "Needs you" field. The field's kind and options come from the saved report, never the browser.
+ * One answer for one "Needs you" field, or a change to one already answered. The field's kind and options come from the saved report, never the browser.
  * Waiting run: the worker is asked to fill it (FILL_FIELD). Prepared application: saved for "Open & finish".
  */
 export async function submitInlineFixAction(applicationId: string, label: string, values: string[]): Promise<InlineFixResult> {
@@ -63,7 +63,7 @@ export async function submitInlineFixAction(applicationId: string, label: string
   const { needsYou, ai, filled, autoAck, skipped } = report.view;
   const entries = [...needsYou, ...ai, ...filled, ...autoAck, ...skipped];
   const entry = entries.find((e) => e.label === input.data.label);
-  const fix = entry ? inlineFix(entry, entries) : null;
+  const fix = entry ? answerFix(entry, entries) : null;
   if (!entry || !fix) return { ok: false, error: GONE };
   const checked = checkFixValues(fix, input.data.values);
   if (!checked) return { ok: false, error: INVALID };
@@ -80,7 +80,7 @@ export async function getInlineFixStateAction(applicationId: string, label: stri
   if (!id.success) return "PENDING";
   const report = await getRunReport(db, userId, id.data, reportKeyring());
   if (!report?.readable) return "PENDING";
-  const { needsYou, filled, skipped } = report.view;
-  const mark = [...needsYou, ...filled, ...skipped].find((e) => e.label === label && e.fix?.at === at)?.fix;
+  const { needsYou, ai, filled, skipped } = report.view;
+  const mark = [...needsYou, ...ai, ...filled, ...skipped].find((e) => e.label === label && e.fix?.at === at)?.fix;
   return mark && mark.state !== "SAVED" ? mark.state : "PENDING";
 }

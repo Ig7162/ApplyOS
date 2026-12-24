@@ -2,7 +2,7 @@
 
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { failureWording } from "@/domain/failure-wording";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import type RFBType from "@novnc/novnc";
 import {
@@ -11,6 +11,8 @@ import {
   sendRunSignalAction,
   type LiveStatus,
 } from "@/app/applications/[id]/live/actions";
+import { LiveScreen } from "@/components/live/live-screen";
+import { PasteText } from "@/components/live/paste-text";
 import { RemoteKeyboard } from "@/components/live/remote-keyboard";
 import { RunTheater } from "@/components/live/run-theater";
 import { RunTimelinePanel } from "@/components/live/run-timeline";
@@ -19,6 +21,7 @@ import { buttonClass } from "@/components/ui/button";
 import { TabSection, Tabs } from "@/components/ui/tabs";
 import { canDisconnect, cancelButton, dropConnection, handoffLine } from "@/lib/live-controls";
 import { isLiveStatus, reconnectDelayMs, shouldAutoConnect, type LiveConn } from "@/lib/live-reconnect";
+import { connectionPill, INITIAL_VIEW, viewReducer, zoomSettings } from "@/lib/live-view-state";
 
 const TERMINAL = new Set(["SUBMITTED", "FAILED"]);
 const btn = buttonClass("secondary");
@@ -43,13 +46,15 @@ const REASONS: Record<string, string> = {
 const EXHAUSTED = "Could not reach the live view. Click Reconnect to try again.";
 const UNEXPECTED_CLOSE = "Connection closed by the server (the run may have changed state).";
 
-export function LiveViewer({ applicationId, initial, preparedAction, demo }: {
+export function LiveViewer({ applicationId, initial, preparedAction, demo, needs }: {
   applicationId: string;
   initial: LiveStatus;
   /** "Open & finish" for a prepared application, shown in the phone's action bar. */
   preparedAction?: ReactNode;
   /** Demo mode: the live browser shows real data, so Theater is the view that opens. */
   demo?: boolean;
+  /** What needs the user, shown between the status and the views. */
+  needs?: ReactNode;
 }) {
   const router = useRouter();
   const screen = useRef<HTMLDivElement>(null);
@@ -61,6 +66,9 @@ export function LiveViewer({ applicationId, initial, preparedAction, demo }: {
   const [busy, setBusy] = useState(false);
   const [autoPending, setAutoPending] = useState(false);
   const [cancelSent, setCancelSent] = useState(false);
+  const [view, dispatch] = useReducer(viewReducer, INITIAL_VIEW);
+  const [wasConnected, setWasConnected] = useState(false);
+  const zoomRef = useRef(view.zoom);
 
   // Refs mirror state for timers and async callbacks, which must not read stale closures.
   const mounted = useRef(true);
@@ -239,7 +247,7 @@ export function LiveViewer({ applicationId, initial, preparedAction, demo }: {
         }
         // Token goes in the WebSocket subprotocol, never the URL.
         const r = new RFB(screen.current, res.url, { wsProtocols: ["binary", `applyos.token.${res.token}`] });
-        r.scaleViewport = true;
+        Object.assign(r, zoomSettings(zoomRef.current));
         r.background = "#111";
         // The gateway enforces input rules; viewOnly is only a UI affordance.
         r.viewOnly = res.scope !== "CONTROL";
@@ -248,6 +256,7 @@ export function LiveViewer({ applicationId, initial, preparedAction, demo }: {
           inFlight.current = false;
           attempts.current = 0;
           updateConn("connected");
+          setWasConnected(true);
           setBusy(false);
           setAutoPending(false);
           setMessage(null);
@@ -280,6 +289,11 @@ export function LiveViewer({ applicationId, initial, preparedAction, demo }: {
       setScope("VIEW");
     }
   }, [status.status, scope]);
+
+  useEffect(() => {
+    zoomRef.current = view.zoom;
+    if (rfb.current) Object.assign(rfb.current, zoomSettings(view.zoom));
+  }, [view.zoom]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -341,6 +355,8 @@ export function LiveViewer({ applicationId, initial, preparedAction, demo }: {
   const cancel = cancelButton({ status: status.status, cancelling: cancelSent || status.cancelRequested === true });
   // A prepared application has no browser: no run controls and no empty viewer, only its history and "Open & finish".
   const parked = status.status === "FAILED" && status.failureCode === "PREPARED";
+  const controlling = awaiting && conn === "connected" && scope === "CONTROL";
+  const sendKey = (keysym: number) => rfb.current?.sendKey(keysym, null);
 
   return (
     <div className="flex flex-col gap-4">
@@ -361,8 +377,9 @@ export function LiveViewer({ applicationId, initial, preparedAction, demo }: {
           </span>
         ) : null}
         {status.status === "FAILED" && status.failureCode !== "PREPARED" ? <span>Failed: {status.failureCode === "SUBMIT_UNKNOWN" ? SUBMIT_UNKNOWN_MESSAGE : failureWording(status.failureCode ?? "unknown")}</span> : null}
-        {conn === "connected" ? <span className="font-medium text-link">Live ({scope === "CONTROL" ? "you are in control" : "view only"})</span> : null}
       </div>
+
+      {parked ? needs : null}
 
       {/* On a phone this is a bar fixed to the bottom of the screen; the page leaves room for it. */}
       {parked ? (
@@ -401,6 +418,8 @@ export function LiveViewer({ applicationId, initial, preparedAction, demo }: {
 
       {message ? <p role="status" className="text-sm text-muted">{message}</p> : null}
 
+      {needs}
+
       {/* Every view stays mounted, so switching never drops the live connection. */}
       <Tabs label="Run views" tabs={demo ? DEMO_VIEWS : VIEWS}>
         <TabSection tab="browser" className="flex flex-col gap-3 pt-4">
@@ -414,22 +433,20 @@ export function LiveViewer({ applicationId, initial, preparedAction, demo }: {
               <button type="button" className={btn} onClick={userDisconnect}>Disconnect</button>
             ) : null}
           </div>
-          {autoPending && !message && conn !== "connected" && live ? (
-            <p role="status" className="text-sm text-muted">Connecting to the live view…</p>
-          ) : null}
           {demo ? (
             <p role="alert" className="rounded-xl bg-warn px-4 py-3 text-sm font-semibold text-warn-ink">
               Demo mode: the live browser shows real data — use Theater view
             </p>
           ) : null}
-          <div
-            ref={screen}
-            className="aspect-[16/10] w-full overflow-hidden rounded-2xl border border-line-strong bg-[#111]"
-            aria-label="Live browser"
-          />
-          {awaiting && conn === "connected" && scope === "CONTROL" ? (
-            <RemoteKeyboard send={(keysym) => rfb.current?.sendKey(keysym, null)} />
-          ) : null}
+          <LiveScreen
+            screenRef={screen}
+            view={view}
+            dispatch={dispatch}
+            pill={live ? connectionPill({ conn, retrying: autoPending, wasConnected, scope }) : null}
+            tools={controlling ? <PasteText send={sendKey} /> : null}
+          >
+            {controlling ? <RemoteKeyboard send={sendKey} /> : null}
+          </LiveScreen>
           {live ? (
             <p className="text-xs text-muted">
               Automation pauses while you act, and CAPTCHAs are never solved for you. Click “I&apos;m done, resume” when finished.

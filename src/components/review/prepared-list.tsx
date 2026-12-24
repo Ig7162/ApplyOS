@@ -1,5 +1,7 @@
+import type { ReactNode } from "react";
 import { discardPreparedAction, openPreparedAction } from "@/app/review/actions";
 import { Button } from "@/components/ui/button";
+import { MoreList } from "@/components/ui/more-list";
 import { cardClass } from "@/components/ui/card";
 import type { PreparedItem } from "@/db/prepared";
 import { formatWait } from "@/domain/wait-time";
@@ -57,22 +59,29 @@ export function PreparedDetails({ item, now }: { item: PreparedItem; now: Date }
   );
 }
 
-export function PreparedList({ items, now }: { items: readonly PreparedItem[]; now: Date }) {
+export function PreparedList({ items, now, prompts }: {
+  items: readonly PreparedItem[];
+  now: Date;
+  /** Shown inside a row: the Workday account question. */
+  prompts?: ReadonlyMap<string, ReactNode>;
+}) {
   if (items.length === 0) return null;
   return (
     <section className="flex flex-col gap-3">
       <h2 className="text-lg font-semibold">Prepared ({items.length})</h2>
-      <ul className={`${cardClass} flex flex-col divide-y divide-line py-1`}>
-        {items.map((item) => (
+      <MoreList
+        className={`${cardClass} flex flex-col divide-y divide-line py-1`}
+        items={items.map((item) => (
           <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
             <div className="flex min-w-0 flex-col">
               <span className="font-medium">{item.role} at {item.company}</span>
               <PreparedDetails item={item} now={now} />
             </div>
             <PreparedActions id={item.id} />
+            {prompts?.get(item.id)}
           </li>
         ))}
-      </ul>
+      />
     </section>
   );
 }

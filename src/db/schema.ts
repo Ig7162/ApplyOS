@@ -15,6 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { LetterContent, LetterLint } from "../domain/cover-letter";
 import type { OutcomeStage } from "../domain/outcomes";
 import type { OvernightSource } from "../domain/overnight";
 import type { SkillPlanStatus, StoredPlan } from "../domain/skill-plan";
@@ -807,6 +808,12 @@ export const userSettings = pgTable(
     tailorResume: boolean("tailor_resume").notNull().default(false),
     /** Opt-in: a run writes the tailored resume and uploads it without the user reading it. Needs tailorResume. */
     tailorAutoUse: boolean("tailor_auto_use").notNull().default(false),
+    /** Cover letters (domain/cover-letter.ts): off | when_required | always_when_offered. */
+    coverLetterMode: text("cover_letter_mode").notNull().default("when_required"),
+    /** Opt-in: a letter with no finding at all is used without the user reading it. */
+    coverLetterAutoUse: boolean("cover_letter_auto_use").notNull().default(false),
+    coverLetterIncludeLinks: boolean("cover_letter_include_links").notNull().default(false),
+    coverLetterIncludeContact: boolean("cover_letter_include_contact").notNull().default(false),
     /** Real-time feed opt-ins: both off until the user turns them on. */
     feedEmailAlerts: boolean("feed_email_alerts").notNull().default(false),
     autoQueue: boolean("auto_queue").notNull().default(false),
@@ -851,6 +858,7 @@ export const userSettings = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    check("user_settings_cover_letter_mode", sql`${t.coverLetterMode} in ('off', 'when_required', 'always_when_offered')`),
     check("user_settings_park_after_range", sql`${t.parkAfterMinutes} between 2 and 60`),
     check("user_settings_free_slot_range", sql`${t.freeSlotAfterMinutes} between 0 and 30`),
     check("user_settings_daily_run_cap_range", sql`${t.dailyRunCap} between 1 and 100`),
@@ -1004,6 +1012,40 @@ export const tailoredResumes = pgTable(
   (t) => [
     index("tailored_resumes_app_idx").on(t.userId, t.applicationId, t.createdAt.desc()),
     uniqueIndex("tailored_resumes_one_approved_uq").on(t.applicationId).where(sql`${t.status} = 'APPROVED'`),
+  ],
+);
+
+export const coverLetterStatus = pgEnum("cover_letter_status", ["DRAFT", "APPROVED", "REJECTED"]);
+
+/** One cover letter per application (domain/cover-letter.ts). `content` is personal data: never log it. */
+export const coverLetters = pgTable(
+  "cover_letters",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    applicationId: uuid("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    status: coverLetterStatus("status").notNull().default("DRAFT"),
+    /** Null until the first draft is written. Validate with letterContentSchema / letterLintSchema. */
+    content: jsonb("content").$type<LetterContent>(),
+    lint: jsonb("lint").$type<LetterLint>(),
+    autoApproved: boolean("auto_approved").notNull().default(false),
+    /** Bumped by every change to the text or status: edits and approval are compare-and-swap on it. */
+    version: integer("version").notNull().default(0),
+    /** QUEUED while being written, a short failure code after one, else null. */
+    generation: text("generation"),
+    /** How the letter got on the form: SENDING, ON_FORM, WAITING, FAILED or BUSY. */
+    formState: text("form_state"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("cover_letters_application_uq").on(t.applicationId),
+    index("cover_letters_user_idx").on(t.userId),
+    check("cover_letters_approved_has_content", sql`${t.status} <> 'APPROVED' or ${t.content} is not null`),
   ],
 );
 

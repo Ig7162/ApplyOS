@@ -29,15 +29,14 @@ async function OutreachContent() {
       <GenerateDraftForm
         enabled={Boolean(env.ANTHROPIC_API_KEY)}
         fetchEnabled={env.JOB_POSTING_FETCH}
+        defaultOpen={drafts.length === 0 && Boolean(env.ANTHROPIC_API_KEY)}
         applications={applications.map((a) => ({ id: a.id, label: `${a.role} at ${a.company}` }))}
       />
       <ManualDraftForm
-        defaultOpen={!env.ANTHROPIC_API_KEY}
+        defaultOpen={!env.ANTHROPIC_API_KEY && drafts.length === 0}
         applications={applications.map((a) => ({ id: a.id, label: `${a.role} at ${a.company}` }))}
       />
-      <p className="text-sm text-muted">
-        Editing an approved draft clears the approval, so what goes out is always the version you approved.
-      </p>
+      {drafts.length > 0 ? <p className="text-sm text-muted">Editing an approved draft clears its approval.</p> : null}
       {drafts.length === 0 ? (
         <EmptyState title="No drafts yet." />
       ) : (

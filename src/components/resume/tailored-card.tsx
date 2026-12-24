@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import type { ApplicationStatus } from "@/db/schema";
 import { NO_JOB_DESCRIPTION, PHASE_LABELS, stateLine, tailorFailureMessage, tailorPhase, type CardState, type Generation, type TailorPhase } from "@/domain/tailored-card-state";
 import type { Proposal } from "@/lib/rewrite-proposals";
@@ -99,12 +99,15 @@ export function TailoredCard(props: TailoredCardProps) {
   const failed = generation.kind === "failed" ? generation.code : null;
 
   return (
-    <section id="tailored-resume" aria-labelledby="tailored-title" className={`${cardClass} flex scroll-mt-4 flex-col gap-4`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="tailored-title" className="text-lg font-semibold">Tailored resume</h2>
-        <Badge variant={BADGE[phase]}>{PHASE_LABELS[phase]}</Badge>
-      </div>
-      <p role="status" className="text-sm">{stateLine({ phase, card, status: appStatus, resumeUsed, autoUsed: props.autoUsed, fallback: props.fallback })}</p>
+    <FeatureCard
+      collapsible
+      // Open when there is something to do or watch.
+      defaultOpen={phase === "ready" || phase === "failed" || phase === "writing"}
+      id="tailored-resume"
+      title="Tailored resume"
+      badge={<Badge variant={BADGE[phase]}>{PHASE_LABELS[phase]}</Badge>}
+      status={<span role="status">{stateLine({ phase, card, status: appStatus, resumeUsed, autoUsed: props.autoUsed, fallback: props.fallback })}</span>}
+    >
       <JobContext job={props.job} draft={draft} hasPosting={props.hasPosting} />
       {phase !== "writing" && failed ? <p role="alert" className="text-sm font-medium text-danger-ink">{tailorFailureMessage(failed)}</p> : null}
 
@@ -125,6 +128,6 @@ export function TailoredCard(props: TailoredCardProps) {
       {draft && phase !== "writing" && phase !== "submitted" ? (
         <WriteForm applicationId={applicationId} label={failed ? "Try again" : "Write a new draft"} variant="secondary" hasPosting={props.hasPosting} />
       ) : null}
-    </section>
+    </FeatureCard>
   );
 }

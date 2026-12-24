@@ -65,7 +65,8 @@ export class WorkdayActor extends GenericActor {
       return null;
     };
     if (w.widget === "dropdown") return this.pickDropdown(selector, choose);
-    const queries = searchQueries(wanted, extra.alt ?? []).slice(0, MAX_QUERIES);
+    // Last, the unsearched list: its categories ("Job Board") are not found by searching.
+    const queries = [...searchQueries(wanted, extra.alt ?? []).slice(0, MAX_QUERIES), ""];
     // An unsearched prompt shows only its first few options: a looser candidate ("Job Board") is not taken from that
     // list before the better one has been searched for.
     const allowed = (query: string) => {

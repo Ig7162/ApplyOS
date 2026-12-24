@@ -18,7 +18,7 @@ export const MORE_LINKS: readonly { label: string; href: string }[] = [
   { label: "Skills", href: "/skills" },
   { label: "ATS mirror", href: "/ats-mirror" },
   { label: "Portfolio", href: "/portfolio" },
-  { label: "Phone app", href: "/profile?tab=automation" },
+  { label: "Phone app", href: "/profile?tab=automation#phone" },
 ];
 
 export const activeSection = (pathname: string): SectionId | null =>

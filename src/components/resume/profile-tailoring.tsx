@@ -4,6 +4,8 @@ import { cardClass } from "@/components/ui/card";
 import { TabButton } from "@/components/ui/tabs";
 import { db } from "@/db";
 import { getProfileFacts, isTailorAutoUse, isTailoringEnabled, listTailored } from "@/db/tailored-resumes";
+import { getCoverSettings } from "@/db/cover-letters";
+import { CoverLetterSettings } from "@/components/cover-letter/cover-letter-settings";
 import { workKey } from "@/domain/resume-facts";
 import { hasNumber } from "@/domain/resume-numbers";
 import { FactsForm } from "./facts-form";
@@ -39,7 +41,7 @@ export async function ProjectList({ userId }: { userId: string }) {
  * `userId` must come from verifySession().
  */
 export async function ProfileTailoring({ userId, upload }: { userId: string; upload: React.ReactNode }) {
-  const [enabled, autoUse, profile, tailored] = await Promise.all([isTailoringEnabled(db, userId), isTailorAutoUse(db, userId), getProfileFacts(db, userId), listTailored(db, userId)]);
+  const [coverSettings, enabled, autoUse, profile, tailored] = await Promise.all([getCoverSettings(db, userId), isTailoringEnabled(db, userId), isTailorAutoUse(db, userId), getProfileFacts(db, userId), listTailored(db, userId)]);
   const work = (profile?.work ?? []).map((w) => {
     const key = workKey(w);
     const saved = profile?.facts.work.find((f) => f.key === key);
@@ -71,6 +73,7 @@ export async function ProfileTailoring({ userId, upload }: { userId: string; upl
 
       <div className="flex min-w-0 flex-col gap-4">
         <TailorSettings enabled={enabled} autoUse={autoUse} />
+        <CoverLetterSettings settings={coverSettings} />
         <section aria-labelledby="tailored-list-title" className={`${cardClass} flex flex-col gap-3`}>
           <h2 id="tailored-list-title" className={h2}>Recent tailored resumes</h2>
           {tailored.length === 0 ? <p className="text-sm text-muted">None yet. Open an application and choose Tailor resume, or switch tailoring on above.</p> : null}

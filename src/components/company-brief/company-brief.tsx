@@ -3,7 +3,7 @@
 import { useEffect, useState, useTransition, type ReactNode } from "react";
 import { generateBriefAction, readBriefAction } from "@/app/applications/company-brief-actions";
 import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import type { BriefView } from "@/lib/company-brief-service";
 
 const FAILURES: Readonly<Record<string, string>> = {
@@ -47,14 +47,19 @@ export function CompanyBrief({ applicationId, initial }: { applicationId: string
   const { company, role } = view;
   const sources = [...new Set([...(company?.sources ?? []), ...(role?.sources ?? [])])];
 
+  const status = queued ? "Reading public pages…" : view.state === "FAILED" ? "Could not be generated" : role || company ? "Ready · from public pages" : "Not generated yet";
+
   return (
-    <section aria-label="Company brief" className={`${cardClass} flex flex-col gap-4`}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">Company brief</h2>
-        <Button onClick={generate} disabled={pending || queued}>
+    <FeatureCard
+      collapsible
+      title="Company brief"
+      status={status}
+      action={
+        <Button variant={role || company ? "secondary" : "primary"} onClick={generate} disabled={pending || queued}>
           {queued ? "Reading public pages…" : role ? "Regenerate" : company ? "Add role notes" : "Generate brief"}
         </Button>
-      </div>
+      }
+    >
       <p role="status" className="sr-only">{queued ? "Generating the company brief" : view.state === "DONE" ? "Company brief ready" : ""}</p>
       {view.state === "FAILED" ? (
         <p role="alert" className="text-sm text-danger-ink">{FAILURES[view.code ?? ""] ?? "The brief could not be generated. Try again."}</p>
@@ -85,7 +90,7 @@ export function CompanyBrief({ applicationId, initial }: { applicationId: string
         </Section>
       ) : null}
       {sources.length ? <p className="text-sm text-muted">Sources used: {sources.join(", ")}</p> : null}
-      <p className="text-sm text-muted">Based on public pages; may be incomplete or out of date. Check anything before you repeat it.</p>
-    </section>
+      <p className="text-sm text-muted">From public pages; may be incomplete or out of date. Check before you repeat it.</p>
+    </FeatureCard>
   );
 }

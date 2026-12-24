@@ -29,7 +29,6 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
     <main className={`${pageClass} !max-w-3xl`}>
       <PageHeader title="Batch review" actions={<Link href="/review" className={buttonClass("secondary")}>Back to Review</Link>} />
       <AutoRefresh active intervalMs={10_000} />
-      <HandoffGroupsSection userId={userId} />
       <LinkTabs label="Order" active={sort} tabs={SORTS}>
         {total > cards.length ? <p className="text-xs text-muted">{cards.length} of {total} are loaded.</p> : null}
         <BatchDeck
@@ -37,6 +36,7 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
           cards={cards.map((c) => ({ id: c.id, kind: c.kind, name: `${c.role} at ${c.company}`, body: <BatchCardBody card={c} now={now} /> }))}
         />
       </LinkTabs>
+      <HandoffGroupsSection userId={userId} />
     </main>
   );
 }

@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Explain, FeatureCard } from "@/components/ui/feature-card";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { ProgressBar } from "@/components/ui/progress-bar";
@@ -26,8 +27,7 @@ const percent = (r: number) => Math.round(r * 100);
 
 function Rates({ title, rows }: { title: string; rows: Array<Rate & { name: string }> }) {
   return (
-    <section className={card}>
-      <h2 className={h2}>{title}</h2>
+    <FeatureCard collapsible title={title} status="Submission rate">
       <ul className="flex flex-col gap-3 text-sm">
         {rows.map((r) => (
           <li key={r.name} className="flex flex-col gap-1">
@@ -39,7 +39,7 @@ function Rates({ title, rows }: { title: string; rows: Array<Rate & { name: stri
           </li>
         ))}
       </ul>
-    </section>
+    </FeatureCard>
   );
 }
 
@@ -62,11 +62,6 @@ async function InsightsContent({ searchParams }: { searchParams: PageProps<"/ins
   const text = (await loadDemo(db, userId)).mask(shareText(summary));
   return (
     <>
-      <p className="text-sm text-muted">
-        {note}
-        {a.fields.approximate > 0 ? ` Field counts for ${a.fields.approximate} older ${a.fields.approximate === 1 ? "application are" : "applications are"} approximate.` : ""}
-      </p>
-
       <dl className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
         <StatCard label="Applications started" value={a.totals.applications} tone="active" />
         <StatCard label={`Submitted (${a.totals.submitted})`} value={`${percent(a.totals.rate)}%`} tone="submitted" />
@@ -92,14 +87,10 @@ async function InsightsContent({ searchParams }: { searchParams: PageProps<"/ins
         <WeeklyChart weeks={recentWeeks(a.weekly, new Date())} />
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className={card}>
-          <h2 className={h2}>Fields: automatic vs you</h2>
-          {a.fields.autoPct === null ? (
-            <p className="text-sm text-muted">No recorded fields yet.</p>
-          ) : (
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        <FeatureCard collapsible title="Fields: automatic vs you" status={a.fields.autoPct === null ? "No recorded fields yet" : `${a.fields.autoPct}% automatic`}>
+          {a.fields.autoPct === null ? null : (
             <>
-              <p className="font-heading text-3xl font-semibold">{a.fields.autoPct}% automatic</p>
               <ProgressBar label="Share of fields filled automatically" value={a.fields.autoPct} />
               <p className="text-sm text-muted">
                 {a.fields.automatic} filled for you, {a.fields.byYou} by you, across {a.fields.measured} {a.fields.measured === 1 ? "application" : "applications"}.
@@ -109,28 +100,21 @@ async function InsightsContent({ searchParams }: { searchParams: PageProps<"/ins
           {a.referrals ? (
             <p className="text-sm">Referral asks: {a.referrals.sent} sent, {a.referrals.replied} replied, {a.referrals.referred} referred you.</p>
           ) : null}
-        </section>
+        </FeatureCard>
 
-        <section className={card}>
-          <div className="flex items-center justify-between gap-2">
-            <h2 className={h2}>Time saved</h2>
-            <Badge variant="needs-you">Estimate</Badge>
-          </div>
-          <p className="font-heading text-3xl font-semibold">About {time.hoursSaved} hours</p>
+        <FeatureCard collapsible title="Time saved" status={`About ${time.hoursSaved} hours`} badge={<Badge variant="needs-you">Estimate</Badge>}>
           <p className="text-sm text-muted">
             {time.assumptions.description} Counted: {time.applicationsCounted} {time.applicationsCounted === 1 ? "application" : "applications"};
             by hand about {time.estimatedManualHours} h, your waiting time {time.yourHours} h.
           </p>
           <AssumptionsForm secondsPerField={time.assumptions.secondsPerField} overheadSeconds={time.assumptions.overheadSeconds} />
-        </section>
+        </FeatureCard>
 
         <Rates title="By application system" rows={a.byAts.map((r) => ({ ...r, name: ATS[r.ats] ?? r.ats }))} />
         <Rates title="By resume" rows={a.byResume.map((r) => ({ ...r, name: r.resume === "tailored" ? "Tailored resume" : "Original resume" }))} />
       </div>
 
-      <section className={card} id="share">
-        <h2 className={h2}>Shareable summary</h2>
-        <p className="text-sm text-muted">Totals only. Nothing is posted anywhere; copy it yourself.</p>
+      <FeatureCard collapsible defaultOpen={includeCompanies} id="share" title="Shareable summary" status="Totals only · nothing is posted; copy it yourself">
         <form method="get" action="/insights#share" className="flex flex-wrap items-center gap-3 text-sm">
           <label className="flex min-h-11 items-center gap-2">
             <input type="checkbox" name="companies" value="1" defaultChecked={includeCompanies} />
@@ -140,7 +124,13 @@ async function InsightsContent({ searchParams }: { searchParams: PageProps<"/ins
         </form>
         <pre className="whitespace-pre-wrap break-words rounded-[10px] bg-soft p-4 font-sans text-sm">{text}</pre>
         <CopyText key={text} text={text} label="Copy summary" />
-      </section>
+      </FeatureCard>
+      <Explain label="About these numbers">
+        <p>
+          {note}
+          {a.fields.approximate > 0 ? ` Field counts for ${a.fields.approximate} older ${a.fields.approximate === 1 ? "application are" : "applications are"} approximate.` : ""}
+        </p>
+      </Explain>
     </>
   );
 }
@@ -148,7 +138,7 @@ async function InsightsContent({ searchParams }: { searchParams: PageProps<"/ins
 export default function InsightsPage({ searchParams }: PageProps<"/insights">) {
   return (
     <main className={pageClass}>
-      <PageHeader title="Insights" subtitle="Your applications in numbers. Only you can see this page." />
+      <PageHeader title="Insights" subtitle="Your applications in numbers. Only you can see this." />
       <Suspense fallback={<PageSkeleton />}>
         <InsightsContent searchParams={searchParams} />
       </Suspense>

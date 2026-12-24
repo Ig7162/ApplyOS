@@ -4,6 +4,7 @@ import { PageSkeleton } from "@/components/page-skeleton";
 import { CompanyPlanForm, MakePlanForm } from "@/components/skills/plan-forms";
 import { cardClass } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Explain, FeatureCard } from "@/components/ui/feature-card";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { db } from "@/db";
@@ -54,21 +55,18 @@ async function SkillsContent({ searchParams }: { searchParams: Promise<Record<st
         </ul>
       )}
       {report ? (
-        <p className="text-sm text-muted">
-          Good = fit {GOOD_FIT} or higher, strong = {report.threshold} or higher, over your open matches from the last {MATCH_WINDOW_DAYS} days.
-        </p>
+        <Explain label="What counts as a good match?">
+          <p>Good = fit {GOOD_FIT} or higher, strong = {report.threshold} or higher, over your open matches from the last {MATCH_WINDOW_DAYS} days.</p>
+        </Explain>
       ) : null}
       {report && choices.length > 0 ? (
-        <section id="company" aria-labelledby="company-title" className={`${cardClass} flex flex-col gap-3`}>
-          <h2 id="company-title" className="text-lg font-semibold">Build it for a company</h2>
-          <p className="text-sm text-muted">A project near what they build, from the brief or posting already saved.</p>
+        <FeatureCard collapsible defaultOpen={selected !== ""} id="company" title="Build it for a company" status="A project near what one company builds">
           <CompanyPlanForm choices={choices} skills={report.gaps.map((g) => g.skill)} selected={selected} />
-        </section>
+        </FeatureCard>
       ) : null}
       {plans.length > 0 ? (
-        <section aria-labelledby="plans" className={cardClass}>
-          <h2 id="plans" className="text-lg font-semibold">Your plans</h2>
-          <ul className="mt-2">
+        <FeatureCard collapsible title="Your plans" status={`${plans.length} ${plans.length === 1 ? "plan" : "plans"} · ${plans.filter((p) => p.status === "IN_PROGRESS").length} in progress`}>
+          <ul>
             {plans.map((p) => (
               <li key={p.id}>
                 <Link href={`/skills/${p.id}`} className="tap text-sm text-link underline">{p.skill}: {p.plan.idea.title}</Link>
@@ -76,7 +74,7 @@ async function SkillsContent({ searchParams }: { searchParams: Promise<Record<st
               </li>
             ))}
           </ul>
-        </section>
+        </FeatureCard>
       ) : null}
     </>
   );
@@ -85,7 +83,7 @@ async function SkillsContent({ searchParams }: { searchParams: Promise<Record<st
 export default function SkillsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   return (
     <main className={pageClass}>
-      <PageHeader title="Skills" subtitle="What blocks the most good jobs, and a weekend project to earn it." />
+      <PageHeader title="Skills" subtitle="Skills that block good jobs, and a weekend project for each." />
       <Suspense fallback={<PageSkeleton />}>
         <SkillsContent searchParams={searchParams} />
       </Suspense>

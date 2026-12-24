@@ -41,12 +41,19 @@ export const WORKDAY_STATUS_LABEL: Readonly<Record<WorkdayAccountStatus, string>
   NEEDS_USER: "Needs you",
 };
 
+/** Starts every "the last step of the account is yours" handoff; the push and the card single it out by this. */
+const FINISH_PREFIX = "Almost done: ";
+export const isWorkdayFinishDetail = (detail: string | null | undefined): detail is string => detail?.startsWith(FINISH_PREFIX) === true;
+
+const form = (company: string | undefined): string => (company?.trim() ? `${company.trim()}'s form` : "The Workday form");
+const VERIFY_THEN_RESUME = "Then open the email Workday sends, verify it, and press Resume.";
+
 export const WORKDAY_MESSAGES = {
   approve: "This employer needs a Workday account. Choose whether ApplyOS creates it, or sign in yourself and press I'm done, resume.",
   saved: "Sign in with the account ApplyOS saved, or sign in yourself and press I'm done, resume.",
   verify: "Check your email to verify the Workday account, then press Resume.",
-  finishCaptcha: "The page has a CAPTCHA. Solve it and press Create Account yourself, verify the email Workday sends, then press Resume.",
-  finishTerms: "The site asks you to accept its terms. Tick the box and press Create Account yourself, verify the email Workday sends, then press Resume.",
+  finishCaptcha: (company?: string) => `${FINISH_PREFIX}${form(company)} has a CAPTCHA. Solve it and press Create Account. ${VERIFY_THEN_RESUME}`,
+  finishTerms: (company?: string) => `${FINISH_PREFIX}${form(company)} needs you to tick the terms box and press Create Account. ${VERIFY_THEN_RESUME}`,
   exists: "Workday says an account with this email already exists. Sign in yourself (or reset its password), then press I'm done, resume.",
   rejected: "Workday did not accept the new account. Create it or sign in yourself, then press I'm done, resume.",
   signInFailed: "Signing in with the saved account did not work. Sign in yourself, then press I'm done, resume.",

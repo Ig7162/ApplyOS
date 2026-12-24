@@ -3,14 +3,13 @@
 import { useActionState } from "react";
 import { saveParkAfterAction, type ParkFormState } from "@/app/profile/park-actions";
 import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { fieldClass } from "@/components/ui/field";
 
 export function ParkAfterForm({ minutes, freeSlotMinutes }: { minutes: number; freeSlotMinutes: number }) {
   const [state, action, pending] = useActionState<ParkFormState, FormData>(saveParkAfterAction, {});
   return (
-    <section aria-labelledby="park-title" className={`${cardClass} flex flex-col gap-4`}>
-      <h2 id="park-title" className="text-lg font-semibold">When you are away</h2>
+    <FeatureCard collapsible level={3} title="When you are away" status={`Saves a form after ${minutes} min · ${freeSlotMinutes > 0 ? `frees the slot after ${freeSlotMinutes} min` : "never frees the slot early"}`}>
       <form action={action} className="flex flex-col gap-3">
         <label className="flex flex-wrap items-center gap-2 text-sm">
           Save a filled form for later after
@@ -28,6 +27,6 @@ export function ParkAfterForm({ minutes, freeSlotMinutes }: { minutes: number; f
         {state.error ? <p role="alert" className="text-sm text-danger-ink">{state.error}</p> : null}
         {state.ok ? <p role="status" className="text-sm text-link">Saved.</p> : null}
       </form>
-    </section>
+    </FeatureCard>
   );
 }

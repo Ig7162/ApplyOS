@@ -1,5 +1,6 @@
 import type { RunReport } from "@/db/run-reports";
 import { formatReportCounts, requiredLeft, reviewSections, type FillReportEntry } from "@/domain/fill-report";
+import { ChangeControl } from "./change-control";
 import { CopyButton } from "./copy-button";
 import { inlineFix } from "@/domain/inline-fix";
 import { BUSY_NOTE, FAILED_NOTE, InlineFixForm } from "./inline-fix";
@@ -19,48 +20,64 @@ const SOURCES: Record<FillReportEntry["source"], string> = {
   none: "",
 };
 
-function Section({ title, entries, children, danger }: { title: string; entries: FillReportEntry[]; children: (e: FillReportEntry) => React.ReactNode; danger?: boolean }) {
+function Section({ title, entries, children, danger, collapsed }: { title: string; entries: FillReportEntry[]; children: (e: FillReportEntry) => React.ReactNode; danger?: boolean; collapsed?: boolean }) {
   if (entries.length === 0) return null;
+  const items = (
+    <ul className={list}>
+      {entries.map((e, i) => (
+        // Keyed by label (not place), so a half-typed answer stays with its field when the list changes.
+        <li key={`${e.label}-${entries.slice(0, i).filter((x) => x.label === e.label).length}`} className="flex flex-col gap-1 p-3">
+          {children(e)}
+        </li>
+      ))}
+    </ul>
+  );
   return (
-    <section aria-label={title} className="flex flex-col gap-2">
-      <h3 className={`${heading} ${danger ? "text-danger-ink" : ""}`}>{title}</h3>
-      <ul className={list}>
-        {entries.map((e, i) => (
-          // Keyed by label (not place), so a half-typed answer stays with its field when the list changes.
-          <li key={`${e.label}-${entries.slice(0, i).filter((x) => x.label === e.label).length}`} className="flex flex-col gap-1 p-3">
-            {children(e)}
-          </li>
-        ))}
-      </ul>
+    <section aria-label={title} className="flex flex-col gap-2 text-sm">
+      {collapsed ? (
+        // Opens by itself once an inline fix lands here, so the result is seen.
+        <details open={entries.some((e) => e.fix) || undefined}>
+          <summary className={`${heading} cursor-pointer py-3`}>{title} ({entries.length})</summary>
+          {items}
+        </details>
+      ) : (
+        <>
+          <h3 className={`${heading} ${danger ? "text-danger-ink" : ""}`}>{title}</h3>
+          {items}
+        </>
+      )}
     </section>
   );
 }
 
 /** What the run filled, to read before pressing Submit. Server-rendered from an owner-scoped load. */
 export function ReviewPanel({
-  report, awaiting, submitted = false, fix,
+  report, awaiting, submitted = false, fix, bare = false,
 }: {
   report: RunReport | null;
   awaiting: boolean;
   submitted?: boolean;
   /** Offers inline fixes: the run is waiting for the user, or the application is prepared. */
   fix?: { applicationId: string; prepared: boolean } | undefined;
+  /** Inside a card that already has the title and counts. */
+  bare?: boolean;
 }) {
   const all = report?.readable ? [...report.view.needsYou, ...report.view.ai, ...report.view.filled, ...report.view.autoAck, ...report.view.skipped] : [];
   // Saving for later needs the key; filling a live form does not.
   const offer = fix && report?.readable && (awaiting || (fix.prepared && report.valuesStored)) ? fix : null;
   const sections = report?.readable ? reviewSections(report.view) : null;
   const done = awaiting && report?.readable === true && requiredLeft(report.view) === 0;
+  if (!report) return <p className="text-sm text-muted">What was filled appears here when automation pauses or finishes.</p>;
   return (
-    <section aria-labelledby="review-title" className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="review-title" className="text-lg font-semibold">Review</h2>
-        {report ? <p className="text-sm font-medium">{formatReportCounts(report.readable ? report.view.counts : report.counts, submitted)}</p> : null}
-      </div>
+    <section aria-label="Review" className="flex flex-col gap-4">
+      {bare ? null : (
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-lg font-semibold">Review</h2>
+          <p className="text-sm font-medium">{formatReportCounts(report.readable ? report.view.counts : report.counts, submitted)}</p>
+        </div>
+      )}
       {done ? <p role="status" className="text-sm font-medium text-link">All required fields are filled — review and press Submit yourself.</p> : null}
-      {!report ? (
-        <p className={muted}>What was filled appears here when automation pauses or finishes.</p>
-      ) : !report.readable || !sections ? (
+      {!report.readable || !sections ? (
         <p className="text-sm text-danger-ink">The saved details can&apos;t be read (the encryption key changed or is missing). Check the form itself.</p>
       ) : (
         <>
@@ -107,6 +124,7 @@ export function ReviewPanel({
                 ) : (
                   <p className={muted}>Answer not saved. Read it in the form.</p>
                 )}
+                <ChangeControl entry={e} all={all} offer={offer} />
               </>
             )}
           </Section>
@@ -118,17 +136,20 @@ export function ReviewPanel({
               </p>
             )}
           </Section>
-          <Section title="Filled" entries={report.view.filled}>
+          <Section title="Filled" entries={report.view.filled} collapsed>
             {(e) => (
+              <>
               <p className="break-words">
                 <span className="font-medium">{e.label}</span> → {e.value ?? <span className={muted}>(value not shown)</span>}
                 {e.fix?.state === "FILLED" ? <span className="text-link"> · Filled ✓</span> : null}
                 {e.fix?.state === "SAVED" ? <span className="text-link"> · Saved ✓, goes in when you open it</span> : null}
                 {SOURCES[e.source] ? <span className={muted}> · {SOURCES[e.source]}</span> : null}
               </p>
+              <ChangeControl entry={e} all={all} offer={offer} />
+              </>
             )}
           </Section>
-          <Section title="Skipped (optional)" entries={sections.skipped}>
+          <Section title="Skipped (optional)" entries={sections.skipped} collapsed>
             {(e) => <p>{e.label}</p>}
           </Section>
         </>

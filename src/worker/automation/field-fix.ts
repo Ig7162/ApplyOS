@@ -14,6 +14,8 @@ export interface FixTarget {
   /** Self-ID fields are never written. */
   eeo: boolean;
   kind: string;
+  /** Takes several values, so writing adds to what is there. */
+  multi?: boolean | undefined;
   write(values: string[]): Promise<void>;
 }
 
@@ -47,6 +49,8 @@ export async function fixField(
     const matches = (await page.targets()).filter((t) => reportLabelKey(t.label) === request.label);
     const [target] = matches;
     if (matches.length !== 1 || !target || target.eeo || target.kind !== request.kind) return false;
+    // Nothing is ever unticked or removed, so an answer in a many-valued field cannot be replaced.
+    if (request.replace && (target.multi || target.kind === "checkboxes")) return false;
     await target.write(request.values);
     for (let i = 0; i < 2; i += 1) {
       const field = (await page.read()).find((f) => reportLabelKey(f.label) === request.label);

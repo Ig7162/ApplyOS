@@ -1,3 +1,4 @@
+import { cardClass } from "@/components/ui/card";
 import { db } from "@/db";
 import { listSubmissions } from "@/db/submissions";
 import { signStorageKey } from "@/lib/storage";
@@ -12,7 +13,7 @@ export async function SubmissionEvidence({ userId, applicationId }: { userId: st
     { key: row.afterKey, title: "After submitting" },
   ].flatMap((s) => (s.key ? [{ title: s.title, url: `/api/files/${signStorageKey(storageSigningSecret(), s.key, 300)}` }] : []));
   return (
-    <section aria-labelledby="submission-title" className="flex flex-col gap-3">
+    <section aria-labelledby="submission-title" className={`${cardClass} flex flex-col gap-2`}>
       <h2 id="submission-title" className="text-lg font-semibold">
         {!row.submittedAt ? "Submit was pressed, but not confirmed" : row.auto ? "Submitted automatically" : "Submitted"}
       </h2>
@@ -22,7 +23,7 @@ export async function SubmissionEvidence({ userId, applicationId }: { userId: st
       </p>
       {shots.map((s) => (
         <details key={s.title}>
-          <summary className="text-sm underline">{s.title}</summary>
+          <summary className="flex min-h-11 cursor-pointer items-center text-sm underline">{s.title}</summary>
           {/* eslint-disable-next-line @next/next/no-img-element -- a private, signed, short-lived URL */}
           <img src={s.url} alt={`Screenshot: ${s.title.toLowerCase()}`} className="mt-2 w-full border border-line" />
         </details>

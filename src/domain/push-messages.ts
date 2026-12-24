@@ -63,6 +63,11 @@ export function needsYouMessage(app: ApplicationRef): PushMessage {
   return { title: `${clip(app.company)} needs you`, body: clip(app.role), url: livePath(app.applicationId) };
 }
 
+/** The account form is filled and its last step (terms box, CAPTCHA) is the user's. */
+export function finishWorkdayMessage(app: ApplicationRef): PushMessage {
+  return { title: `${clip(app.company)}: finish the Workday account`, body: clip(app.role), url: livePath(app.applicationId) };
+}
+
 const readyPath = (applicationId: string) => `/applications/${encodeURIComponent(applicationId)}/ready`;
 
 /** The form is filled and waits for one tap. `urgent` only for a run the user marked "Do it now". */

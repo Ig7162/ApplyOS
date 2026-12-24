@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { FitRing } from "@/components/ui/fit-ring";
+import { TagRow } from "@/components/ui/tag-row";
 import type { PlaceTag } from "@/domain/job-tags";
 import type { FitReason } from "@/domain/job-match";
 
@@ -98,16 +99,20 @@ export function MatchList({ items, empty, overnight }: { items: readonly MatchIt
                   <p className="mt-0.5 text-sm text-muted">{[m.company, m.location].filter(Boolean).join(" · ")}</p>
                   <p className="text-[0.8125rem] text-muted">{m.meta}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    {m.closingSoon ? <span title={m.closingSoon}><Badge variant="needs-you">Closing soon</Badge></span> : null}
-                    {m.movesFast ? <span title={m.movesFast.title}><Badge variant="active">{m.movesFast.label}</Badge></span> : null}
-                    {m.isNew ? <Badge variant="active">New</Badge> : null}
-                    {m.startup ? <Badge variant="active">{m.startup}</Badge> : null}
-                    {m.simplify ? <Badge variant="prepared">SimplifyJobs</Badge> : null}
-                    {m.places.map((p) => <Badge key={p} variant={p === "NC" ? "submitted" : "prepared"}>{p}</Badge>)}
-                    {m.tonight ? <Badge variant="submitted">Tonight</Badge> : null}
-                    {m.autoQueued ? <Badge variant="needs-you">Auto-queued</Badge> : null}
-                    {m.firstHour ? <Badge variant="active">First-hour</Badge> : null}
-                    {m.known > 0 ? <KnownLink count={m.known} company={m.company} role={m.title} /> : null}
+                    <TagRow
+                      tags={[
+                        m.closingSoon !== null && { key: "closing", label: "Closing soon", node: <span title={m.closingSoon}><Badge variant="needs-you">Closing soon</Badge></span> },
+                        m.tonight && { key: "tonight", label: "Tonight", node: <Badge variant="submitted">Tonight</Badge> },
+                        m.autoQueued && { key: "auto", label: "Auto-queued", node: <Badge variant="needs-you">Auto-queued</Badge> },
+                        m.firstHour && { key: "first", label: "First-hour", node: <Badge variant="active">First-hour</Badge> },
+                        m.known > 0 && { key: "known", label: `You know ${m.known} at ${m.company}`, node: <KnownLink count={m.known} company={m.company} role={m.title} /> },
+                        m.movesFast !== null && { key: "fast", label: m.movesFast.label, node: <span title={m.movesFast.title}><Badge variant="active">{m.movesFast.label}</Badge></span> },
+                        m.isNew && { key: "new", label: "New", node: <Badge variant="active">New</Badge> },
+                        m.startup !== null && { key: "startup", label: m.startup, node: <Badge variant="active">{m.startup}</Badge> },
+                        ...m.places.map((p) => ({ key: p, label: p, node: <Badge variant={p === "NC" ? "submitted" : "prepared"}>{p}</Badge> })),
+                        m.simplify && { key: "simplify", label: "SimplifyJobs", node: <Badge variant="prepared">SimplifyJobs</Badge> },
+                      ]}
+                    />
                   </div>
                 </div>
                 <div className="flex flex-col items-end gap-2 max-sm:w-full max-sm:items-stretch">

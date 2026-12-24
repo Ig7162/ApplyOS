@@ -3,7 +3,7 @@
 import { useActionState } from "react";
 import { runHeldNowAction, saveOvernightAction, type OvernightFormState } from "@/app/profile/overnight-actions";
 import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { Explain, FeatureCard } from "@/components/ui/feature-card";
 import { fieldClass } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 import { formatClock, summaryText, type NightCounts, type OvernightSettings } from "@/domain/overnight";
@@ -24,18 +24,22 @@ export function OvernightForm({ settings, held, lastNight, timeZones }: Props) {
   const [now, runNow, starting] = useActionState<OvernightFormState, FormData>(runHeldNowAction, {});
   const zones = timeZones.includes(settings.timeZone) ? timeZones : [settings.timeZone, ...timeZones];
   return (
-    <section aria-labelledby="overnight-title" className={`${cardClass} flex flex-col gap-4`}>
-      <h2 id="overnight-title" className="text-lg font-semibold">Overnight batch mode</h2>
-      <div className="flex flex-col gap-2 text-sm text-muted">
-        <p>ApplyOS works through jobs while you sleep and gives you a summary when the window ends.</p>
-        <p>Overnight it fills each form and saves it instead of waiting for you, so you review them all in the morning.</p>
+    <FeatureCard
+      collapsible
+      level={3}
+      title="Overnight batch mode"
+      status={`${settings.enabled ? `On, ${formatClock(settings.startMinute)}–${formatClock(settings.endMinute)}` : "Off"}${held > 0 ? ` · ${held} queued for tonight` : ""}`}
+    >
+      <p className="max-w-[65ch] text-sm text-muted">Fills queued jobs while you sleep so you can review them in the morning.</p>
+      <Explain>
+        <p>It saves each filled form instead of waiting for you, and gives you a summary when the window ends.</p>
         <p>
           It stops at review unless automatic submission is on, and then only for applications that pass its checks. It never
           solves CAPTCHAs or signs in for you; those wait for you. Your daily run limit still applies. During the window the
           only phone notifications are for confirmed automatic submissions.
         </p>
         <p>Turning this off leaves anything queued for tonight waiting until you turn it on again or run it now.</p>
-      </div>
+      </Explain>
       <form action={action} className="flex flex-col gap-3">
         <Switch name="enabled" label="Overnight batch mode" defaultChecked={settings.enabled} />
         <div className="flex flex-wrap gap-3">
@@ -90,6 +94,6 @@ export function OvernightForm({ settings, held, lastNight, timeZones }: Props) {
       <p className="text-sm">
         {lastNight ? `Night of ${lastNight.night}. ${summaryText(lastNight)}.` : "No overnight summary yet."}
       </p>
-    </section>
+    </FeatureCard>
   );
 }

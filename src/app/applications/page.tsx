@@ -9,6 +9,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Initial } from "@/components/ui/initial";
 import { LinkTabs } from "@/components/ui/link-tabs";
 import { PageHeader } from "@/components/ui/page-header";
+import { TagRow } from "@/components/ui/tag-row";
 import { pageClass } from "@/components/ui/page";
 import { countStages, PIPELINE_LABELS, PIPELINE_STAGES, pipelineStage, type PipelineStage } from "@/domain/pipeline";
 import { db } from "@/db";
@@ -108,9 +109,8 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                       <Link href={`/applications/${r.id}/live`} className="tap hover:underline">{r.role}</Link>
                     </h3>
                     <p className="text-sm text-muted">{r.company}</p>
-                    <a href={r.jobUrl} target="_blank" rel="noopener noreferrer" className="block truncate text-xs text-muted underline">{r.jobUrl}</a>
+                    <a href={r.jobUrl} title={r.jobUrl} target="_blank" rel="noopener noreferrer" className="tap text-xs text-muted underline">View posting</a>
                     <div className="mt-2 flex flex-wrap items-center gap-2">
-                      {known.has(r.company) ? <KnownLink count={known.get(r.company)!} company={r.company} role={r.role} /> : null}
                       {report ? (
                         <Link href={`/applications/${r.id}/live`} className={`tap text-xs underline ${report.needsYou > 0 ? "text-danger-ink" : "text-muted"}`}>
                           {formatReportCounts(report, r.status === "SUBMITTED")}
@@ -125,10 +125,15 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                     {PIPELINE_LABELS[at]}
                     {at === "failed" && r.failureCode ? ` · ${failureWording(r.failureCode)}` : ""}
                   </Badge>
-                  {estimate?.label === "Closing soon" ? <span title={estimate.reason}><Badge variant="needs-you">Closing soon</Badge></span> : null}
-                  {r.status === "QUEUED" && r.overnightHold ? <Badge variant="submitted">Tonight</Badge> : null}
-                  {r.firstHour ? <Badge variant="active">First-hour</Badge> : null}
-                  {fast ? <span title={fast.title}><Badge variant="active">{fast.label}</Badge></span> : null}
+                  <TagRow
+                    tags={[
+                      estimate?.label === "Closing soon" && { key: "closing", label: "Closing soon", node: <span title={estimate.reason}><Badge variant="needs-you">Closing soon</Badge></span> },
+                      r.status === "QUEUED" && r.overnightHold && { key: "tonight", label: "Tonight", node: <Badge variant="submitted">Tonight</Badge> },
+                      known.has(r.company) && { key: "known", label: `You know ${known.get(r.company)!} at ${r.company}`, node: <KnownLink count={known.get(r.company)!} company={r.company} role={r.role} /> },
+                      r.firstHour && { key: "first", label: "First-hour", node: <Badge variant="active">First-hour</Badge> },
+                      fast && { key: "fast", label: fast.label, node: <span title={fast.title}><Badge variant="active">{fast.label}</Badge></span> },
+                    ]}
+                  />
                   <div className="flex flex-wrap items-center gap-2">
                     {r.status === "RUNNING" || r.status === "AWAITING_HUMAN" ? (
                       <Link href={`/applications/${r.id}/live`} className={buttonClass(r.status === "AWAITING_HUMAN" ? "primary" : "secondary")}>

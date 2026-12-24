@@ -393,8 +393,20 @@ export class GuardedActor {
       const l = this.loc(page, selector);
       await l.fill(value);
       const got = await l.inputValue();
+      if (kind === "tel") {
+        const digits = (v: string) => v.replace(/\D/g, "");
+        const all = digits(value);
+        const national = /^\s*\+?1\D/.test(value) || (all.length === 11 && all.startsWith("1")) ? all.slice(1) : all;
+        const holds = (v: string) => digits(v) !== "" && digits(v).endsWith(national);
+        if (holds(got)) return;
+        // A masked or country-picking input rejected the written form: type the national digits, once.
+        await l.fill("");
+        await l.pressSequentially(national, { delay: 25 });
+        if (!holds(await l.inputValue())) throw new ActionError("NOT_STUCK");
+        return;
+      }
       const stuck =
-        kind === "tel" ? got.trim() !== "" : kind === "email" ? got.trim().toLowerCase() === value.trim().toLowerCase() : got.trim() === value.trim();
+        kind === "email" ? got.trim().toLowerCase() === value.trim().toLowerCase() : got.trim() === value.trim();
       if (!stuck) throw new ActionError("NOT_STUCK");
     });
   }

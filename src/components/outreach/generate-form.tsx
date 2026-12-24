@@ -2,6 +2,7 @@
 
 import { buttonClass } from "@/components/ui/button";
 import { fieldClass } from "@/components/ui/field";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { useActionState, useRef, useState } from "react";
 import { generateOutreachAction } from "@/app/outreach/actions";
 import type { OutreachActionState } from "@/app/outreach/messages";
@@ -18,10 +19,12 @@ export function GenerateDraftForm({
   applications,
   enabled,
   fetchEnabled,
+  defaultOpen,
 }: {
   applications: ApplicationOption[];
   enabled: boolean;
   fetchEnabled: boolean;
+  defaultOpen: boolean;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
   const [channel, setChannel] = useState<"EMAIL" | "LINKEDIN">("EMAIL");
@@ -34,8 +37,8 @@ export function GenerateDraftForm({
   const unavailable = !enabled || applications.length === 0;
 
   return (
-    <form ref={formRef} action={action} className="flex flex-col gap-3 rounded-2xl border border-line bg-card p-5">
-      <h2 className="text-lg font-semibold">Write a draft</h2>
+    <FeatureCard collapsible defaultOpen={defaultOpen} title="Write a draft with AI" status={!enabled ? "Off" : applications.length === 0 ? "Queue an application first" : "For a recruiter on one of your applications"}>
+    <form ref={formRef} action={action} className="flex flex-col gap-3">
       {!enabled ? (
         <p className="text-sm text-muted">Draft writing is off. Add ANTHROPIC_API_KEY to .env and restart the app.</p>
       ) : applications.length === 0 ? (
@@ -119,5 +122,6 @@ export function GenerateDraftForm({
         {state.error ? <span role="alert" className="text-sm text-danger-ink">{state.error}</span> : null}
       </div>
     </form>
+    </FeatureCard>
   );
 }

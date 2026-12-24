@@ -1,12 +1,14 @@
 import { FormNotFoundError } from "./form-not-found";
 import { isBesideSignature, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
-import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, matchLanguageOptions, matchOption, pronounCandidates, type FieldKind } from "@/domain/form-field-mapping";
+import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, matchOption, pronounCandidates, type FieldKind } from "@/domain/form-field-mapping";
 import type { Place } from "@/domain/location-suggestions";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { fixField, withFieldFix } from "./field-fix";
+import { isCoverLetterField } from "@/domain/cover-letter";
+import { withCoverLetter, type CoverSlot } from "./cover-letter";
 import { ActionError } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
 import { challengeShowing, installNameShim, loginWall } from "./greenhouse-filler";
@@ -147,7 +149,7 @@ export function planLeverField(f: LeverField, profile: FillerContext["profile"],
   const acknowledgment = planAcknowledgment(f, answers, besideSignature);
   if (acknowledgment) return acknowledgment;
   // No rule answers essays or clearance questions (the AI step may draft essays, never clearance).
-  if ((f.kind === "textarea" && !isSpokenLanguageLabel(f.label) && !isDeadlineQuestion(f.label)) || /\bclearance\b/i.test(f.label)) return leave;
+  if ((f.kind === "textarea" && !isSpokenLanguageLabel(f.label) && !isDeadlineQuestion(f.label) && !isShortFactLabel(f.label)) || /\bclearance\b/i.test(f.label)) return leave;
   if (f.kind === "checkbox" || f.kind === "checkboxes") {
     const graduation = mapGraduationConfirmation({ ...f, kind: f.kind }, answers.educationEnd);
     if (graduation?.kind === "VALUE") {
@@ -261,7 +263,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         if (!boxes.every((s): s is string => s !== undefined)) throw new ActionError("NO_OPTION");
         for (const box of boxes) await actor.check(box);
       };
-      return withFieldFix(withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)), (request) =>
+      return withFieldFix(withCoverLetter(ctx, sleep, (cover) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot, cover))), (request) =>
         fixField(request, {
           sleep,
           read,
@@ -272,7 +274,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
 
@@ -403,11 +405,16 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
 
       const filledNow: { field: LeverField; plan: Plan }[] = [];
       const fromPast = new Map<string, string>();
+      const coverFields: LeverField[] = [];
       for (const f of fields) {
         signal.throwIfAborted();
         if (isResume(f)) continue;
         if (f.filled && !OVERWRITE.test(f.name)) {
           outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
+          continue;
+        }
+        if (cover.on && !f.filled && !isEeoName(f.name) && isCoverLetterField(f)) {
+          coverFields.push(f);
           continue;
         }
         let plan: Plan = f.kind === "file" ? (f.required ? { kind: "HUMAN" } : { kind: "SKIP" }) : planLeverField(f, profile, eeo ?? null, isBesideSignature(fields.map((x) => x.label), fields.indexOf(f)));
@@ -460,6 +467,24 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         }
       }
       log("lever.refill", { count: refills });
+
+      // ---- cover letter: only an approved one (cover-letter.ts) ----
+      for (const f of coverFields) {
+        signal.throwIfAborted();
+        const now = async () => (await snapshot()).get(f.selector);
+        const outcome = await cover.handle({
+          label: f.label,
+          kind: f.kind === "file" ? "file" : "textarea",
+          required: f.required,
+          present: async () => (await now())?.kind === f.kind,
+          write: (letter) => (f.kind === "file" ? actor.uploadResume(f.selector, letter.file) : actor.fillText(f.selector, letter.text)),
+          filled: async () => (await now())?.filled === true,
+          parked: f.kind === "textarea" ? [prepared?.(f)?.value].flat()[0]?.toString() : undefined,
+        });
+        outcomes.set(f.selector, { outcome });
+        if (outcome === "COVER_MISSING" || outcome === "COVER_FAILED") needHuman.add(f.selector);
+      }
+      cover.done();
       latest = await snapshot();
 
       // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
@@ -549,7 +574,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           ...(o.optionsSample !== undefined ? { optionsSample: o.optionsSample } : {}),
         });
         // AI answers were reported by the AI step itself.
-        if (report && o.outcome !== "AI_ANSWERED") {
+        if (report && o.outcome !== "AI_ANSWERED" && !o.outcome.startsWith("COVER_")) {
           const [outcome, source, value] = reviewOf(f, o.outcome);
           report(reportEntry({ label: FIXED_LABELS[f.name] ?? f.label, kind: f.kind, required: f.required, outcome, source: isEeoName(f.name) ? "eeo" : source, value }));
         }

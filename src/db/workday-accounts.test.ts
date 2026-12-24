@@ -2,14 +2,15 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applications, workdayAccounts } from "@/db/schema";
 import { transitionApplication } from "@/db/application-transitions";
+import { savePrepared } from "@/db/prepared";
 import { createAuth } from "@/lib/auth-factory";
-import { approveWorkdayChoice } from "@/lib/workday-approval";
+import { approveWorkdayChoice, reopenForOwnSignIn } from "@/lib/workday-approval";
 import { loadVaultKeyring } from "@/lib/workday-crypto";
 import { REVEAL_MAX_TRIES, revealWorkdayPassword } from "@/lib/workday-reveal";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { createWorkdayVault } from "@/worker/processors/workday-vault";
 import {
-  deleteWorkdayAccount, getWorkdayAccount, getWorkdayPrompt, listWorkdayAccounts, readWorkdayPassword,
+  deleteWorkdayAccount, getPreparedWorkdayPrompt, getWorkdayAccount, getWorkdayPrompt, listWorkdayAccounts, readWorkdayPassword,
   reencryptWorkdayAccounts, setWorkdayAliasEmail,
 } from "./workday-accounts";
 
@@ -38,6 +39,7 @@ const fakeRedis = () => {
   const counts = new Map<string, number>();
   return {
     xadd: vi.fn(async () => "1-0"),
+    set: vi.fn(async () => "OK"),
     expire: vi.fn(async () => 1),
     incr: vi.fn(async (k: string) => counts.set(k, (counts.get(k) ?? 0) + 1).get(k)!),
     del: vi.fn(async (k: string) => Number(counts.delete(k))),
@@ -126,6 +128,49 @@ describe("approval", () => {
     expect(await getWorkdayPrompt(db, other.user.id, app.id)).toBeNull();
     await db.update(applications).set({ humanActionReason: "LOGIN_REQUIRED" }).where(eq(applications.id, app.id));
     expect(await getWorkdayPrompt(db, user.id, app.id)).toBeNull();
+  });
+});
+
+describe("a prepared application's card", () => {
+  async function parked(reason: "WORKDAY_ACCOUNT" | "LOGIN_REQUIRED" = "WORKDAY_ACCOUNT") {
+    const s = await seedApplication(db);
+    await transitionApplication(db, { id: s.app.id, from: "QUEUED", to: "RUNNING", actor: "WORKER" });
+    // Parked before the handoff was ever shown: only the park's own event names the tenant.
+    await savePrepared(db, { userId: s.user.id, applicationId: s.app.id, attempt: 0, reason, humanTouched: false, tailoredResumeId: null, answers: [], needs: [], notes: [] }, null);
+    await transitionApplication(db, { id: s.app.id, from: "RUNNING", to: "FAILED", actor: "WORKER", failureCode: "PREPARED", failureReason: "Prepared", metadata: { workdayTenant: HOST } });
+    return s;
+  }
+
+  it("is the owner's only, and only for the account wall", async () => {
+    const { user, app } = await parked();
+    const other = await seedApplication(db);
+    expect(await getPreparedWorkdayPrompt(db, user.id, app.id)).toMatchObject({ tenantHost: HOST, prepared: true });
+    expect(await getPreparedWorkdayPrompt(db, other.user.id, app.id)).toBeNull();
+    const redis = fakeRedis();
+    expect((await approveWorkdayChoice(db, redis as never, { userId: other.user.id, applicationId: app.id, choice: "CREATE_ACCOUNT", keyring })).ok).toBe(false);
+    expect((await reopenForOwnSignIn(db, redis as never, { userId: other.user.id, applicationId: app.id })).ok).toBe(false);
+    expect(redis.set).not.toHaveBeenCalled();
+    const login = await parked("LOGIN_REQUIRED");
+    expect(await getPreparedWorkdayPrompt(db, login.user.id, login.app.id)).toBeNull();
+  });
+
+  it("keeps the choice and reopens; without Redis the tap fails and nothing moves", async () => {
+    const { user, app } = await parked();
+    const redis = fakeRedis();
+    redis.set.mockRejectedValueOnce(new Error("down"));
+    const tap = () => approveWorkdayChoice(db, redis as never, { userId: user.id, applicationId: app.id, choice: "CREATE_ACCOUNT", keyring });
+    expect((await tap()).ok).toBe(false);
+    expect((await db.select().from(applications).where(eq(applications.id, app.id)))[0]!.status).toBe("FAILED");
+    expect(await tap()).toEqual({ ok: true, reopened: { id: app.id, attempt: 1 } });
+    expect(redis.set).toHaveBeenLastCalledWith(`applyos:workday:choice:${user.id}:${app.id}:${HOST}`, "CREATE_ACCOUNT", "EX", 7200);
+    expect(redis.xadd).not.toHaveBeenCalled();
+  });
+
+  it("'I'll sign in myself' just reopens", async () => {
+    const { user, app } = await parked();
+    const redis = fakeRedis();
+    expect(await reopenForOwnSignIn(db, redis as never, { userId: user.id, applicationId: app.id })).toEqual({ ok: true, reopened: { id: app.id, attempt: 1 } });
+    expect(redis.set).not.toHaveBeenCalled();
   });
 });
 

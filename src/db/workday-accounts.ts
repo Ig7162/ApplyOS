@@ -1,8 +1,8 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/application-transitions";
-import { applicationEvents, applications, userSettings, workdayAccounts } from "@/db/schema";
-import { isWorkdayTenantHost, type WorkdayAccountStatus } from "@/domain/workday-account";
+import { applicationEvents, applications, preparedApplications, userSettings, workdayAccounts } from "@/db/schema";
+import { isWorkdayFinishDetail, isWorkdayTenantHost, type WorkdayAccountStatus } from "@/domain/workday-account";
 import { decryptPassword, encryptPassword, type VaultKeyring } from "@/lib/workday-crypto";
 
 /** The Workday account vault. Every function is scoped by `userId`. Never log an email or anything about a password. */
@@ -140,6 +140,10 @@ export interface WorkdayPrompt {
   account: WorkdayAccountRow | null;
   /** New for every handoff, so a card starts fresh each time. */
   handoffId: string;
+  /** The account form is waiting for the user's last step: what to do, to show prominently. */
+  finish?: string;
+  /** The application is parked as prepared: an answer reopens it. */
+  prepared?: boolean;
 }
 
 /** What the card asks about: only for this user's run that is waiting on a WORKDAY_ACCOUNT handoff. */
@@ -157,12 +161,48 @@ export async function getWorkdayPrompt(db: Db, userId: string, applicationId: st
     );
   if (!app) return null;
   const [event] = await db
-    .select({ id: applicationEvents.id, metadata: applicationEvents.metadata })
+    .select({ id: applicationEvents.id, metadata: applicationEvents.metadata, message: applicationEvents.message })
     .from(applicationEvents)
     .where(and(eq(applicationEvents.applicationId, applicationId), eq(applicationEvents.toStatus, "AWAITING_HUMAN")))
     .orderBy(desc(applicationEvents.createdAt))
     .limit(1);
   const tenantHost = event?.metadata?.workdayTenant;
   if (!event || typeof tenantHost !== "string" || !isWorkdayTenantHost(tenantHost)) return null;
-  return { company: app.company, tenantHost, attempt: app.attempt, account: await getWorkdayAccount(db, userId, tenantHost), handoffId: String(event.id) };
+  return {
+    company: app.company, tenantHost, attempt: app.attempt, account: await getWorkdayAccount(db, userId, tenantHost), handoffId: String(event.id),
+    ...(isWorkdayFinishDetail(event.message) ? { finish: event.message } : {}),
+  };
+}
+
+/**
+ * The same card for a PREPARED application whose last handoff was the account wall. The tenant is read from the
+ * event that carried it (the handoff, or the park that replaced it).
+ */
+export async function getPreparedWorkdayPrompt(db: Db, userId: string, applicationId: string): Promise<WorkdayPrompt | null> {
+  const [app] = await db
+    .select({ company: applications.company, attempt: applications.attemptCount })
+    .from(applications)
+    .innerJoin(preparedApplications, and(eq(preparedApplications.applicationId, applications.id), eq(preparedApplications.userId, userId)))
+    .where(
+      and(
+        eq(applications.id, applicationId),
+        eq(applications.userId, userId),
+        eq(applications.status, "FAILED"),
+        eq(applications.failureCode, "PREPARED"),
+        eq(preparedApplications.reason, "WORKDAY_ACCOUNT"),
+      ),
+    );
+  if (!app) return null;
+  const [event] = await db
+    .select({ id: applicationEvents.id, metadata: applicationEvents.metadata })
+    .from(applicationEvents)
+    .where(and(eq(applicationEvents.applicationId, applicationId), sql`${applicationEvents.metadata}->>'workdayTenant' is not null`))
+    .orderBy(desc(applicationEvents.createdAt))
+    .limit(1);
+  const tenantHost = event?.metadata?.workdayTenant;
+  if (!event || typeof tenantHost !== "string" || !isWorkdayTenantHost(tenantHost)) return null;
+  return {
+    company: app.company, tenantHost, attempt: app.attempt, account: await getWorkdayAccount(db, userId, tenantHost), handoffId: String(event.id),
+    prepared: true,
+  };
 }

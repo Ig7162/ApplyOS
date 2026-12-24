@@ -6,7 +6,7 @@ import type { Db } from "@/db/application-transitions";
 import { saveLearnedAnswers } from "@/db/learned-answers";
 import { applications } from "@/db/schema";
 import { reportEntry, type FillReportEntry, type FixMark } from "@/domain/fill-report";
-import { checkFixValues, inlineFix } from "@/domain/inline-fix";
+import { answerFix, checkFixValues, isAnswered } from "@/domain/inline-fix";
 import { learnedKindSchema } from "@/domain/learned-answers";
 import { normalizeLabel } from "@/domain/form-field-mapping";
 import { controlInputRecent } from "@/lib/redis";
@@ -41,10 +41,10 @@ export async function fillFieldForUser(d: {
       .where(and(eq(applications.id, applicationId), eq(applications.userId, userId)));
     if (!app || app.status !== "AWAITING_HUMAN" || app.attempt !== d.attempt) return refuse();
 
-    // Only a field this attempt's report still leaves to the user, and only of a kind that may be answered here.
+    // Only a field in this attempt's report that is left to the user or holds an answer, of a kind allowed here.
     const entries = report.entries();
     const entry = entries.find((e) => e.label === request.label);
-    const fix = entry && entry.kind === request.fieldKind ? inlineFix(entry, entries) : null;
+    const fix = entry && entry.kind === request.fieldKind ? answerFix(entry, entries) : null;
     const values = fix ? checkFixValues(fix, request.values) : null;
     if (!entry || !fix || !values) return refuse();
 
@@ -53,19 +53,21 @@ export async function fillFieldForUser(d: {
       await report.flush();
     };
     const mark = (state: FixMark["state"]): FixMark => ({ state, at: request.at });
-    const base = { label: entry.label, kind: entry.kind, required: entry.required };
+    const base = { label: entry.label, kind: entry.kind, required: entry.required, options: entry.options };
+    const change = isAnswered(entry);
 
     if (await controlInputRecent(d.redis, applicationId)) {
-      await record({ ...base, outcome: entry.outcome, source: entry.source, options: entry.options, fix: mark("BUSY") });
+      await record({ ...base, outcome: entry.outcome, source: entry.source, value: entry.value, fix: mark("BUSY") });
       d.log.info({ outcome: "BUSY" }, "field.fix");
       return "BUSY";
     }
-    const filled = d.fill ? await d.fill({ label: entry.label, kind: entry.kind, values }) : false;
+    const filled = d.fill ? await d.fill({ label: entry.label, kind: entry.kind, values, ...(change ? { replace: true } : {}) }) : false;
     // The run ended while we worked: its record stands.
     if (d.signal.aborted) return "FAILED";
     d.log.info({ outcome: filled ? "FILLED" : "FAILED" }, "field.fix");
     if (!filled) {
-      await record({ ...base, outcome: "FAILED", source: "none", options: entry.options, fix: mark("FAILED") });
+      // A failed change keeps the field answered, but what it holds now is unknown, so no value is shown.
+      await record(change ? { ...base, outcome: entry.outcome, source: entry.source, fix: mark("FAILED") } : { ...base, outcome: "FAILED", source: "none", fix: mark("FAILED") });
       return "FAILED";
     }
     await record({ ...base, outcome: "FILLED", source: "you", value: values, fix: mark("FILLED") });

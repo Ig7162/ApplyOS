@@ -11,13 +11,25 @@ export const FAILED_NOTE = "Couldn't fill — do it in the browser";
 export const BUSY_NOTE = "You're typing in the browser — try again in a moment";
 const POLLS = 20;
 
-/** The answer box for one "Needs you" field. */
-export function InlineFixForm({ applicationId, label, fix, prepared, last }: { applicationId: string; label: string; fix: InlineFix; prepared: boolean; last?: "FAILED" | "BUSY" }) {
+export const CHANGE_FAILED_NOTE = "Couldn't change it — check this field in the browser";
+
+/** The answer box for one "Needs you" field, or for changing an answer (`change`, starting from `initial`). */
+export function InlineFixForm({ applicationId, label, fix, prepared, last, initial, change = false, onDone }: {
+  applicationId: string;
+  label: string;
+  fix: InlineFix;
+  prepared: boolean;
+  last?: "FAILED" | "BUSY";
+  initial?: string[];
+  change?: boolean;
+  onDone?: () => void;
+}) {
   const router = useRouter();
-  const [values, setValues] = useState<string[]>([]);
+  const [values, setValues] = useState<string[]>(initial ?? []);
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const shown = note ?? (last === "FAILED" ? FAILED_NOTE : last === "BUSY" ? BUSY_NOTE : null);
+  const failedNote = change ? CHANGE_FAILED_NOTE : FAILED_NOTE;
+  const shown = note ?? (last === "FAILED" ? failedNote : last === "BUSY" ? BUSY_NOTE : null);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -32,8 +44,10 @@ export function InlineFixForm({ applicationId, label, fix, prepared, last }: { a
           await new Promise((resolve) => setTimeout(resolve, 1000));
           state = await getInlineFixStateAction(applicationId, label, sent.at);
         }
-        setNote(state === "FAILED" ? FAILED_NOTE : state === "BUSY" ? BUSY_NOTE : state === "PENDING" ? "No answer yet — check the form in the browser." : null);
+        if (state === "FILLED") onDone?.();
+        setNote(state === "FAILED" ? failedNote : state === "BUSY" ? BUSY_NOTE : state === "PENDING" ? "No answer yet — check the form in the browser." : null);
       }
+      else onDone?.();
       router.refresh();
     } catch {
       setNote("Something went wrong. Try again.");
@@ -75,9 +89,28 @@ export function InlineFixForm({ applicationId, label, fix, prepared, last }: { a
         </fieldset>
       )}
       <Button type="submit" disabled={sending || !values.some((v) => v.trim() !== "")} className="self-start">
-        {sending ? (prepared ? "Saving…" : "Filling…") : prepared ? "Save answer" : "Fill it in"}
+        {sending ? (prepared ? "Saving…" : "Filling…") : prepared ? "Save answer" : change ? "Change it" : "Fill it in"}
       </Button>
       {shown ? <p role="alert" className="text-sm text-danger-ink">{shown}</p> : null}
     </form>
+  );
+}
+
+/** "Change" on an answered field: opens the same input. */
+export function ChangeAnswer(props: { applicationId: string; label: string; fix: InlineFix; prepared: boolean; last?: "FAILED" | "BUSY"; initial: string[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <Button variant="ghost" aria-expanded={open} aria-label={`${open ? "Cancel changing" : "Change"} ${props.label}`} onClick={() => setOpen(!open)}>
+        {open ? "Cancel" : "Change"}
+      </Button>
+      {open ? (
+        <div className="self-stretch">
+          <InlineFixForm {...props} change onDone={() => setOpen(false)} />
+        </div>
+      ) : props.last ? (
+        <p role="alert" className="text-sm text-danger-ink">{props.last === "BUSY" ? BUSY_NOTE : CHANGE_FAILED_NOTE}</p>
+      ) : null}
+    </div>
   );
 }

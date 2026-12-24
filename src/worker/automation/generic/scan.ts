@@ -101,6 +101,17 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     return clean(parts.join(" "));
   };
   const byIds = (ids: string): string => clean(ids.split(/\s+/).filter(Boolean).map((id) => clean(document.getElementById(id)?.textContent)).join(" "));
+  /** An aria-labelledby chain: parts that are only a role or a menu's placeholder are dropped, references are followed. */
+  const labelledBy = (el: Element, depth = 0): string =>
+    clean(
+      attr(el, "aria-labelledby").split(/\s+/).filter(Boolean).map((id) => {
+        const ref = document.getElementById(id);
+        if (!ref || ref === el) return "";
+        const own = clean(ref.textContent) || clean(attr(ref, "aria-label"));
+        const t = own || (depth < 2 ? labelledBy(ref, depth + 1) : "");
+        return generic(t) ? "" : t;
+      }).join(" "),
+    );
 
   const shown = (el: Element): boolean => {
     for (let e: Element | null = el; e; e = e.parentElement) {
@@ -135,13 +146,13 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   const generic = (t: string): boolean => {
     const n = t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
     return (
-      /^(text ?box|text|input|field|button|combo ?box|list ?box|drop ?down|select( one| an option)?|choose( one| an option)?|search|type here|enter text)$/.test(n) ||
+      /^(text ?box|text|input|field|button|combo ?box|list ?box|drop ?down|(please )?(select|choose)( one| an option| a value| from the list)?( required)?|required|search( here)?|start typing( to search)?|type (here|to search)|enter (text|value))$/.test(n) ||
       /^(total )?\d+ files? selected$|^no file (chosen|selected)$|^drag( and)? drop\b/.test(n)
     );
   };
   const readable = (...texts: string[]): string => texts.find((t) => t !== "" && !machine(t) && !generic(t)) || "";
   const directLabel = (el: Element): string =>
-    readable(clean(labelElements(el).map(textOf).join(" ")), clean(attr(el, "aria-label")), byIds(attr(el, "aria-labelledby")));
+    readable(clean(labelElements(el).map(textOf).join(" ")), clean(attr(el, "aria-label")), labelledBy(el));
   /** The machine id a field was labelled with: the last resort. */
   const rawLabel = (el: Element): string => {
     const t = clean(labelElements(el).map(textOf).join(" ")) || clean(attr(el, "aria-label"));
@@ -258,9 +269,9 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   /** A Workday field's question. Its widgets' aria-label carries the current value, so that is never used. */
   const wdLabel = (el: Element): string => {
     const box = el.closest('[data-automation-id^="formField"]');
+    const own = box ? all('legend, label, [data-automation-id="formLabel"]', box).map(textOf) : [];
     return (
-      (box ? textOf(box.querySelector("legend, label")) : "") ||
-      clean(labelElements(el).map(textOf).join(" ")) || byIds(attr(el, "aria-labelledby")) || nearbyText(el, [el as HTMLElement])
+      readable(...own, clean(labelElements(el).map(textOf).join(" ")), labelledBy(el)) || nearbyText(el, [el as HTMLElement]) || placeholderName(el)
     );
   };
   const PANEL = /^(work ?experience|education)[ -]?(\d{1,2})(-panel)?$/i;
@@ -390,10 +401,10 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       group.forEach((g) => done.add(g));
       const optionLabel = (r: Element): string => directLabel(r) || clean(r.nextElementSibling?.textContent) || rawLabel(r) || clean(attr(r, "value"));
       if (type === "checkbox" && group.length === 1) {
-        const label = directLabel(el) || byIds(attr(el, "aria-describedby")) || nearbyText(el, [el]) || rawLabel(el) || name;
+        const label = directLabel(el) || byIds(attr(el, "aria-describedby")) || nearbyText(el, [el]) || rawLabel(el) || readable(name) || placeholderName(el);
         push(el, { kind: "checkbox", label, required: isRequired(label, el), filled: (el as HTMLInputElement).checked });
       } else {
-        const label = groupQuestion(group) || readable(byIds(attr(el, "aria-describedby"))) || name;
+        const label = groupQuestion(group) || readable(byIds(attr(el, "aria-describedby")), name) || placeholderName(el);
         push(el, {
           kind: type === "radio" ? "radio" : "checkboxes",
           label,

@@ -1,4 +1,5 @@
 import type { ApplicationPreferences, CommonAnswers, ResumeData } from "@/db/types";
+import type { JobOrigin } from "./referral-source";
 import { normalizeGpa } from "./saved-choice";
 
 /**
@@ -74,6 +75,18 @@ export interface CandidateAnswers {
   /** ISO date (YYYY-MM-DD). */
   earliestStartDate?: string;
   salaryMin?: number;
+  // One-time saved screening answers (saved-screening.ts). Rules only: never in the AI context or a log.
+  usCitizen?: boolean;
+  citizenshipCountries?: string[];
+  heldH1B?: boolean;
+  nonCompete?: boolean;
+  futureOpportunities?: boolean;
+  /** The user applies only through ApplyOS, so its own history answers "have you applied before?". */
+  noOutsideApplications?: boolean;
+  /** companyKey()s of the user's OTHER applications; set by the worker when noOutsideApplications is on. */
+  appliedCompanyKeys?: ReadonlySet<string>;
+  /** Where ApplyOS found this job; set by the worker. Only used when no referral source is saved. */
+  jobOrigin?: JobOrigin;
   /** Every saved job and school, most recent first, for forms that ask for each (Workday). Absent when none. */
   history?: { work: ResumeData["work"]; education: ResumeData["education"] };
 }
@@ -185,6 +198,12 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     eSignatureName: clean(common?.eSignatureName),
     earliestStartDate: prefs.earliestStartDate,
     salaryMin: prefs.salaryExpectation?.min,
+    usCitizen: common?.usCitizen ?? undefined,
+    citizenshipCountries: common && common.citizenshipCountries.length > 0 ? common.citizenshipCountries : undefined,
+    heldH1B: common?.heldH1B ?? undefined,
+    nonCompete: common?.nonCompete ?? undefined,
+    futureOpportunities: common?.futureOpportunities ?? undefined,
+    noOutsideApplications: common?.noOutsideApplications || undefined,
     ...(jobs.length > 0 || schools.length > 0 ? { history: { work: jobs, education: schools } } : {}),
   };
 }

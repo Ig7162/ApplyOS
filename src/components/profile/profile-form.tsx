@@ -7,6 +7,7 @@ import { cardClass } from "@/components/ui/card";
 import { fieldClass as field } from "@/components/ui/field";
 import { TabSection, useTabs } from "@/components/ui/tabs";
 import type { EditableProfile } from "@/db/profiles";
+import { COUNTRIES } from "@/domain/countries";
 import { REGIONS } from "@/domain/regions";
 import { errorTab } from "./profile-tabs";
 
@@ -260,6 +261,38 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
               <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
             </select>
           </Field>
+          <Field label="Are you a US citizen?" error={err["common.usCitizen"]}>
+            <select name="usCitizen" defaultValue={tri(common?.usCitizen)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+          </Field>
+          {[0, 1, 2].map((i) => (
+            <Field key={i} label={`Country of citizenship ${i + 1}`} error={i === 0 ? err["common.citizenshipCountries"] : undefined}>
+              <select name="citizenshipCountries" defaultValue={common?.citizenshipCountries?.[i] ?? ""} className={field}>
+                <option value="">Not set</option>
+                {COUNTRIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </Field>
+          ))}
+          <Field label="Have you ever held H-1B status or had an H-1B petition approved?" error={err["common.heldH1B"]}>
+            <select name="heldH1B" defaultValue={tri(common?.heldH1B)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+          </Field>
+          <Field label="Are you bound by a non-compete or similar agreement?" error={err["common.nonCompete"]}>
+            <select name="nonCompete" defaultValue={tri(common?.nonCompete)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+          </Field>
+          <Field label="Should companies consider you for future openings?" error={err["common.futureOpportunities"]}>
+            <select name="futureOpportunities" defaultValue={tri(common?.futureOpportunities)} className={field}>
+              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
+            </select>
+          </Field>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="noOutsideApplications" defaultChecked={common?.noOutsideApplications ?? false} />
+            I only apply through ApplyOS (lets it answer &quot;have you applied before?&quot;)
+          </label>
           <Field label="Preferred coding language" error={err["common.preferredCodingLanguage"]}>
             <input name="preferredCodingLanguage" maxLength={40} defaultValue={common?.preferredCodingLanguage ?? ""} placeholder="e.g. Python" className={field} />
           </Field>

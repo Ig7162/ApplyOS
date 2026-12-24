@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
 import { findPeopleAction, readPeopleAction, writeNoteAction } from "@/app/applications/hiring-manager-actions";
 import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { fieldClass } from "@/components/ui/field";
 import type { Person } from "@/domain/hiring-manager";
 import type { HiringView } from "@/lib/hiring-manager-service";
@@ -77,14 +77,20 @@ export function HiringManager({ applicationId, role, initial, readOnly }: { appl
     });
   const network = `/network?${new URLSearchParams({ company: view.company, role }).toString()}`;
 
+  const found = view.people.length;
+  const status = queued ? "Reading public pages…" : view.state === "FAILED" ? "The search did not finish" : view.state === "DONE" ? (found === 0 ? "Nobody named" : `${found} ${found === 1 ? "person" : "people"} found`) : "Not searched yet";
+
   return (
-    <section aria-label="Who to contact" className={`${cardClass} flex flex-col gap-3`}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">Who to contact</h2>
-        <Button onClick={find} disabled={pending || queued}>
+    <FeatureCard
+      collapsible
+      title="Who to contact"
+      status={status}
+      action={
+        <Button variant={view.state === "DONE" ? "secondary" : "primary"} onClick={find} disabled={pending || queued}>
           {queued ? "Reading public pages…" : view.state === "DONE" ? "Search again" : "Find people"}
         </Button>
-      </div>
+      }
+    >
       {view.known.map((name) => (
         <Link key={name} href={network} className="tap text-sm font-medium underline">
           You know {name} at {view.company} — ask for a referral
@@ -128,6 +134,6 @@ export function HiringManager({ applicationId, role, initial, readOnly }: { appl
       </p>
       <a href={view.searchUrl} target="_blank" rel="noopener noreferrer" className="tap text-sm underline">Search LinkedIn yourself</a>
       <p className="text-xs text-muted">From the posting and the company&apos;s public pages; may be out of date. ApplyOS never guesses email addresses.</p>
-    </section>
+    </FeatureCard>
   );
 }

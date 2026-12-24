@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Suspense } from "react";
+import { Suspense, type ReactNode } from "react";
 import { RunCapForm } from "@/components/jobs/run-cap-form";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { AutoSubmitForm } from "@/components/profile/auto-submit-form";
@@ -18,9 +18,10 @@ import { getWorkdayAliasEmail, listWorkdayAccounts } from "@/db/workday-accounts
 import { usableVaultKeyring } from "@/lib/workday-crypto";
 import { ProfileTailoring, ProjectList } from "@/components/resume/profile-tailoring";
 import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { PageHeader } from "@/components/ui/page-header";
 import { ProgressBar } from "@/components/ui/progress-bar";
-import { Tabs, TabSection } from "@/components/ui/tabs";
+import { Tabs, TabButton, TabSection } from "@/components/ui/tabs";
 import { db } from "@/db";
 import { EeoKeyMissingError } from "@/db/eeo-storage";
 import { countHeld, getLastSummary, getOvernightSettings } from "@/db/overnight";
@@ -28,7 +29,7 @@ import { getFreeSlotAfterMinutes } from "@/db/free-slot";
 import { getParkAfterMinutes } from "@/db/prepared";
 import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
 import { demoSource, getDemoSettings, loadDemo } from "@/db/demo-mode";
-import { getProfileFacts } from "@/db/tailored-resumes";
+import { getProfileFacts, isTailorAutoUse, isTailoringEnabled } from "@/db/tailored-resumes";
 import { PrivacySection } from "@/components/demo/privacy-section";
 import { DemoNote } from "@/components/demo/demo-note";
 import { ResumePreview } from "@/components/resume/resume-preview";
@@ -55,6 +56,15 @@ function CompletenessMeter({ percent, missing }: Completeness) {
       </div>
       {missing.length > 0 ? <p className="mt-1 max-w-xs text-xs text-muted">Still empty: {missing.join(", ")}</p> : null}
     </div>
+  );
+}
+
+function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="flex flex-col gap-3">
+      <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">{title}</h2>
+      {children}
+    </section>
   );
 }
 
@@ -90,6 +100,7 @@ async function ProfileContent() {
   const lastNight = await getLastSummary(db, session.userId);
   const demoSettings = await getDemoSettings(db, session.userId);
   const demo = await loadDemo(db, session.userId);
+  const [tailoring, tailorAuto] = await Promise.all([isTailoringEnabled(db, session.userId), isTailorAutoUse(db, session.userId)]);
   // In demo mode no editor is rendered at all: a stand-in value must never be one click from being saved.
   const source = demo.masker ? (await getProfileFacts(db, session.userId))?.source : undefined;
   const preview = demo.masker && source ? <div className={cardClass}><ResumePreview source={demoSource(source, demo.masker)} /></div> : null;
@@ -145,24 +156,41 @@ async function ProfileContent() {
               </TabSection>
             </>
           )}
-          <TabSection tab="automation" className="flex max-w-3xl flex-col gap-6">
-            <PrivacySection settings={demoSettings} />
-            <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
-            <FirstHourForm settings={firstHour} />
-            <ParkAfterForm minutes={parkAfter} freeSlotMinutes={freeSlotAfter} />
-            <WorkdayAccounts
-              accounts={demo.mask(workdayAccounts)}
-              alias={demo.on ? null : workdayAlias}
-              profileEmail={demo.mask(profile?.resumeData.basics.email ?? session.email)}
-              demo={demo.on}
-              vaultReady={usableVaultKeyring() !== null}
-            />
-            <OvernightForm settings={overnight} held={held} lastNight={lastNight} timeZones={Intl.supportedValuesOf("timeZone")} />
-            <section aria-labelledby="run-cap-title" className={`${cardClass} flex flex-col gap-3`}>
-              <h2 id="run-cap-title" className="text-lg font-semibold">Daily run limit</h2>
-              <RunCapForm cap={runCap} used={runsUsed} />
-            </section>
-            <PhoneApp vapidPublicKey={loadPushEnv().vapid?.publicKey ?? null} enabled={pushEnabled} />
+          <TabSection tab="automation" className="flex max-w-3xl flex-col gap-8">
+            <SettingsGroup title="Applying for you">
+              <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
+              <FirstHourForm settings={firstHour} />
+              <FeatureCard collapsible level={3} title="Daily run limit" status={`${runsUsed} of ${runCap} used today`}>
+                <RunCapForm cap={runCap} used={runsUsed} />
+              </FeatureCard>
+            </SettingsGroup>
+            <SettingsGroup title="Timing">
+              <ParkAfterForm minutes={parkAfter} freeSlotMinutes={freeSlotAfter} />
+              <OvernightForm settings={overnight} held={held} lastNight={lastNight} timeZones={Intl.supportedValuesOf("timeZone")} />
+            </SettingsGroup>
+            <SettingsGroup title="Resume">
+              <FeatureCard
+                level={3}
+                title="Tailored resumes"
+                status={!tailoring ? "Off" : tailorAuto ? "On · used automatically, without you reading them" : "On · you approve each one"}
+                action={<TabButton tab="resume" className="inline-flex min-h-11 items-center text-sm font-medium text-link underline">Change under Resume</TabButton>}
+              />
+            </SettingsGroup>
+            <SettingsGroup title="Notifications">
+              <PhoneApp vapidPublicKey={loadPushEnv().vapid?.publicKey ?? null} enabled={pushEnabled} />
+            </SettingsGroup>
+            <SettingsGroup title="Privacy">
+              <PrivacySection settings={demoSettings} />
+            </SettingsGroup>
+            <SettingsGroup title="Accounts">
+              <WorkdayAccounts
+                accounts={demo.mask(workdayAccounts)}
+                alias={demo.on ? null : workdayAlias}
+                profileEmail={demo.mask(profile?.resumeData.basics.email ?? session.email)}
+                demo={demo.on}
+                vaultReady={usableVaultKeyring() !== null}
+              />
+            </SettingsGroup>
           </TabSection>
         </div>
       </Tabs>

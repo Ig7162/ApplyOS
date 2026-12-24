@@ -1,4 +1,4 @@
-import { Suspense } from "react";
+import { Suspense, type ReactNode } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { notFound } from "next/navigation";
 import { z } from "zod";
@@ -12,6 +12,8 @@ import { listPrepared } from "@/db/prepared";
 import { getRunTimeline } from "@/db/run-timeline";
 import { RunStepsProvider } from "@/components/live/run-steps";
 import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
+import { formatReportCounts } from "@/domain/fill-report";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { signStorageKey } from "@/lib/storage";
@@ -23,10 +25,11 @@ import { CopyDiagnostics } from "@/components/live/copy-diagnostics";
 import { ReviewPanel } from "@/components/live/review-panel";
 import { reportKeyring } from "@/lib/report-keyring";
 import { WorkdayCard } from "@/components/workday/workday-card";
-import { getWorkdayPrompt } from "@/db/workday-accounts";
+import { getPreparedWorkdayPrompt, getWorkdayPrompt } from "@/db/workday-accounts";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
 import { LiveViewer } from "@/components/live/live-viewer";
 import { SubmissionEvidence } from "@/components/live/submission-evidence";
+import { CoverLetterSection } from "@/components/cover-letter/cover-letter-section";
 import { TailoredResumeCard } from "@/components/resume/tailored-section";
 import { ScreeningCard } from "@/components/screening/screening-card";
 import { JobFitPanel } from "@/components/job-fit/job-fit-panel";
@@ -34,6 +37,16 @@ import { ReferralPanel } from "@/components/network/referral-panel";
 import { CompanyBriefCard } from "@/components/company-brief/company-brief-card";
 import { HiringManagerCard } from "@/components/hiring-manager/hiring-manager-card";
 import { verifySession } from "@/lib/session";
+
+/** A labelled group of secondary cards. */
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="mt-4 flex flex-col gap-3">
+      <p aria-hidden className="text-sm font-semibold uppercase tracking-wide text-muted">{title}</p>
+      {children}
+    </section>
+  );
+}
 
 async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const { userId } = await verifySession();
@@ -46,7 +59,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const report = demo.mask(await getRunReport(db, userId, app.id, reportKeyring()));
   const prepared = demo.mask(app.failureCode === "PREPARED" ? (await listPrepared(db, userId, app.id))[0] : undefined);
   const timeline = await getRunTimeline(db, userId, app.id);
-  const workday = demo.mask(await getWorkdayPrompt(db, userId, app.id));
+  const workday = demo.mask((await getWorkdayPrompt(db, userId, app.id)) ?? (prepared ? await getPreparedWorkdayPrompt(db, userId, app.id) : null));
   // The viewer refreshes this page on every status change, so it is current at the first handoff.
   const upcoming = prepared || (app.status !== "SUBMITTED" && app.status !== "FAILED")
     ? (await loadForecasts(db, userId, [app.id], reportKeyring())).get(app.id)
@@ -61,9 +74,21 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
     if (s.snapshotKey) snapshots[s.seq] = `/api/files/${signStorageKey(storageSigningSecret(), s.snapshotKey, 300)}`;
   }
 
+  const needsNow = app.status === "AWAITING_HUMAN" || prepared !== undefined;
+  const review = prepared && !report ? null : (
+    <ReviewPanel
+      report={report}
+      awaiting={app.status === "AWAITING_HUMAN"}
+      submitted={app.status === "SUBMITTED"}
+      bare={!needsNow && report !== null}
+      fix={!demo.on && needsNow ? { applicationId: app.id, prepared: prepared !== undefined } : undefined}
+    />
+  );
+
   return (
     <main className={`${pageClass} max-sm:pb-44`}>
       <PageHeader title={`${app.role} at ${app.company}`} />
+      {app.failureCode === "SUBMIT_UNKNOWN" ? <p role="alert" className="rounded-xl bg-danger px-4 py-3 text-sm font-medium text-danger-ink">{SUBMIT_UNKNOWN_MESSAGE}</p> : null}
       {app.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={app.id} /> : null}
       {prepared ? (
         <section className={`${cardClass} flex flex-wrap items-center justify-between gap-3`}>
@@ -72,6 +97,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
         </section>
       ) : null}
       {workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} /> : null}
+      {demo.on ? null : <SubmissionEvidence userId={userId} applicationId={app.id} />}
       <RunStepsProvider
         key={app.attemptCount}
         applicationId={app.id}
@@ -82,30 +108,34 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
         <LiveViewer
           applicationId={app.id}
           demo={demo.on}
+          needs={needsNow && review ? <div className={cardClass}>{review}</div> : null}
           {...(prepared ? { preparedAction: <OpenPreparedForm id={app.id} /> } : {})}
           initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
         />
       </RunStepsProvider>
-      {upcoming ? (
-        <section id="upcoming" aria-labelledby="upcoming-title" className={`${cardClass} flex flex-col gap-3`}>
-          <h2 id="upcoming-title" className="text-lg font-semibold">Questions coming up</h2>
-          <UpcomingQuestions applicationId={app.id} questions={upcoming} />
-        </section>
-      ) : null}
-      {app.failureCode === "SUBMIT_UNKNOWN" ? <p role="alert" className="text-sm text-danger-ink">{SUBMIT_UNKNOWN_MESSAGE}</p> : null}
-      {demo.on ? null : <SubmissionEvidence userId={userId} applicationId={app.id} />}
-      {prepared && !report ? null : <ReviewPanel
-        report={report}
-        awaiting={app.status === "AWAITING_HUMAN"}
-        submitted={app.status === "SUBMITTED"}
-        fix={!demo.on && (app.status === "AWAITING_HUMAN" || prepared) ? { applicationId: app.id, prepared: prepared !== undefined } : undefined}
-      />}
-      <TailoredResumeCard userId={userId} applicationId={app.id} />
-      <CompanyBriefCard userId={userId} applicationId={app.id} />
-      <HiringManagerCard userId={userId} applicationId={app.id} role={app.role} />
-      <ScreeningCard userId={userId} applicationId={app.id} />
-      <JobFitPanel userId={userId} applicationId={app.id} />
-      <ReferralPanel userId={userId} company={app.company} role={app.role} />
+      {needsNow || !review ? null : report ? (
+        <FeatureCard collapsible title="What was filled" status={formatReportCounts(report.readable ? report.view.counts : report.counts, app.status === "SUBMITTED")}>
+          {review}
+        </FeatureCard>
+      ) : (
+        review
+      )}
+      <Group title="Resume and letter">
+        <TailoredResumeCard userId={userId} applicationId={app.id} />
+        <CoverLetterSection userId={userId} applicationId={app.id} />
+      </Group>
+      <Group title="Prepare and research">
+        {upcoming ? (
+          <FeatureCard collapsible id="upcoming" title="Questions coming up" status={`${upcoming.length} ${upcoming.length === 1 ? "question" : "questions"} this site may ask later`}>
+            <UpcomingQuestions applicationId={app.id} questions={upcoming} />
+          </FeatureCard>
+        ) : null}
+        <CompanyBriefCard userId={userId} applicationId={app.id} />
+        <JobFitPanel userId={userId} applicationId={app.id} />
+        <ScreeningCard userId={userId} applicationId={app.id} />
+        <HiringManagerCard userId={userId} applicationId={app.id} role={app.role} />
+        <ReferralPanel userId={userId} company={app.company} role={app.role} />
+      </Group>
       <CopyDiagnostics applicationId={app.id} />
     </main>
   );

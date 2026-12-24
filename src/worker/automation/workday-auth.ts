@@ -157,6 +157,17 @@ export async function isSignedInToWorkday(page: PageLike): Promise<boolean> {
   }
 }
 
+/** Read-only: the create-account form is still in front of us, so no account was made. */
+export async function isCreateAccountFormShowing(page: PageLike): Promise<boolean> {
+  try {
+    await page.evaluate(installNameShim, undefined);
+    return formSchema.parse(await page.evaluate(inspectAuthForm, undefined)).mode === "CREATE";
+  } catch {
+    // Mid-navigation: unknown, so carry on as before.
+    return false;
+  }
+}
+
 const marked = (name: string): string => `[data-applyos-auth="${name}"]`;
 
 /** Terms boxes the user's opt-ins cover. Anything that names something riskier stays theirs. */

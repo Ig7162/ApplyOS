@@ -49,6 +49,8 @@ import { LocalDiskStorage } from "@/lib/storage";
 import { createDockerClient } from "./docker/client";
 import { loadWorkerEnv } from "./env";
 import { processReferralDraft } from "./processors/referral-draft";
+import { createRunCoverLetters, processCoverLetter } from "./processors/cover-letter";
+import { COVER_LETTER_JOB } from "@/queue/cover-letter";
 import { abortAllRuns, processApplicationRun, type BrowserHandle } from "./processors/application-run";
 import { closeWithin } from "./shutdown";
 import { createDrain } from "./drain";
@@ -119,6 +121,7 @@ async function main() {
   const tailorAi = createAiRuntime(env, { fetch: (url, init) => fetch(url, init), redis, clock: realClock, timeoutMs: 90_000 });
   const tailorQueue = createResumeTailorQueue(createRedis(env.REDIS_URL, { blocking: true }));
   const tailoring = createRunTailoring({ db, storage, queue: tailorQueue, ai: tailorAi, log: logger, timeoutMs: env.TAILOR_INLINE_TIMEOUT_MS });
+  const coverLetters = createRunCoverLetters({ db, redis, ai: tailorAi, queue: tailorQueue, log: logger, timeoutMs: env.TAILOR_INLINE_TIMEOUT_MS });
   const tailorWorker = new Worker(
     QUEUE_RESUME_TAILOR,
     (job) =>
@@ -127,6 +130,8 @@ async function main() {
             db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal,
             fetcher: env.JOB_POSTING_FETCH ? createJinaFetcher({ apiKey: env.JINA_API_KEY, timeoutMs: 12_000 }) : null,
           })
+        : job.name === COVER_LETTER_JOB
+        ? processCoverLetter(job, { db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal })
         : job.name === SKILL_PLAN_JOB
         ? processSkillPlan(job, { db, ai: tailorAi, log: logger, signal: stopSignal.signal })
         : job.name === SCREENING_PANEL_JOB
@@ -176,7 +181,7 @@ async function main() {
       drain.track(
         processApplicationRun(job, token, {
           db, redis, createBlockingRedis: () => createRedis(env.REDIS_URL, { blocking: true }), docker, env, seccompProfileJson,
-          filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, storage, push, drain,
+          filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, coverLetters, storage, push, drain,
         }),
       ),
     { connection: bullConn, concurrency: env.MAX_RUNNERS, lockDuration: 60_000, maxStalledCount: 0 },

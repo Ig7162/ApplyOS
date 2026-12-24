@@ -20,6 +20,8 @@ export interface WaitDeps {
   now?: () => number;
   /** A SWAP_RESUME signal. Awaited, so two swaps never overlap. */
   onSwapResume?(tailoredResumeId: string): Promise<void>;
+  /** A SET_COVER_LETTER signal. Awaited, like a swap. */
+  onSetCoverLetter?(signal: Extract<RunSignal, { kind: "SET_COVER_LETTER" }>): Promise<void>;
   /** A SUBMIT_NOW signal. True = the site confirmed the submission, which ends the wait with SUBMITTED. */
   onSubmitNow?(signal: Extract<RunSignal, { kind: "SUBMIT_NOW" }>): Promise<boolean>;
   /** A FILL_FIELD signal (inline fix). Awaited, so the page only ever takes one at a time. */
@@ -32,8 +34,8 @@ export interface WaitDeps {
 }
 
 /**
- * While a human acts, automation is READ-ONLY: it only polls the page and listens for signals. The three exceptions are
- * things the user asked for: a resume swap (SWAP_RESUME), filling one field they answered (FILL_FIELD) and pressing
+ * While a human acts, automation is READ-ONLY: it only polls the page and listens for signals. The four exceptions are
+ * things the user asked for: a resume swap (SWAP_RESUME), adding an approved cover letter (SET_COVER_LETTER), filling one field they answered (FILL_FIELD) and pressing
  * Submit for them (SUBMIT_NOW).
  * Signals for other attempts are ignored.
  */
@@ -55,6 +57,7 @@ export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
       if (s.kind === "RESUME") return "RESUME";
       if (s.kind === "SWAP_RESUME") await d.onSwapResume?.(s.tailoredResumeId);
       if (s.kind === "FILL_FIELD") await d.onFillField?.(s);
+      if (s.kind === "SET_COVER_LETTER") await d.onSetCoverLetter?.(s);
       if (s.kind === "SUBMIT_NOW" && (await d.onSubmitNow?.(s))) return "SUBMITTED";
       if ((s.kind === "CREATE_ACCOUNT" || s.kind === "USE_SAVED_ACCOUNT") && d.onAccountChoice?.(s)) return "RESUME";
     }

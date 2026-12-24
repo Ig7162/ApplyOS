@@ -3,7 +3,7 @@
 import { useActionState } from "react";
 import { saveFirstHourAction, type FirstHourFormState } from "@/app/profile/first-hour-actions";
 import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { fieldClass } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 import type { FirstHourSettings } from "@/domain/first-hour";
@@ -11,13 +11,12 @@ import type { FirstHourSettings } from "@/domain/first-hour";
 export function FirstHourForm({ settings }: { settings: FirstHourSettings }) {
   const [state, action, pending] = useActionState<FirstHourFormState, FormData>(saveFirstHourAction, {});
   return (
-    <section aria-labelledby="first-hour-title" className={`${cardClass} flex flex-col gap-4`}>
-      <h2 id="first-hour-title" className="text-lg font-semibold">First-hour mode</h2>
+    <FeatureCard collapsible level={3} title="First-hour mode" status={settings.enabled ? `On · fit ${settings.minFit}+, up to ${settings.maxPerDay} a day` : "Off"}>
       <form action={action} className="flex flex-col gap-3">
         <Switch
           name="enabled"
           label="Apply in the first hour"
-          description="New jobs at or above your fit score are started right away in the fast lane; you still review before submit unless automatic submission is on."
+          description="Starts strong new jobs right away. You still review before submit unless automatic submission is on."
           defaultChecked={settings.enabled}
         />
         <label className="flex flex-wrap items-center gap-2 text-sm">
@@ -32,6 +31,6 @@ export function FirstHourForm({ settings }: { settings: FirstHourSettings }) {
         {state.error ? <p role="alert" className="text-sm text-danger-ink">{state.error}</p> : null}
         {state.ok ? <p role="status" className="text-sm text-link">Saved.</p> : null}
       </form>
-    </section>
+    </FeatureCard>
   );
 }

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { listLearnedAnswers } from "@/db/learned-answers";
 import { loadPrepared, savePrepared } from "@/db/prepared";
 import { getRunReport, saveRunReport } from "@/db/run-reports";
+import { getRunTimeline } from "@/db/run-timeline";
 import { applicationEvents, applications } from "@/db/schema";
 import { reportEntry } from "@/domain/fill-report";
 import { findPrepared } from "@/domain/prepared";
@@ -91,5 +92,21 @@ describe("submitInlineFixAction", () => {
     const report = await getRunReport(t.db, s.userId, s.applicationId, keyring);
     expect(report?.readable && report.view.filled[0]?.fix?.state).toBe("SAVED");
     expect(state.sent).toEqual([]);
+  });
+
+  it("changes an answered field while waiting, and on a prepared application with a run step", async () => {
+    for (const mode of ["AWAITING_HUMAN", "PREPARED"] as const) {
+      const s = await seed(mode);
+      const answered = reportEntry({ label: "Favorite editor", kind: "text", required: false, outcome: "FILLED", source: "profile", value: "Old" });
+      await saveRunReport(t.db, { ...s, entries: [answered] }, keyring);
+      if (mode === "PREPARED") await savePrepared(t.db, { ...s, answers: [], needs: [], notes: [], reason: "FINAL_REVIEW", humanTouched: false, tailoredResumeId: null }, keyring);
+      expect(await submitInlineFixAction(s.applicationId, "Favorite editor", ["New"])).toMatchObject({ ok: true, saved: mode === "PREPARED" });
+      if (mode === "PREPARED") {
+        expect(await loadPrepared(t.db, s.userId, s.applicationId, keyring)).toMatchObject({ humanTouched: true, autoEligible: false });
+        const timeline = await getRunTimeline(t.db, s.userId, s.applicationId);
+        expect(timeline?.steps.at(-1)).toMatchObject({ kind: "FIELD_FILLED", label: "Favorite editor" });
+      }
+    }
+    expect(state.sent).toHaveLength(1);
   });
 });

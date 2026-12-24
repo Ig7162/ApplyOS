@@ -5,7 +5,7 @@ import { useEffect, useState, useTransition } from "react";
 import { readScreeningAction, runScreeningAction } from "@/app/applications/screening-actions";
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { PERSONAS } from "@/domain/screening-panel";
 import type { ScreeningView } from "@/lib/screening-panel-service";
 
@@ -21,6 +21,17 @@ const VERDICT: Readonly<Record<"ADVANCE" | "MAYBE" | "PASS", { label: string; va
   MAYBE: { label: "Maybe", variant: "needs-you" },
   PASS: { label: "Pass", variant: "failed" },
 };
+
+/** "AI opinion · 2 advance, 1 maybe". */
+function summary(view: ScreeningView): string {
+  const verdicts = (["ADVANCE", "MAYBE", "PASS"] as const).flatMap((v) => {
+    const n = view.personas.filter((p) => p.verdict === v).length;
+    return n > 0 ? [`${n} ${VERDICT[v].label.toLowerCase()}`] : [];
+  });
+  const state = view.state === "QUEUED" ? "running…" : view.state === "OUTDATED" ? "out of date" : view.state === "FAILED" ? "did not run" : verdicts.length > 0 ? verdicts.join(", ") : "not run yet";
+  const knockouts = view.knockouts.length;
+  return `AI opinion · ${state}${knockouts > 0 ? ` · ${knockouts} possible ${knockouts === 1 ? "knockout" : "knockouts"}` : ""}`;
+}
 
 export function ScreeningPanel({ applicationId, initial }: { applicationId: string; initial: ScreeningView }) {
   const [view, setView] = useState(initial);
@@ -51,15 +62,19 @@ export function ScreeningPanel({ applicationId, initial }: { applicationId: stri
     });
 
   return (
-    <section aria-label="Mock screening" className={`${cardClass} @container flex flex-col gap-4`}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">Mock screening</h2>
-        {view.state === "DONE" ? null : (
-          <Button onClick={run} disabled={pending || queued}>
+    <FeatureCard
+      collapsible
+      title="Mock screening"
+      status={summary(view)}
+      className="@container"
+      action={
+        view.state === "DONE" ? null : (
+          <Button variant="primary" onClick={run} disabled={pending || queued}>
             {queued ? "Screening…" : view.state === "OUTDATED" ? "Run again" : "Run mock screening"}
           </Button>
-        )}
-      </div>
+        )
+      }
+    >
       <p className="text-sm text-muted">
         AI opinion, not how any company actually screens. It reads your {view.tailored ? "approved tailored resume" : "profile resume"}, the form answers
         {view.hasPosting ? " and the job posting" : ""}.{view.hasPosting ? "" : " No job description was captured."}
@@ -103,6 +118,6 @@ export function ScreeningPanel({ applicationId, initial }: { applicationId: stri
           ))}
         </div>
       ) : null}
-    </section>
+    </FeatureCard>
   );
 }

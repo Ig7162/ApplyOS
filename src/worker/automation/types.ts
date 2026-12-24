@@ -58,6 +58,8 @@ export type StepResult =
       detail?: string;
       /** User-triggered only (see resume-swap.ts). Absent = this filler cannot swap the resume. */
       replaceResume?: (file: FileUpload) => Promise<ResumeSwap>;
+      /** User-triggered only (see cover-letter.ts): put the approved letter in this run's cover letter field. */
+      setCoverLetter?: (letter: CoverPayload) => Promise<CoverSet>;
       /** User-triggered only (see field-fix.ts): fill the one field they answered. True = it holds the value. */
       fillField?: (request: FieldFixRequest) => Promise<boolean>;
       /** FINAL_REVIEW only: what automatic submission needs (auto-submit.ts). Absent = only the human can submit. */
@@ -71,6 +73,10 @@ export type StepResult =
  * log it, report it or send it anywhere else.
  */
 export interface WorkdayVault {
+  /** For the user's messages. */
+  company?: string;
+  /** The answer the user gave on a prepared application's card, for this run; consumed by the read. */
+  takeChoice?(tenantHost: string): Promise<WorkdayChoice | null>;
   find(tenantHost: string): Promise<{ status: WorkdayAccountStatus } | null>;
   credentials(tenantHost: string): Promise<WorkdayCredentials | null>;
   /** Generates a password and stores the account as PENDING_VERIFICATION. Null when one already exists. */
@@ -88,12 +94,37 @@ export interface FieldFixRequest {
   label: string;
   kind: string;
   values: string[];
+  /** The field already holds an answer that must be replaced, not added to. */
+  replace?: boolean;
 }
 
 /** The adapter whose form is ready, and its own READ-ONLY look at it (required/filled and current values). */
 export interface SubmitTarget {
   ats: "greenhouse" | "ashby" | "lever" | "generic";
   recheck(page: PageLike): Promise<RecheckField[]>;
+}
+
+/** An approved cover letter, as text and as a PDF. Personal data: never log it. */
+export interface CoverPayload {
+  text: string;
+  file: FileUpload;
+  /** Approved by "use automatically": nobody has read it. */
+  aiUnread: boolean;
+}
+
+/** MISSING: required and nothing approved. SKIP: leave it. `declined`: the user chose to use none. */
+export type CoverLetterAnswer = { kind: "USE"; letter: CoverPayload } | { kind: "MISSING" | "SKIP"; declined?: boolean };
+
+export interface CoverLetterSource {
+  /** What to do about an empty cover letter field. Never throws, except for an abort. */
+  forField(field: { required: boolean }): Promise<CoverLetterAnswer>;
+  /** Whether the letter handed out went onto the form. */
+  used(ok: boolean): Promise<void>;
+}
+
+export interface CoverSet {
+  status: "REPLACED" | "DEFERRED" | "UNAVAILABLE";
+  field?: { label: string; kind: "file" | "textarea"; required: boolean };
 }
 
 /** REPLACED: on the form. DEFERRED: the run has not reached the resume field and will upload it. UNAVAILABLE: by hand. */
@@ -147,6 +178,8 @@ export interface FillerContext {
    * automatic tailoring it replaces `profile.resume` before the upload. It never throws.
    */
   onDescription?: (text: string) => void | Promise<void>;
+  /** Absent = cover letters are off: such a field is treated like any other. */
+  coverLetter?: CoverLetterSource;
   /** Records one field for the review screen. Build entries with `reportEntry` (it sanitizes values). Never log them. */
   report?: (entry: FillReportEntry) => void;
   /** The AI step for fields the rules cannot answer. Absent = no AI (no provider configured). */

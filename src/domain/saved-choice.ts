@@ -6,7 +6,7 @@
 import { chooseAffirmativeOption } from "./acknowledgments";
 import { chooseAiUsage, chooseAttestation } from "./compliance-answers";
 
-export type SavedChoiceKind = "gpa" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge";
+export type SavedChoiceKind = "gpa" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation";
 
 export const MAX_GPA = 5;
 const GPA_RE = /^\d(\.\d{1,2})?$/;
@@ -95,6 +95,22 @@ function chooseCodingLanguage(options: readonly string[], value: string): number
   return null;
 }
 
+const LIVES_THERE_RE = /\b(already|currently (live|located|reside|based)|local|i live)\b/;
+
+/** "Yes, I am open to relocation", "I'm willing to relocate", "No, I'm not open to ...": the one clear option. */
+function chooseRelocation(options: readonly string[], yes: boolean): number | null {
+  const words = options.map((o) => o.toLowerCase().replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim());
+  const hits = words.flatMap((o, i) => {
+    if (LIVES_THERE_RE.test(o) || /\bno preference\b/.test(o)) return [];
+    const negative = /^no\b|\b(not|unable|unwilling|cannot|cant|dont|wont)\b/.test(o);
+    const positive = !negative && /^yes\b|^(?:(?:i (?:am|would|will|can)(?: be)?|im) )?(?:open|willing|able|happy)\b|^i (?:would|will|can) relocate\b/.test(o);
+    return (yes ? positive : negative && !/\bbut (i am |im )?(willing|open)\b/.test(o)) ? [i] : [];
+  });
+  if (hits.length <= 1) return hits[0] ?? null;
+  const moving = hits.filter((i) => /\b(relocat\w*|move|moving)\b/.test(words[i] ?? ""));
+  return moving.length === 1 ? (moving[0] ?? null) : null;
+}
+
 export function chooseSavedOption(kind: SavedChoiceKind, options: readonly string[], value: string): number | null {
   switch (kind) {
     case "gpa":
@@ -107,5 +123,7 @@ export function chooseSavedOption(kind: SavedChoiceKind, options: readonly strin
       return chooseAiUsage(options, value);
     case "acknowledge":
       return chooseAffirmativeOption(options);
+    case "relocation":
+      return chooseRelocation(options, value === "Yes");
   }
 }

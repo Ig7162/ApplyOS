@@ -10,11 +10,12 @@ import { applicationEvents, applications, candidateProfiles, workdayAccounts } f
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { getRunReport } from "@/db/run-reports";
 import { getRunTimeline } from "@/db/run-timeline";
-import { getWorkdayAccount, readWorkdayPassword } from "@/db/workday-accounts";
+import { getPreparedWorkdayPrompt, getWorkdayAccount, getWorkdayPrompt, readWorkdayPassword } from "@/db/workday-accounts";
 import { buildDiagnosticsBundle, filterLogLines } from "@/lib/diagnostics-bundle";
 import { parseEeoKey } from "@/lib/eeo-crypto";
 import { approveWorkdayChoice } from "@/lib/workday-approval";
 import { loadVaultKeyring } from "@/lib/workday-crypto";
+import { takePendingChoice } from "@/lib/workday-pending-choice";
 import { sendRunSignal } from "@/queue/enqueue";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { createGenericFiller } from "../automation/generic-filler";
@@ -138,16 +139,16 @@ const docker: DockerClient = {
   listManaged: async () => [],
 };
 
-async function start(site: ReturnType<typeof employer>, opts: { account?: "ACTIVE"; autoAcknowledge?: boolean } = {}) {
+async function start(site: ReturnType<typeof employer>, opts: { autoAcknowledge?: boolean; waitMs?: number } = {}) {
   const seeded = await seedApplication(db, { jobUrl: JOB });
   await db.update(candidateProfiles).set({ commonAnswers: { autoAcknowledge: opts.autoAcknowledge ?? true } as never }).where(eq(candidateProfiles.id, seeded.profile.id));
   const context = await browser.newContext();
   await site.serve(context);
-  const page = await context.newPage();
+  let page = await context.newPage();
   const lines: string[] = [];
   const env = loadWorkerEnv({
     DATABASE_URL: "postgres://x", REDIS_URL: `redis://127.0.0.1:${PORT}`, RUNNER_SECRET_KEY: "k".repeat(32),
-    HUMAN_WAIT_TIMEOUT_MS: "30000", RUN_TIMEOUT_MS: "90000", MAX_ACTIVE_RUNS: "1000", MAX_RUNNERS: "1000",
+    HUMAN_WAIT_TIMEOUT_MS: String(opts.waitMs ?? 30_000), RUN_TIMEOUT_MS: "90000", MAX_ACTIVE_RUNS: "1000", MAX_RUNNERS: "1000",
   } as never);
   const eeoKey = { current: parseEeoKey("c".repeat(64)), previous: [] };
   const deps: RunDeps = {
@@ -158,7 +159,9 @@ async function start(site: ReturnType<typeof employer>, opts: { account?: "ACTIV
     log: pino({ level: "trace" }, new Writable({ write: (chunk, _e, done) => { lines.push(String(chunk)); done(); } })),
     vaultKeyring: () => keyring, eeoKeyring: () => eeoKey, preflight: async () => ({ ok: true }),
   };
-  const done = processApplicationRun({ data: { applicationId: seeded.app.id, attempt: 0 } } as never, undefined, deps);
+  let attempt = 0;
+  const run = () => processApplicationRun({ data: { applicationId: seeded.app.id, attempt } } as never, undefined, deps);
+  let done = run();
   const row = async () => (await db.select().from(applications).where(eq(applications.id, seeded.app.id)))[0]!;
   const waitFor = async (reason: string, count: number) => {
     for (let i = 0; i < 300; i++) {
@@ -173,13 +176,20 @@ async function start(site: ReturnType<typeof employer>, opts: { account?: "ACTIV
     }
     throw new Error(`never waited for ${reason}; now ${JSON.stringify(await row())}`);
   };
-  const signal = (kind: "RESUME" | "CANCEL") => sendRunSignal(redis, seeded.app.id, { kind, attempt: 0, actor: "USER", userId: seeded.user.id, at: new Date().toISOString() });
+  const signal = (kind: "RESUME" | "CANCEL") => sendRunSignal(redis, seeded.app.id, { kind, attempt, actor: "USER", userId: seeded.user.id, at: new Date().toISOString() });
   const finish = async () => {
     await signal("CANCEL");
     await done;
     await context.close();
   };
-  return { ...seeded, lines, waitFor, signal, finish };
+  /** The worker's run for a reopened application, in a fresh tab. */
+  const reopen = async (next: number) => {
+    await done;
+    attempt = next;
+    page = await context.newPage();
+    done = run();
+  };
+  return { ...seeded, lines, waitFor, signal, finish, reopen, row, done: () => done, page: () => page };
 }
 
 /** Every row of every table, as one string. */
@@ -235,8 +245,12 @@ describe.skipIf(!executablePath)("a Workday run", () => {
     await approveWorkdayChoice(db, redis, { userId: r.user.id, applicationId: r.app.id, choice: "CREATE_ACCOUNT", keyring });
     await r.waitFor("WORKDAY_ACCOUNT", 2);
     await r.signal("RESUME");
-    expect(await r.waitFor("LOGIN_REQUIRED", 3)).toMatch(/did not work/);
-    expect(site.state.signIns).toBe(1);
+    // Our own new account may just be unverified: asked once more, and not written off.
+    expect(await r.waitFor("WORKDAY_ACCOUNT", 3)).toMatch(/Check your email/);
+    expect((await getWorkdayAccount(db, r.user.id, seededHost))!.status).toBe("PENDING_VERIFICATION");
+    await r.signal("RESUME");
+    expect(await r.waitFor("LOGIN_REQUIRED", 4)).toMatch(/did not work/);
+    expect(site.state.signIns).toBe(2);
     expect((await getWorkdayAccount(db, r.user.id, seededHost))!.status).toBe("NEEDS_USER");
     await r.finish();
   }, 90_000);
@@ -246,8 +260,58 @@ describe.skipIf(!executablePath)("a Workday run", () => {
     const r = await start(site, { autoAcknowledge: false });
     await r.waitFor("WORKDAY_ACCOUNT", 1);
     await approveWorkdayChoice(db, redis, { userId: r.user.id, applicationId: r.app.id, choice: "CREATE_ACCOUNT", keyring });
-    expect(await r.waitFor("WORKDAY_ACCOUNT", 2)).toMatch(/accept its terms/);
+    expect(await r.waitFor("WORKDAY_ACCOUNT", 2)).toMatch(/^Almost done: Acme's form needs you to tick the terms box/);
     expect(site.state.creates).toBe(0);
+    expect((await getWorkdayPrompt(db, r.user.id, r.app.id))?.finish).toMatch(/^Almost done/);
+
+    // Resumed without doing it: asked again, nothing signed in, the account not written off.
+    await r.signal("RESUME");
+    expect(await r.waitFor("WORKDAY_ACCOUNT", 3)).toMatch(/^Almost done/);
+    expect(site.state.signIns).toBe(0);
+    expect((await getWorkdayAccount(db, r.user.id, HOST))!.status).toBe("PENDING_VERIFICATION");
+
+    await r.page().locator("#terms").check();
+    await r.page().locator('[data-automation-id="click_filter"]').click();
+    await r.page().locator("h2", { hasText: "Sign In" }).waitFor();
+    await r.signal("RESUME");
+    await r.waitFor("FINAL_REVIEW", 4);
+    expect(site.state.signIns).toBe(1);
+    await r.finish();
+  }, 90_000);
+
+  it("stops re-asking after three times and hands the sign-in over", async () => {
+    const site = employer();
+    const r = await start(site, { autoAcknowledge: false });
+    await r.waitFor("WORKDAY_ACCOUNT", 1);
+    await approveWorkdayChoice(db, redis, { userId: r.user.id, applicationId: r.app.id, choice: "CREATE_ACCOUNT", keyring });
+    for (let n = 2; n <= 5; n++) {
+      await r.waitFor("WORKDAY_ACCOUNT", n);
+      await r.signal("RESUME");
+    }
+    await r.waitFor("LOGIN_REQUIRED", 6);
+    expect(site.state.signIns).toBe(0);
+    expect((await getWorkdayAccount(db, r.user.id, HOST))!.status).toBe("PENDING_VERIFICATION");
+    await r.finish();
+  }, 90_000);
+
+  it("takes the choice made on a prepared application's card into the reopened run, once", async () => {
+    const site = employer();
+    const r = await start(site, { waitMs: 3000 });
+    await r.done();
+    expect(await r.row()).toMatchObject({ status: "FAILED", failureCode: "PREPARED" });
+    expect(await getPreparedWorkdayPrompt(db, r.user.id, r.app.id)).toMatchObject({ tenantHost: HOST, prepared: true, account: null });
+
+    const tap = await approveWorkdayChoice(db, redis, { userId: r.user.id, applicationId: r.app.id, choice: "CREATE_ACCOUNT", keyring });
+    expect(tap).toEqual({ ok: true, reopened: { id: r.app.id, attempt: 1 } });
+    // Nobody else's run, and no other tenant's wall, can use it.
+    expect(await takePendingChoice(redis, crypto.randomUUID(), r.app.id, HOST)).toBeNull();
+    expect(await takePendingChoice(redis, r.user.id, r.app.id, "other.wd5.myworkdayjobs.com")).toBeNull();
+
+    await r.reopen(1);
+    // Straight to verification: the account was not asked about again.
+    expect(await r.waitFor("WORKDAY_ACCOUNT", 2)).toMatch(/Check your email/);
+    expect(site.state.creates).toBe(1);
+    expect(await takePendingChoice(redis, r.user.id, r.app.id, HOST)).toBeNull();
     await r.finish();
   }, 90_000);
 });

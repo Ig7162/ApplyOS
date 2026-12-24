@@ -1,13 +1,15 @@
 import { isBesideSignature } from "@/domain/acknowledgments";
 import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind } from "@/domain/ai-answer";
-import { isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
+import { isWorkdayFinishDetail, isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
-import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, matchLanguageOptions, normalizeLabel, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
+import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, normalizeLabel, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
+import { isCoverLetterField } from "@/domain/cover-letter";
+import { withCoverLetter, type CoverOutcome, type CoverSlot } from "./cover-letter";
 import { classifyClick, isSubmitControl, addSection, type ClickKind } from "./generic/clicks";
 import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
 import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
@@ -22,7 +24,7 @@ import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike, StepResult } from "./types";
 import { WorkdayActor } from "./workday/actor";
 import { assignEntries, entryNameFields, mapWorkdayField } from "./workday/rules";
-import { createWorkdayAccountOnPage, isSignedInToWorkday, signInToWorkday, type WorkdayPage } from "./workday-auth";
+import { isCreateAccountFormShowing, createWorkdayAccountOnPage, isSignedInToWorkday, signInToWorkday, type WorkdayPage } from "./workday-auth";
 
 /**
  * The page-agnostic agent ("AI filler v2"), for any job page no dedicated adapter claims. A bounded loop: snapshot the
@@ -71,11 +73,14 @@ const MSG = {
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const labelForLog = (label: string): string => label.replace(/\s+/g, " ").trim().slice(0, 90);
 
+/** Resumes with the create-account form still showing before the sign-in is simply the user's. */
+const MAX_FINISH_REASKS = 3;
+
 const CONFIRM_TEXT = /thank you for (applying|your application)|thanks for applying|application (has been )?(successfully )?(submitted|received)/i;
 /** Questions about somebody else: the candidate's own contact details must never go there. */
 const THIRD_PARTY = /\b(references?|referrer|referred by|emergency|supervisor|manager|recruiter)\b/;
 const OPEN_QUESTION = /^(why|describe|tell|explain|share|please (describe|tell|explain|share))\b/;
-const FILLED_OUTCOMES: ReadonlySet<string> = new Set(["FILLED", "AI_ANSWERED", "ALREADY_FILLED", "RESUME_UPLOADED"]);
+const FILLED_OUTCOMES: ReadonlySet<string> = new Set(["FILLED", "AI_ANSWERED", "ALREADY_FILLED", "RESUME_UPLOADED", "COVER_FILLED"]);
 
 async function scan(page: PageLike, tag: boolean): Promise<PageScan> {
   await page.evaluate(installNameShim, undefined);
@@ -143,7 +148,7 @@ function mapGeneric(f: GenericField, ctx: FillerContext, besideSignature: boolea
     return hits.length > 0 ? { kind: "VALUE", value: hits } : unanswered;
   }
   // Essays belong to the AI step or the human, never to a keyword rule ("Why this university?" is not the school name).
-  if (!eeo && !isDeadlineQuestion(f.label) && (f.kind === "textarea" || (f.kind === "text" && OPEN_QUESTION.test(n)) || THIRD_PARTY.test(n))) return unanswered;
+  if (!eeo && !isDeadlineQuestion(f.label) && ((f.kind === "textarea" && !isShortFactLabel(f.label)) || (f.kind === "text" && OPEN_QUESTION.test(n)) || THIRD_PARTY.test(n))) return unanswered;
   const descriptor: FieldDescriptor = {
     key: f.selector,
     label: f.label,
@@ -226,18 +231,18 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
 
     run: (ctx) => {
       const actor = new WorkdayActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
-      return withFieldFix(withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)), (request) =>
+      return withFieldFix(withCoverLetter(ctx, sleep, (cover) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot, cover))), (request) =>
         fixField(request, {
           sleep,
           read: async () => withValues(ctx.page, (await scan(ctx.page, false)).fields),
           targets: async () =>
-            (await scan(ctx.page, false)).fields.map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection === true, write: actorWrite(actor, f) })),
+            (await scan(ctx.page, false)).fields.map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection === true, multi: f.multi, write: actorWrite(actor, f) })),
         }),
       );
     },
   };
 
-  async function* steps(ctx: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
+  async function* steps(ctx: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const { page, jobUrl, signal, profile, ai, report } = ctx;
       const log: AutomationLog = ctx.log ?? (() => undefined);
       const actor = new WorkdayActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("generic.actor_stuck") });
@@ -292,6 +297,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const counts: Record<string, number> = {};
       const aiLabels: string[] = [];
       let memory = newPage(0);
+      /** Cover letter fields already answered (page id + field key), so a page read twice is not written twice. */
+      const coverDone = new Map<string, CoverOutcome>();
       let n = 0;
       let handoffs = 0;
       let loginHandedOff = false;
@@ -305,6 +312,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       // Workday: accounts the user told this run to use (by tenant), and sign-in presses so far.
       const approved = new Set<string>();
       let signIns = 0;
+      // Tenants where this run filled the create form, and those already asked a second time to verify.
+      const createdHere = new Set<string>();
+      const verifyAgain = new Set<string>();
       // Getting back to the job after a sign-in: tenants signed in to, and the first page seen on each.
       const signedIn = new Set<string>();
       const entered = new Map<string, string>();
@@ -404,6 +414,18 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       async function* verification(tenantHost: string, detail: string): AsyncGenerator<StepResult> {
         // Never resolves by itself: only the user knows the email is verified.
         yield askAccount(tenantHost, detail, async () => false).handoff;
+        // Resumed with the create form still there: there is no account to sign in to yet.
+        const finish = isWorkdayFinishDetail(detail) ? detail : WORKDAY_MESSAGES.finishTerms(ctx.workday?.company);
+        for (let asks = 0; await isCreateAccountFormShowing(page); asks++) {
+          if (asks >= MAX_FINISH_REASKS) {
+            yield ownSignIn(WORKDAY_MESSAGES.unrecognised);
+            return;
+          }
+          const again = askAccount(tenantHost, finish, async () => false);
+          // Asking again is not progress through the form: it does not use up the handoff budget.
+          handoffs -= 1;
+          yield again.handoff;
+        }
         approved.add(tenantHost);
         const url = returnUrl(tenantHost);
         if (url && !walled(await scan(page, false))) {
@@ -418,6 +440,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (!vault) return;
         const wall: WorkdayPage = { page, tenantHost, signal, sleep, settle };
         const account = await vault.find(tenantHost);
+        // Answered already, on the card of the prepared application (lib/workday-pending-choice.ts).
+        const pending = (await vault.takeChoice?.(tenantHost)) ?? null;
+        if (pending === "USE_SAVED_ACCOUNT" && account) approved.add(tenantHost);
         const mayUse = account !== null && (account.status === "ACTIVE" || approved.has(tenantHost));
         if (mayUse && signIns < MAX_SIGN_IN_ATTEMPTS) {
           const credentials = await vault.credentials(tenantHost);
@@ -437,6 +462,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             return;
           }
           approved.delete(tenantHost);
+          // Our own new account, not verified yet, looks like a wrong password: ask once more before giving up on it.
+          if (result === "FAILED" && createdHere.has(tenantHost) && account.status === "PENDING_VERIFICATION" && !verifyAgain.has(tenantHost)) {
+            verifyAgain.add(tenantHost);
+            yield* verification(tenantHost, WORKDAY_MESSAGES.verify);
+            return;
+          }
           if (result === "UNVERIFIED") {
             await vault.setStatus(tenantHost, "PENDING_VERIFICATION");
             yield* verification(tenantHost, WORKDAY_MESSAGES.verify);
@@ -451,10 +482,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           yield ownSignIn(WORKDAY_MESSAGES.unrecognised);
           return;
         }
-        const ask = askAccount(tenantHost, account ? WORKDAY_MESSAGES.saved : WORKDAY_MESSAGES.approve, wallGone);
-        yield ask.handoff;
-        if (ask.choice.value === "USE_SAVED_ACCOUNT") approved.add(tenantHost);
-        if (ask.choice.value !== "CREATE_ACCOUNT" || account) return;
+        if (pending !== "CREATE_ACCOUNT" || account) {
+          const ask = askAccount(tenantHost, account ? WORKDAY_MESSAGES.saved : WORKDAY_MESSAGES.approve, wallGone);
+          yield ask.handoff;
+          if (ask.choice.value === "USE_SAVED_ACCOUNT") approved.add(tenantHost);
+          if (ask.choice.value !== "CREATE_ACCOUNT" || account) return;
+        }
 
         const result = await createWorkdayAccountOnPage(wall, () => vault.create(tenantHost), profile.answers);
         log("workday.create", { outcome: result });
@@ -464,7 +497,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           await vault.setStatus(tenantHost, "NEEDS_USER");
           yield ownSignIn(result === "EXISTS" ? WORKDAY_MESSAGES.exists : WORKDAY_MESSAGES.rejected);
         } else {
-          yield* verification(tenantHost, result === "TERMS" ? WORKDAY_MESSAGES.finishTerms : result === "CAPTCHA" ? WORKDAY_MESSAGES.finishCaptcha : WORKDAY_MESSAGES.verify);
+          createdHere.add(tenantHost);
+          const detail =
+            result === "TERMS" ? WORKDAY_MESSAGES.finishTerms(vault.company)
+            : result === "CAPTCHA" ? WORKDAY_MESSAGES.finishCaptcha(vault.company)
+            : WORKDAY_MESSAGES.verify;
+          yield* verification(tenantHost, detail);
         }
       }
 
@@ -745,7 +783,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               case "tel":
               case "url":
                 if (result.suggest && result.suggest.length > 0) await actor.fillTextWithSuggestion(f.selector, value, result.suggest);
-                else await actor.fillText(f.selector, value, f.kind);
+                // A phone box that is plain "text" is still a phone box: masks need the retry with digits only.
+                else await actor.fillText(f.selector, value, f.kind === "text" && value === profile.answers.phone ? "tel" : f.kind);
                 break;
               case "select":
                 await actor.selectNative(f.selector, value);
@@ -776,6 +815,27 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           }
         };
 
+        /** Only the approved letter, through GenericActor (cover-letter.ts). */
+        const answerCover = async (f: GenericField) => {
+          const seen = `${onPage.id}:${keyOf(f)}`;
+          const now = async () => (await scan(page, false)).fields.find((x) => keyOf(x) === keyOf(f));
+          let outcome = coverDone.get(seen);
+          if (!outcome) {
+            outcome = await cover.handle({
+              label: f.label,
+              kind: f.kind === "file" ? "file" : "textarea",
+              required: f.required,
+              present: async () => (await now()) !== undefined,
+              write: (letter) => (f.kind === "file" ? actor.uploadFile(f.selector, letter.file) : actor.fillText(f.selector, letter.text, "textarea")),
+              // Some uploaders replace the input with the file's name.
+              filled: async () => (await now())?.filled === true || (f.kind === "file" && (await page.content()).includes("_Cover_Letter.pdf")),
+              parked: f.kind === "textarea" ? [ctx.prepared?.(f)?.value].flat()[0]?.toString() : undefined,
+            });
+            coverDone.set(seen, outcome);
+          }
+          record(f, outcome, "none");
+        };
+
         // ---- resume first: sites that parse it would otherwise overwrite what we typed ----
         let current = await scan(page, true);
         const emptyBefore = new Set(current.fields.filter((f) => !f.filled).map(keyOf));
@@ -783,6 +843,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         for (const f of current.fields.filter((x) => x.kind === "file")) {
           signal.throwIfAborted();
           if (f.filled) record(f, "ALREADY_FILLED", "page");
+          else if (cover.on && isCoverLetterField(f)) await answerCover(f);
           else if (!isResumeField(f, current.fields)) record(f, "SKIPPED", "none");
           else if (!profile.resume) {
             slot.use(resumeTarget(f));
@@ -845,6 +906,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           for (const f of fresh) {
             signal.throwIfAborted();
             const eeo = f.eeoSection === true || isEeoLabel(f.label);
+            if (cover.on && !eeo && !f.filled && !f.entry && isCoverLetterField(f)) {
+              await answerCover(f);
+              continue;
+            }
             const special = current.step ? mapWorkdayField(f, { answers: profile.answers, eeo: ctx.eeo, step: current.step, assigned: onPage.assigned }) : null;
             if (special === "IGNORE") continue;
             let result: MappingResult = special ?? (modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f))));
@@ -1061,7 +1126,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (pastId) ctx.learned?.used(pastId);
           log("generic.field", { label: labelForLog(d.field.label), kind: d.field.kind, required: d.field.required, filled: FILLED_OUTCOMES.has(d.outcome), outcome: d.outcome, source: d.source });
           // The model's answers were reported as they stuck.
-          if (report && d.outcome !== "AI_ANSWERED") report(reportEntry({ label: d.field.label, kind: d.field.kind, required: d.field.required, ...reviewOf(d) }));
+          if (report && d.outcome !== "AI_ANSWERED" && !d.outcome.startsWith("COVER_")) report(reportEntry({ label: d.field.label, kind: d.field.kind, required: d.field.required, ...reviewOf(d) }));
         }
 
         // ---------- move on ----------

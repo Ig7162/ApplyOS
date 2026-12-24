@@ -10,6 +10,8 @@ import { chooseSavedOption } from "@/domain/saved-choice";
 import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
 import { detectCaptcha } from "./detect";
+import { isCoverLetterField } from "@/domain/cover-letter";
+import { withCoverLetter, type CoverSlot } from "./cover-letter";
 import { ActionError, GuardedActor, RESUME_FILE_GROUP, type ActorConfig, type MenuDiag, type MenuVia } from "./greenhouse/actions";
 import { boardFromHtml, boardFromIframeSrc, embedFormUrl, ghJobId, type EmbedBoard } from "./greenhouse/embed";
 import {
@@ -229,18 +231,18 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
 
     run: (ctx) => {
       const actor = new GuardedActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
-      return withFieldFix(withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot)), (request) =>
+      return withFieldFix(withCoverLetter(ctx, sleep, (cover) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot, cover))), (request) =>
         fixField(request, {
           sleep,
           read: async () => withValues(ctx.page, await readFormFields(ctx.page, false)),
           targets: async () =>
-            (await readFormFields(ctx.page, false)).map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection, write: actorWrite(actor, f) })),
+            (await readFormFields(ctx.page, false)).map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection, multi: f.multi, write: actorWrite(actor, f) })),
         }),
       );
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
       const actor = new GuardedActor(page, actorConfig);
@@ -335,6 +337,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       };
       const filledNow = new Map<string, { field: RawField; result: MappingResult }>();
       const resumeFields: RawField[] = [];
+      const coverFields: RawField[] = [];
       // Per-field diagnostics, keyed by selector: label, kind and outcome only, never any value.
       const outcomes = new Map<string, FieldOutcome>();
 
@@ -475,6 +478,10 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         if (f.filled) {
           outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
           continue; // never overwrite something already there
+        }
+        if (cover.on && !f.eeoSection && isCoverLetterField(f)) {
+          coverFields.push(f);
+          continue;
         }
         let result: MappingResult = hasKind(f)
           ? mapField({ ...toDescriptor(f), besideSignature: isBesideSignature(labels, index) }, profile.answers, eeo ?? null)
@@ -621,6 +628,27 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
 
       slot.done();
 
+      // ---- cover letter: only an approved one (cover-letter.ts) ----
+      for (const f of coverFields) {
+        signal.throwIfAborted();
+        const byField = async () => new Map((await readFormFields(page, false)).map((r) => [r.selector, r]));
+        const outcome = await cover.handle({
+          label: f.label,
+          kind: f.kind === "file" ? "file" : "textarea",
+          required: f.required,
+          present: async () => (await byField()).get(f.selector)?.kind === f.kind,
+          write: (letter) => (f.kind === "file" ? actor.uploadResume(f.selector, letter.file) : actor.fillText(f.selector, letter.text, "textarea")),
+          filled: async () => {
+            const now = await byField();
+            return now.get(f.selector)?.filled === true || (f.group !== undefined && now.get(f.group)?.filled === true);
+          },
+          parked: f.kind === "textarea" ? [prepared?.(f)?.value].flat()[0]?.toString() : undefined,
+        });
+        outcomes.set(f.selector, { outcome });
+        if (outcome === "COVER_MISSING" || outcome === "COVER_FAILED") flagHuman(f);
+      }
+      cover.done();
+
       // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
       let aiDetail: string | undefined;
       if (ai) {
@@ -701,7 +729,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         });
         // Structure-only: how the field's menu was (not) located. No option texts, no values.
         // AI answers were reported by the AI step itself.
-        if (report && o.outcome !== "AI_ANSWERED") {
+        if (report && o.outcome !== "AI_ANSWERED" && !o.outcome.startsWith("COVER_")) {
           const [outcome, source, value] = reviewOf(f, o.outcome);
           report(reportEntry({ label: f.label, kind: f.kind, required: f.required, outcome, source: eeoFields.has(f.selector) || f.eeoSection ? "eeo" : source, value }));
         }

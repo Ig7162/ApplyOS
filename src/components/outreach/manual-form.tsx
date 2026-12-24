@@ -2,6 +2,7 @@
 
 import { buttonClass } from "@/components/ui/button";
 import { fieldClass } from "@/components/ui/field";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { useActionState, useRef, useState } from "react";
 import { createManualDraftAction } from "@/app/outreach/actions";
 import type { OutreachActionState } from "@/app/outreach/messages";
@@ -21,11 +22,10 @@ export function ManualDraftForm({ applications, defaultOpen }: { applications: A
   const err = state.fieldErrors ?? {};
 
   return (
-    <details open={defaultOpen} className="rounded-2xl border border-line bg-card p-5">
-      <summary className="cursor-pointer text-lg font-semibold">Write one yourself</summary>
-      <form ref={formRef} action={action} className="mt-3 flex flex-col gap-3">
+    <FeatureCard collapsible defaultOpen={defaultOpen} title="Write one yourself" status="Free, nothing goes to any AI">
+      <form ref={formRef} action={action} className="flex flex-col gap-3">
         <p className="text-sm text-muted">
-          Free, and nothing is sent to any AI service. It becomes a draft you review and approve like any other.
+          It becomes a draft you review and approve like any other.
         </p>
         <label className="flex flex-col gap-1 text-sm">
           Application (optional)
@@ -90,6 +90,6 @@ export function ManualDraftForm({ applications, defaultOpen }: { applications: A
           {state.error ? <span role="alert" className="text-sm text-danger-ink">{state.error}</span> : null}
         </div>
       </form>
-    </details>
+    </FeatureCard>
   );
 }

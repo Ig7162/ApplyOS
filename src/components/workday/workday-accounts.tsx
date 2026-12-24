@@ -1,7 +1,7 @@
 import { deleteWorkdayAccountAction } from "@/app/profile/workday-actions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import type { WorkdayAccountRow } from "@/db/workday-accounts";
 import { WORKDAY_STATUS_LABEL } from "@/domain/workday-account";
 import { RevealPassword } from "./reveal-password";
@@ -16,11 +16,14 @@ export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, dem
   demo?: boolean;
 }) {
   return (
-    <section aria-labelledby="workday-title" className={`${cardClass} flex flex-col gap-4`}>
-      <h2 id="workday-title" className="text-lg font-semibold">Workday accounts</h2>
+    <FeatureCard
+      collapsible
+      level={3}
+      title="Workday accounts"
+      status={!vaultReady ? "Not available: server key missing" : accounts.length === 0 ? "No accounts yet" : `${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`}
+    >
       <p className="text-sm text-muted">
-        Many employers need their own Workday account. ApplyOS asks before making each one, then signs in by itself. You verify
-        the email yourself.
+        ApplyOS asks before making each account, then signs in itself. You verify the email.
       </p>
       {!vaultReady ? (
         <p role="alert" className="text-sm text-danger-ink">
@@ -57,6 +60,6 @@ export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, dem
           ))}
         </ul>
       )}
-    </section>
+    </FeatureCard>
   );
 }

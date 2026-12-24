@@ -1,5 +1,6 @@
 import { buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { fieldClass } from "@/components/ui/field";
@@ -37,24 +38,9 @@ async function NetworkContent({ searchParams }: { searchParams: PageProps<"/netw
 
   return (
     <main className={pageClass}>
-      <PageHeader title="Network" subtitle="Who you know at each company, and referral asks you send yourself." />
+      <PageHeader title="Network" subtitle="Who you know, and referral asks you send yourself." />
 
-      {view.company ? <ReferralPanel userId={userId} company={view.company} role={view.role ?? ""} first={view.contact} /> : null}
-
-      {demo.on ? <DemoNote>contacts are shown by initials. Turn demo mode off to import or edit them.</DemoNote> : (
-        <section className={box}>
-          <h2 className="text-lg font-semibold">Import your connections</h2>
-          <p className="text-sm text-muted">
-            On LinkedIn: Settings → Data privacy → Get a copy of your data → Connections. Upload the Connections.csv they give you
-            (up to 5 MB). ApplyOS never visits LinkedIn and never messages anyone.
-          </p>
-          <ImportForm />
-          <details>
-            <summary className="tap cursor-pointer text-sm underline">Add someone by hand</summary>
-            <ContactForm />
-          </details>
-        </section>
-      )}
+      {view.company ? <ReferralPanel userId={userId} company={view.company} role={view.role ?? ""} first={view.contact} defaultOpen /> : null}
 
       <section className={box}>
         <h2 className="text-lg font-semibold">Contacts ({total})</h2>
@@ -101,6 +87,20 @@ async function NetworkContent({ searchParams }: { searchParams: PageProps<"/netw
         </div>
         {!demo.on && (total > 0 || view.q) ? <DeleteAllForm /> : null}
       </section>
+
+      {demo.on ? <DemoNote>contacts are shown by initials. Turn demo mode off to import or edit them.</DemoNote> : (
+        <FeatureCard collapsible defaultOpen={total === 0 && !view.q} title="Add contacts" status="Import from LinkedIn or add by hand">
+          <p className="max-w-[65ch] text-sm text-muted">
+            On LinkedIn: Settings → Data privacy → Get a copy of your data → Connections. Upload the Connections.csv they give you
+            (up to 5 MB). ApplyOS never visits LinkedIn and never messages anyone.
+          </p>
+          <ImportForm />
+          <details>
+            <summary className="tap cursor-pointer text-sm underline">Add someone by hand</summary>
+            <ContactForm />
+          </details>
+        </FeatureCard>
+      )}
     </main>
   );
 }

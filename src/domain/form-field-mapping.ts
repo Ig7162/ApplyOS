@@ -12,6 +12,9 @@ import { companyKey } from "./company-match";
 import { isOneTimeCodeLabel } from "./label-safety";
 import { classifyComplianceQuestion, type ComplianceTopic } from "./compliance-answers";
 import { findRegion } from "./regions";
+import { countriesNamed, countrySpellings, findCountry } from "./countries";
+import { fitsOrigin, originCandidates, referralCandidates } from "./referral-source";
+import { classifyScreeningQuestion, type ScreeningQuestion } from "./saved-screening";
 import {
   allInterestOptions,
   classifyRanked,
@@ -34,6 +37,8 @@ import { mapEeoOptions, planEeo, type EeoAnswers, type EeoPick } from "./eeo-map
  * - EEO/demographic questions are answered only from the saved, consented EEO answers (see eeo-mapping.ts); without
  *   them they are never answered.
  */
+
+export { referralCandidates };
 
 export type FieldKind = "text" | "textarea" | "email" | "tel" | "url" | "select" | "combobox" | "checkbox" | "radio" | "file" | "unknown";
 
@@ -518,7 +523,9 @@ const EEO_RE =
 const AGE_RE = /\b(18|eighteen)\b.*\b(years?|age|older)\b|\bat least 18\b|\blegal age\b/;
 /** Reversed ("under 18"), about something else (experience) or bundled with work authorization: the human answers. */
 const NOT_AGE_RE = /\b(under|younger|below|less than|not|experience|authori[sz]ed|eligible to work|sponsor\w*|visa)\b/;
-const GPA_LABEL_RE = /\bgpa\b|grade point average/;
+const GPA_LABEL_RE = /\bgpa\b|grade point average|\boverall average grade\b/;
+/** Still another GPA even when the latest education is named. */
+const NOT_LATEST_GPA_RE = /\b(high school|major|at least|minimum|above|below)\b/;
 /** A different GPA than the cumulative college one, or a threshold to judge. */
 const NOT_GPA_RE = /\b(high school|major|graduate|masters?|at least|minimum|above|below|higher|scale of your)\b/;
 const CODING_LANGUAGE_RE = /preferred (coding|programming) language|language (do|would) you (prefer|like) to (code|use)|coding language/;
@@ -633,24 +640,6 @@ export function degreeHints(degree: string): string[] | undefined {
 }
 
 
-/** Option texts to try for "how did you hear about us", the saved source first, then looser synonyms, "Other" last. */
-export function referralCandidates(source: string): string[] {
-  const n = normalizeLabel(source);
-  let more: string[];
-  if (/\blinkedin\b/.test(n)) more = ["LinkedIn", "Job Board", "Job Site", "Other"];
-  else if (/\b(job board|job site|indeed|glassdoor|ziprecruiter|handshake)\b/.test(n)) more = ["Job Board", "Job Site", "Online Job Board", "Other"];
-  else if (/\b(company|career|careers|corporate)\b.*\b(website|site|page)\b|\bwebsite\b/.test(n)) {
-    more = ["Company Website", "Careers Page", "Company Career Site", "Corporate Website", "Website", "Other"];
-  } else more = ["Other"];
-  const seen = new Set<string>();
-  return [source, ...more].filter((c) => {
-    const k = normalizeLabel(c);
-    if (!k || seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  });
-}
-
 /** Option texts to try for a pronoun answer; the saved text first. Unrecognized text is only tried as typed. */
 export function pronounCandidates(pronouns: string): string[] {
   const n = normalizeLabel(pronouns);
@@ -687,6 +676,25 @@ function attestation(topic: ComplianceTopic, a: CandidateAnswers): boolean | und
     default:
       return a[topic];
   }
+}
+
+const LINK_WORDS_RE = /\b(github|portfolio|website|personal site)\b/;
+const LINK_ASK_RE = /\b(link\w*|url|share|provide|include|add)\b/;
+const PROSE_RE = /\b(describe|why|tell|explain|how|proud|walk)\b/;
+
+const isGpaQuestion = (n: string): boolean => {
+  if (!GPA_LABEL_RE.test(n)) return false;
+  // "your last higher education degree (bachelor's or master's)" asks about the latest education, which is what is saved.
+  const latest = /\b(last|latest|most recent|highest)\b/.test(n);
+  const rest = n.replace(/\bhigher education\b/g, "");
+  return !(latest ? NOT_LATEST_GPA_RE : NOT_GPA_RE).test(rest);
+};
+
+/** A link or a GPA asked for in a big box is still one short fact, not an essay. */
+export function isShortFactLabel(label: string): boolean {
+  const n = normalizeLabel(label);
+  if (PROSE_RE.test(n)) return false;
+  return isGpaQuestion(n) || (LINK_WORDS_RE.test(n) && LINK_ASK_RE.test(n) && n.split(" ").length <= 20);
 }
 
 const RULES: Rule[] = [
@@ -727,7 +735,7 @@ const RULES: Rule[] = [
   },
   {
     name: "gpa",
-    test: (n, f) => f.kind !== "textarea" && GPA_LABEL_RE.test(n) && !NOT_GPA_RE.test(n),
+    test: (n, f) => isGpaQuestion(n) && (f.kind !== "textarea" || isShortFactLabel(f.label)),
     answer: (_n, _f, a) => (a.gpa ? { text: a.gpa, choose: "gpa" } : undefined),
   },
   {
@@ -773,8 +781,19 @@ const RULES: Rule[] = [
   { name: "lastName", test: (n) => /\b(last name|surname|family name)\b/.test(n), answer: (_n, _f, a) => text(a.lastName) },
   { name: "fullName", test: (n) => /^(your |legal )?name$|\b(full name|legal name)\b/.test(n), answer: (_n, _f, a) => text(a.fullName) },
   { name: "email", test: (n) => /\be ?mail\b/.test(n), answer: (_n, _f, a) => text(a.email) },
+  {
+    // Before "phone": the type of the phone is never the number.
+    name: "phoneType",
+    test: (n) => /\b(phone|device) (device )?type\b|\btype of (phone|device)\b/.test(n),
+    answer: () => ({ text: "Mobile", alt: ["Cell", "Mobile Phone", "Personal Cell", "Cell Phone"] }),
+  },
   { name: "phone", test: (n) => /\b(phone|mobile|cell|telephone)\b/.test(n), answer: (_n, _f, a) => text(a.phone) },
   { name: "linkedin", test: (n) => /\blinkedin\b/.test(n), answer: (_n, _f, a) => text(a.linkedinUrl) },
+  {
+    name: "githubOrPortfolio",
+    test: (n) => /\bgithub\b/.test(n) && /\b(portfolio|website|personal site)\b/.test(n),
+    answer: (_n, _f, a) => text(a.githubUrl ?? a.portfolioUrl ?? a.websiteUrl),
+  },
   { name: "github", test: (n) => /\bgithub\b/.test(n), answer: (_n, _f, a) => text(a.githubUrl) },
   { name: "portfolio", test: (n) => /\bportfolio\b/.test(n), answer: (_n, _f, a) => text(a.portfolioUrl ?? a.websiteUrl) },
   { name: "website", test: (n) => /\b(website|personal site|personal url|homepage|web site)\b/.test(n), answer: (_n, _f, a) => text(a.websiteUrl ?? a.portfolioUrl) },
@@ -872,7 +891,12 @@ const RULES: Rule[] = [
       return yesNo(a.authorizedToWorkInUS);
     },
   },
-  { name: "relocation", test: (n) => /\brelocat/.test(n), answer: (_n, _f, a) => yesNo(a.willingToRelocate) },
+  {
+    name: "relocation",
+    // Needing help with the move is another question.
+    test: (n) => /\brelocat/.test(n) && !/\b(require|need)\w* .*relocation (assistance|support|package|reimbursement)\b/.test(n),
+    answer: (_n, _f, a) => (a.willingToRelocate === undefined ? undefined : { text: a.willingToRelocate ? "Yes" : "No", choose: "relocation" }),
+  },
   {
     // The model is not named, so only "any of them is fine" answers it.
     name: "workModel",
@@ -917,12 +941,14 @@ const RULES: Rule[] = [
     name: "source",
     test: (n) => /\bhow did you (first )?(hear|find|learn)\b|\bwhere did you (first )?(hear|find|learn)\b|\bhow you heard\b/.test(n),
     answer: (_n, f, a) => {
-      // A saved answer wins; with comboboxes the actor tries each candidate in order. Otherwise only options the page lists.
+      // A saved answer wins; with comboboxes the actor tries each candidate in order.
       if (a.referralSource) return withAlt(referralCandidates(a.referralSource), "contains");
-      const options = f.options ?? [];
-      const pick = (needle: string) => options.find((o) => normalizeLabel(o).includes(needle));
-      const chosen = pick("job board") ?? pick("other") ?? pick("website");
-      return chosen ? { text: chosen } : undefined;
+      // Else only where ApplyOS really found the job, and only if the form offers it.
+      const origin = a.jobOrigin;
+      if (!origin || (f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox")) return undefined;
+      if (f.kind === "combobox") return withAlt(originCandidates(origin), "contains");
+      const hit = firstMatch((f.options ?? []).filter((o) => fitsOrigin(o, origin)), originCandidates(origin));
+      return hit ? { text: hit } : undefined;
     },
   },
   {
@@ -1019,6 +1045,85 @@ function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): Mappin
   return unanswered(f, "UNSUPPORTED_FIELD");
 }
 
+const YES_NO = (yes: boolean): RuleAnswer => ({ text: yes ? "Yes" : "No", choose: "attestation" });
+const NONE_OPTION_RE = /^none( of (the|these)( above)?| of the above countries)?$/;
+
+/** The saved yes/no or country a screening question asks for; undefined = the saved answers do not settle it. */
+function screeningAnswer(q: ScreeningQuestion, label: string, a: CandidateAnswers): RuleAnswer {
+  const mine = a.citizenshipCountries ?? [];
+  const us = a.usCitizen ?? (mine.includes("United States") ? true : undefined);
+  switch (q.topic) {
+    case "usCitizen":
+      return us === undefined || (q.combined && !us) ? undefined : YES_NO(us);
+    case "restrictedCountries": {
+      if (mine.length === 0 || mine.some((c) => q.countries.includes(c))) return undefined;
+      // Where the user lives must be outside the list too when residency is asked.
+      if (q.residency && (!a.country || countriesNamed(a.country).concat(findCountry(a.country) ?? []).every((c) => q.countries.includes(c)))) return undefined;
+      return YES_NO(false);
+    }
+    case "heldH1B":
+      return a.heldH1B === undefined || (q.current && a.heldH1B) ? undefined : YES_NO(a.heldH1B);
+    case "nonCompete":
+      return a.nonCompete === undefined ? undefined : YES_NO(a.nonCompete);
+    case "futureOpportunities":
+      return a.futureOpportunities === undefined ? undefined : YES_NO(a.futureOpportunities);
+    case "previouslyApplied": {
+      if (!a.noOutsideApplications || !a.appliedCompanyKeys) return undefined;
+      const wanted = companyKey(q.company);
+      const compact = normalizeLabel(label).replace(/ /g, "");
+      // A blank key is a company we cannot name: it may be this one.
+      const maybe = [...a.appliedCompanyKeys].some((k) => k === "" || k.startsWith(wanted) || wanted.startsWith(k) || (k.length > 3 && compact.includes(k)));
+      return wanted === "" || maybe ? undefined : YES_NO(false);
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Citizenship, export control, H-1B, non-compete, talent-community and applied-before questions, from the one-time saved
+ * answers only. Null when the field is none of these (or an opt-in that is not set, which keeps the ordinary handling).
+ */
+function mapSavedScreening(
+  f: { label: string; kind: FieldKind | "checkboxes"; required: boolean; options?: string[] | undefined; multi?: boolean | undefined },
+  a: CandidateAnswers,
+): MappingResult | null {
+  const q = classifyScreeningQuestion(f.label);
+  if (!q) return null;
+  const left: MappingResult = f.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
+  if (f.kind === "file" || f.kind === "unknown") return null;
+  if (q.topic === "futureOpportunities") {
+    if (a.futureOpportunities === undefined || TEXT_KINDS.has(f.kind as FieldKind)) return null;
+    if (f.kind === "checkbox") return a.futureOpportunities ? { kind: "VALUE", value: true } : left;
+  }
+  const options = f.options ?? [];
+  if (q.topic === "citizenshipCountry") {
+    const mine = a.citizenshipCountries ?? [];
+    if (mine.length === 0) return left;
+    if (f.kind === "checkboxes" || f.multi) {
+      if (options.length === 0) return { kind: "VALUE", value: [...mine], match: "contains" };
+      const hits = mine.flatMap((c) => firstMatch(options, countrySpellings(c)) ?? []);
+      return hits.length === mine.length ? { kind: "VALUE", value: hits } : left;
+    }
+    if (TEXT_KINDS.has(f.kind)) return { kind: "VALUE", value: mine.join(", ") };
+    // One choice for several citizenships is the user's call.
+    const [only] = mine;
+    if (mine.length !== 1 || !only) return left;
+    const [first, ...rest] = countrySpellings(only);
+    if (f.kind === "combobox") return { kind: "VALUE", value: first ?? only, alt: rest.filter((c) => c.length > 3) };
+    const hit = firstMatch(options, countrySpellings(only));
+    return hit ? { kind: "VALUE", value: hit } : left;
+  }
+  const answer = screeningAnswer(q, f.label, a);
+  if (!answer || !("text" in answer)) return left;
+  if (q.topic === "restrictedCountries") {
+    const none = options.filter((o) => NONE_OPTION_RE.test(normalizeLabel(o)));
+    if (none[0] !== undefined && none.length === 1) return { kind: "VALUE", value: f.kind === "checkboxes" ? [none[0]] : none[0] };
+  }
+  if (f.kind === "checkbox" || f.kind === "checkboxes") return left;
+  return resolveAnswer({ key: "", label: f.label, required: f.required, kind: f.kind as FieldKind, ...(f.options ? { options: f.options } : {}) }, answer);
+}
+
 /** True when the label asks a demographic / voluntary self-identification question. */
 export function isEeoLabel(label: string): boolean {
   return EEO_RE.test(normalizeLabel(label));
@@ -1034,6 +1139,9 @@ export function mapAcknowledgment(
   now: Date = new Date(),
 ): MappingResult | null {
   if (f.eeoSection || isEeoLabel(f.label)) return null;
+  // Every filler asks here first, so the saved screening answers beat any opt-in agreement toggle.
+  const screening = mapSavedScreening(f, answers);
+  if (screening) return screening;
   const human: MappingResult = f.required ? { kind: "NEEDS_HUMAN", reason: "UNSUPPORTED_FIELD" } : { kind: "SKIP" };
   const typed = TEXT_KINDS.has(f.kind as FieldKind);
   if (typed && isSignatureDateLabel(f.label, f.besideSignature)) {

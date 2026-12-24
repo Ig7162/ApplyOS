@@ -323,3 +323,64 @@ export async function renderResumePdf(tailored: TailoredResume, basics: SourceRe
   }
   return { bytes: await doc.save(), pages: doc.getPageCount() };
 }
+
+/**
+ * A cover letter in the resume's style: the centred name, then the text. Phone, email and city only when the user ticked
+ * it; never a street address. The first size that fits one page is used.
+ */
+export async function renderLetterPdf(text: string, basics: SourceResume["basics"], opts: { contact: boolean }): Promise<{ bytes: Uint8Array; pages: number }> {
+  const doc = await PDFDocument.create();
+  const regular = await doc.embedFont(StandardFonts.TimesRoman);
+  const bold = await doc.embedFont(StandardFonts.TimesRomanBold);
+  const supported = new Set(regular.getCharacterSet());
+  const safe = (v: string) => Array.from(v.replace(/→/g, "->").replace(/[\t ]+/g, " ")).filter((c) => supported.has(c.codePointAt(0) ?? 0)).join("");
+  const widthOf = (v: string, size: number, font: PDFFont = regular) => Array.from(v).reduce((w, c) => w + font.widthOfTextAtSize(c, size), 0);
+  const margin = PAGE.margin * 2;
+  const width = PAGE.width - margin * 2;
+
+  const wrap = (paragraph: string, size: number): string[] => {
+    const lines: string[] = [];
+    let line = "";
+    for (let word of safe(paragraph).split(" ")) {
+      if (line && widthOf(`${line} ${word}`, size) > width) {
+        lines.push(line);
+        line = "";
+      }
+      while (widthOf(word, size) > width && word.length > 1) {
+        let n = word.length - 1;
+        while (n > 1 && widthOf(word.slice(0, n), size) > width) n -= 1;
+        lines.push(word.slice(0, n));
+        word = word.slice(n);
+      }
+      line = line ? `${line} ${word}` : word;
+    }
+    return [...lines, line];
+  };
+
+  const top = PAGE.height - PAGE.margin;
+  const headerHeight = NAME_SIZE * LEADING + (opts.contact ? 16 : 0) + 20;
+  const fits = (size: number) => text.split("\n").flatMap((p) => wrap(p, size)).length * size * 1.3 <= top - headerHeight - PAGE.margin;
+  const size = [11, 10, 9].find(fits) ?? 9;
+
+  let page = doc.addPage([PAGE.width, PAGE.height]);
+  let y = top - NAME_SIZE;
+  const centred = (v: string, s: number, font: PDFFont) => page.drawText(v, { x: (PAGE.width - widthOf(v, s, font)) / 2, y, size: s, font });
+  centred(safe(basics.fullName), NAME_SIZE, bold);
+  if (opts.contact) {
+    const place = [basics.location.city, basics.location.region].filter(Boolean).join(", ");
+    y -= 16;
+    centred(safe([basics.phone, basics.email, place].filter(Boolean).join("  |  ")), CONTACT_SIZE, regular);
+  }
+  y -= 28;
+  for (const line of text.split("\n").flatMap((p) => wrap(p, size))) {
+    if (y < PAGE.margin) {
+      page = doc.addPage([PAGE.width, PAGE.height]);
+      y = top - size;
+    }
+    if (line) page.drawText(line, { x: margin, y, size, font: regular });
+    y -= size * 1.3;
+  }
+  doc.setTitle(`${basics.fullName} - Cover Letter`);
+  doc.setAuthor(basics.fullName);
+  return { bytes: await doc.save(), pages: doc.getPageCount() };
+}

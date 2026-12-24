@@ -4,6 +4,7 @@ import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { applications, candidateProfiles } from "@/db/schema";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
+import { isAnswered } from "@/domain/inline-fix";
 import { loadForecasts } from "@/db/question-forecast";
 import { getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome } from "@/db/submissions";
 import { estimateByUrl, failAsClosed, NO_HISTORY } from "@/db/closing-soon";
@@ -32,8 +33,9 @@ import { FAILURE_CODES, PREPARED_MESSAGE, type FailureCode } from "@/domain/appl
 import { isLive } from "@/domain/application-status";
 import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, type ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
+import { getAppliedCompanyKeys, getJobOrigin } from "@/db/screening-facts";
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
-import { needsYouMessage, preparedMessage, readyMessage, submittedMessage, type PushMessage } from "@/domain/push-messages";
+import { finishWorkdayMessage, needsYouMessage, preparedMessage, readyMessage, submittedMessage, type PushMessage } from "@/domain/push-messages";
 import type { SendPush } from "@/lib/push";
 import type { AiRuntime } from "../ai/session";
 import type { RunTailoring } from "./resume-tailor";
@@ -44,7 +46,11 @@ import { createRunRecorder } from "./run-recorder";
 import { tallyEntries } from "@/domain/run-timeline";
 import { swapResume } from "./resume-swap";
 import { fillFieldForUser } from "./field-fix";
+import { setCoverLetterForUser } from "./cover-letter-set";
+import type { RunCoverLetters } from "./cover-letter";
 import { createWorkdayVault } from "./workday-vault";
+import { isWorkdayFinishDetail } from "@/domain/workday-account";
+import { takePendingChoice } from "@/lib/workday-pending-choice";
 import { capacityRecheckMs, claimIfFree, hasFreeSlot } from "./run-capacity";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { applicationRunPayload } from "@/queue/payloads";
@@ -85,6 +91,8 @@ export interface RunDeps {
   log: Logger;
   /** Resume tailoring. Absent = always the stored resume. A failure here never fails the run. */
   tailoring?: RunTailoring;
+  /** Cover letters. Absent = cover letter fields are treated like any other. */
+  coverLetters?: RunCoverLetters;
   /** Checks the egress proxy can tunnel to `host` before a runner is created. Defaults to a real TCP/CONNECT probe. */
   preflight?: (host: string) => Promise<PreflightResult>;
   /** The EEO key ring (default: EEO_ENCRYPTION_KEY from the environment). Tests inject their own. */
@@ -480,6 +488,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   let delayRun = false;
   let runnerHost = runnerHostName(id);
   let steps: ReturnType<FormFiller["run"]> | undefined;
+  let handoffTenant: string | undefined;
   let outcome: { to: "SUBMITTED" } | { to: "FAILED"; code: FailureCode; reason: string } = {
     to: "FAILED", code: "AUTOMATION_ERROR", reason: "Automation ended without a result",
   };
@@ -616,6 +625,14 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     const commonParsed = commonAnswersSchema.safeParse(prof.commonAnswers);
     if (!commonParsed.success) log.warn("stored common answers failed validation; ignoring them");
     const answers = buildCandidateAnswers(resume, prefsParsed.success ? prefsParsed.data : {}, commonParsed.success ? commonParsed.data : undefined);
+    // Without these the two questions they answer simply stay the user's.
+    answers.jobOrigin = await getJobOrigin(d.db, app.userId, id).catch(() => undefined);
+    if (answers.noOutsideApplications) {
+      answers.appliedCompanyKeys = await getAppliedCompanyKeys(d.db, app.userId, id).catch(() => {
+        log.warn("could not load the earlier applications");
+        return undefined;
+      });
+    }
 
     // Decrypted here, in this process, and handed to the filler as its own object: never in a job payload, a log or an error.
     const eeoRead = eeoForFill(prof.eeoDefaults, prof.profileId, d.eeoKeyring);
@@ -693,7 +710,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       d.tailoring && !tailoredUsed ? await d.tailoring.autoUse(app.userId).catch((e: unknown) => (tailorFailed(e), false)) : false;
     const profile: FillerContext["profile"] = { fullName: basics.fullName, email: basics.email, answers, resume: resumeFile };
     let tailorTried = false;
+    let capturedPosting = "";
     const onDescription = async (text: string): Promise<void> => {
+      capturedPosting = text;
       const tailoring = d.tailoring;
       if (!tailoring) return;
       if (!autoTailor || tailorTried || profile.resumeReached) {
@@ -725,7 +744,24 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     };
 
     const vaultKeys = (d.vaultKeyring ?? usableVaultKeyring)();
-    const workday = vaultKeys ? createWorkdayVault(d.db, app.userId, { company: app.company, profileEmail: basics.email }, vaultKeys) : null;
+    const workday = vaultKeys ? createWorkdayVault(d.db, app.userId, {
+      company: app.company, profileEmail: basics.email,
+      takeChoice: (tenantHost) => takePendingChoice(d.redis, app.userId, id, tenantHost),
+    }, vaultKeys) : null;
+
+    const coverLetter = await d.coverLetters
+      ?.forRun(app.userId, id, {
+        signal: ac.signal,
+        posting: () => capturedPosting,
+        pause: () => clock.pause(),
+        resume: () => {
+          if (watching && !ac.signal.aborted) clock.start();
+        },
+      })
+      .catch((e: unknown) => {
+        log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "cover letters unavailable");
+        return null;
+      });
 
     steps = d.filler.run({
       page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
@@ -748,6 +784,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       ...(ai ? { ai } : {}),
       ...(autoSubmitOn ? { autoSubmit: true } : {}),
       ...(workday ? { workday } : {}),
+      ...(coverLetter ? { coverLetter } : {}),
       onDescription,
     });
     for (;;) {
@@ -763,6 +800,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         break;
       }
 
+      // Kept for a park: the prepared application's account card needs the tenant (db/workday-accounts.ts).
+      handoffTenant = step.workday?.tenantHost;
       // NEEDS_HUMAN: stop all input, only observe.
       clock.pause();
 
@@ -821,8 +860,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
 
       const startId = await streamTip();
-      // The choices of what is left to the user, so the review panel can offer them (inline fixes).
-      if (d.filler.recheck && report.entries().some((e) => e.required && e.outcome === "NEEDS_YOU" && ["select", "radio", "checkboxes"].includes(e.kind))) {
+      // The choices of what is left to the user or may be changed, so the review panel can offer them (inline fixes).
+      if (d.filler.recheck && report.entries().some((e) => !e.options && e.source !== "eeo" && ((e.required && e.outcome === "NEEDS_YOU") || isAnswered(e)) && ["select", "radio", "checkboxes"].includes(e.kind))) {
         await untilAborted(withTimeout(d.filler.recheck(page, app.jobUrl), RECHECK_TIMEOUT_MS, "form recheck"), ac.signal)
           .then((fields) => report.options(fields))
           .catch(() => ac.signal.throwIfAborted());
@@ -842,7 +881,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       userActed = false;
       timeline.step("WAITING_FOR_YOU", { label: step.reason, counts: tallyEntries(report.entries()), snapshotKey: handoffShot });
       everAwaited = true;
-      notify(step.reason === "FINAL_REVIEW" ? readyMessage(pushRef, app.fastLane) : needsYouMessage(pushRef));
+      notify(
+        step.reason === "FINAL_REVIEW" ? readyMessage(pushRef, app.fastLane)
+        : isWorkdayFinishDetail(step.detail) ? finishWorkdayMessage(pushRef)
+        : needsYouMessage(pushRef),
+      );
       if (d.push) {
         void pushHandoffGroup({ db: d.db, redis: d.redis, push: d.push, keyring: readKeyring(), userId: app.userId, applicationId: id })
           .catch(() => log.warn("handoff group push failed"));
@@ -860,6 +903,18 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           tailoredOnForm = tailoredResumeId;
           timeline.step("RESUME_UPLOADED", { label: "Resume" });
         }
+      };
+      // The user approved a cover letter while we wait (cover-letter-set.ts).
+      const onSetCoverLetter = async (request: Extract<RunSignal, { kind: "SET_COVER_LETTER" }>) => {
+        activeAt = Date.now();
+        const result = await untilAborted(
+          setCoverLetterForUser({
+            db: d.db, redis: d.redis, userId: app.userId, applicationId: id, attempt, request, report, signal: ac.signal, log,
+            ...(step.setCoverLetter ? { set: step.setCoverLetter } : {}),
+          }),
+          ac.signal,
+        );
+        if (result === "SET") formChanged = true;
       };
       // Inline fixes: the user answered one field in the review panel (field-fix.ts).
       const onFillField = async (request: Extract<RunSignal, { kind: "FILL_FIELD" }>) => {
@@ -912,6 +967,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       const missed = parseSignalEntries((await d.redis.xrange(key, `(${swapCursor}`, startId)) as Array<[string, string[]]>);
       for (const s of missed.signals) {
         if (s.kind === "SWAP_RESUME" && s.attempt === attempt) await untilAborted(onSwapResume(s.tailoredResumeId), ac.signal);
+        if (s.kind === "SET_COVER_LETTER" && s.attempt === attempt) await onSetCoverLetter(s);
       }
       swapCursor = startId;
 
@@ -932,6 +988,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
             return read;
           },
           onSwapResume,
+          onSetCoverLetter,
           onFillField,
           onSubmitNow,
           ...(step.workday
@@ -1061,6 +1118,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         await transitionApplication(d.db, {
           id, from: current, to: "FAILED", actor: ac.signal.reason instanceof RunAbort && ac.signal.reason.code === "CANCELLED" ? "USER" : "WORKER",
           failureCode: outcome.code, failureReason: outcome.reason, expectedAttempt: attempt, onCommitted: publish,
+          ...(outcome.code === "PREPARED" && handoffTenant ? { metadata: { workdayTenant: handoffTenant } } : {}),
         });
       }
       recorded = true;

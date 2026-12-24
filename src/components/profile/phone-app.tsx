@@ -4,7 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { sendTestPushAction, setPushEnabledAction, subscribePushAction, unsubscribePushAction, type PushActionResult } from "@/app/profile/push-actions";
 import { SERVICE_WORKER_URL } from "@/components/pwa/register-sw";
 import { buttonClass } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 
 const btn = buttonClass("secondary");
 
@@ -93,8 +93,13 @@ export function PhoneApp({ vapidPublicKey, enabled }: { vapidPublicKey: string |
     });
 
   return (
-    <section id="phone" aria-labelledby="phone-title" className={`${cardClass} flex flex-col gap-3`}>
-      <h2 id="phone-title" className="text-lg font-semibold">Phone app</h2>
+    <FeatureCard
+      collapsible
+      level={3}
+      id="phone"
+      title="Phone app"
+      status={!vapidPublicKey ? "Push is not set up on the server" : enabled ? "Notifications allowed · turn on per device" : "Notifications paused"}
+    >
       <ol className="list-decimal pl-5 text-sm text-muted">
         <li>Connect the Tailscale app on your phone.</li>
         <li>Open this site in Safari, tap Share, then “Add to Home Screen”.</li>
@@ -124,6 +129,6 @@ export function PhoneApp({ vapidPublicKey, enabled }: { vapidPublicKey: string |
         </div>
       ) : null}
       {result ? <p role="status" className={`text-sm ${result.ok ? "text-link" : "text-danger-ink"}`}>{result.message}</p> : null}
-    </section>
+    </FeatureCard>
   );
 }

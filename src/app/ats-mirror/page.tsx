@@ -3,8 +3,8 @@ import { Suspense } from "react";
 import { KeywordForm } from "@/components/ats/keyword-form";
 import { Checklist, ParsedFields, SeenText } from "@/components/ats/report-view";
 import { PageSkeleton } from "@/components/page-skeleton";
-import { cardClass } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Explain, FeatureCard } from "@/components/ui/feature-card";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass, pillClass } from "@/components/ui/page";
 import { db } from "@/db";
@@ -48,11 +48,9 @@ async function MirrorContent({ searchParams }: { searchParams: PageProps<"/ats-m
         <EmptyState title="This file could not be read.">It may be damaged or password protected. Try uploading a fresh PDF.</EmptyState>
       )}
       {loaded.ok ? (
-        <section className={`${cardClass} flex flex-col gap-3`} aria-labelledby="ats-keywords">
-          <h2 id="ats-keywords" className="text-lg font-semibold">Keyword check</h2>
-          <p className="text-sm text-muted">Technology names only. Soft skills and other requirements are not checked.</p>
+        <FeatureCard collapsible title="Keyword check" status="Compare with a job · technology names only">
           <KeywordForm key={selected.id} source={selected.id} choices={choices} />
-        </section>
+        </FeatureCard>
       ) : null}
     </>
   );
@@ -75,8 +73,11 @@ export default function AtsMirrorPage({ searchParams }: PageProps<"/ats-mirror">
     <main className={pageClass}>
       <PageHeader
         title="ATS mirror"
-        subtitle="How a resume parser is likely to read your file. No one can see a particular company's parser, so this imitates common behaviour. Nothing is saved or sent anywhere."
+        subtitle="How a resume parser is likely to read your file. Nothing is saved or sent."
       />
+      <Explain>
+        <p>No one can see a particular company&apos;s parser, so this imitates common behaviour. Soft skills and other requirements are not checked.</p>
+      </Explain>
       <Suspense fallback={<PageSkeleton />}>
         <MirrorContent searchParams={searchParams} />
       </Suspense>

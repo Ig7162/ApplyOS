@@ -18,7 +18,7 @@ import { loadDemo } from "@/db/demo-mode";
 import { getFitProfile, getJobCriteria, listJobMatches } from "@/db/jobs";
 import { listPrepared } from "@/db/prepared";
 import { countSubmittedSince, getReviewCardDetails, getReviewQueue } from "@/db/review-queue";
-import { getWorkdayPrompt } from "@/db/workday-accounts";
+import { getPreparedWorkdayPrompt, getWorkdayPrompt } from "@/db/workday-accounts";
 import { loadForecasts } from "@/db/question-forecast";
 import { UpcomingQuestions } from "@/components/live/upcoming-questions";
 import { reportKeyring } from "@/lib/report-keyring";
@@ -69,6 +69,11 @@ async function ReviewContent() {
     const prompt = await getWorkdayPrompt(db, userId, a.id);
     if (prompt) prompts.set(a.id, <WorkdayCard key={prompt.handoffId} applicationId={a.id} prompt={demo.mask(prompt)} canCreate={canCreate} demo={demo.on} />);
   }
+  const preparedPrompts = new Map<string, React.ReactNode>();
+  for (const item of prepared.filter((x) => x.reason === "WORKDAY_ACCOUNT")) {
+    const prompt = await getPreparedWorkdayPrompt(db, userId, item.id);
+    if (prompt) preparedPrompts.set(item.id, <WorkdayCard key={prompt.handoffId} applicationId={item.id} prompt={demo.mask(prompt)} canCreate={canCreate} demo={demo.on} />);
+  }
   for (const [id, questions] of await loadForecasts(db, userId, queue.awaiting.map((a) => a.id), reportKeyring())) {
     prompts.set(id, (
       <>
@@ -99,9 +104,6 @@ async function ReviewContent() {
         }
       />
       <ReviewNotifier items={notify} />
-      <HandoffGroupsSection userId={userId} />
-      <HandoffKillerCard userId={userId} />
-
       <section aria-label="Today at a glance">
         <dl className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
           <StatCard label="Needs you" value={queue.awaiting.length} tone="needs-you" />
@@ -111,10 +113,14 @@ async function ReviewContent() {
         </dl>
       </section>
 
+      <HandoffGroupsSection userId={userId} />
+      <HandoffKillerCard userId={userId} />
+
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="flex min-w-0 flex-col gap-6">
-          <ReviewLists queue={queue} details={details} now={now} prompts={prompts} />
-          <PreparedList items={prepared} now={now} />
+          <ReviewLists queue={queue} details={details} now={now} prompts={prompts}>
+            <PreparedList items={prepared} now={now} prompts={preparedPrompts} />
+          </ReviewLists>
         </div>
         <FreshMatches matches={demo.mask(fresh)} />
       </div>

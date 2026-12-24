@@ -20,7 +20,7 @@ const LINE: Record<SkimLine["kind"], string> = {
   skills: "mt-2",
 };
 
-const summary = (sim: FitSim) => {
+export const fitSummary = (sim: FitSim) => {
   const count = (s: FitStatus) => sim.items.filter((i) => i.status === s).length;
   return `${count("pass")} pass, ${count("warn")} to check, ${count("fail")} ${count("fail") === 1 ? "problem" : "problems"}`;
 };
@@ -31,7 +31,7 @@ function Variant({ variant }: { variant: FitVariant }) {
     <div className="flex min-w-0 flex-col gap-4 break-words">
       <div>
         <h3 className="text-base font-semibold">{variant.label}</h3>
-        <p className="text-sm text-muted">{summary(sim)}</p>
+        <p className="text-sm text-muted">{fitSummary(sim)}</p>
       </div>
       <ul className="flex flex-col gap-3">
         {sim.items.map((item) => (
@@ -109,14 +109,19 @@ export function JobFitReport({ variants, request, draft, project }: { variants: 
           </p>
         </section>
       ) : null}
-      <div className={`${cardClass} grid items-start gap-8 ${variants.length > 1 ? "lg:grid-cols-2" : ""}`}>
-        {variants.map((v) => (
-          <Variant key={v.id} variant={v} />
-        ))}
-      </div>
+      <details className={cardClass}>
+        <summary className="cursor-pointer py-2 text-sm">
+          <span className="font-heading text-[1.0625rem] font-semibold">Full checklist</span>
+          <span className="ml-2 text-muted">{fitSummary(main.sim)}</span>
+        </summary>
+        <div className={`mt-4 grid items-start gap-8 ${variants.length > 1 ? "lg:grid-cols-2" : ""}`}>
+          {variants.map((v) => (
+            <Variant key={v.id} variant={v} />
+          ))}
+        </div>
+      </details>
       <p className="text-sm text-muted">
-        A simple model of a six-second skim, not any company&apos;s screening. It reads your profile data rather than the uploaded file, and recognises
-        technology names only.
+        A simple model of a six-second skim, not any company&apos;s screening. Reads your profile, not the uploaded file; technology names only.
       </p>
     </div>
   );

@@ -157,7 +157,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
     [...criteria.states, ...(criteria.includeRemote ? ["remote"] : [])].join(", "),
     `skips more than ${criteria.maxYears} ${criteria.maxYears === 1 ? "year" : "years"}`,
   ].filter(Boolean).join(" · ");
-  const disclosure = `${cardClass} [&[open]>summary]:mb-4`;
+  const disclosure = `${cardClass} !py-2 [&[open]>summary]:mb-4`;
   const summaryClass = "flex min-h-11 cursor-pointer items-center font-heading text-[1.0625rem] font-semibold";
 
   return (
@@ -200,7 +200,10 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
             </ul>
           </div>
         </details>
-        <RunCapForm cap={cap} used={used} />
+        <details className={disclosure}>
+          <summary className={summaryClass}>Daily limit<span className="ml-2 font-sans text-sm font-normal text-muted">{used} of {cap} used today</span></summary>
+          <RunCapForm cap={cap} used={used} />
+        </details>
       </div>
 
       <LinkTabs
@@ -229,8 +232,8 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <Link href={jobsHref(tab, sort, hide, showStale, !fastOnly)} aria-current={fastOnly} className={pillClass}>Fast loop</Link>
-          <span className="text-sm text-muted">Companies that tend to move fast (your results, or a small-team guess)</span>
+          <Link href={jobsHref(tab, sort, hide, showStale, !fastOnly)} title="Companies that tend to move fast (your results, or a small-team guess)" aria-current={fastOnly} className={pillClass}>Fast loop</Link>
+          {fastOnly ? <span className="text-sm text-muted">From your results, or a small-team guess</span> : null}
         </div>
         <h2 className="sr-only">{VIEW_LABEL[tab]}</h2>
         <MarkSeen ids={items.filter((i) => i.isNew).map((i) => i.id)} />
