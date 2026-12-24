@@ -4,6 +4,7 @@ import { getPostingText } from "@/db/ats-mirror";
 import type { Db } from "@/db/application-transitions";
 import { getFitProfile, getJobCriteria } from "@/db/jobs";
 import { applications } from "@/db/schema";
+import { bestProject, type BestProject } from "@/domain/best-project";
 import { getApprovedTailoredId, getLatestTailored, getProfileFacts, getTailoredById } from "@/db/tailored-resumes";
 import { simResumeFromSource, simResumeFromTailored, simulateFit, type FitSim, type Fix, type SimResume } from "@/domain/job-fit-sim";
 
@@ -20,9 +21,14 @@ export interface FitDraft {
   fix: Fix;
 }
 
+export interface FitProject extends BestProject {
+  /** Where it sits on the tailored resume; null without one. */
+  tailored: "first" | "lower" | "absent" | null;
+}
+
 export type FitOutcome =
   /** The version that would be uploaded comes first. */
-  | { ok: true; variants: FitVariant[]; draft?: FitDraft }
+  | { ok: true; variants: FitVariant[]; draft?: FitDraft; project: FitProject | null; company: string }
   | { ok: false; reason: "not_found" | "no_profile" | "no_posting" };
 
 export async function runJobFit(
@@ -68,7 +74,12 @@ export async function runJobFit(
     variants.unshift({ id: "tailored", label: "Approved tailored resume", sim: run(simResumeFromTailored(profile.source.basics.fullName, tailored.content)) });
   }
   const latest = application && application.status !== "SUBMITTED" ? await getLatestTailored(db, userId, request.applicationId!) : null;
-  if (!latest || latest.status === "REJECTED") return { ok: true, variants };
+  const shown = latest && latest.status !== "REJECTED" ? latest : tailored;
+  const best = bestProject(profile.source, posting, request.title?.trim() || application?.role || null, application?.company ?? "");
+  const at = best && shown ? shown.content.projects.findIndex((p) => p.name.toLowerCase() === best.name.toLowerCase()) : null;
+  const project: FitProject | null = best ? { ...best, tailored: at === null ? null : at === 0 ? "first" : at > 0 ? "lower" : "absent" } : null;
+  const base = { ok: true as const, variants, project, company: application?.company ?? "" };
+  if (!latest || latest.status === "REJECTED") return base;
   const { fix } = run(simResumeFromTailored(profile.source.basics.fullName, latest.content));
-  return { ok: true, variants, draft: { rowId: latest.id, version: latest.updatedAt.getTime(), fix } };
+  return { ...base, draft: { rowId: latest.id, version: latest.updatedAt.getTime(), fix } };
 }

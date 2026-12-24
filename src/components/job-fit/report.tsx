@@ -1,8 +1,9 @@
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { cardClass } from "@/components/ui/card";
+import { projectReason } from "@/domain/best-project";
 import type { FitSim, FitStatus, SkimLine } from "@/domain/job-fit-sim";
 import type { FitRequest } from "@/app/job-fit/actions";
-import type { FitDraft, FitVariant } from "@/lib/job-fit-load";
+import type { FitDraft, FitProject, FitVariant } from "@/lib/job-fit-load";
 import { ApplyFix } from "./apply-fix";
 
 const STATUS: Record<FitStatus, { word: string; variant: BadgeVariant }> = {
@@ -67,8 +68,14 @@ function Variant({ variant }: { variant: FitVariant }) {
   );
 }
 
+const PLACE: Record<NonNullable<FitProject["tailored"]>, string> = {
+  first: "Your tailored resume already leads with it.",
+  lower: "Your tailored resume lists it below another project. There is no one-tap reorder for projects.",
+  absent: "Your tailored resume leaves it out.",
+};
+
 /** The first variant is the one that would be uploaded, so the one fix and the gaps are taken from it. */
-export function JobFitReport({ variants, request, draft }: { variants: FitVariant[]; request?: FitRequest; draft?: FitDraft }) {
+export function JobFitReport({ variants, request, draft, project }: { variants: FitVariant[]; request?: FitRequest; draft?: FitDraft; project?: FitProject | null }) {
   const main = variants[0];
   if (!main) return null;
   const { fix, gaps } = main.sim;
@@ -93,6 +100,15 @@ export function JobFitReport({ variants, request, draft }: { variants: FitVarian
           </div>
         ) : null}
       </section>
+      {project ? (
+        <section className={cardClass}>
+          <h3 className="text-sm font-semibold text-muted">Best project for this job</h3>
+          <p className="mt-1 text-base font-medium break-words">{project.name}</p>
+          <p className="text-sm break-words">
+            It {projectReason(project)}. {project.tailored ? PLACE[project.tailored] : ""}
+          </p>
+        </section>
+      ) : null}
       <div className={`${cardClass} grid items-start gap-8 ${variants.length > 1 ? "lg:grid-cols-2" : ""}`}>
         {variants.map((v) => (
           <Variant key={v.id} variant={v} />

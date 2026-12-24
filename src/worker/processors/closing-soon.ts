@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
 import { estimateByUrl, failAsClosed } from "@/db/closing-soon";
+import { speedForApplications } from "@/db/outcomes";
 import { applications } from "@/db/schema";
 import { failsAsClosed } from "@/domain/closing-soon";
 import { runPriority } from "@/domain/fast-lane";
@@ -31,13 +32,19 @@ export async function runClosingSoon(deps: ClosingSoonDeps): Promise<{ repriorit
   const now = deps.now();
   const queued = await deps.db
     .select({
-      id: applications.id, url: applications.jobUrlNormalized, startedAt: applications.startedAt,
+      id: applications.id, userId: applications.userId, url: applications.jobUrlNormalized, startedAt: applications.startedAt,
       attemptCount: applications.attemptCount, fastLane: applications.fastLane,
     })
     .from(applications)
     .where(eq(applications.status, "QUEUED"));
   const estimates = await estimateByUrl(deps.db, queued.map((q) => q.url), now);
   const report = { reprioritized: 0, closed: 0 };
+  // Speed comes from each user's own outcomes, so it is read one user at a time.
+  const fast = new Set<string>();
+  for (const userId of new Set(queued.map((q) => q.userId))) {
+    const speeds = await speedForApplications(deps.db, userId, queued.filter((q) => q.userId === userId).map((q) => q.id));
+    for (const [id, s] of speeds) if (s.speed === "fast") fast.add(id);
+  }
 
   for (const app of queued) {
     try {
@@ -51,7 +58,7 @@ export async function runClosingSoon(deps: ClosingSoonDeps): Promise<{ repriorit
         continue;
       }
       if (!job || !WAITING.has(await job.getState())) continue;
-      const priority = runPriority(app.fastLane, estimate?.urgency ?? null);
+      const priority = runPriority(app.fastLane, estimate?.urgency ?? null, fast.has(app.id));
       if (job.priority === priority) continue;
       await job.changePriority({ priority });
       report.reprioritized += 1;

@@ -48,7 +48,7 @@ export function JobFitForm({ choices, selected }: { choices: PostingChoice[]; se
       </form>
       <div aria-live="polite">
         {state.error ? <p className="text-sm text-danger-ink">{state.error}</p> : null}
-        {state.variants ? <JobFitReport variants={state.variants} request={state.request} draft={state.draft} /> : null}
+        {state.variants ? <JobFitReport variants={state.variants} request={state.request} draft={state.draft} project={state.project} /> : null}
       </div>
     </>
   );

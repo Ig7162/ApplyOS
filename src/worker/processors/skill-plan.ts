@@ -31,12 +31,12 @@ export async function processSkillPlan(job: Pick<Job, "data">, d: SkillPlanDeps)
     const messages = buildPlanMessages(plan.skill, {
       projects: source.projects.map((p) => ({ name: p.name, technologies: p.technologies })),
       skills: source.skills.flatMap((s) => s.keywords),
-    });
+    }, plan.plan.company);
     const signal = d.signal ?? new AbortController().signal;
     for (let attempt = 0; attempt < 2; attempt++) {
       const reply = await session.ask("WRITE", messages, PLAN_MAX_TOKENS, signal);
       if (!reply.ok) return d.log.warn({ code: `AI_${reply.code}` }, "skill.plan_failed");
-      const idea = parseIdeaReply(reply.text, plan.skill);
+      const idea = parseIdeaReply(reply.text, plan.skill, plan.plan.company?.name);
       if (idea) {
         await applyAiIdea(d.db, userId, planId, idea);
         return;

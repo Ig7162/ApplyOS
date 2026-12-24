@@ -142,13 +142,15 @@ export function templateIdea(skill: string, projectName?: string): ProjectIdea {
 
 export const starterLayout = (skill: string): Readonly<Record<string, string>> => templateFor(skill).files;
 
-export function starterFiles(input: { skill: string; idea: ProjectIdea; fullName: string; year: number }): { path: string; content: string }[] {
+export function starterFiles(input: { skill: string; idea: ProjectIdea; fullName: string; year: number; company?: string }): { path: string; content: string }[] {
   const { skill, idea, fullName, year } = input;
+  const company = input.company?.replace(/[\r\n<>[\]()`*_#|]+/g, " ").trim();
   const readme = [
     `# ${idea.title}`,
     "",
     idea.goal,
     "",
+    ...(company ? [`Built to explore ${company}'s problem space.`, ""] : []),
     "## Checklist",
     "",
     ...idea.steps.map((s) => `- [ ] ${s}`),

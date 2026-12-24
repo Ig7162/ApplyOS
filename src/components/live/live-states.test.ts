@@ -52,3 +52,26 @@ describe("review panel", () => {
     expect(html).not.toContain("Updates every few seconds");
   });
 });
+
+describe("live page in demo mode", () => {
+  const render = (demo: boolean) =>
+    renderToStaticMarkup(
+      createElement(
+        RunStepsProvider,
+        { applicationId: "a", initial: [], snapshots: {}, live: false } as unknown as Parameters<typeof RunStepsProvider>[0],
+        createElement(LiveViewer, { applicationId: "a", demo, initial: { status: "RUNNING", failureCode: null, humanActionReason: null, humanActionDetail: null } }),
+      ),
+    );
+  const selected = (html: string) => /id="tab-(\w+)" type="button" role="tab" aria-selected="true"/.exec(html)?.[1];
+  const warning = "Demo mode: the live browser shows real data — use Theater view";
+
+  it("opens on Theater and warns over the live browser", () => {
+    expect(selected(render(true))).toBe("theater");
+    expect(render(true)).toContain(warning);
+  });
+
+  it("is unchanged when off", () => {
+    expect(selected(render(false))).toBe("browser");
+    expect(render(false)).not.toContain(warning);
+  });
+});

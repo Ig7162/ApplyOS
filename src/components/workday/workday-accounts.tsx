@@ -7,11 +7,13 @@ import { WORKDAY_STATUS_LABEL } from "@/domain/workday-account";
 import { RevealPassword } from "./reveal-password";
 import { WorkdayAliasForm } from "./workday-alias-form";
 
-export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady }: {
+export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, demo }: {
   accounts: readonly WorkdayAccountRow[];
   alias: string | null;
   profileEmail: string;
   vaultReady: boolean;
+  /** Demo mode: emails arrive masked; the alias form and passwords are not shown. */
+  demo?: boolean;
 }) {
   return (
     <section aria-labelledby="workday-title" className={`${cardClass} flex flex-col gap-4`}>
@@ -25,7 +27,7 @@ export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady }: {
           VAULT_ENCRYPTION_KEY is not set on the server (or is malformed), so no account can be created or used.
         </p>
       ) : null}
-      <WorkdayAliasForm alias={alias} profileEmail={profileEmail} />
+      {demo ? null : <WorkdayAliasForm alias={alias} profileEmail={profileEmail} />}
       {accounts.length === 0 ? (
         <p className="text-sm text-muted">No accounts yet.</p>
       ) : (
@@ -37,7 +39,7 @@ export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady }: {
                 <Badge variant={a.status === "ACTIVE" ? "active" : "needs-you"}>{WORKDAY_STATUS_LABEL[a.status]}</Badge>
               </div>
               <p className="text-xs text-muted">{a.email} · created {a.createdAt.toISOString().slice(0, 10)}</p>
-              <RevealPassword accountId={a.id} label="Reveal password" firstTime={!a.passwordSeen} />
+              {demo ? null : <RevealPassword accountId={a.id} label="Reveal password" firstTime={!a.passwordSeen} />}
               <details className="text-sm">
                 <summary className="flex min-h-11 cursor-pointer items-center text-danger-ink">Delete</summary>
                 <div className="flex flex-col gap-2">

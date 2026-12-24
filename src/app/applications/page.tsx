@@ -13,6 +13,7 @@ import { pageClass } from "@/components/ui/page";
 import { countStages, PIPELINE_LABELS, PIPELINE_STAGES, pipelineStage, type PipelineStage } from "@/domain/pipeline";
 import { db } from "@/db";
 import { countContactsByCompany } from "@/db/contacts";
+import { loadDemo } from "@/db/demo-mode";
 import { KnownLink } from "@/components/network/known-link";
 import { listApplications } from "@/db/applications";
 import { estimateForApplications } from "@/db/closing-soon";
@@ -28,6 +29,11 @@ import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
 import { failureWording } from "@/domain/failure-wording";
 import { formatReportCounts } from "@/domain/fill-report";
 import { AddApplicationForm } from "@/components/applications/add-application-form";
+import { NudgeCard } from "@/components/applications/nudge-card";
+import { OutcomeMenu } from "@/components/applications/outcome-menu";
+import { outcomeSummary } from "@/components/applications/outcome-section";
+import { listOutcomes, speedForApplications } from "@/db/outcomes";
+import { movesFastTag } from "@/domain/fast-loop";
 import { verifySession } from "@/lib/session";
 import { cancelApplicationAction, queueForTonightAction, retryApplicationAction } from "./actions";
 
@@ -58,6 +64,9 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const autoTailored = await listAutoTailored(db, userId, rows.map((r) => r.id));
   const known = await countContactsByCompany(db, userId, rows.map((r) => r.company));
   const counts = countStages(rows);
+  const outcomes = await listOutcomes(db, userId, rows.map((r) => r.id));
+  const demo = await loadDemo(db, userId);
+  const speeds = await speedForApplications(db, userId, rows.map((r) => r.id));
   const waitingIds = rows.filter((r) => ["queued", "prepared"].includes(pipelineStage(r))).map((r) => r.id);
   const closing = await estimateForApplications(db, userId, waitingIds, new Date());
   const upcoming = await loadForecasts(db, userId, waitingIds, reportKeyring());
@@ -67,6 +76,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
       <PageHeader title="Applications" subtitle={rows.length >= 100 ? "Your 100 most recent applications" : undefined} />
       {capHit ? <p role="alert" className="text-sm text-danger-ink">{dailyCapMessage(cap)}</p> : null}
       <AddApplicationForm overnight={overnight} />
+      <NudgeCard userId={userId} />
       <LinkTabs
         label="Application status"
         active={stage}
@@ -88,6 +98,8 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
               const resumeId = autoTailored.get(r.id);
               const at = pipelineStage(r);
               const estimate = closing.get(r.id);
+              const speed = speeds.get(r.id);
+              const fast = speed ? movesFastTag(speed) : null;
               return (
                 <li key={r.id} className={`${cardClass} flex flex-wrap items-center gap-4`}>
                   <Initial name={r.company} />
@@ -116,6 +128,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                   {estimate?.label === "Closing soon" ? <span title={estimate.reason}><Badge variant="needs-you">Closing soon</Badge></span> : null}
                   {r.status === "QUEUED" && r.overnightHold ? <Badge variant="submitted">Tonight</Badge> : null}
                   {r.firstHour ? <Badge variant="active">First-hour</Badge> : null}
+                  {fast ? <span title={fast.title}><Badge variant="active">{fast.label}</Badge></span> : null}
                   <div className="flex flex-wrap items-center gap-2">
                     {r.status === "RUNNING" || r.status === "AWAITING_HUMAN" ? (
                       <Link href={`/applications/${r.id}/live`} className={buttonClass(r.status === "AWAITING_HUMAN" ? "primary" : "secondary")}>
@@ -130,6 +143,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
                     {at === "prepared" ? <PreparedActions id={r.id} /> : null}
                     {at === "failed" && !submission ? <IdForm id={r.id} action={retryApplicationAction}>Retry</IdForm> : null}
                   </div>
+                  {r.status === "SUBMITTED" ? <OutcomeMenu applicationId={r.id} summary={demo.mask(outcomeSummary(outcomes.get(r.id) ?? []))} /> : null}
                   {resumeId ? (
                     <p className="w-full text-xs text-muted">
                       Tailored automatically ·{" "}

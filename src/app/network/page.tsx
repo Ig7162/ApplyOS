@@ -8,6 +8,8 @@ import Link from "next/link";
 import { z } from "zod";
 import { db } from "@/db";
 import { CONTACTS_PAGE_SIZE, listContacts } from "@/db/contacts";
+import { demoContact, loadDemo } from "@/db/demo-mode";
+import { DemoNote } from "@/components/demo/demo-note";
 import { ContactForm, DeleteAllForm, ImportForm } from "@/components/network/contact-forms";
 import { ReferralPanel } from "@/components/network/referral-panel";
 import { PageSkeleton } from "@/components/page-skeleton";
@@ -27,7 +29,10 @@ const box = `${cardClass} flex flex-col gap-3`;
 async function NetworkContent({ searchParams }: { searchParams: PageProps<"/network">["searchParams"] }) {
   const { userId } = await verifySession();
   const view = params.parse(await searchParams);
-  const { rows, total } = await listContacts(db, userId, { ...(view.q ? { query: view.q } : {}), page: view.page });
+  const found = await listContacts(db, userId, { ...(view.q ? { query: view.q } : {}), page: view.page });
+  const { total } = found;
+  const demo = await loadDemo(db, userId);
+  const rows = found.rows.map((c) => demoContact(demo, c).contact);
   const pageHref = (page: number) => `/network?${new URLSearchParams({ ...(view.q ? { q: view.q } : {}), page: String(page) }).toString()}` as const;
 
   return (
@@ -36,18 +41,20 @@ async function NetworkContent({ searchParams }: { searchParams: PageProps<"/netw
 
       {view.company ? <ReferralPanel userId={userId} company={view.company} role={view.role ?? ""} first={view.contact} /> : null}
 
-      <section className={box}>
-        <h2 className="text-lg font-semibold">Import your connections</h2>
-        <p className="text-sm text-muted">
-          On LinkedIn: Settings → Data privacy → Get a copy of your data → Connections. Upload the Connections.csv they give you
-          (up to 5 MB). ApplyOS never visits LinkedIn and never messages anyone.
-        </p>
-        <ImportForm />
-        <details>
-          <summary className="tap cursor-pointer text-sm underline">Add someone by hand</summary>
-          <ContactForm />
-        </details>
-      </section>
+      {demo.on ? <DemoNote>contacts are shown by initials. Turn demo mode off to import or edit them.</DemoNote> : (
+        <section className={box}>
+          <h2 className="text-lg font-semibold">Import your connections</h2>
+          <p className="text-sm text-muted">
+            On LinkedIn: Settings → Data privacy → Get a copy of your data → Connections. Upload the Connections.csv they give you
+            (up to 5 MB). ApplyOS never visits LinkedIn and never messages anyone.
+          </p>
+          <ImportForm />
+          <details>
+            <summary className="tap cursor-pointer text-sm underline">Add someone by hand</summary>
+            <ContactForm />
+          </details>
+        </section>
+      )}
 
       <section className={box}>
         <h2 className="text-lg font-semibold">Contacts ({total})</h2>
@@ -66,20 +73,22 @@ async function NetworkContent({ searchParams }: { searchParams: PageProps<"/netw
                     <span className="font-medium">{`${c.firstName} ${c.lastName}`.trim()}</span>
                     <span className="text-muted">{[c.title, c.company].filter(Boolean).map((v) => ` · ${v}`).join("")}</span>
                   </summary>
-                  <ContactForm
+                  {demo.on ? null : <ContactForm
                     contact={{
                       id: c.id, firstName: c.firstName, lastName: c.lastName, company: c.company, title: c.title,
                       profileUrl: c.profileUrl, email: c.email, relationship: c.relationship, uncwAlum: c.uncwAlum, notes: c.notes,
                     }}
-                  />
+                  />}
                   <div className="flex flex-wrap gap-3 pt-2 text-sm">
                     {c.company ? (
                       <Link href={`/network?${new URLSearchParams({ company: c.company, contact: c.id }).toString()}`} className={buttonClass("secondary")}>Ask for a referral</Link>
                     ) : null}
-                    <form action={deleteContactAction}>
-                      <input type="hidden" name="id" value={c.id} />
-                      <button type="submit" className={buttonClass("danger")}>Delete</button>
-                    </form>
+                    {demo.on ? null : (
+                      <form action={deleteContactAction}>
+                        <input type="hidden" name="id" value={c.id} />
+                        <button type="submit" className={buttonClass("danger")}>Delete</button>
+                      </form>
+                    )}
                   </div>
                 </details>
               </li>
@@ -90,7 +99,7 @@ async function NetworkContent({ searchParams }: { searchParams: PageProps<"/netw
           {view.page > 1 ? <Link href={pageHref(view.page - 1)} className={buttonClass("secondary")}>Previous</Link> : null}
           {view.page * CONTACTS_PAGE_SIZE < total ? <Link href={pageHref(view.page + 1)} className={buttonClass("secondary")}>Next</Link> : null}
         </div>
-        {total > 0 || view.q ? <DeleteAllForm /> : null}
+        {!demo.on && (total > 0 || view.q) ? <DeleteAllForm /> : null}
       </section>
     </main>
   );

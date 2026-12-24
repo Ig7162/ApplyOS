@@ -7,7 +7,8 @@ import { urgencyPriority } from "./closing-soon";
 /** BullMQ serves a job with NO priority before any prioritized one, so normal runs need a number too. Lower = sooner. */
 export const FAST_LANE_PRIORITY = 1;
 /** Normal runs take 2..10 from how soon the posting is likely to close (domain/closing-soon.ts). */
-export const runPriority = (fastLane: boolean, urgency: number | null = null): number => (fastLane ? FAST_LANE_PRIORITY : urgencyPriority(urgency));
+export const runPriority = (fastLane: boolean, urgency: number | null = null, movesFast = false): number =>
+  fastLane ? FAST_LANE_PRIORITY : urgencyPriority(urgency, movesFast);
 
 /** A fast-lane job with no free runner looks again sooner than the others (which wait 15 s). */
 export const FAST_LANE_RECHECK_MS = 3_000;

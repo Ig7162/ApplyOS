@@ -13,6 +13,10 @@ interface Slots {
   admin: ReactNode;
   /** Server and auto-submit status chip. */
   status: ReactNode;
+  /** The "Demo mode" pill while it is on. Rendered twice (sidebar and top bar). */
+  demoPill: ReactNode;
+  /** One-click demo mode switch, in the user menu. */
+  demoToggle: ReactNode;
 }
 
 const Mark = () => (
@@ -24,7 +28,7 @@ const Mark = () => (
 
 const moreLink = "flex min-h-11 items-center rounded-[10px] px-3 text-sm hover:bg-white/10";
 
-function More({ pathname, admin }: { pathname: string; admin: ReactNode }) {
+function More({ pathname, admin, demoToggle }: { pathname: string; admin: ReactNode; demoToggle: ReactNode }) {
   return (
     <>
       {MORE_LINKS.map((l) => (
@@ -33,6 +37,7 @@ function More({ pathname, admin }: { pathname: string; admin: ReactNode }) {
         </Link>
       ))}
       {admin}
+      {demoToggle}
       <SignOutButton className={`${moreLink} w-full text-left`} />
     </>
   );
@@ -47,7 +52,7 @@ const ICON: Readonly<Record<SectionId, string>> = {
 };
 
 /** Sidebar from `md` up; a top bar and a five-item tab bar on phones. */
-export function AppNav({ badge, admin, status }: Slots) {
+export function AppNav({ badge, admin, status, demoPill, demoToggle }: Slots) {
   const pathname = usePathname();
   const menu = useRef<HTMLDetailsElement>(null);
   if (!hasShell(pathname)) return null;
@@ -57,8 +62,9 @@ export function AppNav({ badge, admin, status }: Slots) {
     <>
       <div className="on-dark hidden w-60 shrink-0 bg-sidebar text-sidebar-ink md:block">
         <div className="sticky top-0 flex h-dvh flex-col gap-1.5 overflow-y-auto px-4 py-6">
-          <div className="px-2.5 pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-4">
             <Mark />
+            {demoPill}
           </div>
           <nav aria-label="Main" className="flex flex-col gap-1.5">
             {SECTIONS.map((s) => (
@@ -75,7 +81,7 @@ export function AppNav({ badge, admin, status }: Slots) {
           </nav>
           <nav aria-label="More" className="mt-4 flex flex-col border-t border-white/15 pt-3">
             <p className="px-3 pb-1 text-xs uppercase tracking-wide opacity-80">More</p>
-            <More pathname={pathname} admin={admin} />
+            <More pathname={pathname} admin={admin} demoToggle={demoToggle} />
           </nav>
           <div className="mt-auto pt-4">{status}</div>
         </div>
@@ -83,6 +89,7 @@ export function AppNav({ badge, admin, status }: Slots) {
 
       <div className="on-dark sticky top-[env(safe-area-inset-top)] z-30 flex h-14 items-center justify-between bg-sidebar pl-4 pr-20 text-sidebar-ink md:hidden">
         <Mark />
+        {demoPill}
         <details ref={menu} key={pathname} className="group">
           <summary className="flex min-h-11 cursor-pointer list-none items-center rounded-[10px] px-3 text-sm font-medium">More</summary>
           <nav
@@ -92,7 +99,7 @@ export function AppNav({ badge, admin, status }: Slots) {
               if ((e.target as Element).closest("a")) menu.current?.removeAttribute("open");
             }}
           >
-            <More pathname={pathname} admin={admin} />
+            <More pathname={pathname} admin={admin} demoToggle={demoToggle} />
           </nav>
         </details>
       </div>

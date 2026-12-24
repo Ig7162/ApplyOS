@@ -11,6 +11,7 @@ import { BatchDeck } from "@/components/review/batch-deck";
 import { HandoffGroupsSection } from "@/components/review/handoff-groups-section";
 import { db } from "@/db";
 import { getBatch } from "@/db/batch-review";
+import { loadDemo } from "@/db/demo-mode";
 import { reportKeyring } from "@/lib/report-keyring";
 import { verifySession } from "@/lib/session";
 
@@ -20,7 +21,9 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
   const { userId } = await verifySession();
   const now = new Date();
   const asked = (await searchParams).sort;
-  const { cards, total, sort } = await getBatch(db, userId, reportKeyring(), now, asked === "morning" || asked === "oldest" ? asked : undefined);
+  const batch = await getBatch(db, userId, reportKeyring(), now, asked === "morning" || asked === "oldest" ? asked : undefined);
+  const { total, sort } = batch;
+  const cards = (await loadDemo(db, userId)).mask(batch.cards);
 
   return (
     <main className={`${pageClass} !max-w-3xl`}>

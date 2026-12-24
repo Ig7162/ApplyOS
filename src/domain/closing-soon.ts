@@ -89,10 +89,13 @@ export function estimateClosing(postings: readonly UrgencyPosting[], history: Li
 /** An application with no known posting sits in the middle: ahead of a brand new role, behind an old one. */
 const NEUTRAL_PRIORITY = 6;
 
-/** BullMQ priority of a normal run, 2 (most urgent) to 10. Lower = sooner; 1 is the fast lane's. */
-export function urgencyPriority(urgency: number | null): number {
-  if (urgency === null) return NEUTRAL_PRIORITY;
-  return 10 - Math.round((Math.min(100, Math.max(0, urgency)) / 100) * 8);
+/**
+ * BullMQ priority of a normal run, 2 (most urgent) to 10. Lower = sooner; 1 is the fast lane's. A company that moves
+ * fast (domain/fast-loop.ts) goes one step sooner, never past 2.
+ */
+export function urgencyPriority(urgency: number | null, movesFast = false): number {
+  const base = urgency === null ? NEUTRAL_PRIORITY : 10 - Math.round((Math.min(100, Math.max(0, urgency)) / 100) * 8);
+  return movesFast ? Math.max(2, base - 1) : base;
 }
 
 /** Only a run that never started and that nobody is waiting on or asked for again. */

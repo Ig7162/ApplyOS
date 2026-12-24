@@ -3,9 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/db";
+import { loadDemo } from "@/db/demo-mode";
 import { fitApply } from "@/domain/draft-apply";
 import { getLatestTailored } from "@/db/tailored-resumes";
-import { runJobFit, type FitDraft, type FitVariant } from "@/lib/job-fit-load";
+import { runJobFit, type FitDraft, type FitProject, type FitVariant } from "@/lib/job-fit-load";
 import { getStorage } from "@/lib/storage-server";
 import { reviewTailored } from "@/lib/tailored-resume-service";
 import { verifySession } from "@/lib/session";
@@ -16,6 +17,7 @@ export interface JobFitState {
   /** What was simulated, so "Apply it" can repeat it. */
   request?: FitRequest;
   draft?: FitDraft;
+  project?: FitProject | null;
 }
 
 const input = z.object({
@@ -43,7 +45,11 @@ export async function simulateJobFitAction(_prev: JobFitState, formData: FormDat
     return { error: message.includes("too long") ? message : "Check the form and try again." };
   }
   const outcome = await runJobFit(db, userId, parsed.data, new Date());
-  return outcome.ok ? { variants: outcome.variants, draft: outcome.draft, request: parsed.data } : { error: MESSAGES[outcome.reason] };
+  if (!outcome.ok) return { error: MESSAGES[outcome.reason] };
+  const demo = await loadDemo(db, userId);
+  return demo.on
+    ? { variants: demo.mask(outcome.variants), project: demo.mask(outcome.project) }
+    : { variants: outcome.variants, project: outcome.project, draft: outcome.draft, request: parsed.data };
 }
 
 export interface FitRequest {

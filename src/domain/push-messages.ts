@@ -52,6 +52,13 @@ export function handoffGroupMessage(applications: number): PushMessage {
   return { title: "ApplyOS", body: `One answer clears ${applications} applications`, url: "/review" };
 }
 
+/** Counts only, so neither company is named on the lock screen. Never urgent. */
+export function offerDeadlineMessage(days: number, applications: number): PushMessage {
+  const when = days <= 0 ? "today" : days === 1 ? "in 1 day" : `in ${days} days`;
+  const a = applications === 1 ? "1 application" : `${applications} applications`;
+  return { title: "ApplyOS", body: `Offer deadline ${when} — ${a} you could nudge`, url: "/applications#nudge" };
+}
+
 export function needsYouMessage(app: ApplicationRef): PushMessage {
   return { title: `${clip(app.company)} needs you`, body: clip(app.role), url: livePath(app.applicationId) };
 }

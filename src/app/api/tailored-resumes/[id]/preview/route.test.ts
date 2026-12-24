@@ -4,8 +4,10 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 import { PDFDocument } from "pdf-lib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { saveDemoSettings } from "@/db/demo-mode";
 import { tailoredResumes } from "@/db/schema";
 import { getLatestTailored, insertDraft } from "@/db/tailored-resumes";
+import { extractPdf } from "@/lib/ats-extract";
 import { LocalDiskStorage, newResumeKey } from "@/lib/storage";
 import { createTestDb, seedApplication } from "@/test/pglite";
 import { GET } from "./route";
@@ -72,6 +74,21 @@ describe("tailored resume preview route", () => {
     await t.db.update(tailoredResumes).set({ status: "APPROVED" }).where(eq(tailoredResumes.id, row.id));
     state.userId = userId;
     expect(Buffer.from(await (await get(row.id)).arrayBuffer())).toEqual(stored);
+  });
+
+  it("renders the demo identity, never the stored file, in demo mode", async () => {
+    const { userId, row } = await seedDraft();
+    await storage.put(row.fileKey, Buffer.from("%PDF-stored"));
+    await t.db.update(tailoredResumes).set({ status: "APPROVED" }).where(eq(tailoredResumes.id, row.id));
+    await saveDemoSettings(t.db, userId, { on: true });
+    state.userId = userId;
+    const res = await get(row.id);
+    const pdf = await extractPdf(new Uint8Array(await res.arrayBuffer()));
+    const text = pdf.pages.flatMap((p) => p.items.map((i) => i.text)).join(" ");
+    expect(text).toContain("Alex Rivera");
+    expect(text).toContain("alex@example.com");
+    expect(text).not.toMatch(/u\d+-\d+@/);
+    expect(Buffer.from((await storage.get(row.fileKey))!)).toEqual(Buffer.from("%PDF-stored"));
   });
 
   it("gives another user the same 404 as a missing id", async () => {

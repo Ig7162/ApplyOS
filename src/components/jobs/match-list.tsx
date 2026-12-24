@@ -33,6 +33,8 @@ export interface MatchItem {
   /** Why the posting is likely to close within days, or null. */
   closingSoon: string | null;
   queued: boolean;
+  /** "Moves fast" with its basis, or null. */
+  movesFast: { label: string; title: string } | null;
   /** Held for the overnight window. */
   tonight: boolean;
 }
@@ -97,6 +99,7 @@ export function MatchList({ items, empty, overnight }: { items: readonly MatchIt
                   <p className="text-[0.8125rem] text-muted">{m.meta}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     {m.closingSoon ? <span title={m.closingSoon}><Badge variant="needs-you">Closing soon</Badge></span> : null}
+                    {m.movesFast ? <span title={m.movesFast.title}><Badge variant="active">{m.movesFast.label}</Badge></span> : null}
                     {m.isNew ? <Badge variant="active">New</Badge> : null}
                     {m.startup ? <Badge variant="active">{m.startup}</Badge> : null}
                     {m.simplify ? <Badge variant="prepared">SimplifyJobs</Badge> : null}

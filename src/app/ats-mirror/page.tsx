@@ -9,6 +9,8 @@ import { PageHeader } from "@/components/ui/page-header";
 import { pageClass, pillClass } from "@/components/ui/page";
 import { db } from "@/db";
 import { listPostingChoices, listResumeSources } from "@/db/ats-mirror";
+import { loadDemo } from "@/db/demo-mode";
+import { demoAtsReport } from "@/lib/demo-ats";
 import { analyzeResume } from "@/domain/ats-mirror";
 import { loadResume } from "@/lib/ats-mirror-load";
 import { verifySession } from "@/lib/session";
@@ -27,6 +29,7 @@ async function MirrorContent({ searchParams }: { searchParams: PageProps<"/ats-m
   const wanted = (await searchParams).source;
   const selected = sources.find((s) => s.id === wanted) ?? sources[0];
   const loaded = await loadResume(db, getStorage(), userId, selected.id);
+  const demo = await loadDemo(db, userId);
 
   return (
     <>
@@ -34,13 +37,13 @@ async function MirrorContent({ searchParams }: { searchParams: PageProps<"/ats-m
         <nav aria-label="Resume to check" className="flex flex-wrap gap-2">
           {sources.map((s) => (
             <Link key={s.id} href={`/ats-mirror?source=${s.id}`} aria-current={s.id === selected.id ? "true" : undefined} className={pillClass}>
-              {s.label}
+              {demo.mask(s.label)}
             </Link>
           ))}
         </nav>
       ) : null}
       {loaded.ok ? (
-        <Report report={analyzeResume(loaded.resume)} />
+        <Report report={demoAtsReport(demo, analyzeResume(loaded.resume))} />
       ) : (
         <EmptyState title="This file could not be read.">It may be damaged or password protected. Try uploading a fresh PDF.</EmptyState>
       )}

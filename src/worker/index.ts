@@ -41,6 +41,8 @@ import { SKILL_PLAN_JOB } from "@/queue/skill-plan";
 import { PORTFOLIO_POLISH_JOB } from "@/queue/portfolio";
 import { processCompanyBrief } from "./processors/company-brief";
 import { COMPANY_BRIEF_JOB } from "@/queue/company-brief";
+import { processScreeningPanel } from "./processors/screening-panel";
+import { SCREENING_PANEL_JOB } from "@/queue/screening-panel";
 import { processHiringFind, processHiringNote } from "./processors/hiring-manager";
 import { HIRING_FIND_JOB, HIRING_NOTE_JOB } from "@/queue/hiring-manager";
 import { LocalDiskStorage } from "@/lib/storage";
@@ -127,6 +129,8 @@ async function main() {
           })
         : job.name === SKILL_PLAN_JOB
         ? processSkillPlan(job, { db, ai: tailorAi, log: logger, signal: stopSignal.signal })
+        : job.name === SCREENING_PANEL_JOB
+        ? processScreeningPanel(job, { db, redis, ai: tailorAi, keyring: reportKeyring(), log: logger, signal: stopSignal.signal })
         : job.name === COMPANY_BRIEF_JOB
         ? processCompanyBrief(job, {
             db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal,

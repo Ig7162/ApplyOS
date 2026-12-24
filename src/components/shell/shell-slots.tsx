@@ -1,6 +1,8 @@
 /** Server parts of the shell. Signed out, each renders nothing: they must never redirect from the root layout. */
 import Link from "next/link";
+import { DemoToggle } from "@/components/demo/demo-toggle";
 import { db } from "@/db";
+import { getDemoSettings } from "@/db/demo-mode";
 import { countPrepared } from "@/db/prepared";
 import { countAwaitingReview } from "@/db/review-queue";
 import { getAutoSubmitSettings } from "@/db/submissions";
@@ -31,6 +33,24 @@ export async function SystemLink() {
       System
     </Link>
   );
+}
+
+/** Shown the whole time demo mode is on, so it is never forgotten in either direction. */
+export async function DemoPill() {
+  const session = await getSession();
+  if (!session || !(await getDemoSettings(db, session.userId)).on) return null;
+  return (
+    <Link href="/profile?tab=automation#privacy" className="inline-flex min-h-11 items-center">
+      <span className="rounded-full bg-[#fbbf24] px-2.5 py-1 text-xs font-semibold text-[#422006]">Demo mode</span>
+    </Link>
+  );
+}
+
+export async function DemoMenuToggle() {
+  const session = await getSession();
+  if (!session) return null;
+  const { on } = await getDemoSettings(db, session.userId);
+  return <DemoToggle on={on} className="flex min-h-11 w-full items-center rounded-[10px] px-3 text-left text-sm hover:bg-white/10" />;
 }
 
 /** Null when Redis cannot say within a second, so an outage never holds the page open. */

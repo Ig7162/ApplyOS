@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { db } from "@/db";
+import { loadDemo } from "@/db/demo-mode";
 import { getDiagnosticsFacts } from "@/db/diagnostics-queries";
 import { getRunReport } from "@/db/run-reports";
 import { buildDiagnosticsBundle } from "@/lib/diagnostics-bundle";
@@ -57,5 +58,5 @@ export async function getDiagnosticsAction(applicationId: string): Promise<{ ok:
       : [],
     ...(await workerLogLines(parsed.data)),
   });
-  return { ok: true, text };
+  return { ok: true, text: (await loadDemo(db, userId)).mask(text) };
 }

@@ -2,6 +2,7 @@ import { cardClass } from "@/components/ui/card";
 import Link from "next/link";
 import { db } from "@/db";
 import { contactsAtCompany } from "@/db/contacts";
+import { demoContact, loadDemo } from "@/db/demo-mode";
 import { listReferralAsks } from "@/db/referral-asks";
 import type { Contact, ReferralAsk } from "@/db/schema";
 import { REFERRAL_STATUSES, type ReferralStatus } from "@/domain/contacts";
@@ -42,7 +43,7 @@ function Ask({ ask, name }: { ask: ReferralAsk; name: string }) {
   );
 }
 
-function Person({ contact, asks, role }: { contact: Contact; asks: ReferralAsk[]; role: string }) {
+function Person({ contact, asks, role, demo }: { contact: Contact; asks: ReferralAsk[]; role: string; demo: boolean }) {
   const name = `${contact.firstName} ${contact.lastName}`.trim();
   return (
     <li className="flex flex-col gap-2 py-3">
@@ -52,7 +53,7 @@ function Person({ contact, asks, role }: { contact: Contact; asks: ReferralAsk[]
           {contact.title ? ` · ${contact.title}` : ""}
           <span className="text-muted">
             {contact.relationship === "other" ? "" : ` · ${contact.relationship}`}
-            {contact.uncwAlum ? " · UNCW" : ""}
+            {contact.uncwAlum ? (demo ? " · Alum" : " · UNCW") : ""}
           </span>
         </span>
         <span className="flex gap-3 text-sm">
@@ -62,7 +63,7 @@ function Person({ contact, asks, role }: { contact: Contact; asks: ReferralAsk[]
           {contact.email ? <span className="break-all text-muted">{contact.email}</span> : null}
         </span>
       </div>
-      <DraftForm contactId={contact.id} role={role} hasProfile={contact.profileUrl !== null} />
+      {demo ? null : <DraftForm contactId={contact.id} role={role} hasProfile={contact.profileUrl !== null} />}
       {asks.map((a) => (
         <Ask key={a.id} ask={a} name={name} />
       ))}
@@ -77,6 +78,8 @@ export async function ReferralPanel({ userId, company, role, first }: { userId: 
   if (people.length === 0) return null;
   const top = people.slice(0, SHOWN);
   const asks = await listReferralAsks(db, userId, top.map((p) => p.id));
+  const demo = await loadDemo(db, userId);
+  const shown = top.map((p) => demoContact(demo, p, asks.filter((a) => a.contactId === p.id)));
   return (
     <section className={`${cardClass} flex flex-col gap-2`}>
       <h2 className="text-lg font-semibold">
@@ -84,8 +87,8 @@ export async function ReferralPanel({ userId, company, role, first }: { userId: 
       </h2>
       <p className="text-xs text-muted">ApplyOS never sends these. Copy the message and send it yourself.</p>
       <ul className="flex flex-col divide-y divide-line">
-        {top.map((p) => (
-          <Person key={p.id} contact={p} asks={asks.filter((a) => a.contactId === p.id)} role={role} />
+        {shown.map((p) => (
+          <Person key={p.contact.id} contact={p.contact} asks={p.asks} role={role} demo={demo.on} />
         ))}
       </ul>
       {people.length > SHOWN ? (

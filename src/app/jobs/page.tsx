@@ -13,7 +13,12 @@ import { db } from "@/db";
 import { estimateForMatches } from "@/db/closing-soon";
 import { listApplications } from "@/db/applications";
 import { countContactsByCompany } from "@/db/contacts";
+import { loadDemo } from "@/db/demo-mode";
+import { DemoNote } from "@/components/demo/demo-note";
 import { getOvernightSettings } from "@/db/overnight";
+import { getCompanyHistories } from "@/db/outcomes";
+import { companyKey } from "@/domain/company-match";
+import { estimateSpeed, movesFastTag } from "@/domain/fast-loop";
 import { normalizeJobUrl } from "@/domain/job-url";
 import { getFitProfile, getJobCriteria, listJobMatches, summarizeSources } from "@/db/jobs";
 import { ensureWatchlistSeeded } from "@/db/watchlist";
@@ -47,10 +52,11 @@ const viewParams = z.object({
   stale: z.literal("1").optional().catch(undefined),
   sort: z.enum(["fit", "newest"]).catch("fit"),
   hide: z.literal("1").optional().catch(undefined),
+  fast: z.literal("1").optional().catch(undefined),
 });
 
-const jobsHref = (tab: View, sort: "fit" | "newest", hide: boolean, stale: boolean) =>
-  `/jobs?tab=${tab}&sort=${sort}${hide ? "&hide=1" : ""}${stale ? "&stale=1" : ""}` as const;
+const jobsHref = (tab: View, sort: "fit" | "newest", hide: boolean, stale: boolean, fast: boolean) =>
+  `/jobs?tab=${tab}&sort=${sort}${hide ? "&hide=1" : ""}${stale ? "&stale=1" : ""}${fast ? "&fast=1" : ""}` as const;
 
 /** How many matches are scored; the best or newest of them are shown. */
 const SCORED_LIMIT = 500;
@@ -70,6 +76,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
   const hide = view.hide === "1";
   const fresh = tab === "fresh";
   const showStale = view.stale === "1";
+  const fastOnly = view.fast === "1";
   const now = new Date();
   await ensureWatchlistSeeded(db, userId, now);
   const recent = showStale ? {} : { freshSince: new Date(now.getTime() - STALE_AFTER_MS) };
@@ -94,6 +101,8 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
     return { match: m, fit: scoreFit({ ...m, signals: signals.success ? signals.data : null }, criteria, profile) };
   });
   const visible = hide ? scored.filter((x) => x.fit.score >= POOR_FIT_BELOW) : scored;
+  const histories = await getCompanyHistories(db, userId);
+  const speedOf = (m: (typeof matches)[number]) => estimateSpeed(histories.get(companyKey(m.company)), m.startup);
   const hidden = scored.length - visible.length;
   const known = await countContactsByCompany(db, userId, matches.map((m) => m.company));
   const [overnight, applied] = await Promise.all([getOvernightSettings(db, userId), listApplications(db, userId)]);
@@ -104,11 +113,15 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
   };
   const posted = (m: (typeof matches)[number]) => freshnessOf(m, now).at.getTime();
   const closing = await estimateForMatches(db, userId, scored.map((x) => x.match.matchId), now);
+  // "Fast loop" keeps only companies that move fast, those known from the user's own history first.
+  const byHistory = (m: (typeof matches)[number]) => Number(speedOf(m).basis === "your history");
   const items: MatchItem[] = [...(fresh ? scored : visible)]
+    .filter((x) => !fastOnly || speedOf(x.match).speed === "fast")
     .sort((a, b) =>
-      fresh || sort === "newest"
+      (fastOnly ? byHistory(b.match) - byHistory(a.match) : 0) ||
+      (fresh || sort === "newest"
         ? posted(b.match) - posted(a.match)
-        : b.fit.score - a.fit.score || posted(b.match) - posted(a.match),
+        : b.fit.score - a.fit.score || posted(b.match) - posted(a.match)),
     )
     .slice(0, SHOWN_LIMIT)
     .map(({ match: m, fit }) => ({
@@ -128,6 +141,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       firstHour: m.firstHourQueuedAt !== null,
       closingSoon: closing.get(m.matchId)?.label === "Closing soon" ? (closing.get(m.matchId)?.reason ?? null) : null,
       queued: m.status === "QUEUED",
+      movesFast: movesFastTag(speedOf(m)),
       tonight: m.status === "QUEUED" && isHeld(m.url),
       meta: [
         m.status === "SAVED" ? "Saved" : "",
@@ -135,7 +149,9 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
         postedLabel(freshnessOf(m, now), now),
       ].filter(Boolean).join(" · "),
     }));
-  const links = buildSearchLinks(criteria);
+  const demo = await loadDemo(db, userId);
+  // Search links are built from preferred cities, which may be the user's own.
+  const links = demo.mask(buildSearchLinks(criteria));
   const subtitle = [
     criteria.titleKeywords.slice(0, 3).join(", "),
     [...criteria.states, ...(criteria.includeRemote ? ["remote"] : [])].join(", "),
@@ -156,7 +172,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       <div className="flex flex-col gap-3">
         <details className={disclosure}>
           <summary className={summaryClass}>Edit search</summary>
-          <CriteriaForm criteria={criteria} />
+          {demo.on ? <DemoNote>your saved search is hidden. Turn demo mode off to edit it.</DemoNote> : <CriteriaForm criteria={criteria} />}
         </details>
         <details className={disclosure}>
           <summary className={summaryClass}>Companies, LinkedIn and Indeed</summary>
@@ -193,28 +209,32 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
         tabs={VIEWS.map((v) => ({
           id: v,
           label: VIEW_LABEL[v],
-          href: jobsHref(v, sort, hide, showStale),
+          href: jobsHref(v, sort, hide, showStale, fastOnly),
           count: byView[v].length >= SCORED_LIMIT ? `${SCORED_LIMIT}+` : byView[v].length,
         }))}
       >
         {fresh ? null : (
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-muted">Sort:</span>
-            <Link href={jobsHref(tab, "fit", hide, showStale)} aria-current={sort === "fit"} className={pillClass}>Best fit</Link>
-            <Link href={jobsHref(tab, "newest", hide, showStale)} aria-current={sort === "newest"} className={pillClass}>Newest</Link>
-            <Link href={jobsHref(tab, sort, !hide, showStale)} className="tap text-sm text-link underline">
+            <Link href={jobsHref(tab, "fit", hide, showStale, fastOnly)} aria-current={sort === "fit"} className={pillClass}>Best fit</Link>
+            <Link href={jobsHref(tab, "newest", hide, showStale, fastOnly)} aria-current={sort === "newest"} className={pillClass}>Newest</Link>
+            <Link href={jobsHref(tab, sort, !hide, showStale, fastOnly)} className="tap text-sm text-link underline">
               {hide ? `Show poor fits (${hidden} hidden)` : `Hide poor fits (<${POOR_FIT_BELOW})`}
             </Link>
             {tab === "saved" ? null : (
-              <Link href={jobsHref(tab, sort, hide, !showStale)} className="tap text-sm text-link underline">
+              <Link href={jobsHref(tab, sort, hide, !showStale, fastOnly)} className="tap text-sm text-link underline">
                 {showStale ? "Hide jobs older than 30 days" : "Show jobs older than 30 days"}
               </Link>
             )}
           </div>
         )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Link href={jobsHref(tab, sort, hide, showStale, !fastOnly)} aria-current={fastOnly} className={pillClass}>Fast loop</Link>
+          <span className="text-sm text-muted">Companies that tend to move fast (your results, or a small-team guess)</span>
+        </div>
         <h2 className="sr-only">{VIEW_LABEL[tab]}</h2>
         <MarkSeen ids={items.filter((i) => i.isNew).map((i) => i.id)} />
-        <MatchList key={tab} items={items} empty={EMPTY[tab]} overnight={overnight.enabled} />
+        <MatchList key={tab} items={items} empty={fastOnly ? "No fast-moving companies in this view yet. Record replies and offers on Applications." : EMPTY[tab]} overnight={overnight.enabled} />
       </LinkTabs>
     </main>
   );

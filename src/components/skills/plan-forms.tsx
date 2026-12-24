@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState, useTransition } from "react";
-import { finishPlanAction, makePlanAction, queueBestAction, saveRepoAction, toggleStepAction, type SkillFormState } from "@/app/skills/actions";
+import { finishPlanAction, makeCompanyPlanAction, makePlanAction, queueBestAction, saveRepoAction, toggleStepAction, type SkillFormState } from "@/app/skills/actions";
 import { Button } from "@/components/ui/button";
 import { fieldClass } from "@/components/ui/field";
 
@@ -20,6 +20,34 @@ export function MakePlanForm({ skill }: { skill: string }) {
     <form action={action} className="flex flex-col gap-2">
       <input type="hidden" name="skill" value={skill} />
       <Button type="submit" variant="primary" disabled={pending} className="self-start">Make a plan</Button>
+      <Outcome state={state} />
+    </form>
+  );
+}
+
+export function CompanyPlanForm({ choices, skills, selected }: { choices: { ref: string; company: string }[]; skills: string[]; selected: string }) {
+  const [state, action, pending] = useActionState<SkillFormState, FormData>(makeCompanyPlanAction, {});
+  return (
+    <form action={action} className="flex flex-col gap-3">
+      <label className="flex flex-col gap-1 text-sm font-medium">
+        Company
+        <select name="company" required defaultValue={selected} className={fieldClass}>
+          <option value="">Choose one</option>
+          {choices.map((c) => (
+            <option key={c.ref} value={c.ref}>{c.company}</option>
+          ))}
+        </select>
+      </label>
+      <label className="flex flex-col gap-1 text-sm font-medium">
+        Skill to practise
+        <select name="skill" className={fieldClass}>
+          {skills.map((s) => (
+            <option key={s} value={s}>{s}</option>
+          ))}
+          <option value="">No specific skill (their stack that you already have)</option>
+        </select>
+      </label>
+      <Button type="submit" variant="secondary" disabled={pending} className="self-start">Build it for this company</Button>
       <Outcome state={state} />
     </form>
   );

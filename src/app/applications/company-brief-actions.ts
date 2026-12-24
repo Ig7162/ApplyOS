@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { db } from "@/db";
+import { loadDemo } from "@/db/demo-mode";
 import { getBriefView, requestBrief, type BriefView } from "@/lib/company-brief-service";
 import { getRedis, getResumeTailorQueue } from "@/lib/queue-server";
 import { verifySession } from "@/lib/session";
@@ -13,11 +14,12 @@ export async function generateBriefAction(applicationId: string): Promise<BriefV
   const { userId } = await verifySession();
   const id = idSchema.safeParse(applicationId);
   if (!id.success) return null;
-  return requestBrief({ db, redis: getRedis(), enqueue: (u, a) => enqueueCompanyBrief(getResumeTailorQueue(), u, a) }, userId, id.data);
+  const view = await requestBrief({ db, redis: getRedis(), enqueue: (u, a) => enqueueCompanyBrief(getResumeTailorQueue(), u, a) }, userId, id.data);
+  return (await loadDemo(db, userId)).mask(view);
 }
 
 export async function readBriefAction(applicationId: string): Promise<BriefView | null> {
   const { userId } = await verifySession();
   const id = idSchema.safeParse(applicationId);
-  return id.success ? getBriefView(db, getRedis(), userId, id.data) : null;
+  return id.success ? (await loadDemo(db, userId)).mask(await getBriefView(db, getRedis(), userId, id.data)) : null;
 }

@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
 import { queueJobMatches } from "@/db/jobs";
+import { loadCompanyContext } from "@/db/skill-companies";
 import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
 import { bestToQueue, bulletWarnings, createPlan, dropPlan, finishPlan, getPlan, getSkillSource, reaimMatches, setRepoUrl, setStepChecked } from "@/db/skill-plans";
 import { logger } from "@/lib/logger";
@@ -35,14 +36,32 @@ export async function makePlanAction(_prev: SkillFormState, form: FormData): Pro
   const skill = z.string().min(1).max(30).safeParse(form.get("skill"));
   if (!skill.success) return { error: "Unknown skill." };
   const result = await createPlan(db, userId, skill.data, new Date());
-  if (result.kind === "not_a_gap") return { error: "That skill is not one of your current gaps. Reload the page." };
-  if (result.kind === "created") {
-    try {
-      if (await consumeSkillPlanQuota(getRedis(), userId)) await enqueueSkillPlan(getResumeTailorQueue(), userId, result.id);
-    } catch (err) {
-      logger.warn({ errName: err instanceof Error ? err.name : "unknown" }, "skill plan not queued; the template stays");
-    }
+  if (result.kind === "not_a_gap" || result.kind === "no_skill") return { error: "That skill is not one of your current gaps. Reload the page." };
+  if (result.kind === "created") await queuePlan(userId, result.id);
+  redirect(`/skills/${result.id}`);
+}
+
+async function queuePlan(userId: string, id: string): Promise<void> {
+  try {
+    if (await consumeSkillPlanQuota(getRedis(), userId)) await enqueueSkillPlan(getResumeTailorQueue(), userId, id);
+  } catch (err) {
+    logger.warn({ errName: err instanceof Error ? err.name : "unknown" }, "skill plan not queued; the template stays");
   }
+}
+
+/** "Build it for a company". An empty skill means the company's strongest technology the user already has. */
+export async function makeCompanyPlanAction(_prev: SkillFormState, form: FormData): Promise<SkillFormState> {
+  const { userId } = await verifySession();
+  const parsed = z.object({ company: z.string().max(60), skill: z.string().max(30) }).safeParse({ company: form.get("company"), skill: form.get("skill") });
+  if (!parsed.success) return { error: "Pick a company." };
+  // The context is read here from the user's own rows and cache; the browser only names which one.
+  const company = await loadCompanyContext(db, getRedis(), userId, parsed.data.company);
+  if (!company) return { error: "Pick a company." };
+  const result = await createPlan(db, userId, parsed.data.skill || null, new Date(), company);
+  if (result.kind === "no_skill") return { error: `Nothing in your data matches a technology captured for ${company.name}. Pick a skill instead.` };
+  if (result.kind === "not_a_gap") return { error: "That skill is not one of your current gaps. Reload the page." };
+  if (result.kind === "exists") return { error: "You already started a plan for that skill. Open it under Your plans, or drop it first." };
+  await queuePlan(userId, result.id);
   redirect(`/skills/${result.id}`);
 }
 

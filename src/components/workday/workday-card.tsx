@@ -9,7 +9,13 @@ import { WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { RevealPassword } from "./reveal-password";
 
 /** "Create a Workday account for <Company>?" Nothing is created without the tap on "Create it for me". */
-export function WorkdayCard({ applicationId, prompt, canCreate }: { applicationId: string; prompt: WorkdayPrompt; canCreate: boolean }) {
+export function WorkdayCard({ applicationId, prompt, canCreate, demo }: {
+  applicationId: string;
+  prompt: WorkdayPrompt;
+  canCreate: boolean;
+  /** Demo mode: the stored password cannot be shown. */
+  demo?: boolean;
+}) {
   const [own, setOwn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
@@ -41,7 +47,7 @@ export function WorkdayCard({ applicationId, prompt, canCreate }: { applicationI
       <h2 className="text-lg font-semibold">{title}</h2>
       <p className="text-xs text-muted">{tenantHost}{account ? ` · ${account.email}` : ""}</p>
       {account?.status === "PENDING_VERIFICATION" ? <p className="text-sm">{WORKDAY_MESSAGES.verify}</p> : null}
-      {account ? <RevealPassword accountId={account.id} label="Show password" firstTime={!account.passwordSeen} /> : null}
+      {account && !demo ? <RevealPassword accountId={account.id} label="Show password" firstTime={!account.passwordSeen} /> : null}
       {!canCreate ? (
         <p className="text-sm text-muted">Set VAULT_ENCRYPTION_KEY on the server to let ApplyOS keep accounts. Until then, sign in yourself.</p>
       ) : null}

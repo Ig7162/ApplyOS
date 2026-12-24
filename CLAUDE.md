@@ -611,7 +611,7 @@ Finds startups on a public list and gets their open roles into the ordinary job 
 
 ## UI design system
 
-Stage 1 of the redesign: tokens, app shell, `/review`, `/profile`. Stage 2: `/jobs`, watchlist, `/applications`, the live page, `/insights`, Network, Outreach, Batch review, System and Portfolio (login, signup, dashboard and share still use old styles).
+Stage 1 of the redesign: tokens, app shell, `/review`, `/profile`. Stage 2: `/jobs`, watchlist, `/applications`, the live page, `/insights`, Network, Outreach, Batch review, System and Portfolio. Login, signup (`components/auth/auth-form.tsx`, a centred card) and share use the same tokens; `/dashboard` only redirects to `/review`.
 
 - Tokens are CSS variables in `src/app/globals.css`, each with a light and a dark value (`prefers-color-scheme`), exposed as Tailwind colours (`bg-card`, `text-muted`, `border-line`, `bg-primary`, `bg-warn text-warn-ink`, ...). Use tokens, not raw colours. Button fill is `#0F766E`: white on the lighter `#0D9488` fails 4.5:1, so `accent` is for indicators only.
 - Fonts: Inter (`font-sans`) and Space Grotesk (`font-heading`, default on h1-h3) via `next/font/google`.
@@ -636,7 +636,7 @@ Backend only; the screens are redesign stage 2. No values are ever stored or pub
 
 **Analytics**
 - Pure `domain/analytics.ts`; owner-scoped `db/analytics.ts`: `getAnalytics(db, userId, {from?, to?})`, `getShareableSummary(db, userId, {from?, to?, includeCompanies?})` (aggregates only; companies only when asked for that export), `getTimeAssumptions` / `saveTimeAssumptions`.
-- Applications record no replies or interviews, so none are reported; `referrals` comes from the statuses set on referral asks.
+- Replies, interviews, offers and rejections (`outcomes`) come only from `application_outcomes`, what the user records ("Fast-loop targeting"); email is not read. `referrals` comes from the statuses set on referral asks. The shareable summary does not include outcomes.
 - "Time saved" is an ESTIMATE and must be shown as one with `timeSaved.assumptions`: per submitted application with recorded steps, `user_settings.manual_overhead_seconds` (180) + `manual_seconds_per_field` (20) × fields filled, minus waits the user acted in (never below 0 per application).
 
 
@@ -671,6 +671,7 @@ Works through a queue while the user sleeps and writes a morning summary. Off by
 - Honesty: a fix may only move the user's own bullet, or name a term their work, projects, skills, education or certifications show (`isSupported`; titles, employers and the summary never back one), or a number they recorded. A term the data does not show is a gap, never a suggestion to claim it.
 - `src/lib/job-fit-load.ts` is the owner-scoped read: default profile data (not the uploaded file) and, for an application with one, the APPROVED tailored version beside it (the fix is then about the tailored one). Pasted text wins over the captured posting.
 - "Apply it to the tailored resume" (`components/job-fit/apply-fix.tsx`) is the one write: a bullet move, supported skill or the user's own number, into the latest DRAFT or APPROVED tailored resume (which becomes a DRAFT). The fix is recomputed on the server.
+- "Best project for this job" (`domain/best-project.ts`): the user's projects ranked by posting technologies, then title words, with where the tailored resume puts it; no project reorder action exists.
 - Not built: AI phrasing of the fix (the web app holds no FAST-provider key; it would need a worker job). Heuristics only, not checked against real recruiter behaviour.
 
 ## Company deep-dive
@@ -696,6 +697,7 @@ A one-screen brief on the live page (`components/company-brief`, "Generate brief
 - Starter: `/skills/<id>/starter`, owner-scoped, deterministic stored zip (`lib/zip.ts`): README, layout for the skill, `.gitignore`, MIT licence in the user's name. Nothing stored.
 - Re-aim: after DONE, matches that score higher with the skill; "Queue the best K" (at most 5, fit >= 60, recomputed on the server, `queueJobMatches` with the daily cap, never LinkedIn/Indeed).
 - "Top skill gap" link on `/jobs` and the Job fit panel.
+- "Build it for a company" (`/skills`, and "Make a project for <Company>" on the Job fit panel): context only from a cached company brief, else the captured posting (`db/skill-companies.ts`, no fetching; also sent to the model), stored as `plan.company`; no skill = their technology the user already shows; an untouched plan for the skill is replaced; the idea may not name or link the company, and the starter README does only when ticked.
 
 ## Hiring-manager finder
 
@@ -707,3 +709,32 @@ A one-screen brief on the live page (`components/company-brief`, "Generate brief
 - Job `hiring-note`: an ordinary `outreach_drafts` DRAFT (human approval to send; LinkedIn is copy-and-send). The user pastes the profile link or types the email. Sent to the model about the person: first name, title, company. Candidate facts are the AI step's without links or saved answers; output passes `parseReferralReply` and `unsupportedClaim`, else a template. It says "applied" only for a SUBMITTED application.
 - Logs: ids, counts and codes only; never names, titles, emails or page text.
 
+## Mock screening panel
+
+A "Mock screening" card on the live and ready pages: three AI personas (recruiter skim, hiring manager, ATS-minded) say ADVANCE / MAYBE / PASS with up to 3 reasons and 2 suggestions. Labelled as AI opinion. No migration; it changes nothing on the application.
+
+- Inputs (`db/screening-panel.ts`, owner-scoped): current attempt's run report answers, the approved tailored resume else the application's profile (no name, contacts or location), captured posting, company, role. `screeningAnswers` drops EEO/self-ID, passwords, files, contact details, pay, agreements' auto-acks and masked values.
+- Job `screening-panel` on the `resume-tailor` queue: one WRITE call under the AI caps; 10 per user per day. Results in Redis for 7 days per (user, application, attempt, resume version); a finished one is not rerun.
+- Honesty (`domain/screening-panel.ts`): a reason or suggestion with a number or technology outside the inputs is dropped; something only the posting names may appear only as a gap or an ask, never as "add X". Pattern checks, not proof.
+- Knockouts (sponsorship, work authorization, citizenship, clearance, relocation, years) are rules, shown with or without a run.
+- "Apply it" only links to the tailored resume card. Never log prompts, replies or answers.
+
+## Fast-loop targeting
+
+Favours companies that answer quickly and uses an early offer to hurry the others. Only the user's own records and one labelled guess; no outside company data. Migration 0027.
+
+- `application_outcomes` (owner-scoped `db/outcomes.ts`): one row per application and stage (REPLIED, INTERVIEW, OFFER, REJECTED, WITHDRAWN), `at`, note (200), offer deadline, push marker. Submitted applications only. Rules (`domain/outcomes.ts`): progress never goes backwards, nothing follows Rejected/Withdrew, "Undo last update" fixes mistakes. UI: "Update status" on `/applications`, the live and ready pages. Never log notes.
+- Speed (pure `domain/fast-loop.ts`), per `companyKey`: median days from `submitted_at` to first reply (rejections do not count) and to offer. Offer days win: fast <= 30, slow > 60; else reply days: fast <= 7, slow > 21. Without history, a startup-list company (matched through its board's postings) with a team of 50 or fewer, or unknown size, is "fast" with basis "small team", always worded as a guess.
+- Targeting: "Fast loop" filter on `/jobs`; "Moves fast" tag with its basis on `/jobs` and `/applications`; a fast company's normal run gets one BullMQ priority step (`urgencyPriority`, never above 2, so never the fast lane).
+- Early offer: with an open offer deadline, `/applications#nudge` lists other submitted applications (no offer, rejection or withdrawal, not at a company that made an offer). "Ask to speed up" saves an ordinary `outreach_drafts` DRAFT from a fixed template (no model): it says only that there is a deadline, never the other company, a date or an amount. Push `offerDeadlineMessage` (counts only, not urgent) once per offer; if no device receives it, a later save tries again. It is sent when the offer is saved, not on a schedule.
+
+## Demo mode
+
+For recording or screen sharing: `user_settings.demo_mode` (migration 0026, default off; `demo_hide_school`, `demo_hide_employers`). Toggle: the shell menu ("More") or `/profile` Automation -> "Privacy: demo mode" (`app/demo-actions.ts`, own user only; the page reloads). A "Demo mode" pill shows in the shell while on. Masks what is SHOWN only.
+
+- Pure `domain/demo-mask.ts` (`createMasker`): the user's name, emails, phone, city, links, school and employers, plus anything shaped like an email, phone, street address or LinkedIn profile. Name -> Alex Rivera, `alex@example.com`, (555) 010-0199, Raleigh, NC, example.com links, street/postal removed; school and employers stay unless hidden; other people -> initials + "Contact", companies kept.
+- **Every new page, route or action that shows personal data** calls `loadDemo(db, userId)` (`db/demo-mode.ts`) and passes its view model through `demo.mask()`. Data a client component re-reads through an action or poll must be masked there too.
+- Never mask anything stored, queued, sent to the AI or the worker, or typed into a form. **Never prefill an editable control with a masked value**: render it read only or not at all (profile, tailored resume card, outreach drafts, contacts, saved search, inline fixes).
+- Live page: opens on Theater (masked labels) with a warning over the live browser, which shows real data and is NOT masked. Screenshots, evidence and links to stored files are left out; the resume preview route re-renders with the demo identity and never returns the stored file.
+- Not covered: push messages (company, role and counts only), inputs the user types into, question labels and option texts in the handoff group and Handoff killer forms, and what a form itself shows.
+- The checks are patterns over known values: a nickname or a town that is not on the profile is not caught.

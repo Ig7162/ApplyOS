@@ -11,8 +11,9 @@ import { jobSignalsSchema } from "@/domain/job-signals";
 import { buildSourceResume, EMPTY_RESUME_FACTS, resumeFactsSchema, sourceText, type SourceResume } from "@/domain/resume-facts";
 import { userBulletIssues } from "@/domain/resume-lint";
 import { GOOD_FIT, rankSkillGaps, withoutSkill, withSkill, type SkillGapReport } from "@/domain/skill-gaps";
-import { cleanRepoUrl, copiesPlan, ideaProblem, ideaSchema, storedPlanSchema, userBulletsSchema, type ProjectIdea, type SkillPlanStatus, type StoredPlan } from "@/domain/skill-plan";
+import { cleanRepoUrl, copiesPlan, ideaProblem, ideaSchema, storedPlanSchema, userBulletsSchema, type PlanCompany, type ProjectIdea, type SkillPlanStatus, type StoredPlan } from "@/domain/skill-plan";
 import { templateIdea } from "@/domain/skill-templates";
+import { rankShownTech } from "@/domain/company-project";
 
 export const MATCH_WINDOW_DAYS = 60;
 /** resumeFactsSchema's limit. */
@@ -76,21 +77,47 @@ export async function loadSkillGaps(db: Db, userId: string, now: Date): Promise<
   return rankSkillGaps(matches.map(fitPosting), { criteria, profile, evidence: sourceText(source), threshold: settings.fitThreshold });
 }
 
-export type CreatePlanResult = { kind: "created" | "exists"; id: string } | { kind: "not_a_gap" };
+export type CreatePlanResult = { kind: "created" | "exists"; id: string } | { kind: "not_a_gap" } | { kind: "no_skill" };
 
-/** A plan is only made for a current top gap. It starts from the template; a model may replace that later. */
-export async function createPlan(db: Db, userId: string, skill: string, now: Date): Promise<CreatePlanResult> {
-  const [existing] = await db.select({ id: skillPlans.id, status: skillPlans.status }).from(skillPlans).where(and(eq(skillPlans.userId, userId), eq(skillPlans.skill, skill))).limit(1);
-  if (existing && existing.status !== "DROPPED") return { kind: "exists", id: existing.id };
-  const report = await loadSkillGaps(db, userId, now);
-  if (!report?.gaps.some((g) => g.skill === skill)) return { kind: "not_a_gap" };
+/**
+ * A plan is only made for a current top gap, or, for a company with no skill picked (null), its strongest technology the
+ * user already shows. It starts from the template; a model may replace that later. A company plan also replaces a plan
+ * for the same skill the user has not started on.
+ */
+export async function createPlan(db: Db, userId: string, wanted: string | null, now: Date, company?: PlanCompany): Promise<CreatePlanResult> {
+  const plans = await db
+    .select({ id: skillPlans.id, skill: skillPlans.skill, status: skillPlans.status, repoUrl: skillPlans.repoUrl })
+    .from(skillPlans)
+    .where(eq(skillPlans.userId, userId));
+  const planFor = (skill: string) => plans.find((p) => p.skill === skill && p.status !== "DROPPED");
+  const replaceable = (skill: string) => {
+    const p = planFor(skill);
+    return !p || (company !== undefined && p.status === "PLANNED" && !p.repoUrl);
+  };
   const source = await getSkillSource(db, userId);
-  const plan = storedPlanSchema.parse({ idea: templateIdea(skill, source?.projects[0]?.name), source: "template", checked: [] });
+  let skill = wanted;
+  if (skill === null) {
+    const ranked = company && source ? rankShownTech(company, source) : [];
+    skill = ranked.find(replaceable) ?? ranked[0] ?? null;
+    if (skill === null) return { kind: "no_skill" };
+  }
+  if (!replaceable(skill)) return { kind: "exists", id: planFor(skill)!.id };
+  if (wanted !== null) {
+    const report = await loadSkillGaps(db, userId, now);
+    if (!report?.gaps.some((g) => g.skill === wanted)) return { kind: "not_a_gap" };
+  }
+  const plan = storedPlanSchema.parse({ idea: templateIdea(skill, source?.projects[0]?.name), source: "template", checked: [], company });
   const fresh = { status: "PLANNED" as const, plan, repoUrl: null, createdAt: now, updatedAt: now };
   const [row] = await db
     .insert(skillPlans)
     .values({ userId, skill, ...fresh })
-    .onConflictDoUpdate({ target: [skillPlans.userId, skillPlans.skill], set: fresh, setWhere: eq(skillPlans.status, "DROPPED") })
+    .onConflictDoUpdate({
+      target: [skillPlans.userId, skillPlans.skill],
+      set: fresh,
+      setWhere: company
+        ? sql`${skillPlans.status} = 'DROPPED' or (${skillPlans.status} = 'PLANNED' and ${skillPlans.repoUrl} is null)`
+        : eq(skillPlans.status, "DROPPED"),
+    })
     .returning({ id: skillPlans.id });
   return row ? { kind: "created", id: row.id } : { kind: "not_a_gap" };
 }
@@ -100,10 +127,10 @@ export async function applyAiIdea(db: Db, userId: string, id: string, idea: Proj
   const row = await getPlan(db, userId, id);
   if (!row || row.status !== "PLANNED" || row.plan.source !== "template" || row.plan.checked.length > 0) return false;
   const clean = ideaSchema.parse(idea);
-  if (ideaProblem(clean, row.skill)) return false;
+  if (ideaProblem(clean, row.skill, row.plan.company?.name)) return false;
   const rows = await db
     .update(skillPlans)
-    .set({ plan: { idea: clean, source: "ai", checked: [] }, updatedAt: new Date() })
+    .set({ plan: { ...row.plan, idea: clean, source: "ai", checked: [] }, updatedAt: new Date() })
     .where(and(own(userId, id), eq(skillPlans.status, "PLANNED")))
     .returning({ id: skillPlans.id });
   return rows.length === 1;

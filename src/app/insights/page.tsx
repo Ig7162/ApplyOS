@@ -13,6 +13,7 @@ import { pageClass } from "@/components/ui/page";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import { StatCard } from "@/components/ui/stat-card";
 import { db } from "@/db";
+import { loadDemo } from "@/db/demo-mode";
 import { getAnalytics, getShareableSummary } from "@/db/analytics";
 import type { Rate } from "@/domain/analytics";
 import { recentWeeks, shareText } from "@/domain/insights";
@@ -58,7 +59,7 @@ async function InsightsContent({ searchParams }: { searchParams: PageProps<"/ins
   }
 
   const time = a.timeSaved;
-  const text = shareText(summary);
+  const text = (await loadDemo(db, userId)).mask(shareText(summary));
   return (
     <>
       <p className="text-sm text-muted">
@@ -72,6 +73,19 @@ async function InsightsContent({ searchParams }: { searchParams: PageProps<"/ins
         <StatCard label="Median run, minutes" value={a.medianRunMinutes ?? "—"} />
         <StatCard label="AI answers" value={a.aiAnswers} />
       </dl>
+
+      <section className={card}>
+        <h2 className={h2}>What came back</h2>
+        <dl className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+          <StatCard label="Replies" value={a.outcomes.replied} tone="active" />
+          <StatCard label="Interviews" value={a.outcomes.interviews} tone="active" />
+          <StatCard label="Offers" value={a.outcomes.offers} tone="submitted" />
+          <StatCard label="Rejections" value={a.outcomes.rejected} />
+        </dl>
+        <p className="text-sm text-muted">
+          Only what you record with “Update status” on <Link href="/applications" className="underline">Applications</Link>. Email is not read yet.
+        </p>
+      </section>
 
       <section className={card}>
         <h2 className={h2}>Applications per week</h2>

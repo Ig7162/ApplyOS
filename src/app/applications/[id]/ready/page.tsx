@@ -4,10 +4,13 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
+import { loadDemo } from "@/db/demo-mode";
 import { getReadyView, submitOffer } from "@/db/ready";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { ReadyActions, RefreshWhileFilling } from "@/components/ready/ready-actions";
+import { OutcomeSection } from "@/components/applications/outcome-section";
 import { OpenPreparedForm } from "@/components/review/prepared-list";
+import { ScreeningCard } from "@/components/screening/screening-card";
 import { buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { FitRing } from "@/components/ui/fit-ring";
@@ -19,8 +22,9 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
   const { userId } = await verifySession();
   const parsed = z.string().uuid().safeParse((await params).id);
   if (!parsed.success) notFound();
-  const view = await getReadyView(db, userId, parsed.data, reportKeyring());
-  if (!view) notFound();
+  const found = await getReadyView(db, userId, parsed.data, reportKeyring());
+  if (!found) notFound();
+  const view = (await loadDemo(db, userId)).mask(found);
   const id = parsed.data;
   const { report, tailored } = view;
   const counts = report ? (report.readable ? report.view.counts : report.counts) : null;
@@ -56,6 +60,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
         <p role="alert" className="text-sm text-danger-ink">This run ended before it could be submitted.</p>
       ) : null}
       {filling ? <RefreshWhileFilling /> : null}
+      {view.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={id} /> : null}
 
       {counts ? (
         <section aria-label="What was filled" className={`${cardClass} flex flex-col gap-3`}>
@@ -101,6 +106,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
           <ReadyActions applicationId={id} offerSubmit={offer.offer} />
         </>
       )}
+      {filling ? null : <ScreeningCard userId={userId} applicationId={id} />}
     </main>
   );
 }

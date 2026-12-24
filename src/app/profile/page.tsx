@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Suspense } from "react";
 import { RunCapForm } from "@/components/jobs/run-cap-form";
 import { PageSkeleton } from "@/components/page-skeleton";
@@ -26,6 +27,11 @@ import { countHeld, getLastSummary, getOvernightSettings } from "@/db/overnight"
 import { getFreeSlotAfterMinutes } from "@/db/free-slot";
 import { getParkAfterMinutes } from "@/db/prepared";
 import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
+import { demoSource, getDemoSettings, loadDemo } from "@/db/demo-mode";
+import { getProfileFacts } from "@/db/tailored-resumes";
+import { PrivacySection } from "@/components/demo/privacy-section";
+import { DemoNote } from "@/components/demo/demo-note";
+import { ResumePreview } from "@/components/resume/resume-preview";
 import { getFirstHourSettings } from "@/db/first-hour";
 import { getPushEnabled } from "@/db/push-subscriptions";
 import { getDailyRunCap, getRunsUsedToday } from "@/db/run-quota";
@@ -82,7 +88,13 @@ async function ProfileContent() {
   const workdayAlias = await getWorkdayAliasEmail(db, session.userId);
   const held = await countHeld(db, session.userId);
   const lastNight = await getLastSummary(db, session.userId);
-  const resumeUrl = profile?.baseResumeKey
+  const demoSettings = await getDemoSettings(db, session.userId);
+  const demo = await loadDemo(db, session.userId);
+  // In demo mode no editor is rendered at all: a stand-in value must never be one click from being saved.
+  const source = demo.masker ? (await getProfileFacts(db, session.userId))?.source : undefined;
+  const preview = demo.masker && source ? <div className={cardClass}><ResumePreview source={demoSource(source, demo.masker)} /></div> : null;
+  // No link to the real file in demo mode.
+  const resumeUrl = profile?.baseResumeKey && !demo.on
     ? `/api/files/${signStorageKey(storageSigningSecret(), profile.baseResumeKey, 300)}`
     : null;
 
@@ -95,33 +107,54 @@ async function ProfileContent() {
       />
       <Tabs label="Profile sections" tabs={PROFILE_TABS}>
         <div className={panel}>
-          <TabSection tab={["basics", "experience", "answers"]} className="flex max-w-3xl flex-col gap-6">
-            <ProfileForm
-              defaults={{
-                fullName: profile?.resumeData.basics.fullName ?? session.name,
-                email: profile?.resumeData.basics.email ?? session.email,
-                profile,
-              }}
-            />
-          </TabSection>
-          <TabSection tab="answers" className="max-w-3xl">
-            <LearnedAnswers userId={session.userId} />
-          </TabSection>
-          <TabSection tab="projects" className="flex max-w-3xl flex-col gap-6">
-            <ProjectList userId={session.userId} />
-            <PortfolioSection />
-          </TabSection>
-          <TabSection tab="resume">
-            <ProfileTailoring userId={session.userId} upload={<ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />} />
-          </TabSection>
+          {demo.on ? (
+            <>
+              <TabSection tab={["basics", "experience", "answers"]} className="flex max-w-3xl flex-col gap-6">
+                <DemoNote>your profile is read only here. Turn demo mode off under Automation to edit it.</DemoNote>
+                {preview}
+              </TabSection>
+              <TabSection tab="projects" className="flex max-w-3xl flex-col gap-6">
+                <DemoNote>projects and portfolio tools are read only here. <Link href="/portfolio" className="underline">Open the portfolio preview</Link>.</DemoNote>
+                {preview}
+              </TabSection>
+              <TabSection tab="resume" className="flex max-w-3xl flex-col gap-6">
+                <DemoNote>your uploaded file, facts and tailoring settings are hidden.</DemoNote>
+                {preview}
+              </TabSection>
+            </>
+          ) : (
+            <>
+              <TabSection tab={["basics", "experience", "answers"]} className="flex max-w-3xl flex-col gap-6">
+                <ProfileForm
+                  defaults={{
+                    fullName: profile?.resumeData.basics.fullName ?? session.name,
+                    email: profile?.resumeData.basics.email ?? session.email,
+                    profile,
+                  }}
+                />
+              </TabSection>
+              <TabSection tab="answers" className="max-w-3xl">
+                <LearnedAnswers userId={session.userId} />
+              </TabSection>
+              <TabSection tab="projects" className="flex max-w-3xl flex-col gap-6">
+                <ProjectList userId={session.userId} />
+                <PortfolioSection />
+              </TabSection>
+              <TabSection tab="resume">
+                <ProfileTailoring userId={session.userId} upload={<ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />} />
+              </TabSection>
+            </>
+          )}
           <TabSection tab="automation" className="flex max-w-3xl flex-col gap-6">
+            <PrivacySection settings={demoSettings} />
             <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
             <FirstHourForm settings={firstHour} />
             <ParkAfterForm minutes={parkAfter} freeSlotMinutes={freeSlotAfter} />
             <WorkdayAccounts
-              accounts={workdayAccounts}
-              alias={workdayAlias}
-              profileEmail={profile?.resumeData.basics.email ?? session.email}
+              accounts={demo.mask(workdayAccounts)}
+              alias={demo.on ? null : workdayAlias}
+              profileEmail={demo.mask(profile?.resumeData.basics.email ?? session.email)}
+              demo={demo.on}
               vaultReady={usableVaultKeyring() !== null}
             />
             <OvernightForm settings={overnight} held={held} lastNight={lastNight} timeZones={Intl.supportedValuesOf("timeZone")} />

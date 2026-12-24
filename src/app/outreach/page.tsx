@@ -9,13 +9,16 @@ import { GenerateDraftForm } from "@/components/outreach/generate-form";
 import { ManualDraftForm } from "@/components/outreach/manual-form";
 import { db } from "@/db";
 import { listApplications } from "@/db/applications";
+import { demoOutreach, loadDemo } from "@/db/demo-mode";
 import { listOwnedOutreachDrafts } from "@/db/outreach-queries";
 import { env } from "@/lib/env";
 import { verifySession } from "@/lib/session";
 
 async function OutreachContent() {
   const { userId } = await verifySession();
-  const [drafts, applications] = await Promise.all([listOwnedOutreachDrafts(db, userId), listApplications(db, userId)]);
+  const [found, applications] = await Promise.all([listOwnedOutreachDrafts(db, userId), listApplications(db, userId)]);
+  const demo = await loadDemo(db, userId);
+  const drafts = found.map((d) => demoOutreach(demo, d));
   const sendDelaySeconds = Math.round(env.OUTREACH_SEND_DELAY_MS / 1000);
   const inFlight = drafts.some((d) => d.status === "SENDING" || (d.status === "APPROVED" && d.channel === "EMAIL"));
 
@@ -44,6 +47,7 @@ async function OutreachContent() {
               // Remount on any server-side change so local edit state never outlives the version it was based on.
               key={`${d.id}:${d.contentVersion}:${d.status}`}
               sendDelaySeconds={sendDelaySeconds}
+              readOnly={demo.on}
               draft={{
                 id: d.id,
                 channel: d.channel,

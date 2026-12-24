@@ -10,6 +10,8 @@ import { cardClass } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { db } from "@/db";
+import { loadDemo } from "@/db/demo-mode";
+import { DemoNote } from "@/components/demo/demo-note";
 import { bestToQueue, getPlan, reaimMatches } from "@/db/skill-plans";
 import { verifySession } from "@/lib/session";
 
@@ -18,7 +20,8 @@ async function PlanContent({ params }: { params: Promise<{ id: string }> }) {
   const id = z.string().uuid().safeParse((await params).id);
   const plan = id.success ? await getPlan(db, userId, id.data) : null;
   if (!plan || plan.status === "DROPPED") notFound();
-  const { idea, source, checked } = plan.plan;
+  const demo = await loadDemo(db, userId);
+  const { idea, source, checked, company } = plan.plan;
   const done = plan.status === "DONE";
   const better = done ? await reaimMatches(db, userId, plan.skill, new Date()) : [];
   const best = bestToQueue(better);
@@ -27,8 +30,22 @@ async function PlanContent({ params }: { params: Promise<{ id: string }> }) {
       <PageHeader
         eyebrow={<Link href="/skills" className="tap text-link underline">Skills</Link>}
         title={idea.title}
-        subtitle={`${plan.skill} · ${source === "ai" ? "written by AI" : "standard plan"}`}
-        actions={<a href={`/skills/${plan.id}/starter`} className={buttonClass("secondary")}>Download starter</a>}
+        subtitle={`${plan.skill}${company ? ` · for ${company.name}` : ""} · ${source === "ai" ? "written by AI" : "standard plan"}`}
+        // The starter carries the user's own name.
+        actions={
+          demo.on ? null : (
+            // A plain GET: the README names the company only when the box is ticked.
+            <form action={`/skills/${plan.id}/starter`} className="flex flex-col items-start gap-1">
+              {company ? (
+                <label className="flex min-h-11 items-center gap-2 text-sm">
+                  <input type="checkbox" name="mention" value="1" className="size-5 shrink-0" />
+                  Say in the README it was built to explore {company.name}&apos;s problem space
+                </label>
+              ) : null}
+              <button type="submit" className={buttonClass("secondary")}>Download starter</button>
+            </form>
+          )
+        }
       />
       {done ? (
         <section aria-labelledby="reaim" className={`${cardClass} flex flex-col gap-3`}>
@@ -56,7 +73,7 @@ async function PlanContent({ params }: { params: Promise<{ id: string }> }) {
           <h2 className="text-base font-semibold">Demo</h2>
           <p className="break-words text-sm">{idea.demo}</p>
         </div>
-        <RepoForm id={plan.id} repoUrl={plan.repoUrl} />
+        {demo.on ? <DemoNote>the repository link is hidden.</DemoNote> : <RepoForm id={plan.id} repoUrl={plan.repoUrl} />}
       </section>
       {done ? null : (
         <>

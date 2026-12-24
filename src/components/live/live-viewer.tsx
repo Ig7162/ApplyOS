@@ -28,6 +28,8 @@ const VIEWS = [
   { id: "theater", label: "Theater" },
   { id: "timeline", label: "Timeline" },
 ];
+/** The first tab is the one that opens. */
+const DEMO_VIEWS = [...VIEWS].sort((a, b) => Number(b.id === "theater") - Number(a.id === "theater"));
 const STATUS_LABEL: Record<string, string> = { QUEUED: "Queued", RUNNING: "Running", AWAITING_HUMAN: "Needs you", SUBMITTED: "Submitted", FAILED: "Failed" };
 
 const REASONS: Record<string, string> = {
@@ -41,11 +43,13 @@ const REASONS: Record<string, string> = {
 const EXHAUSTED = "Could not reach the live view. Click Reconnect to try again.";
 const UNEXPECTED_CLOSE = "Connection closed by the server (the run may have changed state).";
 
-export function LiveViewer({ applicationId, initial, preparedAction }: {
+export function LiveViewer({ applicationId, initial, preparedAction, demo }: {
   applicationId: string;
   initial: LiveStatus;
   /** "Open & finish" for a prepared application, shown in the phone's action bar. */
   preparedAction?: ReactNode;
+  /** Demo mode: the live browser shows real data, so Theater is the view that opens. */
+  demo?: boolean;
 }) {
   const router = useRouter();
   const screen = useRef<HTMLDivElement>(null);
@@ -398,7 +402,7 @@ export function LiveViewer({ applicationId, initial, preparedAction }: {
       {message ? <p role="status" className="text-sm text-muted">{message}</p> : null}
 
       {/* Every view stays mounted, so switching never drops the live connection. */}
-      <Tabs label="Run views" tabs={VIEWS}>
+      <Tabs label="Run views" tabs={demo ? DEMO_VIEWS : VIEWS}>
         <TabSection tab="browser" className="flex flex-col gap-3 pt-4">
           <div className="flex flex-wrap gap-2">
             {live ? (
@@ -412,6 +416,11 @@ export function LiveViewer({ applicationId, initial, preparedAction }: {
           </div>
           {autoPending && !message && conn !== "connected" && live ? (
             <p role="status" className="text-sm text-muted">Connecting to the live view…</p>
+          ) : null}
+          {demo ? (
+            <p role="alert" className="rounded-xl bg-warn px-4 py-3 text-sm font-semibold text-warn-ink">
+              Demo mode: the live browser shows real data — use Theater view
+            </p>
           ) : null}
           <div
             ref={screen}

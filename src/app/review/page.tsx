@@ -14,6 +14,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { StatCard } from "@/components/ui/stat-card";
 import { WorkdayCard } from "@/components/workday/workday-card";
 import { db } from "@/db";
+import { loadDemo } from "@/db/demo-mode";
 import { getFitProfile, getJobCriteria, listJobMatches } from "@/db/jobs";
 import { listPrepared } from "@/db/prepared";
 import { countSubmittedSince, getReviewCardDetails, getReviewQueue } from "@/db/review-queue";
@@ -53,8 +54,9 @@ async function freshMatches(userId: string, now: Date) {
 
 async function ReviewContent() {
   const { userId } = await verifySession();
-  const queue = await getReviewQueue(db, userId);
-  const prepared = await listPrepared(db, userId);
+  const demo = await loadDemo(db, userId);
+  const queue = demo.mask(await getReviewQueue(db, userId));
+  const prepared = demo.mask(await listPrepared(db, userId));
   const now = new Date();
   const [submitted, details, fresh] = await Promise.all([
     countSubmittedSince(db, userId, new Date(now.getTime() - WEEK_MS)),
@@ -65,7 +67,7 @@ async function ReviewContent() {
   const prompts = new Map<string, React.ReactNode>();
   for (const a of queue.awaiting.filter((x) => x.reason === "WORKDAY_ACCOUNT")) {
     const prompt = await getWorkdayPrompt(db, userId, a.id);
-    if (prompt) prompts.set(a.id, <WorkdayCard key={prompt.handoffId} applicationId={a.id} prompt={prompt} canCreate={canCreate} />);
+    if (prompt) prompts.set(a.id, <WorkdayCard key={prompt.handoffId} applicationId={a.id} prompt={demo.mask(prompt)} canCreate={canCreate} demo={demo.on} />);
   }
   for (const [id, questions] of await loadForecasts(db, userId, queue.awaiting.map((a) => a.id), reportKeyring())) {
     prompts.set(id, (
@@ -114,7 +116,7 @@ async function ReviewContent() {
           <ReviewLists queue={queue} details={details} now={now} prompts={prompts} />
           <PreparedList items={prepared} now={now} />
         </div>
-        <FreshMatches matches={fresh} />
+        <FreshMatches matches={demo.mask(fresh)} />
       </div>
     </main>
   );

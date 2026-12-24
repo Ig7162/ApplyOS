@@ -43,7 +43,7 @@ function NoteForm({ person, busy, onSubmit }: { person: Person; busy: boolean; o
   );
 }
 
-export function HiringManager({ applicationId, role, initial }: { applicationId: string; role: string; initial: HiringView }) {
+export function HiringManager({ applicationId, role, initial, readOnly }: { applicationId: string; role: string; initial: HiringView; readOnly?: boolean }) {
   const [view, setView] = useState(initial);
   const [writingTo, setWritingTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -111,7 +111,7 @@ export function HiringManager({ applicationId, role, initial }: { applicationId:
                 )}{" "}
                 · {p.confidence} confidence
               </span>
-              {writingTo === p.name ? (
+              {readOnly ? null : writingTo === p.name ? (
                 <NoteForm person={p} busy={pending} onSubmit={write} />
               ) : (
                 <Button onClick={() => setWritingTo(p.name)} disabled={view.note === "QUEUED"}>Write a note</Button>

@@ -33,12 +33,14 @@ export interface StepStreamOptions {
   /** Steps already stored, read AFTER subscribing so none fall between. */
   backlog: () => Promise<RunStepEvent[]>;
   signal: AbortSignal;
+  /** What each step looks like on screen (demo mode). */
+  view?: (event: RunStepEvent) => RunStepEvent;
   heartbeatMs?: number;
   /** The stream closes after this, so the browser reconnects and the session is checked again. */
   maxMs?: number;
 }
 
-export function runStepStream({ applicationId, subscriber, backlog, signal, heartbeatMs = 25_000, maxMs = 15 * 60_000 }: StepStreamOptions): ReadableStream<Uint8Array> {
+export function runStepStream({ applicationId, subscriber, backlog, signal, view = (event) => event, heartbeatMs = 25_000, maxMs = 15 * 60_000 }: StepStreamOptions): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   const channel = runStepsChannel(applicationId);
   let stop: () => void = () => undefined;
@@ -69,12 +71,12 @@ export function runStepStream({ applicationId, subscriber, backlog, signal, hear
       subscriber.on("error", end);
       subscriber.on("message", (from, message) => {
         const event = from === channel ? parseStepMessage(message, applicationId) : null;
-        if (event) send(sseData(event));
+        if (event) send(sseData(view(event)));
       });
       send("retry: 3000\n\n");
       try {
         await subscriber.subscribe(channel);
-        for (const event of await backlog()) send(sseData(event));
+        for (const event of await backlog()) send(sseData(view(event)));
       } catch {
         return end();
       }

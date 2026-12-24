@@ -37,7 +37,7 @@ async function setup() {
 
 async function planned(userId: string) {
   const made = await createPlan(db, userId, "Azure", now);
-  if (made.kind === "not_a_gap") throw new Error("expected a gap");
+  if (made.kind === "not_a_gap" || made.kind === "no_skill") throw new Error("expected a gap");
   return made.id;
 }
 
@@ -104,5 +104,21 @@ describe("skill plans", () => {
     const id = await planned(me);
     await db.update(skillPlans).set({ status: "DROPPED" }).where(eq(skillPlans.id, id));
     expect(await createPlan(db, me, "Azure", now)).toEqual({ kind: "created", id });
+  });
+});
+
+describe("company plans", () => {
+  const company = { name: "Acme", about: "Billing tools", stack: ["Azure"] };
+
+  it("keeps the company through the model's idea and replaces only an untouched plan", async () => {
+    const me = await setup();
+    const id = await planned(me);
+    expect(await createPlan(db, me, "Azure", now, company)).toEqual({ kind: "created", id });
+    expect(await applyAiIdea(db, me, id, templateIdea("Azure"))).toBe(true);
+    expect((await getPlan(db, me, id))!.plan.company).toEqual(company);
+    await setStepChecked(db, me, id, 0, true);
+    expect(await createPlan(db, me, "Azure", now, company)).toEqual({ kind: "exists", id });
+    expect(await createPlan(db, me, null, now, { ...company, stack: ["Cobol"] })).toEqual({ kind: "no_skill" });
+    expect((await db.select().from(resumeFacts).where(eq(resumeFacts.userId, me)))).toEqual([]);
   });
 });

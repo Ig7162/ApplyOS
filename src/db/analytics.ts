@@ -13,6 +13,8 @@ import {
   type ShareableSummary,
   type TimeAssumptions,
 } from "@/domain/analytics";
+import { listOutcomes } from "@/db/outcomes";
+import type { OutcomeStage } from "@/domain/outcomes";
 import { reportCountsSchema } from "@/domain/fill-report";
 import { detectAts } from "@/domain/job-url";
 
@@ -100,9 +102,29 @@ export interface ReferralOutcomes {
   referred: number;
 }
 
+export interface ApplicationOutcomeCounts {
+  /** Heard back positively: a reply, interview or offer. A rejection is counted on its own. */
+  replied: number;
+  interviews: number;
+  offers: number;
+  rejected: number;
+}
+
+async function applicationOutcomeCounts(db: Db, userId: string, period: Period): Promise<ApplicationOutcomeCounts> {
+  const [rows, apps] = await Promise.all([
+    listOutcomes(db, userId),
+    db.select({ id: applications.id, startedAt: applications.startedAt }).from(applications).where(eq(applications.userId, userId)),
+  ]);
+  const inPeriod = apps.filter((a) => a.startedAt !== null && (!period.from || a.startedAt >= period.from) && (!period.to || a.startedAt < period.to));
+  const count = (...stages: OutcomeStage[]) => inPeriod.filter((a) => rows.get(a.id)?.some((o) => stages.includes(o.stage))).length;
+  return { replied: count("REPLIED", "INTERVIEW", "OFFER"), interviews: count("INTERVIEW"), offers: count("OFFER"), rejected: count("REJECTED") };
+}
+
 export type UserAnalytics = Analytics & {
-  /** From the statuses the user set on referral asks; absent when none were sent. Job applications record no replies. */
+  /** From the statuses the user set on referral asks; absent when none were sent. */
   referrals?: ReferralOutcomes;
+  /** Applications in the period with each outcome the user recorded (application_outcomes). */
+  outcomes: ApplicationOutcomeCounts;
 };
 
 async function referralOutcomes(db: Db, userId: string, period: Period): Promise<ReferralOutcomes | null> {
@@ -117,8 +139,10 @@ async function referralOutcomes(db: Db, userId: string, period: Period): Promise
 }
 
 export async function getAnalytics(db: Db, userId: string, period: Period = {}): Promise<UserAnalytics> {
-  const [apps, assumptions, referrals] = await Promise.all([load(db, userId), getTimeAssumptions(db, userId), referralOutcomes(db, userId, period)]);
-  return { ...computeAnalytics(apps, assumptions, period), ...(referrals ? { referrals } : {}) };
+  const [apps, assumptions, referrals, outcomes] = await Promise.all([
+    load(db, userId), getTimeAssumptions(db, userId), referralOutcomes(db, userId, period), applicationOutcomeCounts(db, userId, period),
+  ]);
+  return { ...computeAnalytics(apps, assumptions, period), outcomes, ...(referrals ? { referrals } : {}) };
 }
 
 /** For a public post. No company names unless `includeCompanies` is set for this call. */

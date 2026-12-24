@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary, type LiveSummary } from "@/db/application-queries";
+import { loadDemo } from "@/db/demo-mode";
 import { getRunReport } from "@/db/run-reports";
 import { requiredLeft } from "@/domain/fill-report";
 import { reportKeyring } from "@/lib/report-keyring";
@@ -32,7 +33,8 @@ export async function getLiveStatusAction(applicationId: string): Promise<LiveSt
   const cancelRequested = await enforceCancelFallback(db, getRedis(), userId, parsed.data);
   const s = await getOwnedLiveSummary(db, userId, parsed.data);
   const report = s?.status === "AWAITING_HUMAN" ? await getRunReport(db, userId, parsed.data, reportKeyring()) : null;
-  return s ? { requiredLeft: report?.readable ? requiredLeft(report.view) : null, status: s.status, failureCode: s.failureCode, humanActionReason: s.humanActionReason, humanActionDetail: s.humanActionDetail, cancelRequested } : null;
+  const demo = s ? await loadDemo(db, userId) : null;
+  return s && demo ? { requiredLeft: report?.readable ? requiredLeft(report.view) : null, status: s.status, failureCode: s.failureCode, humanActionReason: s.humanActionReason, humanActionDetail: demo.mask(s.humanActionDetail), cancelRequested } : null;
 }
 
 export type ViewerTokenResult = { ok: true; url: string; token: string; scope: "VIEW" | "CONTROL" } | { ok: false; error: string };

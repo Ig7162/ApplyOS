@@ -15,6 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { OutcomeStage } from "../domain/outcomes";
 import type { OvernightSource } from "../domain/overnight";
 import type { SkillPlanStatus, StoredPlan } from "../domain/skill-plan";
 import { WORKDAY_ACCOUNT_STATUSES } from "../domain/workday-account";
@@ -843,6 +844,10 @@ export const userSettings = pgTable(
     firstHourMaxPerDay: integer("first_hour_max_per_day").notNull().default(5),
     /** The email new Workday accounts use. Null = the profile's email. */
     workdayAliasEmail: text("workday_alias_email"),
+    /** Demo mode (domain/demo-mask.ts): masks personal data on screen only. Stored data is never changed. */
+    demoMode: boolean("demo_mode").notNull().default(false),
+    demoHideSchool: boolean("demo_hide_school").notNull().default(false),
+    demoHideEmployers: boolean("demo_hide_employers").notNull().default(false),
     updatedAt: updatedAt(),
   },
   (t) => [
@@ -1211,5 +1216,36 @@ export const skillPlans = pgTable(
     uniqueIndex("skill_plans_user_skill_uq").on(t.userId, t.skill),
     check("skill_plans_status_valid", sql`${t.status} in ('PLANNED','IN_PROGRESS','DONE','DROPPED')`),
     check("skill_plans_repo_github", sql`${t.repoUrl} is null or ${t.repoUrl} like 'https://github.com/%'`),
+  ],
+);
+
+/* -------------------------------------------------------------------------- */
+/* application_outcomes: what the user says happened after submitting         */
+/* -------------------------------------------------------------------------- */
+
+export const applicationOutcomes = pgTable(
+  "application_outcomes",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    applicationId: uuid("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    stage: text("stage").$type<OutcomeStage>().notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    note: text("note"),
+    offerDeadline: date("offer_deadline", { mode: "string" }),
+    /** When the "offer deadline" push went out: once per offer. */
+    notifiedAt: timestamp("notified_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("application_outcomes_app_stage_uq").on(t.applicationId, t.stage),
+    index("application_outcomes_user_idx").on(t.userId),
+    check("application_outcomes_stage", sql`${t.stage} in ('REPLIED','INTERVIEW','OFFER','REJECTED','WITHDRAWN')`),
+    check("application_outcomes_note_length", sql`${t.note} is null or length(${t.note}) <= 200`),
+    check("application_outcomes_deadline_offer_only", sql`${t.offerDeadline} is null or ${t.stage} = 'OFFER'`),
   ],
 );

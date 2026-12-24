@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
+import { loadDemo } from "@/db/demo-mode";
 import { getLatestTailored, getTailoringState } from "@/db/tailored-resumes";
 import { bulletKeySchema } from "@/domain/bullet-rewrite";
 import { readGeneration } from "@/domain/tailored-card-state";
@@ -40,7 +41,7 @@ export async function GET(req: Request) {
     version: row?.updatedAt.getTime() ?? null,
     appStatus: app.status,
     resumeUsed: state?.resumeUsed ?? null,
-    proposals,
+    proposals: (await loadDemo(db, userId)).mask(proposals),
   };
   return Response.json(body, { headers: { "Cache-Control": "no-store" } });
 }

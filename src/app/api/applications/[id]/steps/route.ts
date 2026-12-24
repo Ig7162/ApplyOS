@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
+import { loadDemo } from "@/db/demo-mode";
 import { getRunTimeline } from "@/db/run-timeline";
 import type { RunStepEvent } from "@/domain/run-timeline";
 import { env } from "@/lib/env";
@@ -30,7 +31,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       ...(s.counts === null ? {} : { counts: s.counts }),
     }));
   };
-  const stream = runStepStream({ applicationId: app.id, subscriber: createRedis(env.REDIS_URL), backlog, signal: req.signal });
+  const { masker } = await loadDemo(db, userId);
+  const view = (e: RunStepEvent): RunStepEvent => (masker && e.label !== undefined ? { ...e, label: masker.text(e.label) } : e);
+  const stream = runStepStream({ applicationId: app.id, subscriber: createRedis(env.REDIS_URL), backlog, signal: req.signal, view });
   return new Response(stream, {
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",

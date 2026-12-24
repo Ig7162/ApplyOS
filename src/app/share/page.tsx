@@ -2,6 +2,8 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { AddApplicationForm } from "@/components/applications/add-application-form";
 import { PageSkeleton } from "@/components/page-skeleton";
+import { buttonClass } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { parseShare } from "@/domain/job-bridge";
 import { verifySession } from "@/lib/session";
 
@@ -13,12 +15,9 @@ async function ShareContent({ searchParams }: { searchParams: PageProps<"/share"
   const params = await searchParams;
   const shared = parseShare({ url: one(params.url), text: one(params.text), title: one(params.title) });
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-4 pt-14 sm:p-8">
-      <header className="flex items-center justify-between gap-2">
-        <h1 className="text-2xl font-semibold">Shared job</h1>
-        <Link href="/applications" className="text-sm underline">Applications</Link>
-      </header>
-      {shared.url ? null : <p role="alert" className="text-sm text-danger-ink">No link was shared. Paste one below.</p>}
+    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-6 p-4 sm:p-8">
+      <PageHeader title="Shared job" subtitle="Check the details, then queue it." actions={<Link href="/applications" className={buttonClass("ghost")}>Applications</Link>} />
+      {shared.url ? null : <p role="alert" className="rounded-[10px] bg-danger px-3 py-2 text-sm text-danger-ink">No link was shared. Paste one below.</p>}
       <AddApplicationForm key={shared.url} initialUrl={shared.url} initialCompany={shared.company} initialRole={shared.title} />
     </main>
   );

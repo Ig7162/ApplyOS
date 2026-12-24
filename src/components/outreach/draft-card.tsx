@@ -86,9 +86,14 @@ function ActionForm(props: {
   );
 }
 
-export function DraftCard({ draft, sendDelaySeconds }: { draft: DraftCardData; sendDelaySeconds: number }) {
+export function DraftCard({ draft, sendDelaySeconds, readOnly }: {
+  draft: DraftCardData;
+  sendDelaySeconds: number;
+  /** Demo mode: the draft arrives masked, so there is nothing to edit or send. */
+  readOnly?: boolean;
+}) {
   const effective = draft.editedMessage ?? draft.generatedMessage;
-  const editable = draft.status === "DRAFT" || draft.status === "APPROVED";
+  const editable = !readOnly && (draft.status === "DRAFT" || draft.status === "APPROVED");
   const wasEdited = draft.editedMessage !== null && draft.editedMessage !== draft.generatedMessage;
 
   const [name, setName] = useState(draft.recruiterName);
@@ -211,7 +216,8 @@ export function DraftCard({ draft, sendDelaySeconds }: { draft: DraftCardData; s
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-3">
+      {readOnly ? <p className="text-xs text-muted">Demo mode: turn it off to edit or send.</p> : null}
+      <div className={readOnly ? "hidden" : "flex flex-wrap items-center gap-3"}>
         {draft.status === "DRAFT" ? (
           <ActionForm
             action={approveOutreachAction}

@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
+import { loadDemo } from "@/db/demo-mode";
 import { getRunReport } from "@/db/run-reports";
 import { loadForecasts } from "@/db/question-forecast";
 import { UpcomingQuestions } from "@/components/live/upcoming-questions";
@@ -15,6 +16,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { signStorageKey } from "@/lib/storage";
 import { storageSigningSecret } from "@/lib/storage-server";
+import { OutcomeSection } from "@/components/applications/outcome-section";
 import { OpenPreparedForm, PreparedActions, PreparedDetails } from "@/components/review/prepared-list";
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { CopyDiagnostics } from "@/components/live/copy-diagnostics";
@@ -26,6 +28,7 @@ import { usableVaultKeyring } from "@/lib/workday-crypto";
 import { LiveViewer } from "@/components/live/live-viewer";
 import { SubmissionEvidence } from "@/components/live/submission-evidence";
 import { TailoredResumeCard } from "@/components/resume/tailored-section";
+import { ScreeningCard } from "@/components/screening/screening-card";
 import { JobFitPanel } from "@/components/job-fit/job-fit-panel";
 import { ReferralPanel } from "@/components/network/referral-panel";
 import { CompanyBriefCard } from "@/components/company-brief/company-brief-card";
@@ -36,35 +39,39 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const { userId } = await verifySession();
   const parsed = z.string().uuid().safeParse((await params).id);
   if (!parsed.success) notFound();
-  const app = await getOwnedLiveSummary(db, userId, parsed.data);
-  if (!app) notFound();
-  const report = await getRunReport(db, userId, app.id, reportKeyring());
-  const prepared = app.failureCode === "PREPARED" ? (await listPrepared(db, userId, app.id))[0] : undefined;
+  const found = await getOwnedLiveSummary(db, userId, parsed.data);
+  if (!found) notFound();
+  const demo = await loadDemo(db, userId);
+  const app = demo.mask(found);
+  const report = demo.mask(await getRunReport(db, userId, app.id, reportKeyring()));
+  const prepared = demo.mask(app.failureCode === "PREPARED" ? (await listPrepared(db, userId, app.id))[0] : undefined);
   const timeline = await getRunTimeline(db, userId, app.id);
-  const workday = await getWorkdayPrompt(db, userId, app.id);
+  const workday = demo.mask(await getWorkdayPrompt(db, userId, app.id));
   // The viewer refreshes this page on every status change, so it is current at the first handoff.
   const upcoming = prepared || (app.status !== "SUBMITTED" && app.status !== "FAILED")
     ? (await loadForecasts(db, userId, [app.id], reportKeyring())).get(app.id)
     : undefined;
   const steps = (timeline?.steps ?? []).map((s) => ({
-    attempt: timeline!.attempt, seq: s.seq, at: s.at.toISOString(), kind: s.kind, label: s.label, counts: s.counts,
+    attempt: timeline!.attempt, seq: s.seq, at: s.at.toISOString(), kind: s.kind, label: demo.mask(s.label), counts: s.counts,
   }));
   // Screenshot keys stay on the server: the browser only gets signed links that expire.
   const snapshots: Record<number, string> = {};
-  for (const s of timeline?.steps ?? []) {
+  // Screenshots show the filled form, so demo mode leaves them out.
+  for (const s of demo.on ? [] : (timeline?.steps ?? [])) {
     if (s.snapshotKey) snapshots[s.seq] = `/api/files/${signStorageKey(storageSigningSecret(), s.snapshotKey, 300)}`;
   }
 
   return (
     <main className={`${pageClass} max-sm:pb-44`}>
       <PageHeader title={`${app.role} at ${app.company}`} />
+      {app.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={app.id} /> : null}
       {prepared ? (
         <section className={`${cardClass} flex flex-wrap items-center justify-between gap-3`}>
           <PreparedDetails item={prepared} now={new Date()} />
           <PreparedActions id={app.id} />
         </section>
       ) : null}
-      {workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} /> : null}
+      {workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} /> : null}
       <RunStepsProvider
         key={app.attemptCount}
         applicationId={app.id}
@@ -74,6 +81,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
       >
         <LiveViewer
           applicationId={app.id}
+          demo={demo.on}
           {...(prepared ? { preparedAction: <OpenPreparedForm id={app.id} /> } : {})}
           initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
         />
@@ -85,16 +93,17 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
         </section>
       ) : null}
       {app.failureCode === "SUBMIT_UNKNOWN" ? <p role="alert" className="text-sm text-danger-ink">{SUBMIT_UNKNOWN_MESSAGE}</p> : null}
-      <SubmissionEvidence userId={userId} applicationId={app.id} />
+      {demo.on ? null : <SubmissionEvidence userId={userId} applicationId={app.id} />}
       {prepared && !report ? null : <ReviewPanel
         report={report}
         awaiting={app.status === "AWAITING_HUMAN"}
         submitted={app.status === "SUBMITTED"}
-        fix={app.status === "AWAITING_HUMAN" || prepared ? { applicationId: app.id, prepared: prepared !== undefined } : undefined}
+        fix={!demo.on && (app.status === "AWAITING_HUMAN" || prepared) ? { applicationId: app.id, prepared: prepared !== undefined } : undefined}
       />}
       <TailoredResumeCard userId={userId} applicationId={app.id} />
       <CompanyBriefCard userId={userId} applicationId={app.id} />
       <HiringManagerCard userId={userId} applicationId={app.id} role={app.role} />
+      <ScreeningCard userId={userId} applicationId={app.id} />
       <JobFitPanel userId={userId} applicationId={app.id} />
       <ReferralPanel userId={userId} company={app.company} role={app.role} />
       <CopyDiagnostics applicationId={app.id} />
