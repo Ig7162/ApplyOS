@@ -9,6 +9,7 @@ import type { createReportBuffer } from "./report-buffer";
 export const SWAPPED_MESSAGE = "Tailored resume uploaded to the form";
 const MANUAL_PREFIX = "Couldn't swap the resume automatically";
 export const manualSwapMessage = (fileName: string) => `${MANUAL_PREFIX} — upload ${fileName} yourself`;
+export const keptResumeMessage = (fileName: string) => `${MANUAL_PREFIX} — your normal resume is still on the form; upload ${fileName} to use the tailored one`;
 
 export async function swapResume(d: {
   db: Db;
@@ -40,14 +41,16 @@ export async function swapResume(d: {
 
     const swapped = result.status === "REPLACED";
     const fileName = file?.name ?? "the tailored resume";
-    const message = swapped ? SWAPPED_MESSAGE : manualSwapMessage(fileName);
+    // With the normal resume still attached this is only worth knowing: nothing is missing from the form.
+    const kept = !swapped && !result.emptied && d.report.entries().some((e) => e.kind === "file" && e.outcome === "FILLED" && !/cover ?letter/i.test(e.label));
+    const message = swapped ? SWAPPED_MESSAGE : kept ? keptResumeMessage(fileName) : manualSwapMessage(fileName);
     const isNote = (e: FillReportEntry) => e.kind === "file" && e.label.startsWith(MANUAL_PREFIX);
     if (swapped) {
       const label = result.label || "Resume";
       const entry = reportEntry({ label, kind: "file", required: true, outcome: "FILLED", source: "profile", value: fileName });
       d.report.replace((e) => isNote(e) || (e.kind === "file" && e.label === entry.label), entry);
     } else {
-      d.report.replace(isNote, reportEntry({ label: message, kind: "file", required: true, outcome: "NEEDS_YOU", source: "none" }));
+      d.report.replace(isNote, reportEntry({ label: message, kind: "file", required: !kept, outcome: kept ? "SKIPPED" : "NEEDS_YOU", source: "none" }));
     }
     await d.report.flush();
     await recordResumeSwapEvent(db, userId, applicationId, message);

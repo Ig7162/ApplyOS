@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { reviewCoverLetterAction, sendCoverLetterAction, writeCoverLetterAction, type ReviewState } from "@/app/cover-letter/actions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { fieldClass } from "@/components/ui/field";
 import type { CoverView } from "@/lib/cover-letter-view";
 
@@ -80,12 +80,15 @@ export function CoverLetterCard({ applicationId, view }: { applicationId: string
           : "Draft. Nothing is used until you approve it.";
 
   return (
-    <section aria-labelledby="cover-title" className={`${cardClass} flex flex-col gap-3`}>
-      <div className="flex items-center justify-between gap-3">
-        <h2 id="cover-title" className="text-[1.0625rem] font-semibold">Cover letter</h2>
-        {hasText ? <Badge variant={errors > 0 ? "failed" : local.status === "APPROVED" ? "submitted" : "needs-you"}>{errors > 0 ? "Needs a fix" : local.status === "APPROVED" ? "Approved" : local.status === "REJECTED" ? "Not used" : "Draft"}</Badge> : null}
-      </div>
-      <p className="text-sm text-muted">{state}</p>
+    <FeatureCard
+      collapsible
+      // Open while there is something to watch.
+      defaultOpen={view.writing}
+      id="cover-letter"
+      title="Cover letter"
+      status={state}
+      badge={hasText ? <Badge variant={errors > 0 ? "failed" : local.status === "APPROVED" ? "submitted" : "needs-you"}>{errors > 0 ? "Needs a fix" : local.status === "APPROVED" ? "Approved" : local.status === "REJECTED" ? "Not used" : "Draft"}</Badge> : null}
+    >
       {view.failure ? <p role="alert" className="text-sm text-danger-ink">{view.failure}</p> : null}
 
       {hasText && view.readOnly ? <p className="whitespace-pre-wrap rounded-[10px] border border-line p-3 text-sm">{view.text}</p> : null}
@@ -149,6 +152,6 @@ export function CoverLetterCard({ applicationId, view }: { applicationId: string
           ) : null}
         </div>
       )}
-    </section>
+    </FeatureCard>
   );
 }

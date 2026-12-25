@@ -130,6 +130,8 @@ export interface CoverSet {
 /** REPLACED: on the form. DEFERRED: the run has not reached the resume field and will upload it. UNAVAILABLE: by hand. */
 export interface ResumeSwap {
   status: "REPLACED" | "DEFERRED" | "UNAVAILABLE";
+  /** The resume that was on the form was removed and nothing took its place. */
+  emptied?: boolean;
   /** The resume field's label, when the run has one. */
   label?: string;
 }
@@ -149,6 +151,8 @@ export interface FailedField {
 }
 
 export interface FillerContext {
+  /** New tabs and popups (tabs.ts). Absent = window.open is followed in the same tab. */
+  tabs?: import("./tabs").Tabs;
   page: PageLike;
   jobUrl: string;
   signal: AbortSignal;
@@ -196,6 +200,8 @@ export interface FillerContext {
   ai?: AiSession;
   /** The user switched automatic submission on: the agent loop then also asks the model how sure it is. */
   autoSubmit?: boolean;
+  /** A line for the run timeline (a page name or what the agent did; never a value). */
+  note?: (label: string) => void;
   /** Absent = no vault key: Workday sign-in walls are the user's. */
   workday?: WorkdayVault;
 }

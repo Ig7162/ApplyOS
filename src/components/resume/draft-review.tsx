@@ -33,6 +33,9 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
   const [runState, runAgain, running] = useActionState(runWithTailoredAction.bind(null, applicationId, draft.rowId), {});
   const [open, setOpen] = useState(false);
   const [seen, setSeen] = useState<number | null>(null);
+  // Only changed or flagged bullets show at first. One that has shown stays shown, so it cannot vanish while edited.
+  const [showAll, setShowAll] = useState(false);
+  const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
   // Seen means: the preview panel has shown this saved version. A later edit with the panel closed has not been seen.
   if (open && !unsaved && seen !== draft.version) setSeen(draft.version);
   const previewed = seen === draft.version;
@@ -52,6 +55,12 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
   ];
   const labels = Object.fromEntries(entries.flatMap((e) => e.bullets.map((b, i) => [`${e.id}:${b.source}`, `${e.name}, bullet ${i + 1}: ${b.text.slice(0, 40)}…`])));
   const pages = lint.pages ?? (lint.issues.some((i) => i.code === "too_long" && i.message.includes("pages")) ? 2 : 1);
+  const worthShowing = entries.flatMap((e) => e.bullets.flatMap((b) => {
+    const key = `${e.id}:${b.source}`;
+    return b.text !== b.original || at(key).length > 0 || proposals[key] || pending[key] !== undefined ? [key] : [];
+  }));
+  if (worthShowing.some((k) => !shown.has(k))) setShown(new Set([...shown, ...worthShowing]));
+  const hiddenCount = entries.reduce((n, e) => n + e.bullets.filter((b) => !shown.has(`${e.id}:${b.source}`)).length, 0);
   const src = `/api/tailored-resumes/${draft.rowId}/preview?v=${draft.version}`;
 
   const approvable = phase === "ready" || phase === "original";
@@ -95,15 +104,20 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
       </div>
 
       {entries.length === 0 ? <p className="text-sm text-muted">This draft has no experience or project bullets.</p> : null}
+      {hiddenCount > 0 ? (
+        <button type="button" className={buttonClass("ghost", "self-start")} aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+          {showAll ? "Hide unchanged bullets" : `Show ${hiddenCount} unchanged ${hiddenCount === 1 ? "bullet" : "bullets"}`}
+        </button>
+      ) : null}
       {entries.map((e) => (
-        <section key={e.id} className="flex flex-col gap-2">
+        <section key={e.id} hidden={!showAll && e.bullets.every((b) => !shown.has(`${e.id}:${b.source}`))} className="flex flex-col gap-2">
           <h3 className="text-sm font-semibold">
             {e.title} <span className="font-normal text-muted">{e.dates}</span>
           </h3>
           <ul className="flex flex-col gap-3">
             {e.bullets.map((b) => {
               const key = `${e.id}:${b.source}`;
-              return <BulletRow key={key} at={key} bullet={b} check={draft.verification.bullets[key]} pending={pending[key]} issues={at(key)} proposal={proposals[key]} busy={busy} actions={editor.actions} />;
+              return <BulletRow key={key} hidden={!showAll && !shown.has(key)} at={key} bullet={b} check={draft.verification.bullets[key]} pending={pending[key]} issues={at(key)} proposal={proposals[key]} busy={busy} actions={editor.actions} />;
             })}
           </ul>
         </section>

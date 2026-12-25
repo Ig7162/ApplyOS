@@ -20,9 +20,15 @@ const viewer = (status: "RUNNING" | "AWAITING_HUMAN" | "SUBMITTED" | "FAILED", f
   );
 
 describe("live page run controls", () => {
-  it.each(["RUNNING", "AWAITING_HUMAN"] as const)("shows them while %s", (status) => {
-    const html = viewer(status);
+  it("offers control, resume and cancel while waiting for the user", () => {
+    const html = viewer("AWAITING_HUMAN");
     for (const text of ["Take control", "resume", "Cancel run"]) expect(html).toContain(text);
+  });
+
+  it("offers only cancel while running", () => {
+    const html = viewer("RUNNING");
+    expect(html).toContain("Cancel run");
+    for (const text of ["Take control", "resume"]) expect(html).not.toContain(text);
   });
 
   it.each(["SUBMITTED", "FAILED"] as const)("hides them once %s", (status) => {
@@ -63,9 +69,9 @@ describe("live page in demo mode", () => {
       ),
     );
   const selected = (html: string) => /id="tab-(\w+)" type="button" role="tab" aria-selected="true"/.exec(html)?.[1];
-  const warning = "Demo mode: the live browser shows real data — use Theater view";
+  const warning = "Demo mode: the live browser shows real data — use the Highlights view";
 
-  it("opens on Theater and warns over the live browser", () => {
+  it("opens on Highlights and warns over the live browser", () => {
     expect(selected(render(true))).toBe("theater");
     expect(render(true)).toContain(warning);
   });

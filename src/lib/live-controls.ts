@@ -39,3 +39,26 @@ export function handoffLine(input: { reason: string | null; detail: string | nul
   const count = `${input.requiredLeft} required ${input.requiredLeft === 1 ? "field still needs" : "fields still need"} you.`;
   return input.detail ? `${count} ${input.detail}` : count;
 }
+
+/** The one main thing to do while a run waits for the user. */
+export type LeadAction = "submit" | "resume" | "control" | "none";
+
+export function leadAction(input: {
+  reason: string | null;
+  /** The user holds the browser right now. */
+  controlling: boolean;
+  requiredLeft: number | null;
+  /** The task card has answer boxes. */
+  inline: boolean;
+}): { action: LeadAction; primary: boolean } {
+  if (input.controlling) return { action: "resume", primary: true };
+  // The Workday card brings its own two buttons.
+  if (input.reason === "WORKDAY_ACCOUNT") return { action: "none", primary: false };
+  if (input.reason === "FINAL_REVIEW") return { action: "submit", primary: true };
+  if (input.reason === "UNKNOWN_FIELD") {
+    if (input.requiredLeft === 0) return { action: "resume", primary: true };
+    // Answering here is the main action; the browser is the fallback.
+    if (input.inline) return { action: "control", primary: false };
+  }
+  return { action: "control", primary: true };
+}

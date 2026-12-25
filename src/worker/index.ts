@@ -1,3 +1,4 @@
+import { createTabs, type TabPage } from "./automation/tabs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { Worker } from "bullmq";
@@ -33,7 +34,6 @@ import { createGenericFiller } from "./automation/generic-filler";
 import { isFixtureUrl } from "./automation/generic/urls";
 import { createSelectFiller } from "./automation/select-filler";
 import { loadResumeFile } from "./automation/resume-loader";
-import type { PageLike } from "./automation/types";
 import { createJinaFetcher } from "@/lib/job-posting-fetcher";
 import { createRunTailoring, processBulletRewrite, processResumeTailor } from "./processors/resume-tailor";
 import { processPortfolioPolish } from "./processors/portfolio-polish";
@@ -92,17 +92,31 @@ async function main() {
 
   const connectBrowser = async (cdpUrl: string, secret: string): Promise<BrowserHandle> => {
     const browser = await chromium.connectOverCDP(cdpUrl, { headers: { Authorization: `Bearer ${secret}` }, timeout: 30_000 });
-    return {
+    const handle: BrowserHandle = {
       page: async () => {
         const ctx = browser.contexts()[0] ?? (await browser.newContext());
         const page = ctx.pages()[0] ?? (await ctx.newPage());
         // Below the field timeout plus the stuck grace (8s + 10s), so a blocked Playwright call ends before the actor gives up.
-        page.setDefaultTimeout(15_000);
-        page.setDefaultNavigationTimeout(30_000);
-        return page satisfies PageLike; // compile-time proof that Playwright's Page fits our structural subset
+        const bound = (p: typeof page) => {
+          p.setDefaultTimeout(15_000);
+          p.setDefaultNavigationTimeout(30_000);
+        };
+        bound(page);
+        // `satisfies` is the compile-time proof that Playwright's Page fits our structural subset.
+        handle.tabs ??= createTabs(page satisfies TabPage, (listener) =>
+          ctx.on("page", (opened) => {
+            bound(opened);
+            listener(opened);
+          }),
+        );
+        return handle.tabs.page;
       },
-      close: () => browser.close(),
+      close: async () => {
+        await handle.tabs?.closeOthers();
+        await browser.close();
+      },
     };
+    return handle;
   };
 
   // Before consuming jobs: runs whose runner vanished while the worker was down (restart, Mac sleep) can never finish.

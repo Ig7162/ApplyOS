@@ -1,3 +1,4 @@
+import { GenericActor } from "./actions";
 import { existsSync } from "node:fs";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -135,8 +136,89 @@ describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
     </form>`);
     await page.evaluate(installNameShim);
     const scan = pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 }));
-    expect(scan.fields.map((f) => f.label)).toEqual(["Why this team?", "Describe a project you shipped", "Preferred office", "Nickname", id(5)]);
+    expect(scan.fields.map((f) => f.label)).toEqual(["Why this team?", "Describe a project you shipped", "Preferred office", "Nickname", "Unlabelled field 1 on this page"]);
   }, 60_000);
+
+  it("asks one question per radio or checkbox group, never one per option", async () => {
+    const page = await browser.newPage();
+    const boxes = (q: string, type: string, names: [string, string]) =>
+      ["Yes", "No"].map((o, i) => `<div class="option"><input type="${type}" id="${q}_${i}" name="${names[i]}" value="${i}"><label for="${q}_${i}">${o}</label></div>`).join("");
+    await page.setContent(`<form>
+      <fieldset aria-required="true"><legend>Are you authorized to work here?*</legend>${boxes("a", "radio", ["question_1", "question_1"])}</fieldset>
+      <fieldset><legend>Will you need sponsorship?</legend>
+        <label><input type="radio" name="b_yes"> Yes</label><label><input type="radio" name="b_no"> No</label></fieldset>
+      <p id="q3">Can you start in January?</p>
+      <div role="group" aria-labelledby="q3">${boxes("c", "radio", ["c_yes", "c_no"])}</div>
+      <p id="q4">Do you have a portfolio?</p>
+      <div role="group" aria-labelledby="q4"><div role="checkbox" aria-checked="false">${boxes("d", "checkbox", ["d[]", "d[]"])}</div></div>
+      <div class="field"><div class="question-label">Have you used our product?</div><div>${boxes("e", "radio", ["e", "e"])}</div></div>
+      <div><label for="f">SyQErh5BOd</label><input id="f" role="combobox" aria-required="true"><label for="g">xKqPzRtwLm</label><input id="g" name="SyQErh5BOd"></div>
+    </form>`);
+    await page.evaluate(installNameShim);
+    const { fields } = pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 }));
+    expect(fields.map((f) => [f.kind, f.label.replace(/\*$/, "")])).toEqual([
+      ["radio", "Are you authorized to work here?"],
+      ["radio", "Will you need sponsorship?"],
+      ["radio", "Can you start in January?"],
+      ["checkboxes", "Do you have a portfolio?"],
+      ["radio", "Have you used our product?"],
+      ["combobox", "Unlabelled field 1 on this page"],
+      ["text", "Unlabelled field 2 on this page"],
+    ]);
+    for (const f of fields.slice(0, 5)) expect(f.options).toEqual(["Yes", "No"]);
+    await page.close();
+  }, 60_000);
+
+  it("drives date, range, rating and rich text widgets without a key, a drag or a submit", async () => {
+    const page = await browser.newPage();
+    await page.setContent(`<form onsubmit="window.sent = true; return false">
+      <label for="d1">Start date</label><input id="d1" type="date">
+      <label for="d2">Available from</label><input id="d2" placeholder="MM/DD/YYYY">
+      <label for="d3">Graduation date</label><input id="d3" readonly class="datepicker" aria-haspopup="dialog" onclick="open_()">
+      <label for="r">Comfort level</label><input id="r" type="range" min="1" max="5" step="1" value="3">
+      <fieldset><legend>Rate your React skill</legend>${[1, 2, 3, 4, 5].map((n) => `<button type="button" aria-label="${n} stars" aria-pressed="false" onclick="this.parentElement.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === this))">*</button>`).join("")}</fieldset>
+      <p id="c">Anything to share?</p><div contenteditable="true" role="textbox" aria-labelledby="c" style="height:40px"></div>
+      <div ondragover="window.dragged = true" ondrop="window.dragged = true">Drop your resume here<input type="file" style="display:none"></div>
+      <button type="submit">Submit application</button>
+      <div id="cal" role="dialog" style="display:none"></div>
+    </form>
+    <script>
+      let m = new Date(2026, 9, 1);
+      function open_() { draw(); document.getElementById("cal").style.display = "block"; }
+      function move(d) { m.setMonth(m.getMonth() + d); draw(); }
+      function draw() {
+        const names = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+        const count = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
+        let html = '<button type="button" aria-label="Previous month" onclick="move(-1)">&lt;</button><b>' + names[m.getMonth()] + ' ' + m.getFullYear() + '</b><button type="button" aria-label="Next month" onclick="move(1)">&gt;</button>';
+        for (let i = 1; i <= count; i++) html += '<button type="button" onclick="pick(' + i + ')">' + i + '</button>';
+        document.getElementById("cal").innerHTML = html;
+      }
+      function pick(d) { document.getElementById("d3").value = String(m.getMonth() + 1).padStart(2, "0") + "/" + String(d).padStart(2, "0") + "/" + m.getFullYear(); }
+    </script>`);
+    await page.evaluate(installNameShim);
+    const { fields } = pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 }));
+    const by = (label: string) => fields.find((f) => f.label.startsWith(label))!;
+    expect(["Start date", "Available from", "Graduation date"].map((l) => by(l).widget)).toEqual(["datepicker", "datepicker", "datepicker"]);
+    expect(by("Comfort level")).toMatchObject({ widget: "range", kind: "select", options: ["1", "2", "3", "4", "5"], filled: false });
+    expect(by("Rate your React skill")).toMatchObject({ widget: "rating", kind: "radio", options: ["1", "2", "3", "4", "5"] });
+
+    const actor = new GenericActor(page, { fieldTimeoutMs: 4000, optionWaitMs: 500, sleep: (ms) => page.waitForTimeout(ms) });
+    await actor.fillDate(by("Start date").selector, "2027-01-04");
+    await actor.fillDate(by("Available from").selector, "2027-01-04");
+    await actor.fillDate(by("Graduation date").selector, "2026-12-18");
+    await actor.fillRange(by("Comfort level").selector, "4");
+    await actor.clickRating(by("Rate your React skill").optionSelectors![3]!);
+    await actor.fillText(by("Anything to share?").selector, "I like testing.", "textarea");
+    await actor.uploadResume(by("Resume").selector, { name: "cv.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4") });
+    expect(await page.locator("#d1, #d2, #d3, #r").evaluateAll((all) => all.map((e) => (e as HTMLInputElement).value))).toEqual(["2027-01-04", "01/04/2027", "12/18/2026", "4"]);
+    expect(await page.textContent("[contenteditable]")).toBe("I like testing.");
+    await expect(actor.fillRange(by("Comfort level").selector, "9")).rejects.toMatchObject({ code: "NO_OPTION" });
+    await expect(actor.fillDate(by("Graduation date").selector, "2031-01-01")).rejects.toMatchObject({ code: "NO_OPTION" });
+    expect(await page.evaluate(() => [(window as unknown as { sent?: boolean }).sent ?? false, (window as unknown as { dragged?: boolean }).dragged ?? false])).toEqual([false, false]);
+    const after = pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 })).fields;
+    expect(after.filter((f) => f.widget === "range" || f.widget === "rating").map((f) => f.filled)).toEqual([true, true]);
+    await page.close();
+  }, 90_000);
 
   it("lists inline and lazy iframes", async () => {
     const page = await browser.newPage();

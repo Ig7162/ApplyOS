@@ -46,12 +46,19 @@ const POLLS = 10;
 const POLL_MS = 500;
 
 async function replaceAt(page: PageLike, target: ResumeTarget, file: FileUpload, sleep: (ms: number) => Promise<void>): Promise<ResumeSwap> {
-  const unavailable: ResumeSwap = { status: "UNAVAILABLE", label: target.label };
+  let unavailable: ResumeSwap = { status: "UNAVAILABLE", label: target.label };
   try {
     if (!(await target.present())) {
       // Greenhouse removes the input after an upload. With no remove button (or on another page) nothing is touched.
       if (!target.restore || (await page.locator(RESUME_REMOVE_SELECTOR).count()) === 0) return unavailable;
-      await new ResumeSwapActor(page, target.restore).removeUploadedResume();
+      try {
+        await new ResumeSwapActor(page, target.restore).removeUploadedResume();
+      } catch (e) {
+        // A click that went through and then failed still took the file off.
+        if ((await page.locator(RESUME_REMOVE_SELECTOR).count()) === 0) return { ...unavailable, emptied: true };
+        throw e;
+      }
+      unavailable = { ...unavailable, emptied: true };
       if (!(await target.present())) return unavailable;
     }
     await target.upload(file);

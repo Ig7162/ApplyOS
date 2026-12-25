@@ -96,7 +96,9 @@ export interface BulletActions {
 }
 
 /** One bullet: the original beside what will be printed, with its findings right under it. */
-export function BulletRow({ at, bullet, check, pending, issues, proposal, busy, actions }: {
+export function BulletRow({ at, bullet, check, pending, issues, proposal, busy, actions, hidden = false }: {
+  /** Folded away as unchanged; stays mounted. */
+  hidden?: boolean;
   at: string;
   bullet: TailoredBullet;
   check: BulletCheck | undefined;
@@ -114,7 +116,7 @@ export function BulletRow({ at, bullet, check, pending, issues, proposal, busy, 
   const isOriginal = text === bullet.original;
   const writing = proposal?.status === "PENDING";
   return (
-    <li id={`bullet-${at}`} tabIndex={-1} className="flex scroll-mt-4 flex-col gap-2 border-t border-line pt-3">
+    <li id={`bullet-${at}`} hidden={hidden} tabIndex={-1} className="flex scroll-mt-4 flex-col gap-2 border-t border-line pt-3">
       <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
         <div className="border-l-2 border-line pl-3 sm:border-0 sm:pl-0">
           <p className="text-xs font-semibold text-muted">Original</p>

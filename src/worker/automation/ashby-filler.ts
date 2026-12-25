@@ -22,7 +22,7 @@ import { mapCombinedRaceOption, type EeoAnswers } from "@/domain/eeo-mapping";
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
-import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
+import { aiReviewDetail, optionalForAi, runAiStep, type AiCandidate } from "./ai-step";
 import { intentLabels } from "../ai/intent";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { AshbyActor } from "./ashby/actions";
@@ -36,6 +36,7 @@ import { ASHBY_DESCRIPTION, visitForDescription } from "./job-description";
 import { challengeShowing, installNameShim, loginWall } from "./greenhouse-filler";
 import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
+import { finalCheck, type Redo } from "./self-check";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
 
@@ -531,12 +532,14 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         for (const { field } of lost) if (latest.get(field.id)?.filled !== true) degrade(field, new ActionError("NOT_STUCK"));
       }
 
+      const aiRedo = new Map<string, Redo>();
       // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
       let aiDetail: string | undefined;
       if (ai) {
         const candidates = fields.flatMap((f): AiCandidate[] => {
           const outcome = outcomes.get(f.id)?.outcome;
-          if (!needHuman.has(f.id) || (outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION")) return [];
+          const required = needHuman.has(f.id) && (outcome === "NEEDS_HUMAN_MAPPER" || outcome === "DEGRADED:NO_OPTION");
+          if (!required && (f.filled || f.eeoSection || isEeoLabel(f.label) || !optionalForAi(f, outcome))) return [];
           if (f.kind !== "text" && f.kind !== "textarea" && f.kind !== "yesno" && f.kind !== "radio" && f.kind !== "checkboxes" && f.kind !== "checkbox") return [];
           const kind = f.kind;
           const options = f.options ?? [];
@@ -582,9 +585,24 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             needHuman.delete(id);
             outcomes.set(id, { outcome: "AI_ANSWERED" });
           }
+          for (const [id, w] of result.written) aiRedo.set(id, w);
           aiDetail = aiReviewDetail(result.labels);
           latest = await readNow();
         }
+      }
+
+      // ---- self-check: everything written still holds its answer, or it is the user's ----
+      const redo = new Map<string, Redo>(aiRedo);
+      for (const { field, plan } of done) {
+        if (outcomes.get(field.id)?.outcome !== "FILLED") continue;
+        const expected =
+          plan.do === "text" ? [plan.value] : plan.do === "yesno" ? [plan.yes ? "Yes" : "No"] : plan.do === "check" ? plan.indexes.map((i) => field.options?.[i] ?? "") : undefined;
+        redo.set(field.id, { expected, write: () => apply(field, plan) });
+      }
+      const unstuck = await finalCheck(redo, { page, signal, log, read: async () => [...(await readNow()).values()].map((r) => ({ ...r, key: r.id })) });
+      for (const id of unstuck) {
+        const field = fields.find((f) => f.id === id);
+        if (field) degrade(field, new ActionError("NOT_STUCK"));
       }
 
       // ---- per-field diagnostics (labels and outcomes only) ----

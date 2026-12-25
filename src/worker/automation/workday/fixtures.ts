@@ -16,6 +16,8 @@ export interface FixtureOptions {
   parsedJobs?: number;
   /** The sign-in step shows social buttons and "Sign in with email" before the form. */
   socialFirst?: boolean;
+  /** My Information and Self Identify let an empty required box through (a tenant that only checks at Submit). */
+  lenient?: boolean;
 }
 
 const script = `
@@ -166,7 +168,10 @@ const pages = {
       text('phoneNumber', 'Phone Number', true) + text('extension', 'Phone Extension', false));
     const phone = document.getElementById('phoneNumber');
     phone.onblur = () => { const d = phone.value.replace(/\\D/g, ''); if (d.length === 10) phone.value = '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6); };
-    next(go('info', pages.experience));
+    next(() => {
+      if (!OPTIONS.lenient && !document.getElementById('addressLine1').value) return fail(['Error: The field Address Line 1 is required.'], 'addressLine1');
+      go('info', pages.experience)();
+    });
   },
   experience() {
     wd.step = 'experience';
@@ -241,7 +246,10 @@ const pages = {
       dropdown('language', 'Language', true, ['English', 'Spanish'], 'English') +
       text('signName', 'Name', true) + date('signDate', 'Date', true, ['Month', 'Day', 'Year']) +
       field('disability', 'Please check one of the boxes below:', true, boxes.map((b, i) => '<div><input type="checkbox" id="dis' + i + '"><label for="dis' + i + '">' + b + '</label></div>').join(''), true));
-    next(go('selfid', pages.review));
+    next(() => {
+      if (!OPTIONS.lenient && !document.getElementById('signName').value) return fail(['Error: The field Name is required.'], 'signName');
+      go('selfid', pages.review)();
+    });
   },
   review() {
     wd.step = 'review';

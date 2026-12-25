@@ -35,6 +35,12 @@ export function createReportBuffer(o: {
     /** A copy of what the run has reported so far (for the auto-submit gate). */
     entries: (): FillReportEntry[] => [...entries],
     add(entry: FillReportEntry): void {
+      // A later look at the same question wins: the user filled one that was left to them (a page revisited), or an
+      // answer that had gone in turned out not to have stayed (the self-check).
+      const stale =
+        entry.source === "you" ? openToUser : entry.outcome === "FAILED" ? (e: FillReportEntry) => e.outcome === "FILLED" || e.outcome === "AI_FILLED" || e.outcome === "AI_DRAFT" : null;
+      const at = stale ? entries.findIndex((e) => e.label === entry.label && e.kind === entry.kind && stale(e)) : -1;
+      if (at >= 0) entries.splice(at, 1);
       if (entries.length < REPORT_MAX_ENTRIES) entries.push(entry);
     },
     /** Drops the entries `drop` matches, then adds `entry`. */

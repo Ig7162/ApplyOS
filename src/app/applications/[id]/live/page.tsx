@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { notFound } from "next/navigation";
@@ -11,16 +12,20 @@ import { UpcomingQuestions } from "@/components/live/upcoming-questions";
 import { listPrepared } from "@/db/prepared";
 import { getRunTimeline } from "@/db/run-timeline";
 import { RunStepsProvider } from "@/components/live/run-steps";
-import { cardClass } from "@/components/ui/card";
+import { buttonClass } from "@/components/ui/button";
 import { FeatureCard } from "@/components/ui/feature-card";
 import { formatReportCounts } from "@/domain/fill-report";
-import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { signStorageKey } from "@/lib/storage";
 import { storageSigningSecret } from "@/lib/storage-server";
 import { OutcomeSection } from "@/components/applications/outcome-section";
-import { OpenPreparedForm, PreparedActions, PreparedDetails } from "@/components/review/prepared-list";
-import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
+import { DiscardPreparedItem, OpenPreparedForm, PreparedDetails } from "@/components/review/prepared-list";
+import { retryApplicationAction } from "@/app/applications/actions";
+import { menuItemClass } from "@/components/ui/row-menu";
+import { getTailorSubject } from "@/db/tailored-resumes";
+import { reviewSections } from "@/domain/fill-report";
+import { inlineFix } from "@/domain/inline-fix";
+import { atsName } from "@/lib/ats-name";
 import { CopyDiagnostics } from "@/components/live/copy-diagnostics";
 import { ReviewPanel } from "@/components/live/review-panel";
 import { reportKeyring } from "@/lib/report-keyring";
@@ -37,6 +42,25 @@ import { ReferralPanel } from "@/components/network/referral-panel";
 import { CompanyBriefCard } from "@/components/company-brief/company-brief-card";
 import { HiringManagerCard } from "@/components/hiring-manager/hiring-manager-card";
 import { verifySession } from "@/lib/session";
+
+/** Retry for a failed run. After a press of Submit nobody knows about, it needs the "I checked" box. */
+function RetryForm({ id, unknown }: { id: string; unknown: boolean }) {
+  return (
+    <form action={retryApplicationAction} className="flex flex-wrap items-center gap-3">
+      <input type="hidden" name="id" value={id} />
+      {unknown ? (
+        <>
+          <Link href="#submission-title" className="tap text-sm text-link underline">View screenshots</Link>
+          <label className="flex min-h-11 items-center gap-2 text-sm">
+            <input type="checkbox" name="checkedNotSubmitted" value="yes" required />
+            I checked: it did not go through
+          </label>
+        </>
+      ) : null}
+      <button type="submit" className={buttonClass(unknown ? "secondary" : "primary", "max-sm:w-full")}>Retry</button>
+    </form>
+  );
+}
 
 /** A labelled group of secondary cards. */
 function Group({ title, children }: { title: string; children: ReactNode }) {
@@ -74,30 +98,32 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
     if (s.snapshotKey) snapshots[s.seq] = `/api/files/${signStorageKey(storageSigningSecret(), s.snapshotKey, 300)}`;
   }
 
+  const subject = await getTailorSubject(db, userId, app.id);
   const needsNow = app.status === "AWAITING_HUMAN" || prepared !== undefined;
-  const review = prepared && !report ? null : (
+  const fix = !demo.on && needsNow ? { applicationId: app.id, prepared: prepared !== undefined } : undefined;
+  const panel = (only?: "needs" | "rest") => (
     <ReviewPanel
       report={report}
       awaiting={app.status === "AWAITING_HUMAN"}
       submitted={app.status === "SUBMITTED"}
-      bare={!needsNow && report !== null}
-      fix={!demo.on && needsNow ? { applicationId: app.id, prepared: prepared !== undefined } : undefined}
+      bare={needsNow || report !== null}
+      fix={fix}
+      {...(only ? { only } : {})}
     />
   );
+  const view = report?.readable ? report.view : null;
+  const all = view ? [...view.needsYou, ...view.ai, ...view.filled, ...view.autoAck, ...view.skipped] : [];
+  const sections = view ? reviewSections(view) : null;
+  const needsCount = sections?.needsYou.length ?? 0;
+  const inline = fix !== undefined && sections !== null && sections.needsYou.some((e) => inlineFix(e, all) !== null);
+  const answered = view ? view.ai.length + view.filled.length + view.autoAck.length + (sections?.skipped.length ?? 0) : 0;
+  const workdayCard = workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat /> : null;
+  const counts = report ? formatReportCounts(report.readable ? report.view.counts : report.counts, app.status === "SUBMITTED") : null;
+  // An unreadable report says so in the task card.
+  const showTaskPanel = needsNow && report !== null && (view === null || needsCount > 0);
 
   return (
-    <main className={`${pageClass} max-sm:pb-44`}>
-      <PageHeader title={`${app.role} at ${app.company}`} />
-      {app.failureCode === "SUBMIT_UNKNOWN" ? <p role="alert" className="rounded-xl bg-danger px-4 py-3 text-sm font-medium text-danger-ink">{SUBMIT_UNKNOWN_MESSAGE}</p> : null}
-      {app.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={app.id} /> : null}
-      {prepared ? (
-        <section className={`${cardClass} flex flex-wrap items-center justify-between gap-3`}>
-          <PreparedDetails item={prepared} now={new Date()} />
-          <PreparedActions id={app.id} />
-        </section>
-      ) : null}
-      {workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} /> : null}
-      {demo.on ? null : <SubmissionEvidence userId={userId} applicationId={app.id} />}
+    <main className={`${pageClass} max-w-[76rem]! max-sm:pb-28`}>
       <RunStepsProvider
         key={app.attemptCount}
         applicationId={app.id}
@@ -108,18 +134,45 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
         <LiveViewer
           applicationId={app.id}
           demo={demo.on}
-          needs={needsNow && review ? <div className={cardClass}>{review}</div> : null}
-          {...(prepared ? { preparedAction: <OpenPreparedForm id={app.id} /> } : {})}
+          header={{ company: app.company, role: app.role, ats: atsName(subject?.jobUrl) }}
+          task={showTaskPanel || workdayCard ? (
+            <>
+              {workdayCard}
+              {showTaskPanel ? panel("needs") : null}
+            </>
+          ) : null}
+          inline={inline}
+          {...(prepared
+            ? {
+                prepared: <PreparedDetails item={prepared} now={new Date()} />,
+                preparedAction: <OpenPreparedForm id={app.id} />,
+                preparedMenu: <DiscardPreparedItem id={app.id} className={`${menuItemClass} text-danger-ink`} />,
+              }
+            : {})}
+          evidence={demo.on ? null : <SubmissionEvidence userId={userId} applicationId={app.id} />}
+          retry={<RetryForm id={app.id} unknown={app.failureCode === "SUBMIT_UNKNOWN"} />}
+          submitted={app.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={app.id} /> : null}
+          support={<CopyDiagnostics applicationId={app.id} />}
           initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
         />
       </RunStepsProvider>
-      {needsNow || !review ? null : report ? (
-        <FeatureCard collapsible title="What was filled" status={formatReportCounts(report.readable ? report.view.counts : report.counts, app.status === "SUBMITTED")}>
-          {review}
+      {needsNow ? (
+        answered > 0 ? (
+          <FeatureCard
+            collapsible
+            // AI answers are read before anything is submitted.
+            defaultOpen={(view?.ai.length ?? 0) > 0 || all.some((e) => e.flag)}
+            title="What was filled"
+            status={counts}
+          >
+            {panel("rest")}
+          </FeatureCard>
+        ) : null
+      ) : report ? (
+        <FeatureCard collapsible title="What was filled" status={counts}>
+          {panel()}
         </FeatureCard>
-      ) : (
-        review
-      )}
+      ) : null}
       <Group title="Resume and letter">
         <TailoredResumeCard userId={userId} applicationId={app.id} />
         <CoverLetterSection userId={userId} applicationId={app.id} />
@@ -136,7 +189,6 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
         <HiringManagerCard userId={userId} applicationId={app.id} role={app.role} />
         <ReferralPanel userId={userId} company={app.company} role={app.role} />
       </Group>
-      <CopyDiagnostics applicationId={app.id} />
     </main>
   );
 }

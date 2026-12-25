@@ -25,17 +25,17 @@ export function CopyDiagnostics({ applicationId }: { applicationId: string }) {
     }
   }
 
-  const note = { idle: "", busy: "Collecting…", copied: "Copied to the clipboard.", manual: "Select the text below and copy it.", failed: "Could not collect diagnostics." }[state];
+  const note = { idle: "", busy: "Collecting…", copied: "Copied to the clipboard.", manual: "Select the text below and copy it.", failed: "Could not collect the details." }[state];
   return (
-    <section className="flex flex-col gap-2">
-      <div className="flex items-center gap-3">
+    <section className="flex flex-col gap-2 p-1">
+      <div className="flex flex-col items-start gap-1">
         <button type="button" onClick={copy} disabled={state === "busy"} className={buttonClass("secondary")}>
-          Copy diagnostics
+          Copy details for support
         </button>
         <span aria-live="polite" className="text-xs text-muted">{note}</span>
       </div>
       {state === "manual" ? (
-        <textarea readOnly value={text} rows={10} aria-label="Diagnostics" onFocus={(e) => e.currentTarget.select()} className="w-full rounded-md border border-line-strong p-2 font-mono text-xs" />
+        <textarea readOnly value={text} rows={10} aria-label="Details for support" onFocus={(e) => e.currentTarget.select()} className="w-full rounded-md border border-line-strong p-2 font-mono text-xs" />
       ) : null}
     </section>
   );

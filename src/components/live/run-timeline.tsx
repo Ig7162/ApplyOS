@@ -23,10 +23,10 @@ const KIND: Readonly<Record<StepKind, { icon: string; label: string; tone: strin
 
 function Row({ kind, at, children }: { kind: StepKind; at: number; children: React.ReactNode }) {
   return (
-    <li className="flex gap-3 py-3">
-      <span aria-hidden className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${KIND[kind].tone}`}>{KIND[kind].icon}</span>
-      <div className="min-w-0 flex-1 text-sm">{children}</div>
-      <span className="shrink-0 text-xs text-muted">+{formatDuration(at)}</span>
+    <li className="flex gap-3 py-1.5">
+      <span className="w-16 shrink-0 whitespace-nowrap pt-0.5 font-mono text-[0.6875rem] text-faint">+{formatDuration(at)}</span>
+      <span aria-hidden className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[0.6875rem] font-semibold ${KIND[kind].tone}`}>{KIND[kind].icon}</span>
+      <div className="min-w-0 flex-1 text-[0.8125rem]">{children}</div>
     </li>
   );
 }
@@ -81,20 +81,30 @@ function Entry({ entry, snapshots }: { entry: TimelineEntry; snapshots: Readonly
 export function RunTimelinePanel() {
   const { steps, snapshots } = useRunSteps();
   if (steps.length === 0) {
-    return <EmptyState title="No steps recorded.">Timelines start with runs made after this update.</EmptyState>;
+    return <EmptyState title="No history for this run.">Steps appear here as the run works.</EmptyState>;
   }
   const counts = steps.findLast((s) => s.counts)?.counts;
   return (
     <section aria-label="Timeline" className={`${cardClass} flex flex-col gap-3`}>
-      <h2 className="text-lg font-semibold">Timeline</h2>
-      {counts ? (
-        <p className="text-sm text-muted">
-          {counts.filled} filled by rules · {counts.ai} by AI · {counts.you ?? 0} by you · {counts.needsYou} need you · {counts.total} fields
-        </p>
-      ) : null}
-      <ol className="flex flex-col divide-y divide-line">
+      <h2 className="text-[0.8125rem] font-semibold text-muted">Timeline</h2>
+      <ol className="flex max-h-[34rem] flex-col overflow-y-auto">
         {groupTimeline(steps).map((entry) => <Entry key={entry.key} entry={entry} snapshots={snapshots} />)}
       </ol>
+      {counts ? (
+        <dl className="grid grid-cols-4 gap-2 border-t border-line pt-3">
+          {([
+            ["filled", counts.filled, ""],
+            ["AI", counts.ai, "text-link"],
+            ["by you", counts.you ?? 0, ""],
+            ["need you", counts.needsYou, counts.needsYou > 0 ? "text-warn-ink" : ""],
+          ] as const).map(([label, value, tone]) => (
+            <div key={label} className="flex flex-col-reverse">
+              <dt className="text-[0.6875rem] text-faint">{label}</dt>
+              <dd className={`font-mono text-lg ${tone}`}>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
     </section>
   );
 }

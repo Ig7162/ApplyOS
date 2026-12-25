@@ -5,7 +5,7 @@ import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfir
 import type { Place } from "@/domain/location-suggestions";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
-import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
+import { aiReviewDetail, optionalForAi, runAiStep, type AiCandidate } from "./ai-step";
 import { intentLabels } from "../ai/intent";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { fixField, withFieldFix } from "./field-fix";
@@ -19,6 +19,7 @@ import { LeverActor } from "./lever/actions";
 import { enumerateLeverFields, leverFieldsSchema, LEVER_FORM_SELECTOR, type LeverField } from "./lever/enumerate";
 import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
+import { finalCheck, type Redo } from "./self-check";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
 
@@ -537,11 +538,14 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       cover.done();
       latest = await snapshot();
 
+      const aiRedo = new Map<string, Redo>();
       // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
       let aiDetail: string | undefined;
       if (ai) {
         const candidates = fields.flatMap((f): AiCandidate[] => {
-          if (!needHuman.has(f.selector) || outcomes.get(f.selector)?.outcome !== "NEEDS_HUMAN_MAPPER" || isEeoName(f.name)) return [];
+          const outcome = outcomes.get(f.selector)?.outcome;
+          const required = needHuman.has(f.selector) && outcome === "NEEDS_HUMAN_MAPPER";
+          if (isEeoName(f.name) || (!required && (f.filled || !optionalForAi(f, outcome)))) return [];
           if (f.kind !== "text" && f.kind !== "textarea" && f.kind !== "select" && f.kind !== "radio" && f.kind !== "checkboxes" && f.kind !== "checkbox") return [];
           const kind = f.kind;
           const selectorFor = (option: string): string => {
@@ -584,8 +588,27 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
             needHuman.delete(id);
             outcomes.set(id, { outcome: "AI_ANSWERED" });
           }
+          for (const [id, w] of result.written) aiRedo.set(id, w);
           aiDetail = aiReviewDetail(result.labels);
         }
+      }
+
+      // ---- self-check: everything written still holds its answer, or it is the user's ----
+      const redo = new Map<string, Redo>(aiRedo);
+      for (const { field, plan } of filledNow) {
+        if (outcomes.get(field.selector)?.outcome !== "FILLED") continue;
+        const expected = plan.kind === "TEXT" || plan.kind === "SELECT" ? [plan.value] : undefined;
+        redo.set(field.selector, { expected, write: () => apply(field, plan) });
+      }
+      const unstuck = await finalCheck(redo, {
+        page,
+        signal,
+        log,
+        read: async () => (await readLeverFields(page, false)).map((r) => ({ ...r, key: r.selector, eeoSection: isEeoName(r.name) })),
+      });
+      for (const selector of unstuck) {
+        const field = fields.find((f) => f.selector === selector);
+        if (field) degrade(field, new ActionError("NOT_STUCK"), field.required);
       }
 
       /** What the review screen says about one field. */

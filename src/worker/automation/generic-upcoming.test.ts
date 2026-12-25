@@ -18,7 +18,7 @@ async function run(saved: LearnedAnswer[]) {
     { [FORM]: { fields: [
       { id: "g1", kind: "text", label: "First name", required: true },
       { id: "q1", kind: "text", label: "Favorite team", required: true },
-    ], next: { text: "Next", to: DONE } }, [DONE]: { reviewPage: true } },
+    ], next: { text: "Next", to: DONE }, ...(saved.length === 0 ? { rejects: ["Favorite team is required"] } : {}) }, [DONE]: { reviewPage: true } },
   );
   let reloads = 0;
   const reasons: string[] = [];

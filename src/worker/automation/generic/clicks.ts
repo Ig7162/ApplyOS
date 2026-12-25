@@ -5,7 +5,7 @@ import type { PageControl } from "./scan";
  * control, never widen this. Anything not recognised is refused.
  */
 
-export type ClickKind = "apply" | "apply_manually" | "resume_application" | "tab" | "next" | "add" | "cookie_reject";
+export type ClickKind = "apply" | "apply_manually" | "resume_application" | "tab" | "next" | "add" | "cookie_reject" | "back";
 
 /** Never clicked, whatever else the text says: sending the application, accounts, payments, consenting. */
 export const FORBIDDEN_TEXT =
@@ -24,6 +24,9 @@ const REJECT_TEXT = /^(reject( all)?( cookies| non.?essential( cookies)?)?|decli
 /** Workday's way back into an application already started. Never a bare "Resume": that is the upload. */
 const RESUME_APPLICATION_TEXT = /^(continue|resume)( (my|your))? application$/i;
 
+/** The site's way to an earlier page of the application. Never "Back to jobs" and the like. */
+const BACK_TEXT = /^([\u2190\u00ab\u2039<]\s*)?((go )?back|previous( step| page)?)$/i;
+
 const EDUCATION_RE = /\b(education|school|degree)\b/i;
 const EXPERIENCE_RE = /\b(experience|employment|work history|position|job)\b/i;
 
@@ -38,6 +41,8 @@ export interface ClickContext {
   workdayAccount?: boolean;
   /** Entry panels the page shows now (Workday, which starts a section with none). Without it one is assumed to be there. */
   existing?: { education: number; experience: number };
+  /** Set only while the agent walks back to what it left empty: Back, or a step link named like that page's heading. */
+  returning?: { stepNames: readonly string[] };
   /** "Add" clicks already made per section kind. */
   added: { education: number; experience: number };
 }
@@ -64,6 +69,10 @@ export function classifyClick(c: PageControl, ctx: ClickContext): ClickKind | nu
   if (NEXT_TEXT.test(text)) return c.region === "main" && !/\b(reading|shopping|later)\b/i.test(text) ? "next" : null;
   // Past here nothing may submit a form that has fields on screen.
   if (c.type === "submit" && c.inForm) return null;
+  if (ctx.returning && c.region === "main") {
+    const name = text.replace(/^(step )?\d+[.):]?\s*/i, "").toLowerCase();
+    if (BACK_TEXT.test(text) || ctx.returning.stepNames.some((n) => clean(n).toLowerCase() === name && name !== "")) return "back";
+  }
   if (c.role === "tab") return TAB_TEXT.test(text) ? "tab" : null;
   if (!ctx.hasForm && ctx.workday && /^apply manually$/i.test(text)) return "apply_manually";
   if (!ctx.hasForm && ctx.workday && ctx.workdayAccount && c.region === "main" && RESUME_APPLICATION_TEXT.test(text)) return "resume_application";

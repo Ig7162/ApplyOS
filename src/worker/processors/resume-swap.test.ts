@@ -9,7 +9,7 @@ import { newResumeKey } from "@/lib/storage";
 import { createTestDb, seedApplication } from "@/test/pglite";
 import type { FileUpload, ResumeSwap } from "../automation/types";
 import { createReportBuffer } from "./report-buffer";
-import { manualSwapMessage, SWAPPED_MESSAGE, swapResume } from "./resume-swap";
+import { keptResumeMessage, manualSwapMessage, SWAPPED_MESSAGE, swapResume } from "./resume-swap";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 beforeAll(async () => {
@@ -68,6 +68,18 @@ describe("swapResume", () => {
     expect(await notes(s.applicationId)).toEqual([SWAPPED_MESSAGE]);
     expect((await entries(s)).map((e) => [e.label, e.outcome])).toEqual([["Resume/CV", "FILLED"]]);
     expect((await getOwnedLiveSummary(t.db, s.userId, s.applicationId))?.humanActionDetail).toBe("Review it");
+  });
+
+  it("is only a note while the normal resume is still on the form", async () => {
+    const normal = { label: "Resume/CV", kind: "file", required: true, outcome: "FILLED", source: "profile", value: "cv.pdf" } as const;
+    for (const [emptied, outcome, message] of [[false, "SKIPPED", keptResumeMessage("resume.pdf")], [true, "NEEDS_YOU", manualSwapMessage("resume.pdf")]] as const) {
+      const s = await seed("APPROVED");
+      s.report.add({ ...normal });
+      await run(s, { status: "UNAVAILABLE", emptied }).done;
+      expect(s.report.entries().map((e) => e.outcome)).toEqual(["FILLED", outcome]);
+      expect(await notes(s.applicationId)).toEqual([message]);
+      expect(await used(s)).toBe("SWAP_FAILED");
+    }
   });
 
   it.each([{ status: "UNAVAILABLE" } as ResumeSwap, "NO_HOOK" as const])("asks for a manual upload when it cannot swap (%o)", async (result) => {

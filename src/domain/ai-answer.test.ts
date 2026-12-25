@@ -144,8 +144,8 @@ describe("parseWriteReply", () => {
   const write = (answer: unknown, confidence = "high", extra: object = {}) => JSON.stringify({ answer, confidence, usedFacts: ["Built CI"], ...extra });
 
   it("accepts a grounded draft and flattens it for a one-line input", () => {
-    expect(parseWriteReply(write("I built CI.\nIt was fun."), essay, context)).toEqual({ kind: "DRAFT", text: "I built CI.\nIt was fun." });
-    expect(parseWriteReply(write("a\nb"), { ...essay, kind: "text" }, context)).toEqual({ kind: "DRAFT", text: "a b" });
+    expect(parseWriteReply(write("I built CI.\nIt was fun."), essay, context)).toEqual({ kind: "DRAFT", text: "I built CI.\nIt was fun.", confidence: "high" });
+    expect(parseWriteReply(write("a\nb"), { ...essay, kind: "text" }, context)).toEqual({ kind: "DRAFT", text: "a b", confidence: "high" });
     expect(parseWriteReply(write("See https://github.com/zq."), essay, context).kind).toBe("DRAFT");
   });
 

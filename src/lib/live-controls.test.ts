@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { canDisconnect, cancelButton, dropConnection, handoffLine, type DisconnectRefs } from "./live-controls";
+import { canDisconnect, cancelButton, dropConnection, handoffLine, type DisconnectRefs, leadAction } from "./live-controls";
 import { shouldAutoConnect } from "./live-reconnect";
 
 describe("disconnect", () => {
@@ -54,5 +54,18 @@ describe("handoff line", () => {
   it("keeps the reason for a CAPTCHA or without a report", () => {
     expect(handoffLine({ ...base, reason: "CAPTCHA", requiredLeft: 0 })).toBe(base.fallback);
     expect(handoffLine({ ...base, requiredLeft: null })).toBe(base.fallback);
+  });
+});
+
+describe("the lead action of a waiting run", () => {
+  const base = { reason: "CAPTCHA", controlling: false, requiredLeft: null, inline: false };
+
+  it("is one thing per reason", () => {
+    expect(leadAction(base)).toEqual({ action: "control", primary: true });
+    expect(leadAction({ ...base, controlling: true })).toEqual({ action: "resume", primary: true });
+    expect(leadAction({ ...base, reason: "FINAL_REVIEW" })).toEqual({ action: "submit", primary: true });
+    expect(leadAction({ ...base, reason: "WORKDAY_ACCOUNT" })).toEqual({ action: "none", primary: false });
+    expect(leadAction({ ...base, reason: "UNKNOWN_FIELD", requiredLeft: 2, inline: true })).toEqual({ action: "control", primary: false });
+    expect(leadAction({ ...base, reason: "UNKNOWN_FIELD", requiredLeft: 0, inline: true })).toEqual({ action: "resume", primary: true });
   });
 });

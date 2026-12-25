@@ -13,6 +13,7 @@ import { isOneTimeCodeLabel } from "./label-safety";
 import { classifyComplianceQuestion, type ComplianceTopic } from "./compliance-answers";
 import { findRegion } from "./regions";
 import { countriesNamed, countrySpellings, findCountry } from "./countries";
+import { asksCompleted, expectedText, isCompleted, isExperienceYearsLabel, isHighestEducationLabel, monthsWorked, yearsOption, yearsText } from "./experience-answers";
 import { fitsOrigin, originCandidates, referralCandidates } from "./referral-source";
 import { classifyScreeningQuestion, type ScreeningQuestion } from "./saved-screening";
 import {
@@ -697,7 +698,49 @@ export function isShortFactLabel(label: string): boolean {
   return isGpaQuestion(n) || (LINK_WORDS_RE.test(n) && LINK_ASK_RE.test(n) && n.split(" ").length <= 20);
 }
 
+const EMPLOYEE_REFERRAL_RE = /\bemployee\b.*\b(tell|told|refer(red)?)\b.*\b(you|this (position|role|job|opening|opportunity))\b|\b(were you|have you been) referred\b.*\bemployee\b/;
+export const isEmployeeReferralQuestion = (label: string): boolean => EMPLOYEE_REFERRAL_RE.test(normalizeLabel(label));
+
+/** The latest degree's level, in words the form can take; the user's when a "completed" list would overstate it. */
+function highestEducation(f: FieldDescriptor, a: CandidateAnswers, now: Date): RuleAnswer {
+  const schools = a.history?.education ?? [];
+  const latest = schools[0];
+  if (!latest?.degree) return undefined;
+  const typed = f.kind === "text" || f.kind === "textarea";
+  const done = isCompleted(latest.endDate, now);
+  // A list of completed levels cannot say "expected": an earlier finished degree answers it, else the user does.
+  const degree = done || typed || !asksCompleted(f.label) ? latest.degree : schools.find((s) => s.degree && isCompleted(s.endDate, now))?.degree;
+  const hints = degree ? degreeHints(degree) : undefined;
+  if (!degree || !hints) return undefined;
+  if (!typed) {
+    const listed = f.options ? degreeLevelOption(degree, f.options) : null;
+    return listed ? { text: listed } : { text: hints[0], alt: hints.slice(1), match: "contains" };
+  }
+  const level = (hints[0] ?? "").replace("Degree", "degree");
+  if (done) return { text: level };
+  const field = latest.field?.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  return { text: `${level}${field ? ` in ${field}` : ""}, ${expectedText(latest.endDate)}` };
+}
+
 const RULES: Rule[] = [
+  {
+    name: "experienceYears",
+    test: (_n, f) => isExperienceYearsLabel(f.label),
+    answer: (_n, f, a, now) => {
+      const months = a.history ? monthsWorked(a.history.work, now) : null;
+      if (months === null) return undefined;
+      if (f.kind === "text" || f.kind === "textarea") return { text: yearsText(months) };
+      const option = f.options ? yearsOption(months, f.options) : null;
+      return option ? { text: option } : undefined;
+    },
+  },
+  { name: "highestEducation", test: (_n, f) => isHighestEducationLabel(f.label), answer: (_n, f, a, now) => highestEducation(f, a, now) },
+  {
+    // Employer-specific: never a name. "No" only for a required one, when the saved source is plainly not a referral.
+    name: "employeeReferral",
+    test: (n) => EMPLOYEE_REFERRAL_RE.test(n),
+    answer: (_n, f, a) => (f.required && a.referralSource && !/refer|employee|friend/i.test(a.referralSource) ? yesNo(false) : undefined),
+  },
   {
     // First: these long labels can contain words other rules look for. Only choice and one-line fields.
     name: "compliance",

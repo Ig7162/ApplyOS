@@ -57,7 +57,7 @@ export function RunTheater() {
   }
 
   return (
-    <section aria-label="Run theater" className={`${cardClass} flex flex-col gap-4`}>
+    <section aria-label="Highlights" className={`${cardClass} flex flex-col gap-4`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-lg font-semibold">{page ?? "Filling the form"}</h2>
         <p role="status" className="text-sm text-muted">

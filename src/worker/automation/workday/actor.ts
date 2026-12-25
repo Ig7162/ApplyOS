@@ -49,7 +49,7 @@ export class WorkdayActor extends GenericActor {
   override async fillText(selector: string, value: string, kind: "text" | "textarea" | "email" | "tel" | "url"): Promise<void> {
     const w = await this.widget(selector);
     if (w?.widget !== "date") return super.fillText(selector, value, kind);
-    return this.fillDate(w, value);
+    return this.fillSpinDate(w, value);
   }
 
   override async pickComboboxOption(selector: string, wanted: string, hints: string[], extra: { alt?: string[]; match?: ComboboxMatch; keepSelected?: boolean } = {}): Promise<void> {
@@ -206,7 +206,7 @@ export class WorkdayActor extends GenericActor {
     }, this.budget(queries.length));
   }
 
-  private fillDate(widget: Widget, value: string): Promise<void> {
+  private fillSpinDate(widget: Widget, value: string): Promise<void> {
     const wanted = parseDateValue(value);
     return this.timed(async (_guarded, page) => {
       const parts: Array<[string, string | undefined]> = [];

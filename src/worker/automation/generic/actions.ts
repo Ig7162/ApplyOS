@@ -4,6 +4,7 @@ import { installNameShim } from "../greenhouse-filler";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { FORBIDDEN_TEXT } from "./clicks";
 import { MAX_CONTROLS, MAX_FIELDS, pageScanSchema, scanPage } from "./scan";
+import { clickStar, pickDate, setRange } from "./widgets";
 import { isForbidden } from "./urls";
 
 /**
@@ -148,7 +149,13 @@ export class GenericActor extends GuardedActor {
     timeouts: ActorConfig,
   ) {
     super(rawPage, timeouts);
+    this.widgetSleep = timeouts.sleep;
+    // Walking a calendar is many small clicks.
+    this.widgetBudget = timeouts.fieldTimeoutMs * 3;
   }
+
+  private readonly widgetSleep: (ms: number) => Promise<void>;
+  private readonly widgetBudget: number;
 
   /** The submit/link guard runs on top of the abort check, so an abort during inspection still stops the action. */
   protected override pageFor(signal: AbortSignal): PageLike {
@@ -161,6 +168,35 @@ export class GenericActor extends GuardedActor {
       await page.locator(selector).click();
       if (!(await inspect(page, selector)).pressed) throw new ActionError("NOT_STUCK");
     });
+  }
+
+  /**
+   * A rich text editor (contenteditable, ProseMirror, Quill) is filled on its root like any box. It keeps paragraphs as
+   * elements, so what it holds is compared without whitespace.
+   */
+  override async fillText(selector: string, value: string, kind: "text" | "textarea" | "email" | "tel" | "url"): Promise<void> {
+    const rich = await this.timed(async (guarded, raw) => {
+      const t = await inspect(raw, selector);
+      if (!t.editable || t.tag === "input" || t.tag === "textarea") return false;
+      await guarded.locator(selector).fill(value);
+      const squash = (v: string) => v.replace(/\s+/g, "");
+      if (squash((await inspect(raw, selector)).value) !== squash(value)) throw new ActionError("NOT_STUCK");
+      return true;
+    });
+    if (!rich) await super.fillText(selector, value, kind);
+  }
+
+  /** A date box or picker (widgets.ts). */
+  fillDate(selector: string, value: string): Promise<void> {
+    return this.timed((_guarded, raw) => pickDate(raw, selector, value, this.widgetSleep), this.widgetBudget);
+  }
+
+  fillRange(selector: string, value: string): Promise<void> {
+    return this.timed((_guarded, raw) => setRange(raw, selector, value));
+  }
+
+  clickRating(selector: string): Promise<void> {
+    return this.timed((_guarded, raw) => clickStar(raw, selector));
   }
 
   uploadFile(selector: string, file: FileUpload): Promise<void> {

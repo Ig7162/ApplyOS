@@ -1,3 +1,5 @@
+import { isExperienceYearsLabel, isHighestEducationLabel } from "./experience-answers";
+import { isEmployeeReferralQuestion } from "./form-field-mapping";
 import { ackCategories } from "./acknowledgments";
 import { z } from "zod";
 import type { CommonAnswers, ResumeData } from "@/db/types";
@@ -96,6 +98,10 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (isComplianceTopic(n)) return "ATTESTATION";
   if (isOneTimeCodeLabel(q.label) || isUnlabelledField(q.label)) return "PERSONAL";
   if (ATTESTATION_RE.test(n) || options.some((o) => ATTESTATION_OPTION_RE.test(o.trim()))) return "ATTESTATION";
+  // Worked out from the dated history (experience-answers.ts) or left to the user.
+  if (isExperienceYearsLabel(q.label) || isHighestEducationLabel(q.label)) return "NOT_ESTABLISHED";
+  // Who at that company mentioned the job is the user's to say.
+  if (isEmployeeReferralQuestion(q.label)) return "EMPLOYER";
   // A GPA comes from the profile (by rule) or from the human, never from the model.
   if (/\bgpa\b|grade point average/.test(n)) return "NOT_ESTABLISHED";
   // A lone checkbox is a consent or acknowledgement far more often than a question.
@@ -449,7 +455,7 @@ export function parseChoiceReply(
 const PLACEHOLDER_RE = /\[[^\]]*\]|\{\{|\}\}|<[^>]+>|\blorem ipsum\b|\bTODO\b/;
 const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
 
-export type WriteReply = { kind: "DRAFT"; text: string } | { kind: "UNSUPPORTED"; code: DraftClaim } | { kind: "DECLINED" } | { kind: "INVALID" };
+export type WriteReply = { kind: "DRAFT"; text: string; confidence: "high" | "medium" } | { kind: "UNSUPPORTED"; code: DraftClaim } | { kind: "DECLINED" } | { kind: "INVALID" };
 
 export function parseWriteReply(raw: string, q: AiQuestion, context: AiContext): WriteReply {
   return checkDraft(parseModelJson(raw), q, context);
@@ -491,5 +497,5 @@ function checkDraft(value: unknown, q: AiQuestion, context: AiContext): WriteRep
     return { kind: "INVALID" };
   }
   const claim = unsupportedClaim(text, evidenceOf(context), context.job);
-  return claim ? { kind: "UNSUPPORTED", code: claim } : { kind: "DRAFT", text };
+  return claim ? { kind: "UNSUPPORTED", code: claim } : { kind: "DRAFT", text, confidence: c };
 }

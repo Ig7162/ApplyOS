@@ -15,6 +15,7 @@ import {
   withPosting,
 } from "@/domain/ai-answer";
 import { reportEntry, type FillReportEntry } from "@/domain/fill-report";
+import { normalizeLabel } from "@/domain/form-field-mapping";
 import { estimateTokens } from "@/domain/ai-pacing";
 import type { AiSession } from "../ai/session";
 import type { AiTask, ProviderName } from "../ai/providers";
@@ -25,6 +26,19 @@ import type { AutomationLog } from "./types";
  * The AI pass every filler runs after its rules. It never touches the page itself: each candidate brings its own guarded
  * actions. Logs carry labels, kinds, outcomes and provider names only, never prompts or answers.
  */
+
+/** Questions about somebody else: nothing about the candidate belongs there. */
+const ABOUT_OTHERS = /\b(references?|referrer|referred by|emergency|supervisor|manager|recruiter)\b/;
+
+/** A box with no question in it: there is nothing to answer, so an optional one stays blank. */
+const OPEN_BOX = /\b(anything else|additional (information|comments?|details|notes)|other (comments?|information)|comments?)\b/;
+
+/**
+ * An optional field the rules had nothing for. The AI may answer it too (an adapter's required ones go to the user when
+ * it cannot; these are simply left blank). What may be asked at all is still aiBlockReason's.
+ */
+export const optionalForAi = (field: { required: boolean; label: string }, outcome: string | undefined): boolean =>
+  !field.required && (outcome === "SKIPPED" || outcome === "DEGRADED:NO_OPTION") && !ABOUT_OTHERS.test(normalizeLabel(field.label)) && !OPEN_BOX.test(normalizeLabel(field.label));
 
 export interface AiCandidate {
   question: AiQuestion;
@@ -39,6 +53,8 @@ export interface AiStepResult {
   answered: Set<string>;
   /** Their labels, for the review message. */
   labels: string[];
+  /** What was written per answered id, so the last check before the handoff can compare and write it once more. */
+  written: Map<string, { expected: string[]; write(): Promise<void> }>;
 }
 
 type Outcome = "AI_FILLED" | "AI_DRAFT" | "AI_DECLINED" | "AI_BLOCKED" | "AI_ERROR";
@@ -56,7 +72,7 @@ const draftMaxTokens = (n: number): number => WRITE_MAX_TOKENS + TOKENS_PER_EXTR
 type Confidence = "high" | "medium" | "low";
 /** What the model's reply says about one field. */
 type Verdict =
-  | { kind: "ANSWER"; values: string[]; confidence?: Confidence }
+  | { kind: "ANSWER"; values: string[]; confidence?: Confidence; check?: boolean }
   | { kind: "UNSUPPORTED"; code: string }
   | { kind: "DECLINED" }
   | { kind: "INVALID" };
@@ -76,7 +92,8 @@ interface Batch {
   read: (text: string, questions: AiQuestion[]) => Map<string, Verdict> | null;
 }
 
-const draftVerdict = (r: WriteReply): Verdict => (r.kind === "DRAFT" ? { kind: "ANSWER", values: [r.text] } : r);
+// A draft's confidence only decides the "Check this" mark: the gate's own confidence test is about choices.
+const draftVerdict = (r: WriteReply): Verdict => (r.kind === "DRAFT" ? { kind: "ANSWER", values: [r.text], ...(r.confidence !== "high" ? { check: true } : {}) } : r);
 
 /** Which part failed: the model call, or one of the page actions around it. */
 type Stage = "model" | "options" | "apply" | "refill";
@@ -98,6 +115,7 @@ export async function runAiStep(
   const { signal, log } = opts;
   const answered = new Set<string>();
   const labels: string[] = [];
+  const written: AiStepResult["written"] = new Map();
   const counts = { filled: 0, drafted: 0, declined: 0 };
   const report = (q: AiQuestion, outcome: Outcome, provider: ProviderName | null, code?: string, at?: { stage: Stage; step?: string }) => {
     if (outcome === "AI_DECLINED") counts.declined += 1;
@@ -117,11 +135,11 @@ export async function runAiStep(
   const pageError = (q: AiQuestion, provider: ProviderName | null, e: ActionError, stage: Stage) =>
     report(q, "AI_ERROR", provider, e.code === "TIMEOUT" ? "APPLY_TIMEOUT" : e.code, { stage, ...(e.step ? { step: e.step } : {}) });
 
-  const applied: Array<{ candidate: AiCandidate; answer: string[]; provider: ProviderName; confidence?: "high" | "medium" | "low" }> = [];
-  const tryApply = async (candidate: AiCandidate, answer: string[], provider: ProviderName, confidence?: "high" | "medium" | "low") => {
+  const applied: Array<{ candidate: AiCandidate; answer: string[]; provider: ProviderName; confidence?: "high" | "medium" | "low"; check: boolean }> = [];
+  const tryApply = async (candidate: AiCandidate, answer: string[], provider: ProviderName, confidence?: "high" | "medium" | "low", check = false) => {
     try {
       await candidate.apply(answer);
-      applied.push({ candidate, answer, provider, ...(confidence ? { confidence } : {}) });
+      applied.push({ candidate, answer, provider, ...(confidence ? { confidence } : {}), check: check || (confidence !== undefined && confidence !== "high") });
     } catch (e) {
       signal.throwIfAborted();
       if (!(e instanceof ActionError)) throw e;
@@ -183,7 +201,7 @@ export async function runAiStep(
     for (const { candidate, question } of chunk) {
       signal.throwIfAborted();
       const verdict = verdicts.get(question.id) ?? { kind: "DECLINED" };
-      if (verdict.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence);
+      if (verdict.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check);
       else if (verdict.kind === "DECLINED") report(candidate.question, "AI_DECLINED", res.provider);
       else if (verdict.kind === "UNSUPPORTED") report(candidate.question, "AI_BLOCKED", res.provider, verdict.code);
       else report(candidate.question, "AI_ERROR", res.provider, "INVALID_REPLY");
@@ -294,25 +312,26 @@ export async function runAiStep(
       }
     }
     if (lost.length > 0) now = await opts.filled(ids);
-    for (const { candidate, answer, provider, confidence } of applied) {
+    for (const { candidate, answer, provider, confidence, check } of applied) {
       const q = candidate.question;
       if (!now.has(q.id)) {
         report(q, "AI_ERROR", provider, "NOT_STUCK");
         continue;
       }
       answered.add(q.id);
+      written.set(q.id, { expected: answer, write: () => candidate.apply(answer) });
       labels.push(labelForLog(q.label));
       const draft = isTextKind(q.kind);
       counts[draft ? "drafted" : "filled"] += 1;
       report(q, draft ? "AI_DRAFT" : "AI_FILLED", provider);
-      const entry = reportEntry({ label: q.label, kind: q.kind, required: q.required, outcome: draft ? "AI_DRAFT" : "AI_FILLED", source: "ai", value: answer });
+      const entry = reportEntry({ label: q.label, kind: q.kind, required: q.required, outcome: draft ? "AI_DRAFT" : "AI_FILLED", source: "ai", value: answer, ...(check ? { flag: "check" as const } : {}) });
       opts.report?.(confidence ? { ...entry, confidence } : entry);
     }
   }
 
   const usage = ai.usage();
   log("ai.summary", { calls: usage.calls, ...counts, byProvider: Object.entries(usage.byProvider).map(([p, n]) => `${p}:${n}`) });
-  return { answered, labels };
+  return { answered, labels, written };
 }
 
 const DETAIL_MAX_CHARS = 1500;

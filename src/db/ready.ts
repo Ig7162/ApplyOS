@@ -7,7 +7,7 @@ import { getAutoSubmitAttempt } from "@/db/submissions";
 import { getLatestTailored, getTailoringState, getTailorSubject } from "@/db/tailored-resumes";
 import { applicationEvents, applications, jobPostings, type ApplicationStatus } from "@/db/schema";
 import { requiredLeft } from "@/domain/fill-report";
-import { scoreFit } from "@/domain/job-match";
+import { scoreFit, type FitResult } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { CAN_SUBMIT_KEY, SUBMIT_NOTE_KEY, submitNoteSchema, type SubmitNote } from "@/domain/submit-now";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
@@ -64,12 +64,20 @@ export async function getSubmitState(db: Db, userId: string, applicationId: stri
 export interface ReadyView extends SubmitState {
   /** Null when the job feed does not know the posting. */
   fit: number | null;
+  /** Why it scores that, most important first. */
+  fitReasons: FitResult["reasons"];
   report: RunReport | null;
   /** Only when an approved tailored version is what is on the form. */
-  tailored: { allVerified: boolean; needsLook: number; ownClaims: number } | null;
+  tailored: {
+    allVerified: boolean;
+    needsLook: number;
+    ownClaims: number;
+    /** Only the bullets whose wording differs from the profile's. */
+    changed: { where: string; original: string; text: string }[];
+  } | null;
 }
 
-async function fitFor(db: Db, userId: string, applicationId: string, now: Date): Promise<number | null> {
+async function fitFor(db: Db, userId: string, applicationId: string, now: Date): Promise<FitResult | null> {
   const copies = await db
     .select({ posting: jobPostings })
     .from(applications)
@@ -80,7 +88,7 @@ async function fitFor(db: Db, userId: string, applicationId: string, now: Date):
   const [criteria, profile] = await Promise.all([getJobCriteria(db, userId), getFitProfile(db, userId, now)]);
   if (!criteria || !profile) return null;
   const signals = jobSignalsSchema.safeParse(posting.signals);
-  return scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile).score;
+  return scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile);
 }
 
 async function tailoredBadge(db: Db, userId: string, applicationId: string): Promise<ReadyView["tailored"]> {
@@ -90,8 +98,12 @@ async function tailoredBadge(db: Db, userId: string, applicationId: string): Pro
     getTailorSubject(db, userId, applicationId),
   ]);
   if (row?.status !== "APPROVED" || !subject || (state?.resumeUsed !== "TAILORED" && state?.resumeUsed !== "SWAPPED")) return null;
-  const { allVerified, needsLook, ownClaims } = draftView(row, subject.source, subject.company).verification;
-  return { allVerified, needsLook, ownClaims };
+  const { content, verification: { allVerified, needsLook, ownClaims } } = draftView(row, subject.source, subject.company);
+  const changed = [
+    ...content.experience.map((e) => ({ where: e.company, bullets: e.bullets })),
+    ...content.projects.map((e) => ({ where: e.name, bullets: e.bullets })),
+  ].flatMap((e) => e.bullets.filter((b) => b.text !== b.original).map((b) => ({ where: e.where, original: b.original, text: b.text })));
+  return { allVerified, needsLook, ownClaims, changed };
 }
 
 export async function getReadyView(db: Db, userId: string, applicationId: string, keyring: EeoKeyring | null, now = new Date()): Promise<ReadyView | null> {
@@ -102,7 +114,7 @@ export async function getReadyView(db: Db, userId: string, applicationId: string
     getRunReport(db, userId, applicationId, keyring),
     tailoredBadge(db, userId, applicationId),
   ]);
-  return { ...state, fit, report, tailored };
+  return { ...state, fit: fit?.score ?? null, fitReasons: fit?.reasons ?? [], report, tailored };
 }
 
 export type SubmitOffer = { offer: true } | { offer: false; why: string };

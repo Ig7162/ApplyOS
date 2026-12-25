@@ -11,11 +11,13 @@ const btn = buttonClass("secondary");
  * The live picture and its toolbar. The noVNC container stays mounted through zoom and full screen changes, so the
  * connection is never dropped.
  */
-export function LiveScreen({ screenRef, view, dispatch, pill, tools, children }: {
+export function LiveScreen({ screenRef, view, dispatch, pill, waiting = null, tools, children }: {
   screenRef: RefObject<HTMLDivElement | null>;
   view: ViewState;
   dispatch: Dispatch<ViewEvent>;
   pill: Pill | null;
+  /** Shown over the empty picture until it connects. */
+  waiting?: { text: string; busy: boolean } | null;
   /** More toolbar buttons. */
   tools?: ReactNode;
   /** Below the picture (the phone keyboard). */
@@ -82,11 +84,20 @@ export function LiveScreen({ screenRef, view, dispatch, pill, tools, children }:
           {full ? "Exit full screen" : "Full screen"}
         </button>
       </div>
-      <div
-        ref={screenRef}
-        className={`w-full overflow-hidden bg-[#111] ${full ? "min-h-[50dvh] flex-1" : "aspect-[16/10] rounded-2xl border border-line-strong"}`}
-        aria-label="Live browser"
-      />
+      {/* The picture's box is noVNC's own: the waiting note lies over it and never takes clicks. */}
+      <div className={`relative w-full ${full ? "min-h-[50dvh] flex-1" : "aspect-[16/10]"}`}>
+        <div
+          ref={screenRef}
+          className={`absolute inset-0 overflow-hidden bg-[#111] ${full ? "" : "rounded-xl border border-line-strong"}`}
+          aria-label="Live browser"
+        />
+        {waiting ? (
+          <div role="status" className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-[#a1a1aa]">
+            {waiting.busy ? <span aria-hidden className="h-6 w-6 rounded-full border-2 border-[#3f3f46] border-t-[#a5b4fc] motion-safe:animate-spin" /> : null}
+            {waiting.text}
+          </div>
+        ) : null}
+      </div>
       {children}
     </div>
   );

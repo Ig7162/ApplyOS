@@ -73,6 +73,8 @@ import type { RunSignal } from "@/queue/signals";
 
 export interface BrowserHandle {
   page(): Promise<PageLike>;
+  /** Set once `page()` resolved. `page()` then always speaks to the current tab. */
+  tabs?: import("../automation/tabs").Tabs | undefined;
   /** Disconnects from CDP only; the container is torn down separately. */
   close(): Promise<void>;
 }
@@ -798,6 +800,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       ...(workday ? { workday } : {}),
       ...(coverLetter ? { coverLetter } : {}),
       onDescription,
+      note: (label) => timeline.step("PAGE", { label }),
+      ...(browser.tabs ? { tabs: browser.tabs } : {}),
     });
     for (;;) {
       // Raced against the abort: a filler stuck outside Playwright (or on a hung page) must not keep the run open.

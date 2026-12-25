@@ -7,7 +7,7 @@ import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSo
 import { exactOptionIndex, findLearned, type LearnedHit } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
-import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
+import { aiReviewDetail, optionalForAi, runAiStep, type AiCandidate } from "./ai-step";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
 import { detectCaptcha } from "./detect";
 import { intentLabels } from "../ai/intent";
@@ -27,6 +27,7 @@ import {
 import { boundedWait } from "./greenhouse/settle";
 import { GREENHOUSE_DESCRIPTION, readJobDescription } from "./job-description";
 import { withValues } from "./recheck";
+import { expectedOf, finalCheck, type Redo } from "./self-check";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
 
@@ -701,12 +702,14 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       }
       cover.done();
 
+      const aiRedo = new Map<string, Redo>();
       // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
       let aiDetail: string | undefined;
       if (ai) {
         const aiEligible = new Set(["NEEDS_HUMAN_MAPPER", "DEGRADED:NO_OPTION"]);
-        const candidates = [...needHuman.values()].flatMap((f): AiCandidate[] => {
-          if (!aiEligible.has(outcomes.get(f.selector)?.outcome ?? "")) return [];
+        const optional = fields.filter((f) => !f.filled && optionalForAi(f, outcomes.get(f.selector)?.outcome));
+        const candidates = [...needHuman.values(), ...optional].flatMap((f): AiCandidate[] => {
+          if (f.required && !aiEligible.has(outcomes.get(f.selector)?.outcome ?? "")) return [];
           if (f.kind !== "text" && f.kind !== "textarea" && f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
           if (eeoFields.has(f.selector)) return [];
           const kind = f.kind;
@@ -746,9 +749,31 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             needHuman.delete(id);
             outcomes.set(id, { outcome: "AI_ANSWERED" });
           }
+          for (const [id, w] of result.written) aiRedo.set(id, w);
           aiDetail = aiReviewDetail(result.labels);
         }
         yield { kind: "CONTINUE" };
+      }
+
+      // ---- self-check: everything written still holds its answer, or it is the user's ----
+      const redo = new Map<string, Redo>(aiRedo);
+      for (const [key, { field, result }] of filledNow) {
+        if (outcomes.get(key)?.outcome !== "FILLED") continue;
+        // A suggestion or a ranked pick reads back worded the site's way: only "is it still there" can be checked.
+        const exact = result.kind === "VALUE" && !result.suggest && !result.pick && !result.choose;
+        redo.set(key, { expected: exact ? expectedOf(result.value) : undefined, write: () => applyValue(field, result) });
+      }
+      const unstuck = await finalCheck(redo, {
+        page,
+        signal,
+        log,
+        read: async () => (await readFormFields(page, false)).map((r) => ({ ...r, key: r.selector })),
+      });
+      for (const selector of unstuck) {
+        const field = fields.find((f) => f.selector === selector);
+        if (!field) continue;
+        outcomes.set(selector, { outcome: "DEGRADED:NOT_STUCK" });
+        flagHuman(field);
       }
 
       /** What the review screen says about one field. */

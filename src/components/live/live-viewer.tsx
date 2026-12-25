@@ -2,6 +2,7 @@
 
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { failureWording } from "@/domain/failure-wording";
+import Link from "next/link";
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import type RFBType from "@novnc/novnc";
@@ -16,23 +17,24 @@ import { PasteText } from "@/components/live/paste-text";
 import { RemoteKeyboard } from "@/components/live/remote-keyboard";
 import { RunTheater } from "@/components/live/run-theater";
 import { RunTimelinePanel } from "@/components/live/run-timeline";
+import { useRunSteps } from "@/components/live/run-steps";
 import { Badge, badgeVariantFor, type BadgeStatus } from "@/components/ui/badge";
 import { buttonClass } from "@/components/ui/button";
+import { cardClass } from "@/components/ui/card";
+import { menuItemClass, RowMenu } from "@/components/ui/row-menu";
 import { TabSection, Tabs } from "@/components/ui/tabs";
-import { canDisconnect, cancelButton, dropConnection, handoffLine } from "@/lib/live-controls";
+import { canDisconnect, cancelButton, dropConnection, handoffLine, leadAction } from "@/lib/live-controls";
 import { isLiveStatus, reconnectDelayMs, shouldAutoConnect, type LiveConn } from "@/lib/live-reconnect";
 import { connectionPill, INITIAL_VIEW, viewReducer, zoomSettings } from "@/lib/live-view-state";
 
 const TERMINAL = new Set(["SUBMITTED", "FAILED"]);
 const btn = buttonClass("secondary");
-const primaryBtn = buttonClass("primary");
 const VIEWS = [
   { id: "browser", label: "Live browser" },
-  { id: "theater", label: "Theater" },
-  { id: "timeline", label: "Timeline" },
+  { id: "theater", label: "Highlights" },
 ];
 /** The first tab is the one that opens. */
-const DEMO_VIEWS = [...VIEWS].sort((a, b) => Number(b.id === "theater") - Number(a.id === "theater"));
+const DEMO_VIEWS = [...VIEWS].reverse();
 const STATUS_LABEL: Record<string, string> = { QUEUED: "Queued", RUNNING: "Running", AWAITING_HUMAN: "Needs you", SUBMITTED: "Submitted", FAILED: "Failed" };
 
 const REASONS: Record<string, string> = {
@@ -43,18 +45,52 @@ const REASONS: Record<string, string> = {
   FINAL_REVIEW: "Review the application and submit it yourself.",
 };
 
+const PAUSED: Record<string, string> = {
+  CAPTCHA: "Paused: solve the CAPTCHA",
+  LOGIN_REQUIRED: "Paused: the site wants you to sign in",
+  WORKDAY_ACCOUNT: "Paused: a Workday account is needed",
+  UNKNOWN_FIELD: "Paused: the form has a question for you",
+  FINAL_REVIEW: "Ready for your review",
+};
+
+/** Fixed to the bottom of a phone screen; part of its card from `sm` up. */
+const BAR =
+  "flex flex-wrap items-center gap-2 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-40 max-sm:flex-nowrap max-sm:border-t max-sm:border-line max-sm:bg-card max-sm:p-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]";
+
+/** "12/15 fields", from the newest step that counted them. */
+function FieldProgress() {
+  const counts = useRunSteps().steps.findLast((s) => s.counts)?.counts;
+  if (!counts || counts.total === 0) return null;
+  return <span>{Math.min(counts.total, counts.filled + counts.ai + (counts.you ?? 0))}/{counts.total} fields</span>;
+}
+
 const EXHAUSTED = "Could not reach the live view. Click Reconnect to try again.";
 const UNEXPECTED_CLOSE = "Connection closed by the server (the run may have changed state).";
 
-export function LiveViewer({ applicationId, initial, preparedAction, demo, needs }: {
+export function LiveViewer({ applicationId, initial, demo, header, task, inline = false, prepared, preparedAction, preparedMenu, evidence, retry, submitted, support }: {
   applicationId: string;
   initial: LiveStatus;
-  /** "Open & finish" for a prepared application, shown in the phone's action bar. */
-  preparedAction?: ReactNode;
-  /** Demo mode: the live browser shows real data, so Theater is the view that opens. */
+  /** Demo mode: the live browser shows real data, so Highlights is the view that opens. */
   demo?: boolean;
-  /** What needs the user, shown between the status and the views. */
-  needs?: ReactNode;
+  header?: { company: string; role: string; ats: string | null };
+  /** What needs the user (answer boxes, the Workday question), shown in the task card. */
+  task?: ReactNode;
+  /** The task card has answer boxes, so the browser is the fallback. */
+  inline?: boolean;
+  /** What a prepared application still needs. */
+  prepared?: ReactNode;
+  /** "Open & finish" for a prepared application. */
+  preparedAction?: ReactNode;
+  /** Overflow entries for a prepared application (Discard). */
+  preparedMenu?: ReactNode;
+  /** Proof of a press of Submit, if there was one. */
+  evidence?: ReactNode;
+  /** The Retry form of a failed run. */
+  retry?: ReactNode;
+  /** What follows a submitted application (the outcome tracker). */
+  submitted?: ReactNode;
+  /** "Copy details for support", kept in the overflow menu. */
+  support?: ReactNode;
 }) {
   const router = useRouter();
   const screen = useRef<HTMLDivElement>(null);
@@ -355,112 +391,186 @@ export function LiveViewer({ applicationId, initial, preparedAction, demo, needs
   const cancel = cancelButton({ status: status.status, cancelling: cancelSent || status.cancelRequested === true });
   // A prepared application has no browser: no run controls and no empty viewer, only its history and "Open & finish".
   const parked = status.status === "FAILED" && status.failureCode === "PREPARED";
+  const failed = status.status === "FAILED" && !parked;
   const controlling = awaiting && conn === "connected" && scope === "CONTROL";
   const sendKey = (keysym: number) => rfb.current?.sendKey(keysym, null);
+  const reason = status.humanActionReason;
+  const lead = leadAction({ reason, controlling, requiredLeft: status.requiredLeft ?? null, inline });
+  const leadClass = buttonClass(lead.primary ? "primary" : "secondary", "whitespace-nowrap max-sm:flex-1");
+  const takeControlOff = busy || conn === "connecting";
+
+  const takeControl = (className: string) => (
+    <button type="button" className={className} disabled={takeControlOff} onClick={() => userConnect("CONTROL")}>Take control</button>
+  );
+  const resumeButton = (className: string) => (
+    <button type="button" className={className} disabled={busy} onClick={resume}>I&apos;m done, resume</button>
+  );
+  const others = [
+    { id: "control", show: awaiting && !controlling && lead.action !== "control", node: takeControl },
+    { id: "resume", show: awaiting && lead.action !== "resume", node: resumeButton },
+  ].filter((o) => o.show);
+  const cancelItem = live ? (
+    <button type="button" className={`${menuItemClass} text-danger-ink disabled:opacity-60`} disabled={cancel.disabled} onClick={cancelRun}>{cancel.label}</button>
+  ) : null;
+  const menu = (items: ReactNode, bar = false) =>
+    items || support ? (
+      <RowMenu label="More actions" bar={bar}>
+        {items}
+        {support}
+      </RowMenu>
+    ) : null;
+
+  const pill = parked ? (
+    <Badge variant="prepared">Prepared</Badge>
+  ) : (
+    <Badge variant={badgeVariantFor(status.status as BadgeStatus)}>{STATUS_LABEL[status.status] ?? status.status}</Badge>
+  );
+  const note = message ? <p role="status" className="text-sm text-muted">{message}</p> : null;
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-3 text-sm">
-        {status.failureCode === "PREPARED" ? (
-          <Badge variant="prepared">Prepared — ready for you</Badge>
-        ) : (
-          <Badge variant={badgeVariantFor(status.status as BadgeStatus)}>{STATUS_LABEL[status.status] ?? status.status}</Badge>
-        )}
-        {awaiting ? (
-          <span>
-            {handoffLine({
-              reason: status.humanActionReason,
-              detail: status.humanActionDetail,
-              fallback: REASONS[status.humanActionReason ?? ""] ?? "Waiting for you.",
-              requiredLeft: status.requiredLeft ?? null,
-            })}
-          </span>
-        ) : null}
-        {status.status === "FAILED" && status.failureCode !== "PREPARED" ? <span>Failed: {status.failureCode === "SUBMIT_UNKNOWN" ? SUBMIT_UNKNOWN_MESSAGE : failureWording(status.failureCode ?? "unknown")}</span> : null}
-      </div>
-
-      {parked ? needs : null}
-
-      {/* On a phone this is a bar fixed to the bottom of the screen; the page leaves room for it. */}
-      {parked ? (
-        <>
-          {preparedAction ? (
-            <div className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-card p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:hidden">{preparedAction}</div>
+      {/* Clear of the floating bell at the top right. */}
+      <header className="flex items-start justify-between gap-3 md:pr-12">
+        <div className="min-w-0">
+          {header ? (
+            <h1 className="break-words text-xl font-semibold">
+              {header.company} <span className="font-normal text-muted">· {header.role}</span>
+            </h1>
           ) : null}
-          <RunTimelinePanel />
-        </>
-      ) : null}
-      {parked ? null : (
-      <>
-      {/* Run controls exist only while there is a run to control. */}
-      {live || preparedAction ? (
-        <div
-          role="group"
-          aria-label="Run actions"
-          className="flex flex-wrap gap-2 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-40 max-sm:border-t max-sm:border-line max-sm:bg-card max-sm:p-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] max-sm:*:flex-1"
-        >
-          {preparedAction ? <div className="sm:hidden">{preparedAction}</div> : null}
-          {live ? (
-            <>
-              <button type="button" className={primaryBtn} disabled={!awaiting || busy || conn === "connecting"} onClick={() => userConnect("CONTROL")}>
-                Take control
-              </button>
-              <button type="button" className={btn} disabled={!awaiting || busy} onClick={resume}>
-                I&apos;m done, resume
-              </button>
-              <button type="button" className={btn} disabled={cancel.disabled} onClick={cancelRun}>
-                {cancel.label}
-              </button>
-            </>
-          ) : null}
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-muted">
+            {pill}
+            {header?.ats ? <span>{header.ats}</span> : null}
+            <FieldProgress />
+          </p>
         </div>
+        {/* One overflow menu per state: while waiting or prepared it sits with the card's buttons. */}
+        {awaiting || parked ? null : menu(cancelItem)}
+      </header>
+
+      {awaiting ? (
+        <section aria-labelledby="task-title" className={`${cardClass} flex flex-col gap-4 border-warn-solid/50`}>
+          <div>
+            <h2 id="task-title" className="text-base font-semibold text-warn-ink">{PAUSED[reason ?? ""] ?? "Waiting for you"}</h2>
+            <p className="mt-1 break-words text-sm text-muted">
+              {handoffLine({ reason, detail: status.humanActionDetail, fallback: REASONS[reason ?? ""] ?? "Waiting for you.", requiredLeft: status.requiredLeft ?? null })}
+            </p>
+          </div>
+          {task}
+          <div role="group" aria-label="Run actions" className={BAR}>
+            {lead.action === "submit" ? (
+              <Link href={`/applications/${applicationId}/ready`} className={leadClass}>Review &amp; submit</Link>
+            ) : lead.action === "resume" ? (
+              resumeButton(leadClass)
+            ) : lead.action === "control" ? (
+              takeControl(leadClass)
+            ) : (
+              <span className="flex-1 sm:hidden" />
+            )}
+            {others.map((o) => <span key={o.id} className="max-sm:hidden">{o.node(btn)}</span>)}
+            <span className="sm:ml-auto">
+              {menu(
+                <>
+                  {others.map((o) => <span key={o.id} className="sm:hidden">{o.node(`${menuItemClass} disabled:opacity-60`)}</span>)}
+                  {cancelItem}
+                </>,
+                true,
+              )}
+            </span>
+          </div>
+          {note}
+        </section>
       ) : null}
 
-      {message ? <p role="status" className="text-sm text-muted">{message}</p> : null}
-
-      {needs}
-
-      {/* Every view stays mounted, so switching never drops the live connection. */}
-      <Tabs label="Run views" tabs={demo ? DEMO_VIEWS : VIEWS}>
-        <TabSection tab="browser" className="flex flex-col gap-3 pt-4">
-          <div className="flex flex-wrap gap-2">
-            {live ? (
-            <button type="button" className={btn} disabled={busy || conn === "connecting"} onClick={() => userConnect("VIEW")}>
-              {conn === "connected" ? "Reconnect (view)" : "Watch"}
-            </button>
-            ) : null}
-            {canDisconnect(conn, autoPending) ? (
-              <button type="button" className={btn} onClick={userDisconnect}>Disconnect</button>
-            ) : null}
+      {parked ? (
+        <section aria-labelledby="prepared-title" className={`${cardClass} flex flex-col gap-4`}>
+          <div>
+            <h2 id="prepared-title" className="text-base font-semibold">The form is saved for you</h2>
+            <p className="mt-1 text-sm text-muted">Open it to refill the form, then finish and submit.</p>
           </div>
-          {demo ? (
-            <p role="alert" className="rounded-xl bg-warn px-4 py-3 text-sm font-semibold text-warn-ink">
-              Demo mode: the live browser shows real data — use Theater view
-            </p>
+          {prepared}
+          {task}
+          {preparedAction ? (
+            <div role="group" aria-label="Prepared actions" className={BAR}>
+              <div className="max-sm:flex-1">{preparedAction}</div>
+              <span className="sm:ml-auto">{menu(preparedMenu, true)}</span>
+            </div>
           ) : null}
-          <LiveScreen
-            screenRef={screen}
-            view={view}
-            dispatch={dispatch}
-            pill={live ? connectionPill({ conn, retrying: autoPending, wasConnected, scope }) : null}
-            tools={controlling ? <PasteText send={sendKey} /> : null}
-          >
-            {controlling ? <RemoteKeyboard send={sendKey} /> : null}
-          </LiveScreen>
-          {live ? (
-            <p className="text-xs text-muted">
-              Automation pauses while you act, and CAPTCHAs are never solved for you. Click “I&apos;m done, resume” when finished.
-            </p>
-          ) : null}
-        </TabSection>
-        <TabSection tab="theater" className="pt-4">
-          <RunTheater />
-        </TabSection>
-        <TabSection tab="timeline" className="pt-4">
+        </section>
+      ) : null}
+
+      {failed ? (
+        <section aria-labelledby="failed-title" className={`${cardClass} flex flex-col gap-3 border-danger-solid/40`}>
+          <h2 id="failed-title" className="text-base font-semibold text-danger-ink">
+            {status.failureCode === "CANCELLED" ? "This run was cancelled" : status.failureCode === "SUBMIT_UNKNOWN" ? "Check before you retry" : "This run didn't finish"}
+          </h2>
+          <p role="alert" className="text-sm">
+            {status.failureCode === "SUBMIT_UNKNOWN" ? SUBMIT_UNKNOWN_MESSAGE : `${failureWording(status.failureCode ?? "unknown")}.`}
+          </p>
+          {retry}
+        </section>
+      ) : null}
+
+      {status.status === "QUEUED" ? (
+        <section className={cardClass}>
+          <h2 className="text-base font-semibold">Waiting its turn</h2>
+          <p className="mt-1 text-sm text-muted">It starts by itself. The browser and timeline appear here once it does.</p>
+        </section>
+      ) : null}
+
+      {status.status === "SUBMITTED" ? submitted : null}
+      {evidence}
+
+      {!awaiting && note}
+
+      {live ? (
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+          {/* Every view stays mounted, so switching never drops the live connection. */}
+          <div className="min-w-0">
+            <Tabs label="Run views" tabs={demo ? DEMO_VIEWS : VIEWS}>
+              <TabSection tab="browser" className="flex flex-col gap-3 pt-3">
+                {demo ? (
+                  <p role="alert" className="rounded-xl bg-warn px-4 py-3 text-sm font-semibold text-warn-ink">
+                    Demo mode: the live browser shows real data — use the Highlights view
+                  </p>
+                ) : null}
+                <LiveScreen
+                  screenRef={screen}
+                  view={view}
+                  dispatch={dispatch}
+                  // Until it connects, the note over the picture says so.
+                  pill={conn === "connected" ? connectionPill({ conn, retrying: autoPending, wasConnected, scope }) : null}
+                  waiting={
+                    conn === "connected"
+                      ? null
+                      : autoPending || conn === "connecting" || conn === "idle"
+                        ? { text: wasConnected ? "Reconnecting to the browser…" : "Connecting to the browser…", busy: true }
+                        : { text: "Not connected. Press Watch to connect again.", busy: false }
+                  }
+                  tools={
+                    <>
+                      {controlling ? <PasteText send={sendKey} /> : null}
+                      {conn === "connected" || conn === "connecting" || autoPending ? null : (
+                        <button type="button" className={btn} disabled={busy} onClick={() => userConnect("VIEW")}>Watch</button>
+                      )}
+                      {canDisconnect(conn, autoPending) ? <button type="button" className={buttonClass("ghost")} onClick={userDisconnect}>Disconnect</button> : null}
+                    </>
+                  }
+                >
+                  {controlling ? <RemoteKeyboard send={sendKey} /> : null}
+                </LiveScreen>
+                <p className="text-xs text-faint">
+                  {awaiting ? "Automation pauses while you act. CAPTCHAs are never solved for you." : "You can watch. Control is yours when the run needs you."}
+                </p>
+              </TabSection>
+              <TabSection tab="theater" className="pt-3">
+                <RunTheater />
+              </TabSection>
+            </Tabs>
+          </div>
           <RunTimelinePanel />
-        </TabSection>
-      </Tabs>
-      </>
+        </div>
+      ) : status.status === "QUEUED" ? null : (
+        <RunTimelinePanel />
       )}
     </div>
   );

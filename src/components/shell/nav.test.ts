@@ -14,6 +14,7 @@ describe("app shell", () => {
     expect(hasShell("/login")).toBe(false);
     expect(hasShell("/review")).toBe(true);
     expect(hasOwnBottomBar("/applications/abc/live")).toBe(true);
+    expect(hasOwnBottomBar("/applications/abc/ready")).toBe(true);
     expect(hasOwnBottomBar("/review/batch")).toBe(true);
     expect(hasOwnBottomBar("/applications")).toBe(false);
   });

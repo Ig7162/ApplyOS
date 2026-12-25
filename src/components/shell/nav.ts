@@ -32,7 +32,7 @@ export const activeSection = (pathname: string): SectionId | null =>
 export const hasShell = (pathname: string): boolean => !["/", "/login", "/signup"].includes(pathname);
 
 /** Pages with their own bottom action bar on a phone: the tab bar is not stacked under it. */
-export const hasOwnBottomBar = (pathname: string): boolean => pathname === "/review/batch" || /^\/applications\/[^/]+\/live$/.test(pathname);
+export const hasOwnBottomBar = (pathname: string): boolean => pathname === "/review/batch" || /^\/applications\/[^/]+\/(live|ready)$/.test(pathname);
 
 /** Whether the sidebar's More group holds the page being shown. */
 export const isUnderMore = (pathname: string): boolean =>

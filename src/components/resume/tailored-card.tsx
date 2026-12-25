@@ -101,8 +101,8 @@ export function TailoredCard(props: TailoredCardProps) {
   return (
     <FeatureCard
       collapsible
-      // Open when there is something to do or watch.
-      defaultOpen={phase === "ready" || phase === "failed" || phase === "writing"}
+      // Collapsed unless there is something to watch or a failure; the badge says when it waits for approval.
+      defaultOpen={phase === "failed" || phase === "writing"}
       id="tailored-resume"
       title="Tailored resume"
       badge={<Badge variant={BADGE[phase]}>{PHASE_LABELS[phase]}</Badge>}

@@ -15,6 +15,8 @@ protected() {
     src/lib/github* | src/lib/improvement-* | src/lib/logger.ts | src/lib/storage*) return 0 ;;
     # What may be sent to the classifier and matcher, and what a failure snapshot may keep.
     src/domain/question-intent* | src/domain/option-equivalence* | *failure-snapshot* | src/worker/ai/intent*) return 0 ;;
+    # What the filler may click, type into or follow.
+    src/worker/automation/generic/clicks* | src/worker/automation/generic/actions* | src/worker/automation/generic/widgets* | src/worker/automation/tabs*) return 0 ;;
     docs/self-improving.md) return 0 ;;
     *) return 1 ;;
   esac

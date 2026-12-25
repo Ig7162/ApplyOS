@@ -18,6 +18,16 @@ export function OpenPreparedForm({ id, variant = "primary" }: { id: string; vari
   );
 }
 
+/** "Discard" as an overflow menu entry. */
+export function DiscardPreparedItem({ id, className }: { id: string; className: string }) {
+  return (
+    <form action={discardPreparedAction}>
+      <input type="hidden" name="id" value={id} />
+      <button type="submit" className={className}>Discard</button>
+    </form>
+  );
+}
+
 export function PreparedActions({ id, variant = "primary" }: { id: string; variant?: "primary" | "secondary" }) {
   return (
     <div className="flex items-center gap-3">

@@ -2,6 +2,7 @@ import type { RunReport } from "@/db/run-reports";
 import { formatReportCounts, requiredLeft, reviewSections, type FillReportEntry } from "@/domain/fill-report";
 import { ChangeControl } from "./change-control";
 import { CopyButton } from "./copy-button";
+import { CheckChip } from "./check-chip";
 import { inlineFix } from "@/domain/inline-fix";
 import { BUSY_NOTE, FAILED_NOTE, InlineFixForm } from "./inline-fix";
 
@@ -36,7 +37,7 @@ function Section({ title, entries, children, danger, collapsed }: { title: strin
     <section aria-label={title} className="flex flex-col gap-2 text-sm">
       {collapsed ? (
         // Opens by itself once an inline fix lands here, so the result is seen.
-        <details open={entries.some((e) => e.fix) || undefined}>
+        <details open={entries.some((e) => e.fix || e.flag) || undefined}>
           <summary className={`${heading} cursor-pointer py-3`}>{title} ({entries.length})</summary>
           {items}
         </details>
@@ -52,7 +53,7 @@ function Section({ title, entries, children, danger, collapsed }: { title: strin
 
 /** What the run filled, to read before pressing Submit. Server-rendered from an owner-scoped load. */
 export function ReviewPanel({
-  report, awaiting, submitted = false, fix, bare = false,
+  report, awaiting, submitted = false, fix, bare = false, only,
 }: {
   report: RunReport | null;
   awaiting: boolean;
@@ -61,6 +62,8 @@ export function ReviewPanel({
   fix?: { applicationId: string; prepared: boolean } | undefined;
   /** Inside a card that already has the title and counts. */
   bare?: boolean;
+  /** The live page splits the panel: what needs the user sits in the task card, the rest below. */
+  only?: "needs" | "rest";
 }) {
   const all = report?.readable ? [...report.view.needsYou, ...report.view.ai, ...report.view.filled, ...report.view.autoAck, ...report.view.skipped] : [];
   // Saving for later needs the key; filling a live form does not.
@@ -76,17 +79,18 @@ export function ReviewPanel({
           <p className="text-sm font-medium">{formatReportCounts(report.readable ? report.view.counts : report.counts, submitted)}</p>
         </div>
       )}
-      {done ? <p role="status" className="text-sm font-medium text-link">All required fields are filled — review and press Submit yourself.</p> : null}
+      {done && only !== "rest" ? <p role="status" className="text-sm font-medium text-link">All required fields are filled — review and press Submit yourself.</p> : null}
       {!report.readable || !sections ? (
         <p className="text-sm text-danger-ink">The saved details can&apos;t be read (the encryption key changed or is missing). Check the form itself.</p>
       ) : (
         <>
-          {submitted && report.valuesStored ? null : (
+          {only === "rest" || (report.valuesStored && (only === "needs" || !awaiting)) ? null : (
             <p className={muted}>
-              {submitted ? "" : "Updates every few seconds while the run is waiting for you."}
+              {awaiting && only !== "needs" ? "Updates every few seconds while the run is waiting for you." : ""}
               {report.valuesStored ? "" : " Answers were not saved because no encryption key is set."}
             </p>
           )}
+          {only === "rest" ? null : (
           <Section title={submitted ? "Left blank" : "Needs you"} entries={sections.needsYou} danger={!submitted}>
             {(e) => {
               const input = offer ? inlineFix(e, all) : null;
@@ -101,7 +105,7 @@ export function ReviewPanel({
                     </span>
                   </p>
                   {offer && input ? (
-                    <InlineFixForm applicationId={offer.applicationId} label={e.label} fix={input} prepared={offer.prepared} {...(last ? { last } : {})} />
+                    <InlineFixForm applicationId={offer.applicationId} primary={only === "needs" && e.label === sections.needsYou.find((x) => inlineFix(x, all))?.label} label={e.label} fix={input} prepared={offer.prepared} {...(last ? { last } : {})} />
                   ) : offer && e.required ? (
                     <>
                       {last ? <p className="text-sm text-danger-ink">{last === "BUSY" ? BUSY_NOTE : FAILED_NOTE}</p> : null}
@@ -112,10 +116,13 @@ export function ReviewPanel({
               );
             }}
           </Section>
+          )}
+          {only === "needs" ? null : (
+          <>
           <Section title={submitted ? "AI wrote these" : "AI wrote these — read before submitting"} entries={report.view.ai}>
             {(e) => (
               <>
-                <p className="font-medium">{e.label}</p>
+                <p className="font-medium">{e.label} <CheckChip entry={e} /></p>
                 {e.value ? (
                   <>
                     <p className="whitespace-pre-wrap break-words">{e.value}</p>
@@ -140,7 +147,7 @@ export function ReviewPanel({
             {(e) => (
               <>
               <p className="break-words">
-                <span className="font-medium">{e.label}</span> → {e.value ?? <span className={muted}>(value not shown)</span>}
+                <span className="font-medium">{e.label}</span> <CheckChip entry={e} /> → {e.value ?? <span className={muted}>(value not shown)</span>}
                 {e.fix?.state === "FILLED" ? <span className="text-link"> · Filled ✓</span> : null}
                 {e.fix?.state === "SAVED" ? <span className="text-link"> · Saved ✓, goes in when you open it</span> : null}
                 {SOURCES[e.source] ? <span className={muted}> · {SOURCES[e.source]}</span> : null}
@@ -152,6 +159,8 @@ export function ReviewPanel({
           <Section title="Skipped (optional)" entries={sections.skipped} collapsed>
             {(e) => <p>{e.label}</p>}
           </Section>
+          </>
+          )}
         </>
       )}
     </section>

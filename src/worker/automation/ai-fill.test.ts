@@ -4,6 +4,7 @@ import { buildAiContext, knownFacts } from "@/domain/ai-answer";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { createAiRuntime, type AiSession } from "../ai/session";
 import { aiEnv, completion, fakeClock, fakeCounters, fakeFetch, type SentRequest } from "../ai/test-fakes";
+import { optionalForAi, runAiStep } from "./ai-step";
 import { createAshbyFiller } from "./ashby-filler";
 import { createFakeAshbyPage, essay, radioField, resumeField, textField, yesNoField } from "./fake-ashby-page";
 import { createFakeGreenhousePage, type FakeFieldSpec } from "./fake-greenhouse-page";
@@ -179,5 +180,34 @@ describe("Ashby with the AI step", () => {
     expect(fake.question(CONSENT).querySelectorAll('button[aria-pressed="true"]')).toHaveLength(0);
     expect(r.handoffs.map((h) => h.reason)).toEqual(["UNKNOWN_FIELD", "FINAL_REVIEW"]);
     expectPrivate(sent, r.logged);
+  });
+});
+
+describe("fill and flag", () => {
+  it("flags a medium answer to check, not a high one", async () => {
+    const written: Record<string, string[]> = {};
+    const { ai } = makeAi((r) => {
+      const qs = (JSON.parse(r.body.messages[1]!.content.replace(/^DATA:\n/, "")) as { questions: Array<{ id: string; options: string[] }> }).questions;
+      return completion(JSON.stringify({ answers: qs.map((q, i) => ({ id: q.id, answer: q.options[0], confidence: i === 0 ? "medium" : "high", reason: "r" })) }));
+    });
+    const flags: Array<[string, string | undefined]> = [];
+    const result = await runAiStep(
+      ai,
+      ["Which team suits you?", "Which schedule suits you?"].map((label) => ({
+        question: { id: label, label, kind: "radio" as const, required: false, multi: false, options: ["One", "Two"] },
+        apply: async (answer: string[]) => void (written[label] = answer),
+      })),
+      { signal: new AbortController().signal, log: () => undefined, filled: async (ids) => new Set(ids), report: (e) => void flags.push([e.label, e.flag]) },
+    );
+    expect(flags).toEqual([["Which team suits you?", "check"], ["Which schedule suits you?", undefined]]);
+    expect([...result.written.keys()]).toEqual(Object.keys(written));
+  });
+
+  it("offers an optional field only when it is safe to leave a mistake in it", () => {
+    const optional = (label: string, outcome = "SKIPPED", required = false) => optionalForAi({ label, required }, outcome);
+    expect(optional("Favorite color")).toBe(true);
+    expect(optional("Favorite color", "FILLED")).toBe(false);
+    expect(optional("Favorite color", "SKIPPED", true)).toBe(false);
+    expect(optional("Anything else you would like to share?")).toBe(false);
   });
 });

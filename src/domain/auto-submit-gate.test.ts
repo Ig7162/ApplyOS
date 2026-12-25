@@ -24,6 +24,7 @@ describe("gate", () => {
   });
 
   it.each<[string, Partial<GateInput>, RegExp]>([
+    ["flagged to check", withEntries(entry({ label: "Team", source: "ai", outcome: "AI_FILLED", flag: "check" })), /Check these: Team/],
     ["setting off", { settings: { ...base.settings, enabled: false } }, /is off/],
     ["pressed before", { alreadyPressed: true }, /already pressed Submit/],
     ["human touched", { humanTouched: true }, /You helped/],

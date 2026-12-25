@@ -33,7 +33,7 @@ export const autoSubmitSettingsSchema = z.object({
 /** Shown in the settings and documented in CLAUDE.md. */
 export const NEVER_AUTO_SUBMITTED: readonly string[] = [
   "Applications where a required field is empty, failed to fill or was left for you",
-  "Choices the AI was not highly confident about",
+  "Choices the AI was not highly confident about, and any answer marked Check this",
   "AI-written essays, if you turn them off",
   "Answers the second AI check did not approve, or could not check",
   "Pages with a CAPTCHA, a sign-in or a validation error",
@@ -188,7 +188,9 @@ export function gateReasons(input: GateInput): string[] {
   if (input.submittedToday >= settings.dailyCap) reasons.push(`Today's limit of ${settings.dailyCap} automatic submissions is reached`);
   reasons.push(...formReasons(entries, page));
 
-  const unsure = entries.filter((e) => e.outcome === "AI_FILLED" && e.confidence !== "high").map((e) => e.label);
+  const toCheck = entries.filter((e) => e.flag === "check").map((e) => e.label);
+  if (toCheck.length > 0) reasons.push(`Check these: ${names(toCheck)}`);
+  const unsure = entries.filter((e) => e.outcome === "AI_FILLED" && e.confidence !== "high" && e.flag !== "check").map((e) => e.label);
   if (unsure.length > 0) reasons.push(`The AI wasn't sure about: ${names(unsure)}`);
   // Answers reached by classifying a new wording, or by matching an option worded differently, wait for a human look.
   const inferred = entries.filter((e) => FILLED.has(e.outcome) && (e.intent === true || e.matched === "equivalence")).map((e) => e.label);

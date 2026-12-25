@@ -103,7 +103,7 @@ async function ReviewContent() {
         actions={
           <>
             <Link href="/applications" className={buttonClass("ghost")}>Add a job link</Link>
-            {batch > 0 ? <Link href="/review/batch" className={buttonClass("primary")}>Review all {batch}</Link> : null}
+            {batch > 0 ? <Link href="/review/batch" className={buttonClass("primary")}>Review {batch} filled {batch === 1 ? "form" : "forms"}</Link> : null}
           </>
         }
       />

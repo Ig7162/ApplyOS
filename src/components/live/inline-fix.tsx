@@ -14,7 +14,7 @@ const POLLS = 20;
 export const CHANGE_FAILED_NOTE = "Couldn't change it — check this field in the browser";
 
 /** The answer box for one "Needs you" field, or for changing an answer (`change`, starting from `initial`). */
-export function InlineFixForm({ applicationId, label, fix, prepared, last, initial, change = false, onDone }: {
+export function InlineFixForm({ applicationId, label, fix, prepared, last, initial, change = false, onDone, primary = false }: {
   applicationId: string;
   label: string;
   fix: InlineFix;
@@ -23,6 +23,8 @@ export function InlineFixForm({ applicationId, label, fix, prepared, last, initi
   initial?: string[];
   change?: boolean;
   onDone?: () => void;
+  /** The main action of the card it sits in. */
+  primary?: boolean;
 }) {
   const router = useRouter();
   const [values, setValues] = useState<string[]>(initial ?? []);
@@ -88,7 +90,7 @@ export function InlineFixForm({ applicationId, label, fix, prepared, last, initi
           ))}
         </fieldset>
       )}
-      <Button type="submit" disabled={sending || !values.some((v) => v.trim() !== "")} className="self-start">
+      <Button type="submit" variant={primary ? "primary" : "secondary"} disabled={sending || !values.some((v) => v.trim() !== "")} className="self-start">
         {sending ? (prepared ? "Saving…" : "Filling…") : prepared ? "Save answer" : change ? "Change it" : "Fill it in"}
       </Button>
       {shown ? <p role="alert" className="text-sm text-danger-ink">{shown}</p> : null}
