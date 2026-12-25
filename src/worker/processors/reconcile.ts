@@ -74,6 +74,12 @@ export function decideReconcile(
 
   // 2. Containers
   for (const c of containers) {
+    // A look-only form read (worker/xray) has no application id; its own job removes it, the deadline is the backstop.
+    if (c.kind === "look") {
+      const done = c.state === "exited" || c.state === "dead";
+      if (done || (c.deadline && c.deadline.getTime() < now.getTime())) actions.push({ kind: "KILL_CONTAINER", containerId: c.id, reason: "form read over" });
+      continue;
+    }
     const app = c.appId ? appById.get(c.appId) : undefined;
     let reason: string | null = null;
     if (!app) reason = "no matching application";

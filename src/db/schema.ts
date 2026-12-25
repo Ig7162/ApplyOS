@@ -39,6 +39,7 @@ import type { JobSignals } from "@/domain/job-signals";
 import type { ResumeFacts } from "@/domain/resume-facts";
 import type { StepCounts, StepKind } from "@/domain/run-timeline";
 import type { LintReport } from "@/domain/resume-lint";
+import type { XrayQuestion } from "@/domain/xray";
 import type { TailoredResume } from "@/domain/resume-tailor";
 import type { PreparedEnvelope } from "@/lib/prepared-crypto";
 import type { StoredReportEntries } from "@/lib/report-crypto";
@@ -907,9 +908,14 @@ export const userSettings = pgTable(
     demoMode: boolean("demo_mode").notNull().default(false),
     demoHideSchool: boolean("demo_hide_school").notNull().default(false),
     demoHideEmployers: boolean("demo_hide_employers").notNull().default(false),
+    /** "Read forms first" (domain/xray.ts): look at a new application's form before filling it. */
+    xrayEnabled: boolean("xray_enabled").notNull().default(true),
+    /** The longest a new application waits for the user's answers. 0 = never waits. */
+    xrayWaitMinutes: integer("xray_wait_minutes").notNull().default(30),
     updatedAt: updatedAt(),
   },
   (t) => [
+    check("user_settings_xray_wait_range", sql`${t.xrayWaitMinutes} between 0 and 240`),
     check("user_settings_cover_letter_mode", sql`${t.coverLetterMode} in ('off', 'when_required', 'always_when_offered')`),
     check("user_settings_park_after_range", sql`${t.parkAfterMinutes} between 2 and 60`),
     check("user_settings_free_slot_range", sql`${t.freeSlotAfterMinutes} between 0 and 30`),
@@ -1392,5 +1398,61 @@ export const mailConnections = pgTable(
   (t) => [
     uniqueIndex("mail_connections_user_uq").on(t.userId),
     check("mail_connections_status_valid", sql`${t.status} in ('UNTESTED','OK','AUTH_FAILED','ERROR')`),
+  ],
+);
+
+/* -------------------------------------------------------------------------- */
+/* X-ray and batch runs                                                       */
+/* -------------------------------------------------------------------------- */
+
+/** One form read per application: question wording and kinds only, never an answer. Kept 30 days. */
+export const formXrays = pgTable(
+  "form_xrays",
+  {
+    applicationId: uuid("application_id")
+      .primaryKey()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    state: text("state").$type<"QUEUED" | "LOOKING" | "DONE" | "FAILED">().notNull().default("QUEUED"),
+    /** Why it could not be read, or could only be read in part (domain/xray.ts). */
+    code: text("code"),
+    coverage: text("coverage").$type<"complete" | "first_page" | "remembered" | "not_readable">(),
+    /** Whether an AI provider was configured when the form was read. */
+    aiOn: boolean("ai_on").notNull().default(false),
+    questions: jsonb("questions").$type<XrayQuestion[]>().notNull().default(sql`'[]'::jsonb`),
+    requestedAt: tstz("requested_at").notNull().defaultNow(),
+    /** When the application stops waiting for answers. Null until the read is over. */
+    waitUntil: tstz("wait_until"),
+    /** Set once it no longer holds the application back. */
+    releasedAt: tstz("released_at"),
+    updatedAt: updatedAt(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("form_xrays_user_idx").on(t.userId),
+    check("form_xrays_state", sql`${t.state} in ('QUEUED', 'LOOKING', 'DONE', 'FAILED')`),
+    check("form_xrays_coverage", sql`${t.coverage} is null or ${t.coverage} in ('complete', 'first_page', 'remembered', 'not_readable')`),
+  ],
+);
+
+/** Batch runs: the first of a group of similar applications is a test; a bad one holds the rest. */
+export const batchCanaries = pgTable(
+  "batch_canaries",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The job system, or the site's host (domain/batch-runs.ts). */
+    family: text("family").notNull(),
+    state: text("state").$type<"TESTING" | "PASSED" | "HELD" | "OPEN">().notNull(),
+    applicationId: uuid("application_id"),
+    heldUntil: tstz("held_until"),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.family] }),
+    check("batch_canaries_state", sql`${t.state} in ('TESTING', 'PASSED', 'HELD', 'OPEN')`),
   ],
 );

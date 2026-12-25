@@ -11,6 +11,7 @@ import { countStages, GROUP_LABELS, groupOf, PIPELINE_GROUPS, PIPELINE_STAGES, p
 import { db } from "@/db";
 import { countContactsByCompany } from "@/db/contacts";
 import { loadDemo } from "@/db/demo-mode";
+import { HeldGroups, XrayLineView, xrayLines } from "@/components/xray/notices";
 import { listApplications } from "@/db/applications";
 import { estimateForApplications } from "@/db/closing-soon";
 import { getOvernightSettings } from "@/db/overnight";
@@ -54,6 +55,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const waitingIds = rows.filter((r) => ["queued", "prepared"].includes(pipelineStage(r))).map((r) => r.id);
   const closing = await estimateForApplications(db, userId, waitingIds, new Date());
   const upcoming = await loadForecasts(db, userId, waitingIds, reportKeyring());
+  const formLines = await xrayLines(userId, rows.filter((r) => r.status === "QUEUED").map((r) => r.id));
   const grouped = PIPELINE_GROUPS.map((group) => ({
     group,
     total: PIPELINE_STAGES.filter((st) => groupOf(st) === group).reduce((n, st) => n + counts[st], 0),
@@ -78,6 +80,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
         closing={closing.get(r.id)}
         fast={speed ? movesFastTag(speed) : null}
         upcoming={upcoming.has(r.id)}
+        formLine={formLines.has(r.id) ? <XrayLineView applicationId={r.id} line={formLines.get(r.id)!} /> : null}
         overnight={overnight}
         outcome={r.status === "SUBMITTED" ? demo.mask(outcomeSummary(outcomes.get(r.id) ?? [])) : null}
       />
@@ -89,6 +92,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
       {capHit ? <p role="alert" className="text-sm text-danger-ink">{dailyCapMessage(cap)}</p> : null}
       <AddApplicationForm overnight={overnight} compact />
       <NudgeCard userId={userId} />
+      <HeldGroups userId={userId} />
       {rows.length > 0 ? (
         <nav aria-label="Filter applications" className="flex gap-1.5 overflow-x-auto">
           {grouped.map((g) => (

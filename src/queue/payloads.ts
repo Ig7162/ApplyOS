@@ -32,4 +32,6 @@ export const bulletRewritePayload = resumeTailorPayload.extend({
 });
 export type BulletRewritePayload = z.infer<typeof bulletRewritePayload>;
 
+export const xrayPayload = z.object({ applicationId: z.string().uuid() });
+
 export const referralDraftPayload = z.object({ userId: z.string().uuid(), referralAskId: z.string().uuid() });

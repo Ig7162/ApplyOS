@@ -20,4 +20,7 @@ export async function controlInputRecent(redis: { get(key: string): Promise<stri
   const at = Number(await redis.get(controlInputKey(applicationId)));
   return at > 0 && now - at < 10_000 + CONTROL_INPUT_REPORT_MS;
 }
+/** Where the worker leaves the answer to one FOCUS_FIELD. Only the owner's action reads it; expires by itself. */
+export const focusResultKey = (applicationId: string, userId: string, at: string) => `applyos:run:${applicationId}:focus:${userId}:${at}`;
+export const FOCUS_RESULT_TTL_S = 60;
 export const signalsStreamKey = (applicationId: string) => `applyos:run:${applicationId}:signals`;

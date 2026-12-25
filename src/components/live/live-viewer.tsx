@@ -4,6 +4,7 @@ import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { failureWording } from "@/domain/failure-wording";
 import Link from "next/link";
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { useRouter } from "next/navigation";
 import type RFBType from "@novnc/novnc";
 import {
@@ -14,7 +15,11 @@ import {
 } from "@/app/applications/[id]/live/actions";
 import { LiveScreen } from "@/components/live/live-screen";
 import { PasteText } from "@/components/live/paste-text";
-import { RemoteKeyboard } from "@/components/live/remote-keyboard";
+import { dockButton, PhoneDock, type DockAction } from "@/components/live/phone-dock";
+import { TypingBar } from "@/components/live/typing-bar";
+import { useFieldSteps } from "@/components/live/use-field-steps";
+import { useTouchScreen } from "@/components/live/use-phone";
+import type { StageGoal } from "@/components/live/use-stage";
 import { RunTheater } from "@/components/live/run-theater";
 import { RunTimelinePanel } from "@/components/live/run-timeline";
 import { useRunSteps } from "@/components/live/run-steps";
@@ -108,7 +113,17 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   const [cancelSent, setCancelSent] = useState(false);
   const [view, dispatch] = useReducer(viewReducer, INITIAL_VIEW);
   const [wasConnected, setWasConnected] = useState(false);
-  const zoomRef = useRef(view.zoom);
+  const touch = useTouchScreen();
+  const phoneFull = touch && view.screen !== "inline";
+  // Full screen on a phone zooms by itself (use-stage.ts), so noVNC draws at the remote screen's own size.
+  const settings = phoneFull ? { scaleViewport: false, clipViewport: false, dragViewport: false } : zoomSettings(touch ? "fit" : view.zoom);
+  const settingsRef = useRef(settings);
+  const [typing, setTyping] = useState(false);
+  const typingInput = useRef<HTMLInputElement>(null);
+  /** Opened by a tap while the run waits: go to the first field once the picture is there. */
+  const wantFocus = useRef(false);
+  const [goal, setGoal] = useState<StageGoal | null>(null);
+  const goalSeq = useRef(0);
 
   // Refs mirror state for timers and async callbacks, which must not read stale closures.
   const mounted = useRef(true);
@@ -287,7 +302,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
         }
         // Token goes in the WebSocket subprotocol, never the URL.
         const r = new RFB(screen.current, res.url, { wsProtocols: ["binary", `applyos.token.${res.token}`] });
-        Object.assign(r, zoomSettings(zoomRef.current));
+        Object.assign(r, settingsRef.current);
         r.background = "#111";
         // The gateway enforces input rules; viewOnly is only a UI affordance.
         r.viewOnly = res.scope !== "CONTROL";
@@ -330,10 +345,12 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
     }
   }, [status.status, scope]);
 
+  const { scaleViewport, clipViewport, dragViewport } = settings;
   useEffect(() => {
-    zoomRef.current = view.zoom;
-    if (rfb.current) Object.assign(rfb.current, zoomSettings(view.zoom));
-  }, [view.zoom]);
+    const next = { scaleViewport, clipViewport, dragViewport };
+    settingsRef.current = next;
+    if (rfb.current) Object.assign(rfb.current, next);
+  }, [scaleViewport, clipViewport, dragViewport]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -392,19 +409,67 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
 
   const live = status.status === "RUNNING" || status.status === "AWAITING_HUMAN";
   const awaiting = status.status === "AWAITING_HUMAN";
+  const needs = awaiting ? (status.needs ?? []) : [];
+  const steps = useFieldSteps(applicationId, needs);
   const cancel = cancelButton({ status: status.status, cancelling: cancelSent || status.cancelRequested === true });
   // A prepared application has no browser: no run controls and no empty viewer, only its history and "Open & finish".
   const parked = status.status === "FAILED" && status.failureCode === "PREPARED";
   const failed = status.status === "FAILED" && !parked;
   const controlling = awaiting && conn === "connected" && scope === "CONTROL";
-  const sendKey = (keysym: number) => rfb.current?.sendKey(keysym, null);
+  const sendKey = (keysym: number, down?: boolean) => rfb.current?.sendKey(keysym, null, down);
+  const sendPointer = (x: number, y: number, mask: number) => rfb.current?._sendMouse(x, y, mask);
   const reason = status.humanActionReason;
   const lead = leadAction({ reason, controlling, requiredLeft: status.requiredLeft ?? null, inline, submitBlocked: !!status.submitBlocked });
   const leadClass = buttonClass(lead.primary ? "primary" : "secondary", "whitespace-nowrap max-sm:flex-1");
   const takeControlOff = busy || conn === "connecting";
 
+  function aim(to: StageGoal["to"]) {
+    goalSeq.current += 1;
+    setGoal({ seq: goalSeq.current, to });
+  }
+
+  /** Full screen on a phone. Always from a tap of the user's. */
+  function openFull() {
+    document.getElementById("tab-browser")?.click();
+    wantFocus.current = awaiting;
+    setTyping(false);
+    setGoal(null);
+    dispatch({ type: "enter", native: false });
+    if (conn !== "connected" && conn !== "connecting") userConnect("VIEW");
+  }
+
+  function control() {
+    // Demo mode never jumps to the real screen: the user opens it from under the warning.
+    if (touch && !demo) {
+      document.getElementById("tab-browser")?.click();
+      wantFocus.current = true;
+      setTyping(false);
+      setGoal(null);
+      dispatch({ type: "enter", native: false });
+    }
+    userConnect("CONTROL");
+  }
+
+  useEffect(() => {
+    if (phoneFull && wantFocus.current && conn === "connected" && needs.length > 0) {
+      wantFocus.current = false;
+      steps.first();
+    }
+    // `steps` is new on every render; the tap that asked for this is remembered in wantFocus.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phoneFull, conn, needs.length]);
+
+  useEffect(() => {
+    if (steps.found) aim(steps.found.rect);
+  }, [steps.found]);
+
+  // A finished run has no picture to keep full screen.
+  useEffect(() => {
+    if (!live) dispatch({ type: "exit" });
+  }, [live]);
+
   const takeControl = (className: string) => (
-    <button type="button" className={className} disabled={takeControlOff} onClick={() => userConnect("CONTROL")}>Take control</button>
+    <button type="button" className={className} disabled={takeControlOff} onClick={control}>Take control</button>
   );
   const resumeButton = (className: string) => (
     <button type="button" className={className} disabled={busy} onClick={resume}>I&apos;m done, resume</button>
@@ -430,6 +495,57 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
     <Badge variant={badgeVariantFor(status.status as BadgeStatus)}>{STATUS_LABEL[status.status] ?? status.status}</Badge>
   );
   const note = message ? <p role="status" className="text-sm text-muted">{message}</p> : null;
+
+  const stepper = needs.length > 0 && conn === "connected";
+  const stepLine = stepper ? (
+    <p role="status" data-step className="min-w-0 text-sm">
+      <span className="block truncate font-medium">{steps.line}</span>
+      {steps.note ? <span className="block text-xs text-muted">{steps.note}</span> : null}
+    </p>
+  ) : null;
+
+  function openTyping() {
+    // iOS opens the keyboard only for a focus made inside the tap itself.
+    flushSync(() => setTyping(true));
+    typingInput.current?.focus({ preventScroll: true });
+  }
+
+  const moreActions: DockAction[] = [
+    { label: "Fit width", run: () => aim("width") },
+    { label: "Whole screen", run: () => aim("screen") },
+    ...(steps.found && awaiting ? [{ label: "Go to the field again", run: steps.current }] : []),
+    ...(canDisconnect(conn, autoPending) ? [{ label: "Disconnect", run: userDisconnect }] : [{ label: "Watch", run: () => userConnect("VIEW") }]),
+  ];
+  const dock =
+    controlling && typing ? (
+      <>
+        {stepLine}
+        <TypingBar inputRef={typingInput} send={sendKey} secret={steps.found?.password === true || reason === "LOGIN_REQUIRED"} onClose={() => setTyping(false)} />
+      </>
+    ) : (
+      <>
+        {stepLine}
+        {message ? <p role="status" className="text-xs text-muted">{message}</p> : null}
+        <PhoneDock more={moreActions} extra={controlling ? <div className="flex flex-wrap gap-2 p-1.5"><PasteText send={sendKey} /></div> : null}>
+          {stepper ? (
+            <>
+              <button type="button" className={dockButton()} onClick={() => steps.step(-1)}>Previous</button>
+              <button type="button" className={dockButton()} onClick={() => steps.step(1)}>Next</button>
+            </>
+          ) : null}
+          {controlling ? (
+            <>
+              <button type="button" className={dockButton()} onClick={openTyping}>Keyboard</button>
+              <button type="button" className={dockButton(true)} disabled={busy} onClick={() => { dispatch({ type: "exit" }); void resume(); }}>I&apos;m done</button>
+            </>
+          ) : awaiting ? (
+            <button type="button" className={dockButton(true)} disabled={takeControlOff} onClick={() => userConnect("CONTROL")}>Take control</button>
+          ) : (
+            <span className="flex-1 self-center text-xs text-muted">Watching only</span>
+          )}
+        </PhoneDock>
+      </>
+    );
 
   return (
     <div className="flex flex-col gap-4">
@@ -551,17 +667,40 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
                         ? { text: wasConnected ? "Reconnecting to the browser…" : "Connecting to the browser…", busy: true }
                         : { text: "Not connected. Press Watch to connect again.", busy: false }
                   }
+                  phone={
+                    touch
+                      ? {
+                          title: header ? `${header.company} · ${header.role}` : "Live view",
+                          connected: conn === "connected",
+                          goal,
+                          send: sendPointer,
+                          notice: demo ? (
+                            <p role="alert" className="shrink-0 bg-warn px-3 py-2 text-xs font-semibold text-warn-ink">Demo mode: this screen shows real data</p>
+                          ) : null,
+                          dock,
+                          typing: controlling && typing,
+                          onOpen: openFull,
+                        }
+                      : null
+                  }
                   tools={
                     <>
-                      {controlling ? <PasteText send={sendKey} /> : null}
+                      {controlling && !touch ? <PasteText send={sendKey} /> : null}
+                      {stepper && !touch ? (
+                        <>
+                          <button type="button" className={btn} onClick={() => steps.step(-1)}>Previous field</button>
+                          <button type="button" className={btn} onClick={() => steps.step(1)}>Next field</button>
+                        </>
+                      ) : null}
                       {conn === "connected" || conn === "connecting" || autoPending ? null : (
                         <button type="button" className={btn} disabled={busy} onClick={() => userConnect("VIEW")}>Watch</button>
                       )}
-                      {canDisconnect(conn, autoPending) ? <button type="button" className={buttonClass("ghost")} onClick={userDisconnect}>Disconnect</button> : null}
+                      {/* On a phone it lives in the full-screen menu, which keeps this row to one line. */}
+                      {!touch && canDisconnect(conn, autoPending) ? <button type="button" className={buttonClass("ghost")} onClick={userDisconnect}>Disconnect</button> : null}
                     </>
                   }
                 >
-                  {controlling ? <RemoteKeyboard send={sendKey} /> : null}
+                  {touch ? null : stepLine}
                 </LiveScreen>
                 <p className="text-xs text-faint">
                   {awaiting ? "Automation pauses while you act. CAPTCHAs are never solved for you." : "You can watch. Control is yours when the run needs you."}

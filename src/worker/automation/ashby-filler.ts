@@ -30,6 +30,7 @@ import { isCoverLetterField } from "@/domain/cover-letter";
 import { withCoverLetter, type CoverSlot } from "./cover-letter";
 import { ashbyConfirmation, ashbyFieldsSchema, enumerateAshbyFields, FIELD_ENTRY_SELECTOR, type AshbyField } from "./ashby/enumerate";
 import { fixField, withFieldFix } from "./field-fix";
+import { focusField } from "./field-focus";
 import { ActionError } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
 import { ASHBY_DESCRIPTION, visitForDescription } from "./job-description";
@@ -281,12 +282,15 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         if (!indexes.every((i): i is number => i !== null)) throw new ActionError("NO_OPTION");
         for (const i of indexes) await actor.checkChoice(f.selector, i);
       };
+      const targets = async () =>
+        (await readAshbyFields(ctx.page, false)).map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection, selector: f.selector, write: write(f) }));
       return withFieldFix(withCoverLetter(ctx, sleep, (cover) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot, cover))), (request) =>
         fixField(request, {
           sleep,
           read: async () => withValues(ctx.page, await readAshbyFields(ctx.page, false)),
-          targets: async () => (await readAshbyFields(ctx.page, false)).map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection, write: write(f) })),
+          targets,
         }),
+        (label) => focusField(label, { page: ctx.page, targets }),
       );
     },
   };

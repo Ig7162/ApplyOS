@@ -56,3 +56,6 @@ export const PASTE_MAX = 2000;
  * Tab would move to another field.
  */
 export const pasteText = (raw: string): string => raw.replace(/[\r\n\t]+/g, " ").trim().slice(0, PASTE_MAX);
+
+/** What the phone's typing bar sends: as typed, except that line breaks and tabs become spaces (see pasteText). */
+export const typedText = (raw: string): string => raw.replace(/[\r\n\t]+/g, " ").slice(0, PASTE_MAX);

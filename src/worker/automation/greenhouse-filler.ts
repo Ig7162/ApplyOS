@@ -9,6 +9,7 @@ import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import { aiReviewDetail, optionalForAi, runAiStep, type AiCandidate } from "./ai-step";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
+import { focusField } from "./field-focus";
 import { detectCaptcha } from "./detect";
 import { intentLabels } from "../ai/intent";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
@@ -252,13 +253,15 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
 
     run: (ctx) => {
       const actor = new GuardedActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
+      const targets = async () =>
+        (await readFormFields(ctx.page, false)).map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection, multi: f.multi, selector: f.selector, optionSelectors: f.optionSelectors, write: actorWrite(actor, f) }));
       return withFieldFix(withCoverLetter(ctx, sleep, (cover) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot, cover))), (request) =>
         fixField(request, {
           sleep,
           read: async () => withValues(ctx.page, await readFormFields(ctx.page, false)),
-          targets: async () =>
-            (await readFormFields(ctx.page, false)).map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection, multi: f.multi, write: actorWrite(actor, f) })),
+          targets,
         }),
+        (label) => focusField(label, { page: ctx.page, targets }),
       );
     },
   };

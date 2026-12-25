@@ -10,6 +10,7 @@ import { aiReviewDetail, optionalForAi, runAiStep, type AiCandidate } from "./ai
 import { intentLabels } from "../ai/intent";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { fixField, withFieldFix } from "./field-fix";
+import { focusField } from "./field-focus";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import { withCoverLetter, type CoverSlot } from "./cover-letter";
 import { ActionError } from "./greenhouse/actions";
@@ -97,7 +98,7 @@ type Plan =
   | { kind: "HUMAN" }
   | { kind: "SKIP" };
 
-const FIXED_LABELS: Readonly<Record<string, string>> = {
+export const FIXED_LABELS: Readonly<Record<string, string>> = {
   name: "Full name",
   email: "Email",
   phone: "Phone",
@@ -114,7 +115,7 @@ const FIXED_LABELS: Readonly<Record<string, string>> = {
 /** Fields the resume "auto-read" may prefill: our saved value replaces whatever is there. */
 const OVERWRITE = /^(name|email|phone|org|location|urls\[.*\])$/;
 
-const isEeoName = (name: string): boolean => /^(eeo|surveysResponses)\[/.test(name);
+export const isEeoName = (name: string): boolean => /^(eeo|surveysResponses)\[/.test(name);
 
 function planEeoField(f: LeverField, eeo: EeoAnswers | null): Plan {
   const leave: Plan = f.required ? { kind: "HUMAN" } : { kind: "SKIP" };
@@ -268,13 +269,15 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         if (!boxes.every((s): s is string => s !== undefined)) throw new ActionError("NO_OPTION");
         for (const box of boxes) await actor.check(box);
       };
+      const targets = async () =>
+        (await readLeverFields(ctx.page, false)).map((f) => ({ label: FIXED_LABELS[f.name] ?? f.label, kind: f.kind, eeo: isEeoName(f.name), selector: f.selector, optionSelectors: f.optionSelectors, write: write(f) }));
       return withFieldFix(withCoverLetter(ctx, sleep, (cover) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot, cover))), (request) =>
         fixField(request, {
           sleep,
           read,
-          targets: async () =>
-            (await readLeverFields(ctx.page, false)).map((f) => ({ label: FIXED_LABELS[f.name] ?? f.label, kind: f.kind, eeo: isEeoName(f.name), write: write(f) })),
+          targets,
         }),
+        (label) => focusField(label, { page: ctx.page, targets }),
       );
     },
   };

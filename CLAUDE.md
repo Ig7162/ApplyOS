@@ -401,6 +401,16 @@ A filled form waiting for an absent user is parked instead of lost. It never exp
 - `components/live/live-screen.tsx`: status pill, Fit / 100% (100% clips and drags to pan), Full screen (Fullscreen API, else a fixed overlay with safe areas, for iPhone). The noVNC container stays mounted. Pure state in `lib/live-view-state.ts`.
 - "Paste text" (CONTROL while AWAITING_HUMAN only) types the clipboard as keystrokes, no clipboard RFB message; line breaks and tabs become spaces so a paste cannot submit or move focus. Never logged.
 
+### Live viewer on a phone
+
+Touch screens (`pointer: coarse`) only; desktop keeps Fit / 100% / Full screen (plus Previous / Next field).
+
+- The inline picture is a preview. A tap on it, "Open live view" or "Take control" opens a full-screen overlay sized to `visualViewport` (`live-screen.tsx`; top bar, one bottom bar, "More"). Demo mode: "Take control" does not jump there, and the overlay keeps a warning. CONTROL still always takes a tap.
+- There noVNC draws unscaled (1280x800) under a CSS transform, and a touch layer above it takes every touch (`use-stage.ts`; math in `lib/live-gestures.ts`): pinch zooms, one finger pans and, past the edge, the same drag sends wheel steps; a short still touch clicks; long press and two fingers never click. Clicks and wheel go through noVNC's unpublished `_sendMouse` (`lib/novnc-pointer.test.ts` guards upgrades), which ignores them while viewOnly.
+- Previous / Next step through the report's "Needs you" fields (`use-field-steps.ts`). Opening by a tap while waiting goes to the first. `FOCUS_FIELD` (label only) is the FOURTH user-approved exception to "read-only while AWAITING_HUMAN" (next to `SWAP_RESUME`, `FILL_FIELD`, `SET_COVER_LETTER`): the worker re-checks user, attempt, status and that the label is in this report (`processors/field-focus.ts`), finds it among the adapter's fields, does `scrollIntoView` and reads its rect (`automation/field-focus.ts`). Never a click, key, focus or write. The answer (rect in remote screen pixels, whether it is a password box) sits in Redis 60 s, keyed by owner; a field not found says so, or "another page" when most of the report is not on screen. Filled by the four adapters through `withFieldFix`; a new filler passes it too.
+- Typing bar (`typing-bar.tsx`, CONTROL while AWAITING_HUMAN only): keystrokes, line breaks and tabs become spaces, Enter only from its own button, Clear = Ctrl+A then Backspace, masked for password fields and sign-ins. Never stored or logged.
+- `components/live/phone-view.browser.test.ts` drives it in Chrome with touch emulation against a fake RFB server (`PHONE_SHOTS=<dir>` saves screenshots). Not tried on a real iPhone.
+
 ## Smart handoff grouping
 
 One question, answered once for every application stopped on it.
@@ -621,7 +631,7 @@ Home Screen app for iPhone (iOS 16.4+) with push notifications.
 - Sending: `createPushSender` (`src/lib/push.ts`), used by worker and web; never throws; deletes on 404/410. The run processor never awaits it.
 - Payloads come only from `domain/push-messages.ts`: company, role or posting title, counts, a relative path. Add new notifications there, never with field values or other personal data.
 - When: handoff to the user ("<Company> needs you"), confirmed automatic submission, prepared park (count), new job-feed alerts (one per poll), and the test button. The reaper's and startup recovery's transitions do not notify.
-- Phone UI: `tap` utility and coarse-pointer rules in `globals.css`; the live page's actions are a fixed bottom bar below `sm`; `RemoteKeyboard` types into the noVNC view (the gateway filter still decides).
+- Phone UI: `tap` utility and coarse-pointer rules in `globals.css`; the live page's actions are a fixed bottom bar below `sm`; the typing bar types into the noVNC view (the gateway filter still decides; see "Live viewer on a phone").
 - HTTPS is required: `scripts/server/configure-env.sh` runs `tailscale serve` (:443 -> web, :8443 -> gateway) and sets the https/wss URLs; without tailnet certificates it stays on http.
 
 ## Self-improving ApplyOS
@@ -858,3 +868,22 @@ Written only when a form asks for one (or the user asks), and used only after th
 - PDF (`renderLetterPdf`, `lib/resume-pdf.ts`): the resume's Times style, name and letter; phone, email and city only with `include_contact`; never a street address.
 - Approving while the run waits sends `SET_COVER_LETTER`; `processors/cover-letter-set.ts` re-checks user, attempt, status, letter id, version and APPROVED, and refuses while live-view input is recent. A Greenhouse file input that is gone after an upload is not reopened (no "Remove file" click): the card says to add it by hand.
 - Not verified against a live provider or live job sites.
+
+## X-ray and batch runs
+
+Forms are read before filling, the user is asked once, then similar runs go back to back. Migration 0032.
+
+**Read** (`worker/xray/`, queue `xray`, one at a time)
+- Order: Greenhouse's published questions (`lib/greenhouse-questions.ts`, fixed host, no runner; other ATSs publish none we rely on), else a LOOK-ONLY visit: adapter enumeration for Ashby / Lever / Greenhouse, the agent loop's scan elsewhere (and when an adapter finds no form). Page one only when there is a Next.
+- **Never weaken:** the visit gets only `lookOnly(page)` (`look-page.ts`): GET navigation, reads, allowlisted in-page readers, and `press` for Apply / Apply Manually / application tab / cookie Reject. No type, upload, select, tick, key, Next, Submit, sign-in or account creation. CAPTCHA, sign-in or block page = stop, never retried. Never LinkedIn/Indeed/Wellfound/Work at a Startup.
+- Runner `applyos-look-<id>` (`container.ts`): label `applyos.kind=look`, no app id label (the reaper kills it only past its 3 min deadline or when exited; capacity counts it). 2 min cap (container start included), yields to ready runs and at once to fast lane or a drain, always removed; leftovers removed at worker start. `XRAY_DAILY_LIMIT` (40 visits per user per UTC day, fail closed). Not counted against the daily run cap.
+- `form_xrays` (one per application, 30 days): scrubbed labels, kinds, option texts, required, page. NEVER values. Coverage `complete` / `first_page` / `remembered` (user's own reports on the same site; question bank for other/Workday hosts) / `not_readable`.
+
+**Answers** (`domain/xray.ts` `questionStatus`, judged at read time with the fillers' own mapper, learned answers, setup answers, cover letter setting, AI blocklist): ready / draft / ask / yours (with a setup or permission link) / skip. EEO, signatures, codes, consents, pay follow the existing rules.
+
+**Waiting** (`worker/xray/gate.ts`, inside the run processor): new ordinary applications only (not fast lane, overnight-held, retried). Waits for the read (max 15 min), then for answers up to `user_settings.xray_wait_minutes` (30, 0-240). Every error = run now. `xray_enabled` ("Read forms first", `/profile` Automation, default on). A sweeper reads queued applications nobody has read.
+- UI: `/review/xray` (ask once; browser sends key and values only; saved as learned answers), banner on `/review`, "Form read: N of M ready" with "Run anyway" on `/applications` and the live page. Push `xrayQuestionsMessage` (counts, hourly, not urgent).
+
+**Batch** (`domain/batch-runs.ts`, `db/xray-batch.ts`): a waiting job like the last claimed one (ATS or host) rechecks up to 2 s sooner, never more than one urgency step. Group of 3+ of one family: the first is a test. Form not found, stuck on page one, blocked or 3+ fields that would not stick = the rest are held 6 h (`batch_canaries`), with "Run one more test" / "Run anyway" and one push. Needing an answer never holds. Submission rules are unchanged.
+
+Limits: not run on live sites or a real runner; employer-specific "our / this role" questions and Workday entry rules are not answered ahead.

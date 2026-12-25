@@ -7,8 +7,8 @@ import { estimateByUrl } from "@/db/closing-soon";
 import { speedForApplications } from "@/db/outcomes";
 import { runPriority } from "@/domain/fast-lane";
 import { signalsStreamKey } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, BULLET_REWRITE_JOB, STARTUP_DISCOVERY_JOB } from "./names";
-import { applicationRunPayload, bulletRewritePayload, type BulletRewritePayload, jobSyncPayload, outreachSendPayload, referralDraftPayload, resumeTailorPayload } from "./payloads";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, QUEUE_XRAY, BULLET_REWRITE_JOB, STARTUP_DISCOVERY_JOB } from "./names";
+import { applicationRunPayload, bulletRewritePayload, type BulletRewritePayload, jobSyncPayload, outreachSendPayload, referralDraftPayload, resumeTailorPayload, xrayPayload } from "./payloads";
 import { runSignal, SIGNAL_STREAM_MAXLEN, SIGNAL_STREAM_TTL_SECONDS, type RunSignal } from "./signals";
 
 export function createRunQueue(connection: Redis) {
@@ -145,4 +145,13 @@ export async function enqueueReferralDraft(queue: Queue, userId: string, referra
     removeOnComplete: true,
     removeOnFail: true,
   });
+}
+
+export function createXrayQueue(connection: Redis) {
+  return new Queue(QUEUE_XRAY, { connection });
+}
+
+/** One read per application at a time (jobId), looked at by the worker alone. */
+export async function enqueueXrayLook(queue: Queue, applicationId: string) {
+  return queue.add("look", xrayPayload.parse({ applicationId }), { jobId: applicationId, attempts: 1, removeOnComplete: true, removeOnFail: true });
 }

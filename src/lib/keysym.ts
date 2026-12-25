@@ -1,5 +1,5 @@
 /** X11 keysyms for text typed on a phone and forwarded to the live view. */
-export const KEYSYM = { backspace: 0xff08, tab: 0xff09, enter: 0xff0d } as const;
+export const KEYSYM = { backspace: 0xff08, tab: 0xff09, enter: 0xff0d, control: 0xffe3, a: 0x61 } as const;
 
 export function textToKeysyms(text: string): number[] {
   return [...text].flatMap((char) => {

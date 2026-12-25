@@ -6,7 +6,7 @@ import { getOwnedLiveSummary, type LiveSummary } from "@/db/application-queries"
 import { loadDemo } from "@/db/demo-mode";
 import { getSubmitState, noButtonMessage } from "@/db/ready";
 import { getRunReport } from "@/db/run-reports";
-import { requiredLeft } from "@/domain/fill-report";
+import { requiredLeft, reviewSections } from "@/domain/fill-report";
 import { reportKeyring } from "@/lib/report-keyring";
 import { issueLiveViewToken } from "@/db/live-view-tokens";
 import { enforceCancelFallback, requestRunCancel } from "@/db/run-cancel";
@@ -24,6 +24,8 @@ export type LiveStatus = Pick<LiveSummary, "status" | "failureCode" | "humanActi
   requiredLeft?: number | null;
   /** Set at the final review when ApplyOS has no Submit button to press: the user presses it in the browser. */
   submitBlocked?: string | null;
+  /** Labels of the fields waiting for the user, for Previous / Next in the live view. */
+  needs?: string[];
 };
 
 // Every action re-verifies the session and scopes by owner: Server Actions are public endpoints.
@@ -38,7 +40,7 @@ export async function getLiveStatusAction(applicationId: string): Promise<LiveSt
   const report = s?.status === "AWAITING_HUMAN" ? await getRunReport(db, userId, parsed.data, reportKeyring()) : null;
   const demo = s ? await loadDemo(db, userId) : null;
   const why = s?.humanActionReason === "FINAL_REVIEW" ? (await getSubmitState(db, userId, parsed.data))?.noButton : null;
-  return s && demo ? { submitBlocked: why ? noButtonMessage(why) : null, requiredLeft: report?.readable ? requiredLeft(report.view) : null, status: s.status, failureCode: s.failureCode, humanActionReason: s.humanActionReason, humanActionDetail: demo.mask(s.humanActionDetail), cancelRequested } : null;
+  return s && demo ? { needs: report?.readable ? reviewSections(report.view).needsYou.map((e) => demo.mask(e.label)) : [], submitBlocked: why ? noButtonMessage(why) : null, requiredLeft: report?.readable ? requiredLeft(report.view) : null, status: s.status, failureCode: s.failureCode, humanActionReason: s.humanActionReason, humanActionDetail: demo.mask(s.humanActionDetail), cancelRequested } : null;
 }
 
 export type ViewerTokenResult = { ok: true; url: string; token: string; scope: "VIEW" | "CONTROL" } | { ok: false; error: string };

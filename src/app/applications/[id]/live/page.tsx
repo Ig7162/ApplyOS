@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { notFound } from "next/navigation";
+import { XrayQueuedNote } from "@/components/xray/notices";
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
@@ -132,6 +133,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
 
   return (
     <main className={`${pageClass} max-w-[76rem]! max-sm:pb-28`}>
+      {app.status === "QUEUED" ? <XrayQueuedNote userId={userId} applicationId={app.id} /> : null}
       {clearanceAsked ? <p role="alert" className="mb-3 rounded-lg bg-warn p-3 text-sm text-warn-ink">{CLEARANCE_WARNING}.</p> : null}
       <RunStepsProvider
         key={app.attemptCount}
@@ -170,7 +172,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
           retry={<RetryForm id={app.id} unknown={app.failureCode === "SUBMIT_UNKNOWN"} />}
           submitted={app.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={app.id} /> : null}
           support={<CopyDiagnostics applicationId={app.id} />}
-          initial={{ submitBlocked, status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
+          initial={{ submitBlocked, needs: app.status === "AWAITING_HUMAN" ? (sections?.needsYou.map((e) => e.label) ?? []) : [], status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
         />
       </RunStepsProvider>
       {needsNow ? (

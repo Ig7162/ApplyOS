@@ -18,9 +18,9 @@ import { loadPushEnv } from "@/lib/push-env";
 import { startHeartbeat, touchFile, WORKER_HEARTBEAT_FILE } from "@/lib/heartbeat";
 import { WORKER_BEAT_MS, WORKER_STATUS_KEY, type WorkerStatus } from "@/lib/ops-protocol";
 import { createRedis } from "@/lib/redis";
-import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_OVERNIGHT, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, BULLET_REWRITE_JOB, STARTUP_DISCOVERY_JOB } from "@/queue/names";
+import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_MAINTENANCE, QUEUE_OUTREACH_SEND, QUEUE_OVERNIGHT, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, QUEUE_XRAY, BULLET_REWRITE_JOB, STARTUP_DISCOVERY_JOB } from "@/queue/names";
 import { runClosingSoon } from "./processors/closing-soon";
-import { createJobFeedQueue, createJobSyncQueue, createOutreachQueue, createResumeTailorQueue, createRunQueue } from "@/queue/enqueue";
+import { createJobFeedQueue, createJobSyncQueue, createOutreachQueue, createResumeTailorQueue, createRunQueue, createXrayQueue, enqueueXrayLook } from "@/queue/enqueue";
 import { jobSyncPayload } from "@/queue/payloads";
 import { FORCED_SYNC_MIN_AGE_MS, runJobSync } from "./processors/job-sync";
 import { runFeedDiscovery, runJobFeed } from "./processors/job-feed";
@@ -73,6 +73,8 @@ import { processOutreachSend } from "./processors/outreach-send";
 import { runOutreachReconcile } from "./processors/reconcile-outreach";
 import { runReconcile } from "./processors/reconcile-run";
 import { recoverLostRuns } from "./processors/recover-startup";
+import { deleteOldXrays } from "@/db/xray";
+import { processXrayLook, removeLeftoverLooks, sweepXrays } from "./xray/processor";
 import { enqueueApplicationRun, enqueueOrWakeRun } from "@/queue/enqueue";
 import { Queue } from "bullmq";
 
@@ -135,6 +137,10 @@ async function main() {
     };
     return handle;
   };
+
+  const xrayQueue = createXrayQueue(createRedis(env.REDIS_URL, { blocking: true }));
+  const enqueueLook = async (id: string) => void (await enqueueXrayLook(xrayQueue, id));
+  await removeLeftoverLooks({ docker, workerHost: env.WORKER_HOST_ID }).catch((e) => logger.warn({ errName: e instanceof Error ? e.name : "unknown" }, "leftover look removal failed"));
 
   // Before consuming jobs: runs whose runner vanished while the worker was down (restart, Mac sleep) can never finish.
   await recoverLostRuns({
@@ -218,11 +224,24 @@ async function main() {
       drain.track(
         processApplicationRun(job, token, {
           db, redis, createBlockingRedis: () => createRedis(env.REDIS_URL, { blocking: true }), docker, env, seccompProfileJson,
-          filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, coverLetters, storage, push, drain, mail,
+          filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, coverLetters, storage, push, drain, mail, batch: true, xray: { keyring: reportKeyring(), enqueueLook },
         }),
       ),
     { connection: bullConn, concurrency: env.MAX_RUNNERS, lockDuration: 60_000, maxStalledCount: 0 },
   );
+
+  // Look-only form reads: one at a time, always behind real runs.
+  const xrayWorker = new Worker(
+    QUEUE_XRAY,
+    (job, token) =>
+      processXrayLook(job, token, {
+        db, redis, docker, env, seccompProfileJson, connectBrowser, aiOn: ai !== null, keyring: reportKeyring(),
+        dailyLimit: env.XRAY_DAILY_LIMIT, log: logger, push, draining: () => drain.draining(), shutdown: stopSignal.signal,
+        wakeRun: (id, attempt) => enqueueOrWakeRun(runQueue, db, id, attempt),
+      }),
+    { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 1, lockDuration: 3 * 60_000, maxStalledCount: 1 },
+  );
+  xrayWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, errName: err.name }, "form read job failed"));
 
   const maintWorker = new Worker(
     QUEUE_MAINTENANCE,
@@ -232,6 +251,8 @@ async function main() {
         return;
       }
       await runReconcile({ db, redis, runQueue, docker, env, log: logger }).catch((e) => logger.error({ err: e }, "reconcile failed"));
+      if (!drain.draining()) await sweepXrays({ db, enqueueLook }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form read sweep failed"));
+      await deleteOldXrays(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form read retention failed"));
       await runHandoffKillerPush({ db, redis, push, keyring: reportKeyring() }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "handoff killer reminder failed"));
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));
       await deleteOldQuestions(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "question bank retention failed"));
@@ -402,7 +423,7 @@ async function main() {
     await drain.drain();
     stopSignal.abort();
     abortAllRuns(active); // whatever the drain could not park fails as WORKER_SHUTDOWN and is torn down
-    const clean = await closeWithin([runWorker.close(), maintWorker.close(), outreachWorker?.close(), jobSyncWorker?.close(), feedWorker?.close(), tailorWorker.close(), referralWorker.close(), overnightWorker.close()]);
+    const clean = await closeWithin([runWorker.close(), maintWorker.close(), outreachWorker?.close(), jobSyncWorker?.close(), feedWorker?.close(), tailorWorker.close(), referralWorker.close(), overnightWorker.close(), xrayWorker.close()]);
     if (!clean) logger.warn("shutdown cap reached; exiting with work still in flight");
     process.exit(0);
   };

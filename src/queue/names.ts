@@ -6,6 +6,8 @@ export const QUEUE_RESUME_TAILOR = "resume-tailor";
 export const QUEUE_JOB_FEED = "job-feed";
 export const QUEUE_REFERRAL_DRAFT = "referral-draft";
 export const QUEUE_OVERNIGHT = "overnight";
+/** Look-only form reads (domain/xray.ts). */
+export const QUEUE_XRAY = "xray";
 /** Job name on the job-sync queue (the plain sync jobs are "sync" / "sync-now"). */
 export const STARTUP_DISCOVERY_JOB = "startup-discovery";
 /** Job name on the resume-tailor queue: sign in to the user's verification inbox once. */

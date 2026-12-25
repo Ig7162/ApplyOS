@@ -47,6 +47,19 @@ export function stoppedQuestionsMessage(questions: number, applications: number)
   return { title: "ApplyOS", body: `${q} stopped ${a} this week — answer them once`, url: "/review/questions" };
 }
 
+/** Forms read ahead asked things nothing saved answers. Counts only; never urgent. */
+export function xrayQuestionsMessage(questions: number, applications: number): PushMessage {
+  const q = questions === 1 ? "1 question" : `${questions} questions`;
+  const a = applications === 1 ? "1 job" : `${applications} jobs`;
+  return { title: "ApplyOS", body: `Answer ${q} to unblock ${a}`, url: "/review/xray" };
+}
+
+/** The first of a group of similar applications went wrong, so the rest wait. A count only; never urgent. */
+export function groupHeldMessage(applications: number): PushMessage {
+  const a = applications === 1 ? "1 application is" : `${applications} applications are`;
+  return { title: "ApplyOS", body: `A test run didn't work, so ${a} on hold`, url: "/applications" };
+}
+
 /** A question several applications are stopped on. A count only; never urgent. */
 export function handoffGroupMessage(applications: number): PushMessage {
   return { title: "ApplyOS", body: `One answer clears ${applications} applications`, url: "/review" };

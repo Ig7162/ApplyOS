@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionPill, INITIAL_VIEW, PASTE_MAX, pasteText, viewReducer, zoomSettings } from "./live-view-state";
+import { connectionPill, INITIAL_VIEW, PASTE_MAX, pasteText, typedText, viewReducer, zoomSettings } from "./live-view-state";
 
 describe("viewReducer", () => {
   it("toggles zoom and full screen independently", () => {
@@ -33,5 +33,12 @@ describe("pasteText", () => {
   it("never types Enter or Tab, and is capped", () => {
     expect(pasteText(" a\r\nb\tc\n")).toBe("a b c");
     expect(pasteText("x".repeat(PASTE_MAX + 5))).toHaveLength(PASTE_MAX);
+  });
+});
+
+describe("typedText", () => {
+  it("never types Enter or Tab, and keeps the spaces as typed", () => {
+    expect(typedText(" a\r\nb\tc ")).toBe(" a b c ");
+    expect(typedText("x".repeat(PASTE_MAX + 5))).toHaveLength(PASTE_MAX);
   });
 });

@@ -10,6 +10,8 @@ import { ANSWER_GROUPS, stoppedByField, unsetAnswers, unsetByGroup, unsetOnTabs,
 import { AnswerGroup, AnswerLayout, type GroupSummary } from "@/components/profile/answer-groups";
 import { OvernightForm } from "@/components/profile/overnight-form";
 import { ParkAfterForm } from "@/components/profile/park-after-form";
+import { XrayForm } from "@/components/profile/xray-form";
+import { getXraySettings } from "@/db/xray";
 import { PhoneApp } from "@/components/profile/phone-app";
 import { VerificationInbox } from "@/components/profile/verification-inbox";
 import { getMailConnection } from "@/db/mail-connections";
@@ -119,6 +121,7 @@ async function ProfileContent() {
   const now = new Date();
   const autoSubmit = await getAutoSubmitSettings(db, session.userId);
   const parkAfter = await getParkAfterMinutes(db, session.userId);
+  const xray = await getXraySettings(db, session.userId);
   const freeSlotAfter = (await getFreeSlotAfterMinutes(db, session.userId)) ?? 0;
   const pushEnabled = await getPushEnabled(db, session.userId);
   const runCap = await getDailyRunCap(db, session.userId);
@@ -212,6 +215,7 @@ async function ProfileContent() {
               </FeatureCard>
             </SettingsGroup>
             <SettingsGroup title="Timing">
+              <XrayForm {...xray} />
               <ParkAfterForm minutes={parkAfter} freeSlotMinutes={freeSlotAfter} />
               <OvernightForm settings={overnight} held={held} lastNight={lastNight} timeZones={Intl.supportedValuesOf("timeZone")} />
             </SettingsGroup>

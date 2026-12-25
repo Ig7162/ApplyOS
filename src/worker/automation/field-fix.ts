@@ -4,6 +4,7 @@
  * react-select's option). Nothing here clicks anything else, presses a key or touches another field, and no value or
  * error message is ever logged.
  */
+import type { FieldFocusOutcome } from "@/domain/field-focus";
 import { reportLabelKey, type RecheckField } from "@/domain/fill-recheck";
 import { exactOptionIndex } from "@/domain/learned-answers";
 import { ActionError, type GuardedActor } from "./greenhouse/actions";
@@ -17,13 +18,21 @@ export interface FixTarget {
   /** Takes several values, so writing adds to what is there. */
   multi?: boolean | undefined;
   write(values: string[]): Promise<void>;
+  /** Where it is on the page, for "scroll to this field" (field-focus.ts). */
+  selector?: string | undefined;
+  optionSelectors?: readonly string[] | undefined;
 }
 
-/** Adds the hook to the handoffs that show a filled form. An adapter's own hook (set further in) wins. */
-export async function* withFieldFix(steps: AsyncGenerator<StepResult>, fillField: (r: FieldFixRequest) => Promise<boolean>): AsyncGenerator<StepResult> {
+/** Adds the hooks to the handoffs that show a filled form. An adapter's own hook (set further in) wins. */
+export async function* withFieldFix(
+  steps: AsyncGenerator<StepResult>,
+  fillField: (r: FieldFixRequest) => Promise<boolean>,
+  focusField?: (label: string) => Promise<FieldFocusOutcome>,
+): AsyncGenerator<StepResult> {
   for await (const step of steps) {
     const form = step.kind === "NEEDS_HUMAN" && (step.reason === "UNKNOWN_FIELD" || step.reason === "FINAL_REVIEW");
-    yield form ? { ...step, fillField: step.fillField ?? fillField } : step;
+    const focus = form ? (step.focusField ?? focusField) : undefined;
+    yield form ? { ...step, fillField: step.fillField ?? fillField, ...(focus ? { focusField: focus } : {}) } : step;
   }
 }
 

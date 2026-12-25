@@ -118,7 +118,14 @@ const BLOCK_REASONS: Partial<Record<AiBlockReason, string>> = {
   LEGAL_STATUS: "Legal status is never saved from a form",
 };
 
-function yourselfReason(entry: PastEntry): string {
+/** The profile field that would answer this wording and is still empty, else null (also used by domain/xray.ts). */
+export function profileFixFor(label: string, answers: CandidateAnswers | null): ProfileFix | null {
+  const key = normalizeLabel(scrubLabel(label));
+  const found = HINTS.find((h) => h.test(key, label) && h.missing(answers ?? {}));
+  return found ? { field: found.field, href: found.href } : null;
+}
+
+export function yourselfReason(entry: Pick<PastEntry, "label" | "kind" | "options">): string {
   const n = normalizeLabel(entry.label);
   if (isEeoLabel(entry.label)) return "Voluntary self-identification is always yours";
   if (isSignatureLabel(entry.label) || isSignatureDateLabel(entry.label)) return "Signatures are always yours";

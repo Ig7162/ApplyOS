@@ -13,6 +13,10 @@ import { loadForecasts } from "@/db/question-forecast";
 import { getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome } from "@/db/submissions";
 import { estimateByUrl, failAsClosed, NO_HISTORY } from "@/db/closing-soon";
 import { fastLaneAhead } from "@/db/fast-lane";
+import { heldGroups, recordCanaryResult, similarity, takeCanaryTurn } from "@/db/xray-batch";
+import { batchBonusMs, canaryResultAtEnd, canaryResultAtHandoff, hostFamily, type CanaryResult } from "@/domain/batch-runs";
+import { groupHeldMessage } from "@/domain/push-messages";
+import { xrayHold } from "../xray/gate";
 import { failsAsClosed } from "@/domain/closing-soon";
 import { FAST_LANE_RECHECK_MS } from "@/domain/fast-lane";
 import { CAN_SUBMIT_KEY, SUBMIT_BUTTON_KEY } from "@/domain/submit-now";
@@ -55,6 +59,7 @@ import { asksActiveClearance, requiredEducation } from "@/domain/posting-require
 import { tallyEntries } from "@/domain/run-timeline";
 import { swapResume } from "./resume-swap";
 import { fillFieldForUser } from "./field-fix";
+import { focusFieldForUser } from "./field-focus";
 import { setCoverLetterForUser } from "./cover-letter-set";
 import type { RunCoverLetters } from "./cover-letter";
 import { createWorkdayVault } from "./workday-vault";
@@ -131,6 +136,10 @@ export interface RunDeps {
   shutdown?: AbortSignal;
   /** Set when the worker may be restarted under its runs (drain.ts): they are parked or queued again, not lost. */
   drain?: DrainController;
+  /** Forms are read ahead (worker/xray): a new run waits briefly for the answers. Absent = no waiting. */
+  xray?: { keyring: EeoKeyring | null; enqueueLook(applicationId: string): Promise<void> };
+  /** Similar runs go back to back, and the first of a group is a test (domain/batch-runs.ts). */
+  batch?: boolean;
 }
 
 class RunAbort extends Error {
@@ -196,6 +205,20 @@ async function resolveRunnerHost(docker: DockerClient, cid: string, network: str
   }
 }
 
+const lastBatchKey = "applyos:batch:last";
+
+/** How much sooner to look again when this run is like the one claimed last. 0 on any doubt. */
+async function batchBonus(d: Pick<RunDeps, "db" | "redis">, app: { id: string; userId: string; url: string }): Promise<number> {
+  try {
+    const last = await d.redis.get(lastBatchKey);
+    if (!last || last === app.id) return 0;
+    const like = await similarity(d.db, app.userId, app, last);
+    return like ? batchBonusMs(like) : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function processApplicationRun(job: Job, token: string | undefined, d: RunDeps): Promise<void> {
   const payload = applicationRunPayload.parse(job.data);
   const { applicationId: id, attempt, autoRetries } = payload;
@@ -226,7 +249,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
   // Capacity: the application stays QUEUED and the job looks again shortly (checked again, atomically, at the claim).
   const waitForSlot = async (): Promise<never> => {
-    await job.moveToDelayed(Date.now() + (app.fastLane ? FAST_LANE_RECHECK_MS : capacityRecheckMs(job.priority)), token);
+    const delay = app.fastLane ? FAST_LANE_RECHECK_MS : capacityRecheckMs(job.priority) - (d.batch ? await batchBonus(d, { id, userId: app.userId, url: app.jobUrl }) : 0);
+    await job.moveToDelayed(Date.now() + delay, token);
     throw new DelayedError();
   };
   // Restarting: nothing new is started. The next worker takes it.
@@ -240,6 +264,22 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       throw new DelayedError();
     }
   }
+  // Its form is being read ahead, or the answers are being waited for (never for long, and never on a failure).
+  if (d.xray) {
+    const hold = await xrayHold({ db: d.db, log, ...d.xray }, { ...app, id, url: app.jobUrl }, d.now?.() ?? new Date());
+    if (hold !== null) {
+      await job.moveToDelayed(Date.now() + hold, token);
+      throw new DelayedError();
+    }
+  }
+  // A group of similar applications: one goes first, and the rest wait if it goes wrong.
+  const testTurn = d.batch && !app.fastLane ? { userId: app.userId, applicationId: id, url: app.jobUrl } : null;
+  const turnBlocked = async (record: boolean): Promise<boolean> => {
+    if (!testTurn) return false;
+    const turn = await takeCanaryTurn(d.db, testTurn, d.now?.() ?? new Date(), record).catch(() => "go" as const);
+    return turn === "wait" || turn === "held";
+  };
+  if (await turnBlocked(false)) await waitForSlot();
   // A run the user is waiting on takes the next free runner first. A run already going is never interrupted.
   const self = { id, fastLane: app.fastLane };
   if (await fastLaneAhead(d.db, self, d.now?.() ?? new Date())) await waitForSlot();
@@ -281,10 +321,14 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   const heartbeat = setInterval(() => void beat().catch(() => {}), 10_000);
 
   let claimed: boolean;
+  let blocked = false;
   try {
-    claimed = await claimIfFree(d, () =>
-      transitionApplication(d.db, { id, from: "QUEUED", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish }),
-    );
+    claimed = await claimIfFree(d, async () => {
+      // Recorded as the test only now, with a slot in hand.
+      blocked = await turnBlocked(true);
+      if (blocked) return;
+      await transitionApplication(d.db, { id, from: "QUEUED", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish });
+    });
   } catch (e) {
     clearInterval(heartbeat);
     await d.redis.del(heartbeatKey(id));
@@ -294,13 +338,29 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     }
     throw e;
   }
-  if (!claimed) {
+  if (!claimed || blocked) {
     // Another job took the last slot during the preflight.
     clearInterval(heartbeat);
     await d.redis.del(heartbeatKey(id));
     await waitForSlot();
   }
 
+  if (d.batch) await d.redis.set(lastBatchKey, id, "EX", 30 * 60).catch(() => {});
+  /** What this run showed about the filler, when it is its group's test. */
+  let judged = false;
+  const judge = async (result: CanaryResult) => {
+    if (!testTurn || judged) return;
+    judged = true;
+    try {
+      if (!(await recordCanaryResult(d.db, testTurn, result, d.now?.() ?? new Date()))) return;
+      const family = hostFamily(testTurn.url);
+      const held = (await heldGroups(d.db, app.userId)).find((g) => g.family === family);
+      if (held) void d.push?.(app.userId, groupHeldMessage(held.applicationIds.length)).catch(() => {});
+      log.warn({ held: held?.applicationIds.length ?? 0 }, "batch.group_held");
+    } catch (e) {
+      log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "batch.judge_failed");
+    }
+  };
   /** Name and email, kept out of timeline labels and the question bank. */
   let personal: readonly string[] = [];
   const questions = createQuestionRecorder({ db: d.db, userId: app.userId, jobUrl: app.jobUrl, log, personal: () => personal });
@@ -859,6 +919,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
       // Kept for a park: the prepared application's account card needs the tenant (db/workday-accounts.ts).
       handoffTenant = step.workday?.tenantHost;
+      // A CAPTCHA or sign-in says nothing about the filler; anything about the form does.
+      if (step.code || step.reason === "UNKNOWN_FIELD" || step.reason === "FINAL_REVIEW") {
+        await judge(canaryResultAtHandoff({ code: step.code, failedFields: report.entries().filter((e) => e.outcome === "FAILED").length }));
+      }
       // NEEDS_HUMAN: stop all input, only observe.
       clock.pause();
 
@@ -1023,6 +1087,18 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         }
       };
 
+      // Previous / Next in the live view: scroll to one field and say where it is (field-focus.ts).
+      const onFocusField = async (request: Extract<RunSignal, { kind: "FOCUS_FIELD" }>) => {
+        activeAt = Date.now();
+        await untilAborted(
+          focusFieldForUser({
+            db: d.db, redis: d.redis, userId: app.userId, applicationId: id, attempt, request, entries: report.entries(), log,
+            ...(step.focusField ? { focus: step.focusField } : {}),
+          }),
+          ac.signal,
+        );
+      };
+
       // "Submit" on the ready page: the user's own click, made for them (submit-now.ts).
       const storage = d.storage;
       const target = step.reason === "FINAL_REVIEW" ? step.submit : undefined;
@@ -1104,6 +1180,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           onSwapResume,
           onSetCoverLetter,
           onFillField,
+          onFocusField,
           onSubmitNow,
           ...(step.workday
             ? {
@@ -1224,6 +1301,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         outcome = { to: "FAILED", code: cls.code, reason: outcome.reason };
       }
     }
+    await judge(canaryResultAtEnd({ submitted: outcome.to === "SUBMITTED", ...(outcome.to === "FAILED" ? { code: outcome.code, reason: outcome.reason } : {}) }));
     await report.flush();
     // `current` is AWAITING_HUMAN when this step closes a wait (timeout, park, cancel).
     timeline.step(outcome.to === "SUBMITTED" ? "SUBMITTED" : outcome.code === "PREPARED" ? "PARKED" : "FAILED", {

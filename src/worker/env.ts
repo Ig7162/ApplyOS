@@ -19,6 +19,8 @@ const schema = z.object({
   RUNNER_SECRET_KEY: z.string().min(32),
   RUNNER_SECCOMP_PATH: z.string().default("docker/browser-runner/seccomp-chromium.json"),
   RUNNER_CHROMIUM_NO_SANDBOX: bool,
+  /** Look-only form reads per user per UTC day (worker/xray). */
+  XRAY_DAILY_LIMIT: positive(40),
   /** Hard cap on live runner containers, including runs waiting for the user. Also the run queue's concurrency. */
   MAX_RUNNERS: positive(6),
   /** Runs automating at once (RUNNING). Runs waiting for the user do not count, so queued ones can start meanwhile. */

@@ -28,6 +28,8 @@ export interface WaitDeps {
   onSubmitNow?(signal: Extract<RunSignal, { kind: "SUBMIT_NOW" }>): Promise<boolean>;
   /** A FILL_FIELD signal (inline fix). Awaited, so the page only ever takes one at a time. */
   onFillField?(signal: Extract<RunSignal, { kind: "FILL_FIELD" }>): Promise<void>;
+  /** A FOCUS_FIELD signal (Previous / Next in the live view). Reads the page and scrolls, nothing else. */
+  onFocusField?(signal: Extract<RunSignal, { kind: "FOCUS_FIELD" }>): Promise<void>;
   /**
    * The user's answer to a Workday account prompt. Present only on that handoff; true when the choice was accepted
    * (their own run, the tenant the handoff named), which ends the wait like Resume.
@@ -36,9 +38,9 @@ export interface WaitDeps {
 }
 
 /**
- * While a human acts, automation is READ-ONLY: it only polls the page and listens for signals. The four exceptions are
- * things the user asked for: a resume swap (SWAP_RESUME), adding an approved cover letter (SET_COVER_LETTER), filling one field they answered (FILL_FIELD) and pressing
- * Submit for them (SUBMIT_NOW).
+ * While a human acts, automation is READ-ONLY: it only polls the page and listens for signals. The five exceptions are
+ * things the user asked for: a resume swap (SWAP_RESUME), adding an approved cover letter (SET_COVER_LETTER), filling one
+ * field they answered (FILL_FIELD), scrolling to one field (FOCUS_FIELD, writes nothing) and pressing Submit (SUBMIT_NOW).
  * Signals for other attempts are ignored.
  */
 export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
@@ -59,6 +61,7 @@ export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
       if (s.kind === "RESUME") return "RESUME";
       if (s.kind === "SWAP_RESUME") await d.onSwapResume?.(s.tailoredResumeId);
       if (s.kind === "FILL_FIELD") await d.onFillField?.(s);
+      if (s.kind === "FOCUS_FIELD") await d.onFocusField?.(s);
       if (s.kind === "SET_COVER_LETTER") await d.onSetCoverLetter?.(s);
       if (s.kind === "SUBMIT_NOW" && (await d.onSubmitNow?.(s))) return "SUBMITTED";
       if ((s.kind === "CREATE_ACCOUNT" || s.kind === "USE_SAVED_ACCOUNT") && d.onAccountChoice?.(s)) return "RESUME";

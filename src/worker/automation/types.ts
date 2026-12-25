@@ -1,5 +1,6 @@
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import type { EeoAnswers } from "@/domain/eeo-mapping";
+import type { FieldFocusOutcome } from "@/domain/field-focus";
 import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
 import type { LearnedAnswer, LearnedHit, LearnedQuestion } from "@/domain/learned-answers";
@@ -65,6 +66,8 @@ export type StepResult =
       setCoverLetter?: (letter: CoverPayload) => Promise<CoverSet>;
       /** User-triggered only (see field-fix.ts): fill the one field they answered. True = it holds the value. */
       fillField?: (request: FieldFixRequest) => Promise<boolean>;
+      /** User-triggered only (see field-focus.ts): scroll one field into view and say where it is. Never writes. */
+      focusField?: (label: string) => Promise<FieldFocusOutcome>;
       /** FINAL_REVIEW only: what automatic submission needs (auto-submit.ts). Absent = only the human can submit. */
       submit?: SubmitTarget;
       /** WORKDAY_ACCOUNT only: the tenant the card is about, and where the user's answer goes. */

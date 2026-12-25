@@ -45,6 +45,8 @@ export interface ApplicationRowProps {
   parked?: Pick<PreparedItem, "reason" | "needs" | "notes"> | undefined;
   /** Something the posting asks for that the user said they do not have. */
   warning?: string | undefined;
+  /** A queued application's "Form read" line. */
+  formLine?: ReactNode;
 }
 
 function IdForm({ id, action, children, className, confirm }: { id: string; action: (f: FormData) => Promise<void>; children: ReactNode; className: string; confirm?: string }) {
@@ -57,7 +59,7 @@ function IdForm({ id, action, children, className, confirm }: { id: string; acti
 }
 
 /** One application: who, where it stands, at most two tags, one action, and the rest behind a menu. */
-export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning }: ApplicationRowProps) {
+export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine }: ApplicationRowProps) {
   const at = pipelineStage(r);
   const live = `/applications/${r.id}/live` as const;
   const status = statusLine({
@@ -127,6 +129,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
           {at === "prepared" ? <IdForm id={r.id} action={discardPreparedAction} className={danger} confirm="Discard this prepared application? The filled form is thrown away and this cannot be undone.">Discard</IdForm> : null}
         </RowMenu>
       </div>
+      {formLine ? <div className="col-span-full">{formLine}</div> : null}
       {submission && r.status === "FAILED" ? (
         <form action={retryApplicationAction} className="col-span-full flex flex-wrap items-center gap-3 text-xs">
           <input type="hidden" name="id" value={r.id} />

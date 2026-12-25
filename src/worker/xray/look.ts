@@ -1,0 +1,204 @@
+/**
+ * The look-only visit: open the posting, take only the steps allowed before anything is filled, read the first page of
+ * the form once, leave. Everything goes through `lookOnly` (look-page.ts), which has no way to write.
+ */
+import { workdayTenantHost } from "@/domain/workday-account";
+import { cleanQuestion, neverRead, type XrayCode, type XrayCoverage, type XrayQuestion } from "@/domain/xray";
+import { ashbyApplicationUrl, isAshbyUrl, readAshbyFields } from "../automation/ashby-filler";
+import { classifyClick, isSubmitControl, type ClickContext, type ClickKind } from "../automation/generic/clicks";
+import { accountSite, isAtsUrl, isForbidden, sameOrigin } from "../automation/generic/urls";
+import type { GenericField, PageControl, PageScan } from "../automation/generic/scan";
+import { hasForm, scan } from "../automation/generic-filler";
+import { boardFromHtml, boardFromIframeSrc, embedFormUrl, ghJobId, type EmbedBoard } from "../automation/greenhouse/embed";
+import { challengeShowing, isGreenhouseHost, loginWall, readFormFields } from "../automation/greenhouse-filler";
+import { FIXED_LABELS, isEeoName, isLeverUrl, leverApplyUrl, readLeverFields } from "../automation/lever-filler";
+import { gotoWithRetry } from "../automation/navigation";
+import { isSiteBlocked } from "../automation/site-blocked";
+import type { PageLike } from "../automation/types";
+import { lookOnly, type LookOnly } from "./look-page";
+
+export interface LookOptions {
+  signal: AbortSignal;
+  /** The Greenhouse board already known for this job (company career pages). */
+  boardHint?: EmbedBoard | undefined;
+  sleep?: (ms: number) => Promise<void>;
+  pollMs?: number;
+  /** How long a page may take to show something. */
+  formWaitMs?: number;
+  settleMs?: number;
+}
+
+export interface LookResult {
+  coverage: Exclude<XrayCoverage, "remembered">;
+  code: XrayCode | null;
+  questions: XrayQuestion[];
+}
+
+const MAX_STEPS = 6;
+const stopped = (code: XrayCode): LookResult => ({ coverage: "not_readable", code, questions: [] });
+
+interface Session extends Required<Omit<LookOptions, "boardHint">> {
+  look: LookOnly;
+  page: PageLike;
+}
+
+async function open(s: Session, url: string): Promise<void> {
+  await gotoWithRetry(s.page, url, { sleep: s.sleep, signal: s.signal, attempts: 2 });
+  await s.page.waitForLoadState("domcontentloaded");
+  await Promise.race([s.page.waitForLoadState("load").catch(() => {}), s.sleep(5_000)]);
+  await s.sleep(s.settleMs);
+  s.signal.throwIfAborted();
+}
+
+/** Reads until `ready` or the time is up; returns the last reading. */
+async function until<T>(s: Session, read: () => Promise<T>, ready: (value: T) => boolean): Promise<T> {
+  let value = await read();
+  for (let i = 0; i < Math.ceil(s.formWaitMs / s.pollMs) && !ready(value); i++) {
+    s.signal.throwIfAborted();
+    await s.sleep(s.pollMs);
+    value = await read();
+  }
+  return value;
+}
+
+type Raw = Parameters<typeof cleanQuestion>[0];
+
+const questionsOf = (raw: Raw[]): XrayQuestion[] => {
+  const seen = new Set<string>();
+  return raw.flatMap((r) => {
+    const q = cleanQuestion(r);
+    const key = q ? `${q.label}|${q.kind}` : "";
+    if (!q || seen.has(key)) return [];
+    seen.add(key);
+    return [q];
+  }).slice(0, 200);
+};
+
+const now = { page: 1, seen: "now" as const };
+
+/** Ashby, Lever and Greenhouse's own pages: the adapter's enumeration. Null = no form there. */
+async function adapterForm(s: Session, jobUrl: string, boardHint: EmbedBoard | undefined): Promise<LookResult | null> {
+  let url = jobUrl;
+  let read: () => Promise<Raw[]>;
+  if (isAshbyUrl(jobUrl)) {
+    url = ashbyApplicationUrl(jobUrl);
+    read = async () => (await readAshbyFields(s.page, false)).filter((f) => !f.filled).map((f) => ({ ...now, label: f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), eeo: f.eeoSection }));
+  } else if (isLeverUrl(jobUrl)) {
+    url = leverApplyUrl(jobUrl);
+    read = async () => (await readLeverFields(s.page, false)).filter((f) => !f.filled).map((f) => ({ ...now, label: (isEeoName(f.name) ? FIXED_LABELS[f.name] : undefined) ?? f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), eeo: isEeoName(f.name) }));
+  } else if (isGreenhouseHost(jobUrl) || ghJobId(jobUrl) !== null) {
+    read = async () => (await readFormFields(s.page, false)).filter((f) => !f.filled).map((f) => ({ ...now, label: f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.multi ? { multi: true } : {}), eeo: f.eeoSection }));
+  } else {
+    return null;
+  }
+  await open(s, url);
+  const jobId = isGreenhouseHost(jobUrl) ? null : ghJobId(jobUrl);
+  if (jobId !== null) {
+    // A company page: find the board it embeds and go to that form. Nothing is clicked for it here.
+    const frame = s.page.locator('iframe[src*="greenhouse.io/embed/job_app"]');
+    const fromFrame = (await frame.count()) > 0 ? boardFromIframeSrc((await frame.nth(0).getAttribute("src")) ?? "") : null;
+    const board = fromFrame ?? boardFromHtml(await s.page.content()) ?? (boardHint && /^[a-z0-9_-]+$/i.test(boardHint.board) ? boardHint : null);
+    if (!board) return null;
+    await open(s, embedFormUrl(board, jobId));
+  }
+  const fields = await until(s, read, (f) => f.length > 0);
+  if (await challengeShowing(s.page)) return stopped("CAPTCHA");
+  if (await loginWall(s.page)) return stopped("SIGN_IN");
+  return fields.length > 0 ? { coverage: "complete", code: null, questions: questionsOf(fields) } : null;
+}
+
+const NO_ENTRIES = { education: 0, experience: 0 };
+const context = (url: string, form: boolean): ClickContext => ({ hasForm: form, entries: NO_ENTRIES, added: NO_ENTRIES, workday: workdayTenantHost(url) !== null });
+
+const PRESS_ORDER: readonly ClickKind[] = ["cookie_reject", "apply_manually", "apply", "tab"];
+
+/** A sign-in offered in the page itself (Workday's social wall), as opposed to a header link. */
+const SIGN_IN_WALL = /^(sign in|log in|create account|(sign|log) in with (email|google|linkedin|apple)|continue with (email|google|linkedin|apple))$/i;
+
+function entryControl(scanned: PageScan, url: string, used: ReadonlySet<string>): { control: PageControl; kind: ClickKind } | null {
+  for (const kind of PRESS_ORDER) {
+    const control = scanned.controls.find((c) => !used.has(`${url}:${c.aid}`) && !isSubmitControl(c) && classifyClick(c, context(url, false)) === kind);
+    if (control) return { control, kind };
+  }
+  return null;
+}
+
+function genericQuestion(f: GenericField): Raw | null {
+  // Saved work and school panels are answered from the history at run time; a filled box needs nobody.
+  if (f.filled || f.entry) return null;
+  if (f.kind === "file" && /\b(photo|image|picture|avatar|headshot)\b/i.test(`${f.label} ${f.hint ?? ""}`)) return null;
+  const label = f.zone === "cover" && !/cover/i.test(f.label) ? "Cover letter" : f.zone === "resume" && !/resume|cv/i.test(f.label) ? "Resume" : f.label;
+  return { ...now, label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.multi ? { multi: true } : {}), eeo: f.eeoSection === true };
+}
+
+/** Any other site, and the fallback when an adapter finds no form. */
+async function genericForm(s: Session, jobUrl: string, adapterTried: boolean): Promise<LookResult> {
+  if (!adapterTried) await open(s, jobUrl);
+  const used = new Set<string>();
+  const visitedFrames = new Set<string>();
+  for (let step = 0; step < MAX_STEPS; step++) {
+    s.signal.throwIfAborted();
+    const here = s.page.url();
+    if (neverRead(here) || isForbidden(here)) return stopped("SITE_NOT_READ");
+    const site = accountSite(here);
+    if (site && site !== "Workday") return stopped("SIGN_IN");
+    const scanned = await until(
+      s,
+      () => scan(s.page, true),
+      (x) => !x.busy && (hasForm(x) || x.password || x.captcha || x.iframes.length > 0 || entryControl(x, here, used) !== null || x.controls.some(isSubmitControl)),
+    );
+    if (scanned.captcha && scanned.fields.length === 0) return stopped("CAPTCHA");
+    if (scanned.password) return stopped("SIGN_IN");
+    if (hasForm(scanned)) {
+      if (await challengeShowing(s.page)) return stopped("CAPTCHA");
+      const questions = questionsOf(scanned.fields.flatMap((f) => genericQuestion(f) ?? []));
+      const more = scanned.controls.some((c) => classifyClick(c, context(here, true)) === "next");
+      return { coverage: more ? "first_page" : "complete", code: null, questions };
+    }
+    const frame = scanned.iframes.find((src) => !visitedFrames.has(src) && /^https?:\/\//i.test(src) && (isAtsUrl(src) || (sameOrigin(src, here) && /apply|application|job/i.test(src))));
+    if (frame) {
+      visitedFrames.add(frame);
+      await open(s, frame);
+      continue;
+    }
+    const entry = entryControl(scanned, here, used);
+    if (entry) {
+      const { control, kind } = entry;
+      used.add(`${here}:${control.aid}`);
+      const href = control.href;
+      if (href && kind !== "cookie_reject") {
+        // Another site's link is left alone, as in a real run.
+        if ((sameOrigin(href, here) || isAtsUrl(href)) && !neverRead(href)) await open(s, href);
+      } else {
+        await s.look.press(control, context(here, false));
+        await s.sleep(s.settleMs);
+      }
+      continue;
+    }
+    if (scanned.controls.some((c) => c.region === "main" && SIGN_IN_WALL.test(c.text.trim()))) return stopped("SIGN_IN");
+    if (await isSiteBlocked(s.page, scanned.iframes).catch(() => false)) return stopped("BLOCKED");
+    return stopped("NO_FORM");
+  }
+  return stopped("NO_FORM");
+}
+
+export async function lookAtForm(real: PageLike, jobUrl: string, o: LookOptions): Promise<LookResult> {
+  if (neverRead(jobUrl)) return stopped("SITE_NOT_READ");
+  const look = lookOnly(real);
+  const s: Session = {
+    look,
+    page: look.page,
+    signal: o.signal,
+    sleep: o.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))),
+    pollMs: o.pollMs ?? 500,
+    formWaitMs: o.formWaitMs ?? 10_000,
+    settleMs: o.settleMs ?? 1_000,
+  };
+  const adapter = isAshbyUrl(jobUrl) || isLeverUrl(jobUrl) || isGreenhouseHost(jobUrl) || ghJobId(jobUrl) !== null;
+  if (adapter) {
+    const found = await adapterForm(s, jobUrl, o.boardHint);
+    if (found) return found;
+    if (await isSiteBlocked(s.page).catch(() => false)) return stopped("BLOCKED");
+  }
+  return genericForm(s, jobUrl, adapter);
+}

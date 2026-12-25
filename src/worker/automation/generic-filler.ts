@@ -14,6 +14,7 @@ import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
+import { focusField } from "./field-focus";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import { reformatValue, sameValue } from "@/domain/field-format";
 import { withCoverLetter, type CoverOutcome, type CoverSlot } from "./cover-letter";
@@ -99,7 +100,7 @@ const THIRD_PARTY = /\b(references?|referrer|referred by|emergency|supervisor|ma
 const OPEN_QUESTION = /^(why|describe|tell|explain|share|please (describe|tell|explain|share))\b/;
 const FILLED_OUTCOMES: ReadonlySet<string> = new Set(["FILLED", "AI_ANSWERED", "ALREADY_FILLED", "RESUME_UPLOADED", "COVER_FILLED"]);
 
-async function scan(page: PageLike, tag: boolean): Promise<PageScan> {
+export async function scan(page: PageLike, tag: boolean): Promise<PageScan> {
   await page.evaluate(installNameShim, undefined);
   await page.evaluate(installDom, undefined);
   const workday = workdayTenantHost(page.url()) !== null;
@@ -128,7 +129,7 @@ const keyOf = (f: GenericField): string => `${f.aid}|${f.label}`;
 /** A photo upload: never gets a document, and on its own is not an application form. */
 const isImageUpload = (f: GenericField): boolean =>
   f.kind === "file" && (/\b(photo|image|picture|avatar|headshot)\b/.test(normalizeLabel(`${f.label} ${f.hint ?? ""}`)) || (!!f.accept && f.accept.split(",").every((a) => /^\s*(image\/|\.(png|jpe?g|gif|bmp|webp|heic)\s*$)/i.test(a))));
-const hasForm = (s: PageScan): boolean => {
+export const hasForm = (s: PageScan): boolean => {
   const fields = s.fields.filter((f) => !isImageUpload(f));
   return fields.length >= 2 || fields.some((f) => f.kind === "file");
 };
@@ -347,13 +348,15 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
 
     run: (ctx) => {
       const actor = new WorkdayActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
+      const targets = async () =>
+        (await scan(ctx.page, false)).fields.map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection === true, multi: f.multi, selector: f.selector, optionSelectors: f.optionSelectors, write: f.widget === "menu" ? menuWrite(actor, f.selector) : actorWrite(actor, f) }));
       return withFieldFix(withCoverLetter(ctx, sleep, (cover) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot, cover))), (request) =>
         fixField(request, {
           sleep,
           read: async () => withValues(ctx.page, (await scan(ctx.page, false)).fields),
-          targets: async () =>
-            (await scan(ctx.page, false)).fields.map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection === true, multi: f.multi, write: f.widget === "menu" ? menuWrite(actor, f.selector) : actorWrite(actor, f) })),
+          targets,
         }),
+        (label) => focusField(label, { page: ctx.page, targets }),
       );
     },
   };
