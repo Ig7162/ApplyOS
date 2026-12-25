@@ -45,6 +45,8 @@ export interface AutoSubmitDeps {
   humanTouched: boolean;
   /** A replayed prepared application that must be looked at first. */
   preparedHold?: boolean;
+  /** The form holds an automatically tailored resume the user should read first. */
+  unreadResume?: boolean;
   signal: AbortSignal;
   log: AutomationLog;
   /** Called just before the click, and again if the site confirms: the run must know both even if it is then aborted. */
@@ -191,6 +193,7 @@ async function attempt(d: AutoSubmitDeps): Promise<AutoSubmitResult> {
     alreadyPressed: (await getAutoSubmitAttempt(d.db, d.applicationId)) !== null,
     eeoConsented: d.eeoConsented,
     ...(d.preparedHold ? { preparedHold: true } : {}),
+    ...(d.unreadResume ? { unreadResume: true } : {}),
   };
   // The second AI check costs a model call, so it only runs when everything else passes.
   const early = gateReasons(input);

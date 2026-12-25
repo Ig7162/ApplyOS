@@ -11,7 +11,7 @@ export function TailorSettings({ enabled, autoUse }: { enabled: boolean; autoUse
   const [tailorOn, setTailorOn] = useState(enabled);
   const [auto, setAuto] = useState(autoUse);
   const save = saveOnChange();
-  const saveAuto = saveOnChange("Use tailored resumes without reading them? They then go out on applications unread.");
+  const saveAuto = saveOnChange("Use tailored resumes without reading them? One goes out unread when every number and technology in it is backed by your data, even if it has style notes.");
   return (
     <FeatureCard
       collapsible
@@ -45,7 +45,7 @@ export function TailorSettings({ enabled, autoUse }: { enabled: boolean; autoUse
           />
         </div>
         <p className="rounded-lg bg-warn px-3 py-2.5 text-[0.8125rem] leading-normal text-warn-ink">
-          Resumes go out without you reading them first. The checks catch invented numbers and technologies, not vague claims.
+          A tailored resume goes out without you reading it when every number and technology is backed by your data; style notes don&apos;t stop it. A bullet that fails a check keeps your original wording. The checks catch invented numbers and technologies, not vague claims.
         </p>
         {state.error ? <p role="alert" className="text-sm text-danger-ink">{state.error}</p> : null}
         {state.message ? <p role="status" className="text-sm text-success-ink">{state.message}</p> : null}

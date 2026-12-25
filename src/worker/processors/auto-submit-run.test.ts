@@ -111,7 +111,7 @@ const ai: AiRuntime = {
   }),
 };
 
-async function run(after: AfterClick, settings: Partial<AutoSubmitSettings> | null = {}) {
+async function run(after: AfterClick, settings: Partial<AutoSubmitSettings> | null = {}, tailoring?: RunDeps["tailoring"]) {
   const seeded = await seedApplication(db);
   if (settings) await saveAutoSubmitSettings(db, seeded.user.id, { enabled: true, dailyCap: 10, allowAiEssays: true, blockedCompanies: [], ...settings });
   const f = fakePage(after);
@@ -119,7 +119,7 @@ async function run(after: AfterClick, settings: Partial<AutoSubmitSettings> | nu
     db, redis, createBlockingRedis: () => new Redis(`redis://127.0.0.1:${PORT}`, { maxRetriesPerRequest: null }),
     docker, env, seccompProfileJson: "{}", filler, ai, storage, confirmTimeoutMs: 1000, loadResume: async () => null,
     connectBrowser: async () => ({ page: async () => f.page, close: async () => {} }),
-    log: pino({ level: "silent" }), active: new Map(),
+    log: pino({ level: "silent" }), active: new Map(), ...(tailoring ? { tailoring } : {}),
   };
   await processApplicationRun({ data: { applicationId: seeded.app.id, attempt: 0 } } as never, undefined, deps);
   const [app] = await db.select().from(applications).where(eq(applications.id, seeded.app.id));
@@ -165,6 +165,17 @@ describe("a run at the page to review", () => {
     expect(r.rows[0]?.submittedAt).toBeNull();
     // The wait timed out: recorded as possibly submitted, never re-queued.
     expect(r.after).toMatchObject({ status: "FAILED", failureCode: "SUBMIT_UNKNOWN", failureReason: SUBMIT_UNKNOWN_MESSAGE });
+  });
+
+  it("does not submit over a tailored resume it cannot vouch for", async () => {
+    const tailored = { name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("t") };
+    // No approved row can be read for it, so it is held (fail closed) and parked for the user.
+    const r = await run("confirm", {}, {
+      approvedResume: async () => tailored, captured: async () => {}, autoUse: async () => true,
+      tailorNow: async () => ({ kind: "TAILORED", file: tailored }), usedDefault: async () => {},
+    });
+    expect(r.clicks).toBe(0);
+    expect(r.after.failureCode).toBe("PREPARED");
   });
 
   it("says why it was not submitted", async () => {

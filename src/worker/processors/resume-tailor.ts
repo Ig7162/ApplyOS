@@ -11,11 +11,13 @@ import {
   isTailoringEnabled,
   recordResumeFallbackEvent,
   setTailoringState,
+  type TailoredRow,
   type TailorSubject,
 } from "@/db/tailored-resumes";
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { cleanPostingText, isUsablePosting, jinaReaderUrl, looksLikePosting, postingTargetUrl, realPosting } from "@/domain/job-posting";
+import { needsReading } from "@/domain/auto-use-gate";
 import { assembleTailored, parseTailorReply, TailorOutputError, type TailoredResume } from "@/domain/resume-tailor";
 import { BULLET_MAX_TOKENS, buildBulletMessages, checkRewrite, findBullet, parseBulletReply } from "@/domain/bullet-rewrite";
 import { planTailorCall } from "@/domain/tailor-provider";
@@ -23,7 +25,7 @@ import { readGeneration, stageValue, type TailorStage } from "@/domain/tailored-
 import { saveProposal, type ProposalStore } from "@/lib/rewrite-proposals";
 import type { PostingFetcher } from "@/lib/job-posting-fetcher";
 import type { ObjectStorage } from "@/lib/storage";
-import { saveNewDraft } from "@/lib/tailored-resume-service";
+import { prepareAutoUse, removeOwn, saveNewDraft, type AutoUseCandidate } from "@/lib/tailored-resume-service";
 import { enqueueResumeTailor } from "@/queue/enqueue";
 import { bulletRewritePayload, resumeTailorPayload } from "@/queue/payloads";
 import { untilAborted } from "../abort";
@@ -232,7 +234,8 @@ export async function processBulletRewrite(job: Pick<Job, "data"> & { timestamp?
 export const DEFAULT_TAILOR_INLINE_TIMEOUT_MS = 60_000;
 
 /** `reason` is a short code: it goes into the application's history and the card, never any content. */
-export type AutoTailorResult = { kind: "TAILORED"; file: FileUpload } | { kind: "DEFAULT"; reason: string };
+/** `readFirst`: see needsReading (domain/auto-use-gate.ts). Absent is treated as true. */
+export type AutoTailorResult = { kind: "TAILORED"; file: FileUpload; readFirst?: boolean } | { kind: "DEFAULT"; reason: string };
 
 /** What an application run needs from tailoring. Only `tailorNow` waits for the model, and only up to its timeout. */
 export interface RunTailoring {
@@ -258,35 +261,41 @@ export function createRunTailoring(d: {
 }): RunTailoring {
   const log = d.log ?? pino({ level: "silent" });
 
-  /** Ends with a stored DRAFT that has no lint finding at all, or a reason. Never approves: a late finish stays a draft. */
-  async function draftNow(userId: string, applicationId: string, posting: string, signal: AbortSignal): Promise<{ id: string; fileKey: string } | string> {
+  /**
+   * Ends with a candidate that passes the automatic-use gate (from a new draft, or an earlier one nobody touched), or a
+   * reason. Never approves: a late finish stays a draft.
+   */
+  async function draftNow(userId: string, applicationId: string, posting: string, signal: AbortSignal): Promise<AutoUseCandidate | string> {
     const existing = await getLatestTailored(d.db, userId, applicationId);
-    // The user's "Use original", or a draft they may be editing, is never overwritten.
-    if (existing) return existing.status === "REJECTED" ? "CHOSE_ORIGINAL" : existing.status === "APPROVED" ? "FILE_UNREADABLE" : "DRAFT_WAITING";
+    // The user's "Use original" is never overwritten.
+    if (existing && existing.status !== "DRAFT") return existing.status === "REJECTED" ? "CHOSE_ORIGINAL" : "FILE_UNREADABLE";
     const subject = await getTailorSubject(d.db, userId, applicationId);
     if (!subject) return "NO_PROFILE";
     if (!hasBullets(subject)) return "NO_EXPERIENCE";
+    const check = (row: TailoredRow, waiting: boolean) => prepareAutoUse(d.db, d.storage, { userId, applicationId, row, subject, posting, waiting });
+    // Never written again: an untouched draft is checked as it is, an edited one is left to the user.
+    if (existing) return check(existing, true);
     if (!d.ai) return "NOT_CONFIGURED";
     const began = performance.now();
     const timing = newTiming();
     const startedMs = Date.now();
     const stage = (generation: string | null) => setTailoringState(d.db, userId, applicationId, { generation });
     await stage(stageValue("WRITING", startedMs));
-    let saved;
     try {
       const written = await writeTailored({ ai: d.ai, log }, { userId, applicationId, subject, posting, signal, timing });
       signal.throwIfAborted();
       if (!written.ok) return written.code;
       await stage(stageValue("CHECKING", startedMs));
-      saved = await saveNewDraft(d.db, d.storage, { userId, applicationId, content: written.content, subject, posting });
+      const saved = await saveNewDraft(d.db, d.storage, { userId, applicationId, content: written.content, subject, posting });
       Object.assign(timing, saved.timing);
+      const row = await getLatestTailored(d.db, userId, applicationId);
+      return row?.id === saved.id ? await check(row, false) : "DRAFT_WAITING";
     } finally {
       // The card stops saying "Writing". After an abort the caller records the outcome instead, so a late clear here
       // cannot wipe the retry it queues.
       if (!signal.aborted) await stage(null).catch(() => log.warn({ applicationId }, "resume.stage_clear_failed"));
       log.info({ applicationId, ...timing, totalMs: since(began) }, "resume.tailor_timing");
     }
-    return saved.lint.issues.length > 0 ? "LINT_FINDING" : saved;
   }
 
   /** A captured sign-in page must not replace a description the user pasted. */
@@ -338,10 +347,14 @@ export function createRunTailoring(d: {
         const file = await loadResumeFile(d.storage, draft.fileKey);
         if (!file) return await fallback("FILE_UNREADABLE");
         signal.throwIfAborted();
-        if (!(await autoApproveTailored(d.db, userId, applicationId, draft.id))) return await fallback("NOT_APPROVED");
+        if (!(await autoApproveTailored(d.db, userId, applicationId, draft.id, draft))) {
+          await removeOwn(d.storage, userId, [draft.fileKey]);
+          return await fallback("NOT_APPROVED");
+        }
+        await removeOwn(d.storage, userId, [draft.staleKey]).catch(() => log.warn({ applicationId }, "resume.stale_delete_failed"));
         await setTailoringState(d.db, userId, applicationId, { resumeUsed: "TAILORED", generation: null });
         log.info({ applicationId }, "resume.auto_tailored");
-        return { kind: "TAILORED", file };
+        return { kind: "TAILORED", file, readFirst: needsReading({ ...draft, autoApproved: true }) };
       } catch (e) {
         // The run itself is ending: nothing to record.
         if (signal.aborted) {

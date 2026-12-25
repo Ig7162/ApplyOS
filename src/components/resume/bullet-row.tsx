@@ -17,8 +17,10 @@ import { VerifiedChip } from "./verification";
 const small = (pressed = false) =>
   `inline-flex min-h-11 items-center rounded-[10px] border px-3 text-sm disabled:opacity-60 ${pressed ? "border-primary bg-soft font-semibold text-link" : "border-line-strong bg-card text-secondary-ink"}`;
 
-export function Chips({ issues, onKeep, disabled, fix }: {
+export function Chips({ issues, onKeep, disabled, fix, suggestions = false }: {
   issues: LintIssue[];
+  /** An automatically used resume: warnings are optional ideas, not problems. */
+  suggestions?: boolean;
   onKeep?: (claim: ClaimRef) => void;
   disabled?: boolean;
   /** The "Apply it" control of a finding that has one. */
@@ -35,8 +37,8 @@ export function Chips({ issues, onKeep, disabled, fix }: {
           <li key={i} className="text-xs">
             <details open={error}>
               <summary className="flex min-h-11 cursor-pointer list-none items-center">
-                <span className={`rounded-full px-2.5 py-1 font-medium ${error ? "bg-danger text-danger-ink" : "bg-warn text-warn-ink"}`}>
-                  {error ? "Blocks approval: " : ""}
+                <span className={`rounded-full px-2.5 py-1 font-medium ${error ? "bg-danger text-danger-ink" : suggestions ? "bg-neutral-badge text-neutral-badge-ink" : "bg-warn text-warn-ink"}`}>
+                  {error ? "Blocks approval: " : suggestions ? "Suggestion: " : ""}
                   {chip.label}
                 </span>
               </summary>
@@ -96,7 +98,8 @@ export interface BulletActions {
 }
 
 /** One bullet: the original beside what will be printed, with its findings right under it. */
-export function BulletRow({ at, bullet, check, pending, issues, proposal, busy, actions, hidden = false }: {
+export function BulletRow({ at, bullet, check, pending, issues, proposal, busy, actions, hidden = false, suggestions = false }: {
+  suggestions?: boolean;
   /** Folded away as unchanged; stays mounted. */
   hidden?: boolean;
   at: string;
@@ -133,7 +136,9 @@ export function BulletRow({ at, bullet, check, pending, issues, proposal, busy, 
               <Highlighted parts={diff.after} added />
             </p>
           )}
-          {!editing && isOriginal && bullet.dropped ? (
+          {!editing && isOriginal && bullet.restored ? (
+            <p className="pt-1 text-xs text-muted">Kept your original wording: the rewrite did not pass the checks.</p>
+          ) : !editing && isOriginal && bullet.dropped ? (
             <p className="pt-1 text-xs text-warn-ink">Kept your wording: the rewrite dropped {bullet.dropped.join(", ")}.</p>
           ) : !editing && isOriginal ? (
             <p className="pt-1 text-xs text-muted">
@@ -180,6 +185,7 @@ export function BulletRow({ at, bullet, check, pending, issues, proposal, busy, 
       </div>
       <VerifiedChip check={check} saving={pending !== undefined} />
       <Chips
+        suggestions={suggestions}
         issues={issues}
         onKeep={actions.keep}
         disabled={busy || pending !== undefined}

@@ -97,6 +97,7 @@ export function TailoredCard(props: TailoredCardProps) {
   });
 
   const failed = generation.kind === "failed" ? generation.code : null;
+  const kept = draft ? [...draft.content.experience, ...draft.content.projects].flatMap((e) => e.bullets).filter((b) => (b.restored || b.dropped) && b.text === b.original).length : 0;
 
   return (
     <FeatureCard
@@ -106,7 +107,7 @@ export function TailoredCard(props: TailoredCardProps) {
       id="tailored-resume"
       title="Tailored resume"
       badge={<Badge variant={BADGE[phase]}>{PHASE_LABELS[phase]}</Badge>}
-      status={<span role="status">{stateLine({ phase, card, status: appStatus, resumeUsed, autoUsed: props.autoUsed, fallback: props.fallback })}</span>}
+      status={<span role="status">{stateLine({ phase, card, status: appStatus, resumeUsed, autoUsed: props.autoUsed, fallback: props.fallback, kept })}</span>}
     >
       <JobContext job={props.job} draft={draft} hasPosting={props.hasPosting} />
       {phase !== "writing" && failed ? <p role="alert" className="text-sm font-medium text-danger-ink">{tailorFailureMessage(failed)}</p> : null}

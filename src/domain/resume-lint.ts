@@ -146,11 +146,17 @@ interface BulletScope {
 
 export const hasFillerWording = (text: string): boolean => /\baccomplishing\b|\baccomplished\b.*\bas measured by\b/i.test(text);
 
-function styleIssues(text: string, hasTech: boolean, hasMetric: boolean, at: string): LintIssue[] {
-  const issues: LintIssue[] = [];
+/** Why a bullet's opening counts as weak: a known weak phrase, or just no recognised action verb. Null = strong. */
+export function openingWeakness(text: string): "phrase" | "verb" | null {
+  if (WEAK_RE.test(text) || WEAK_PHRASE_RE.test(text)) return "phrase";
   const first = (/^[A-Za-z-]+/.exec(text)?.[0] ?? "").toLowerCase();
   const strong = /ed$/.test(first) || IRREGULAR_VERBS.has(first) || IRREGULAR_VERBS.has(first.replace(/s$/, ""));
-  if (WEAK_RE.test(text) || WEAK_PHRASE_RE.test(text) || !strong) issues.push({ severity: "warning", code: "weak_verb", at, message: "Start with a strong action verb" });
+  return strong ? null : "verb";
+}
+
+function styleIssues(text: string, hasTech: boolean, hasMetric: boolean, at: string): LintIssue[] {
+  const issues: LintIssue[] = [];
+  if (openingWeakness(text)) issues.push({ severity: "warning", code: "weak_verb", at, message: "Start with a strong action verb" });
   if (hasFillerWording(text)) issues.push({ severity: "warning", code: "filler_wording", at, message: 'Reword: "accomplishing" is filler; say what you did and the result' });
   if (!hasTech) issues.push({ severity: "warning", code: "missing_tech", at, message: "Name the tech you used" });
   if (!hasMetric) issues.push({ severity: "warning", code: "missing_metric", at, message: "Add a metric (under Facts for tailored resumes on your profile)" });
@@ -201,6 +207,37 @@ function keywordCoverage(tailored: TailoredResume, source: SourceResume, posting
   return out;
 }
 
+/** Whether a skills-list keyword is backed by the candidate's data (`all` = sourceText). */
+export function isListedSkill(keyword: string, all: string): boolean {
+  const term = findTerm(keyword);
+  return term ? isSupported(term, all) : normalizeText(all).toLowerCase().includes(normalizeText(keyword).toLowerCase());
+}
+
+/** Words a skills heading may use that claim no particular technology. */
+const HEADING_WORDS = new Set(
+  ("a additional analysis and api apis applications architecture areas automation backend build certifications cloud collaboration competencies computer concepts core cs " +
+    "data database databases design developer development devops engineering environments focus framework frameworks front frontend full infrastructure interests " +
+    "languages libraries library management markup methodologies mobile of operating other platforms practices processes professional programming query science " +
+    "scripting security server services skill skills soft software stack systems technical technologies testing tool tooling tools utilities web end back").split(" "),
+);
+
+/**
+ * What a skills-group heading claims that the data does not back: vocabulary technologies it does not support, then any
+ * other word that is neither ordinary heading wording nor anywhere in the data. The candidate's own group names pass.
+ */
+export function headingClaims(name: string, source: SourceResume): string[] {
+  const clean = normalizeText(name).trim();
+  if (source.skills.some((s) => normalizeText(s.name).trim().toLowerCase() === clean.toLowerCase())) return [];
+  const all = sourceText(source);
+  const words = (v: string) => v.split(/[\s,;:()/&|]+|-/).map((w) => w.replace(/^[^A-Za-z0-9.]+|[^A-Za-z0-9+#]+$/g, "")).filter(Boolean);
+  const ordinary = (w: string) => HEADING_WORDS.has(w.toLowerCase());
+  const terms = termsIn(clean);
+  const bad = terms.filter((t) => !isSupported(t, all) && !words(t.name).every(ordinary)).map((t) => t.name);
+  const inTerm = new Set(terms.flatMap((t) => [t.name, ...(t.aliases ?? [])]).flatMap((n) => words(n.toLowerCase())));
+  const unknown = words(clean).filter((w) => !ordinary(w) && !inTerm.has(w.toLowerCase()) && !containsWord(all, w));
+  return [...new Set([...bad, ...unknown])];
+}
+
 export function lintTailoredResume(tailored: TailoredResume, source: SourceResume, posting: string, company = ""): LintReport {
   const all = sourceText(source);
   const issues: LintIssue[] = [];
@@ -225,10 +262,13 @@ export function lintTailoredResume(tailored: TailoredResume, source: SourceResum
     }
   }
   for (const keyword of tailored.skills.flatMap((s) => s.keywords)) {
-    const term = findTerm(keyword);
-    if (term ? !isSupported(term, all) : !normalizeText(all).toLowerCase().includes(normalizeText(keyword).toLowerCase())) {
+    if (!isListedSkill(keyword, all)) {
       issues.push({ severity: "error", code: "unsupported_tech", at: "skills", message: `"${keyword}" is not in your data` });
     }
+  }
+  // Headings are the model's words and are printed too.
+  for (const claim of new Set(tailored.skills.flatMap((s) => headingClaims(s.name, source)))) {
+    issues.push({ severity: "error", code: "unsupported_tech", at: "skills", message: `"${claim}" (a skills heading) is not in your data` });
   }
   const wordCount = resumeText(tailored).split(/\s+/).filter(Boolean).length;
   if (wordCount > MAX_RESUME_WORDS) issues.push({ severity: "warning", code: "too_long", message: `${wordCount} words: aim for one page (550-650)` });

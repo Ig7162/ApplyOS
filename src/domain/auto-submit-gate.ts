@@ -41,6 +41,7 @@ export const NEVER_AUTO_SUBMITTED: readonly string[] = [
   "Companies or job boards on your blocked list",
   "Applications you had to help with, or that ApplyOS already pressed Submit on",
   "Forms where the resume upload was not confirmed",
+  "An automatically tailored resume with style notes or repaired bullets that you haven't approved",
   "Voluntary self-ID answers you did not consent to",
   "LinkedIn and Indeed",
   "Anything past your daily limit",
@@ -77,6 +78,8 @@ export interface GateInput {
   eeoConsented: boolean;
   /** A replayed prepared application the user is meant to look at. */
   preparedHold?: boolean;
+  /** An automatically tailored resume with a style note or a repair, not yet approved by the user. */
+  unreadResume?: boolean;
 }
 
 export type Verification = { status: "passed" } | { status: "failed"; labels: string[] } | { status: "unavailable" };
@@ -91,6 +94,7 @@ export type GateResult = { ok: true } | { ok: false; reasons: string[] };
 const REASON_ALREADY_PRESSED = "ApplyOS already pressed Submit";
 const REASON_HELPED = "You helped with this application, so submitting it is yours";
 const REASON_PREPARED_HOLD = "This application was prepared for you to check, so submitting it is yours";
+const REASON_READ_RESUME = "Read the tailored resume first";
 const REASON_UNREADABLE = "Couldn't re-read the form";
 const REASON_UNCHECKED = "Couldn't double-check the answers";
 
@@ -184,6 +188,8 @@ export function gateReasons(input: GateInput): string[] {
   if (input.alreadyPressed) reasons.push(`${REASON_ALREADY_PRESSED} on this application once. Check your email before submitting again`);
   if (input.humanTouched) reasons.push(REASON_HELPED);
   if (input.preparedHold) reasons.push(REASON_PREPARED_HOLD);
+  // The user's to clear, so it is not in onlyTheUserCanFix's list: the form can be parked.
+  if (input.unreadResume) reasons.push(REASON_READ_RESUME);
   if (input.urls.some(isForbiddenSite)) reasons.push("LinkedIn and Indeed are never submitted automatically");
   if (isBlockedCompany(settings.blockedCompanies, input.company, input.urls)) reasons.push("This company is on your blocked list");
   if (input.submittedToday >= settings.dailyCap) reasons.push(`Today's limit of ${settings.dailyCap} automatic submissions is reached`);

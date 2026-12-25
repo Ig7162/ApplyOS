@@ -92,6 +92,31 @@ const FAILURE_MESSAGES: Record<string, string> = {
 export const tailorFailureMessage = (code: string): string =>
   FAILURE_MESSAGES[code] ?? (code.startsWith("AI_") ? "The AI service could not be reached." : "Writing the resume failed.");
 
+const FALLBACK_REASONS: Record<string, string> = {
+  LINT_FINDING: "a claim in the tailored one isn't backed by your data",
+  STYLE: "the tailored one has wording that breaks your writing guidelines",
+  TOO_LONG: "the tailored one runs past one page",
+  NO_CHANGE: "tailoring changed nothing worth using",
+  DRAFT_WAITING: "a draft you have worked on is waiting for your approval",
+  DRAFT_OUTDATED: "your profile changed after the draft was written",
+  CHOSE_ORIGINAL: "you chose your original for this application",
+  NOT_APPROVED: "the draft or the setting changed while it was being checked",
+  FILE_UNREADABLE: "the tailored file could not be read",
+  NO_PROFILE: "your profile could not be read",
+  NO_EXPERIENCE: "your profile has no experience or project bullets to tailor",
+  NOT_CONFIGURED: "no AI provider is set up",
+  NO_POSTING: "the job description could not be read",
+  NO_POSTING_BEFORE_UPLOAD: "the job description was not available before the upload",
+  INVALID_OUTPUT: "the AI's answer could not be used",
+  TIMEOUT: "tailoring took too long",
+  AI_CAP: "you have reached today's AI limit",
+  AI_RATE_LIMITED: "the free AI limit is used up for the moment",
+};
+
+/** Why an automatic run used the normal resume, in plain words (card and history). */
+export const fallbackReason = (code: string): string =>
+  FALLBACK_REASONS[code] ?? (code.startsWith("AI_") ? "the AI service could not be reached" : "tailoring failed");
+
 /** Said wherever a draft has, or would have, no posting to aim at. */
 export const NO_JOB_DESCRIPTION = "No job description yet — paste it for better tailoring";
 
@@ -142,8 +167,11 @@ export function stateLine(input: {
   autoUsed: boolean;
   /** Why an automatic run used the normal resume. */
   fallback: string | null;
+  /** Bullets of an automatically used resume that kept the source wording after a failed check. */
+  kept?: number;
 }): string {
-  const { phase, card, status, resumeUsed, autoUsed, fallback } = input;
+  const { phase, card, status, resumeUsed, autoUsed, fallback, kept = 0 } = input;
+  const keptNote = kept > 0 ? ` ${kept} ${kept === 1 ? "bullet" : "bullets"} kept your original wording.` : "";
   const onForm = resumeUsed === "TAILORED" || resumeUsed === "SWAPPED";
   const waiting = status === "AWAITING_HUMAN";
   switch (phase) {
@@ -154,22 +182,23 @@ export function stateLine(input: {
     case "failed":
       return "No draft was written. Your original resume is used.";
     case "not_started":
-      if (fallback) return `The run used your original resume (${fallback}).`;
+      if (fallback) return `The run used your original resume: ${fallbackReason(fallback)}.`;
       return "Rewrites your own bullets for this job. Nothing is invented, and nothing is uploaded until you approve it.";
     case "ready":
       if (waiting && onForm) return "Your changes are not on the form, which still has the version you approved earlier.";
+      if (fallback) return `The run used your original resume: ${fallbackReason(fallback)}. Approve this draft to use it.`;
       return "Not approved yet: your original resume is used until you approve this.";
     case "original":
       return waiting && onForm
         ? "The tailored resume is already on this form. Attach your original there if you want it instead."
         : "Your original resume will be used.";
     case "swapped":
-      return autoUsed ? "On the form. It was tailored automatically and you have not reviewed it." : "This resume is on the form.";
+      return autoUsed ? `Used automatically and on the form. You have not reviewed it.${keptNote}` : "This resume is on the form.";
     case "approved":
       if (resumeUsed === "SWAPPING") return waiting ? "Uploading to the form…" : "Couldn't swap the resume. Download it and upload it yourself.";
       if (resumeUsed === "SWAP_WAITING") return "The run has not reached the resume field yet. It will attach this version; check it before you submit.";
       if (resumeUsed === "SWAP_FAILED") return "Couldn't swap the resume. Download it and upload it yourself.";
-      if (autoUsed) return "Tailored and used automatically. You have not reviewed it.";
+      if (autoUsed) return `Used automatically. You have not reviewed it.${keptNote}`;
       if (card.kind === "swap") return "Approved, but the form still has your original.";
       if (card.kind === "reopen") return "Approved. It is used when you reopen.";
       if (card.kind === "retry") return "Approved. It is used when you retry.";

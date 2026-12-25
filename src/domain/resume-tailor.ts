@@ -177,6 +177,8 @@ const bulletSchema = z.object({
   source: z.number().int().nonnegative(),
   /** Numbers the model's rewrite lost, so the source wording was kept. */
   dropped: z.array(z.string()).optional(),
+  /** Automatic use put the source wording back because the rewrite had a blocking finding. */
+  restored: z.boolean().optional(),
 });
 export type TailoredBullet = z.infer<typeof bulletSchema>;
 const entryFields = { id: z.string(), bullets: z.array(bulletSchema) };
@@ -197,6 +199,8 @@ export const tailoredResumeSchema = z.object({
   education: z.array(z.object({ institution: z.string(), degree: z.string().optional(), field: z.string().optional(), startDate: z.string().optional(), endDate: z.string().optional(), gpa: z.string().optional() })),
   /** Flagged claims the user confirmed as true. `text` is the bullet they were confirmed on ("" for skills). */
   confirmations: confirmationsSchema,
+  /** Set on automatic use when the draft was repaired or had been waiting: unread, it is not submitted automatically. */
+  readFirst: z.boolean().optional(),
   /** What the last "Apply it" replaced. Any other change drops it. */
   undo: z.object({ experience: experienceSchema, projects: projectsSchema, skills: skillsSchema, confirmations: confirmationsSchema }).optional(),
 });
@@ -298,7 +302,7 @@ export function applyEdits(content: TailoredResume, edits: Record<string, string
 export function applyRewrite(content: TailoredResume, at: string, text: string): TailoredResume {
   const put = <E extends { id: string; bullets: TailoredBullet[] }>(e: E): E => ({
     ...e,
-    bullets: e.bullets.map((b) => (`${e.id}:${b.source}` === at ? { ...b, text, modelText: text, dropped: undefined } : b)),
+    bullets: e.bullets.map((b) => (`${e.id}:${b.source}` === at ? { ...b, text, modelText: text, dropped: undefined, restored: undefined } : b)),
   });
   return dropStaleConfirmations(tailoredResumeSchema.parse({ ...content, experience: content.experience.map(put), projects: content.projects.map(put) }));
 }

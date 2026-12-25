@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { autoSubmitSettingsSchema, evaluateAutoSubmit, gateReasons, isBlockedCompany, type GateInput, type GatePage } from "./auto-submit-gate";
+import { autoSubmitSettingsSchema, evaluateAutoSubmit, gateReasons, isBlockedCompany, onlyTheUserCanFix, type GateInput, type GatePage } from "./auto-submit-gate";
+import { replayMayAutoSubmit } from "./prepared";
 import type { FillReportEntry } from "./fill-report";
 
 const entry = (over: Partial<FillReportEntry>): FillReportEntry => ({ label: "Name", kind: "text", required: true, outcome: "FILLED", source: "profile", ...over });
@@ -21,6 +22,13 @@ const withEntries = (...more: FillReportEntry[]): Partial<GateInput> => ({ entri
 describe("gate", () => {
   it("passes a clean form once the second check passed", () => {
     expect(evaluateAutoSubmit(base, { status: "passed" })).toEqual({ ok: true });
+  });
+
+  it("holds an unread tailored resume, as something only the user can fix", () => {
+    const reasons = gateReasons({ ...base, unreadResume: true });
+    expect(reasons).toEqual(["Read the tailored resume first"]);
+    expect(onlyTheUserCanFix(reasons)).toBe(true);
+    expect(replayMayAutoSubmit({ humanTouched: false, answers: [], notes: reasons })).toBe(true);
   });
 
   it.each<[string, Partial<GateInput>, RegExp]>([

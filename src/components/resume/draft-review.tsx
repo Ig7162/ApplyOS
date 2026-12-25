@@ -57,10 +57,11 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
   const pages = lint.pages ?? (lint.issues.some((i) => i.code === "too_long" && i.message.includes("pages")) ? 2 : 1);
   const worthShowing = entries.flatMap((e) => e.bullets.flatMap((b) => {
     const key = `${e.id}:${b.source}`;
-    return b.text !== b.original || at(key).length > 0 || proposals[key] || pending[key] !== undefined ? [key] : [];
+    return b.text !== b.original || b.restored || b.dropped || at(key).length > 0 || proposals[key] || pending[key] !== undefined ? [key] : [];
   }));
   if (worthShowing.some((k) => !shown.has(k))) setShown(new Set([...shown, ...worthShowing]));
   const hiddenCount = entries.reduce((n, e) => n + e.bullets.filter((b) => !shown.has(`${e.id}:${b.source}`)).length, 0);
+  const kept = entries.flatMap((e) => e.bullets.filter((b) => (b.restored || b.dropped) && b.text === b.original).map((b) => `${e.id}:${b.source}`));
   const src = `/api/tailored-resumes/${draft.rowId}/preview?v=${draft.version}`;
 
   const approvable = phase === "ready" || phase === "original";
@@ -99,8 +100,16 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
           <button type="button" className={buttonClass("secondary")} onClick={editor.retry}>Try again</button>
         </div>
       ) : null}
+      {draft.autoApproved && kept.length > 0 ? (
+        <div className="text-sm text-muted">
+          <p>{kept.length} {kept.length === 1 ? "bullet" : "bullets"} kept your original wording:</p>
+          <ul className="list-disc pl-5">
+            {kept.map((k) => <li key={k}>{labels[k]}</li>)}
+          </ul>
+        </div>
+      ) : null}
       <div id={`general-${draft.rowId}`} className="scroll-mt-4">
-        <Chips issues={general} onKeep={editor.actions.keep} disabled={busy || unsaved} />
+        <Chips suggestions={draft.autoApproved} issues={general} onKeep={editor.actions.keep} disabled={busy || unsaved} />
       </div>
 
       {entries.length === 0 ? <p className="text-sm text-muted">This draft has no experience or project bullets.</p> : null}
@@ -117,7 +126,7 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
           <ul className="flex flex-col gap-3">
             {e.bullets.map((b) => {
               const key = `${e.id}:${b.source}`;
-              return <BulletRow key={key} hidden={!showAll && !shown.has(key)} at={key} bullet={b} check={draft.verification.bullets[key]} pending={pending[key]} issues={at(key)} proposal={proposals[key]} busy={busy} actions={editor.actions} />;
+              return <BulletRow key={key} suggestions={draft.autoApproved} hidden={!showAll && !shown.has(key)} at={key} bullet={b} check={draft.verification.bullets[key]} pending={pending[key]} issues={at(key)} proposal={proposals[key]} busy={busy} actions={editor.actions} />;
             })}
           </ul>
         </section>
@@ -189,6 +198,14 @@ export function DraftReview({ applicationId, appStatus, card, phase, editor, swa
                 {hidden("approve")}
                 <button type="submit" className={buttonClass(needsPreview || again ? "secondary" : "primary", "max-sm:w-full")} disabled={reviewing || blocked !== null} aria-describedby={blocked ? hint : undefined}>
                   {again ? "Approve only" : approveLabel}
+                </button>
+              </form>
+            ) : null}
+            {draft.autoApproved && draft.status === "APPROVED" && !swapPending ? (
+              <form action={review} className="max-sm:w-full">
+                {hidden("approve")}
+                <button type="submit" className={buttonClass("secondary", "max-sm:w-full")} disabled={reviewing || blocked !== null || !previewed} title={previewed ? undefined : "Open the preview first"}>
+                  I&apos;ve read it: approve
                 </button>
               </form>
             ) : null}

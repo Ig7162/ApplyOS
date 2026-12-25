@@ -1,10 +1,12 @@
 /** All tailored-resume storage. Every query is scoped by userId. Content holds personal data: never log it. */
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { applicationEvents, applications, applicationTailoring, candidateProfiles, resumeFacts, tailoredResumes, userSettings } from "@/db/schema";
 import { resumeDataSchema } from "@/db/types";
 import { buildSourceResume, EMPTY_RESUME_FACTS, resumeFactsSchema, type ResumeFacts, type SourceResume } from "@/domain/resume-facts";
+import { needsReading } from "@/domain/auto-use-gate";
 import { lintReportSchema, type LintReport } from "@/domain/resume-lint";
+import { fallbackReason } from "@/domain/tailored-card-state";
 import { tailoredResumeSchema, type TailoredResume } from "@/domain/resume-tailor";
 
 export async function isTailoringEnabled(db: Db, userId: string): Promise<boolean> {
@@ -184,6 +186,12 @@ export async function getApprovedFileKey(db: Db, userId: string, applicationId: 
   return row?.fileKey ?? null;
 }
 
+/** Whether the approved resume a run is about to upload is one the user must read first. True when it cannot be told. */
+export async function approvedNeedsReading(db: Db, userId: string, applicationId: string): Promise<boolean> {
+  const [row] = await db.select(columns).from(tailoredResumes).where(and(owned(userId, applicationId), eq(tailoredResumes.status, "APPROVED"))).limit(1);
+  return row ? needsReading(parseRow(row)) : true;
+}
+
 /** A new draft replaces earlier drafts and rejections (an approved one stays in use). Returns their file keys. */
 export async function insertDraft(
   db: Db,
@@ -269,18 +277,43 @@ export async function getApprovedTailoredId(db: Db, userId: string, applicationI
   return row?.id ?? null;
 }
 
+/** A draft nobody has saved, edited or rejected since a run or the worker wrote it: every later write moves `updatedAt`. */
+const machineWritten = sql<boolean>`${tailoredResumes.updatedAt} = ${tailoredResumes.createdAt}`;
+
+export async function isUntouchedDraft(db: Db, userId: string, applicationId: string, id: string): Promise<boolean> {
+  const [row] = await db
+    .select({ status: tailoredResumes.status, untouched: machineWritten })
+    .from(tailoredResumes)
+    .where(and(owned(userId, applicationId), eq(tailoredResumes.id, id)))
+    .limit(1);
+  return row?.status === "DRAFT" && row.untouched;
+}
+
 /**
- * Approves a draft a run just wrote, under "Tailor and use automatically". Refused (false) when the setting was switched
- * off meanwhile, the draft is gone or no longer a draft, or another version is already approved.
+ * Approves a machine-written draft under "Tailor and use automatically", storing the checked (perhaps repaired) version.
+ * A compare-and-swap: refused (false) when the setting is off, the draft was touched or is gone, or another version is
+ * already approved. So an edit or "Use original" made meanwhile wins.
  */
-export async function autoApproveTailored(db: Db, userId: string, applicationId: string, id: string): Promise<boolean> {
+export async function autoApproveTailored(
+  db: Db,
+  userId: string,
+  applicationId: string,
+  id: string,
+  checked: { content: TailoredResume; lint: LintReport; fileKey: string },
+): Promise<boolean> {
+  const content = tailoredResumeSchema.parse(checked.content);
+  const lint = lintReportSchema.parse(checked.lint);
   return db.transaction(async (tx) => {
     if (!(await isTailorAutoUse(tx as unknown as Db, userId))) return false;
-    const rows = await tx.select({ id: tailoredResumes.id, status: tailoredResumes.status }).from(tailoredResumes).where(owned(userId, applicationId)).for("update");
-    if (rows.some((r) => r.status === "APPROVED") || !rows.some((r) => r.id === id && r.status === "DRAFT")) return false;
+    const rows = await tx
+      .select({ id: tailoredResumes.id, status: tailoredResumes.status, untouched: machineWritten })
+      .from(tailoredResumes)
+      .where(owned(userId, applicationId))
+      .for("update");
+    if (rows.some((r) => r.status === "APPROVED") || !rows.some((r) => r.id === id && r.status === "DRAFT" && r.untouched)) return false;
     await tx
       .update(tailoredResumes)
-      .set({ status: "APPROVED", autoApproved: true, updatedAt: new Date() })
+      .set({ content, lint, fileKey: checked.fileKey, status: "APPROVED", autoApproved: true, updatedAt: new Date() })
       .where(and(owned(userId, applicationId), eq(tailoredResumes.id, id)));
     return true;
   });
@@ -307,7 +340,7 @@ export async function listAutoTailored(db: Db, userId: string, applicationIds: s
   return new Map(rows.map((r) => [r.applicationId, r.id]));
 }
 
-/** An audit note on a running application (reason code only, never content). No-op for someone else's application. */
+/** An audit note on a running application (a fixed sentence for the code, never content). No-op for someone else's application. */
 export async function recordResumeFallbackEvent(db: Db, userId: string, applicationId: string, reason: string): Promise<void> {
   const [mine] = await db
     .select({ id: applications.id })
@@ -320,6 +353,6 @@ export async function recordResumeFallbackEvent(db: Db, userId: string, applicat
     fromStatus: "RUNNING",
     toStatus: "RUNNING",
     actor: "WORKER",
-    message: `Used your normal resume: ${reason}`,
+    message: `Used your normal resume: ${fallbackReason(reason)}`,
   });
 }

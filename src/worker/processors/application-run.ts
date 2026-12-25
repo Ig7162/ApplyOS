@@ -24,7 +24,7 @@ import { parksAtHandoff } from "@/domain/overnight";
 import { decideDrain, PAUSED_FOR_UPDATE_NOTE } from "@/domain/drain-plan";
 import type { DrainController } from "../drain";
 import { slotReleaser } from "./free-slot";
-import { getApprovedTailoredId, getResumeFacts, getTailoringState } from "@/db/tailored-resumes";
+import { approvedNeedsReading, getApprovedTailoredId, getResumeFacts, getTailoringState } from "@/db/tailored-resumes";
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
 import { usableVaultKeyring, type VaultKeyring } from "@/lib/workday-crypto";
 import { createPreparedCapture, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedOrigin } from "@/domain/prepared";
@@ -318,6 +318,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   let prior: PriorPrepared | null = null;
   let capture = createPreparedCapture();
   let tailoredOnForm: string | null = null;
+  /** The uploaded resume was tailored automatically and needs reading before an automatic submission. */
+  let resumeUnread = false;
   let gateNotes: string[] = [];
   /** When the user last changed something on the form (a parked run waits for them to be idle). */
   let activeAt = 0;
@@ -655,13 +657,17 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
     const tailorFailed = (e: unknown) => log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "resume tailoring step failed");
     let resumeFile: FileUpload | null = null;
+    // Read before the file is chosen, so an approval made in between cannot clear it. A failed read holds.
+    let approvedUnread = true;
     if (d.tailoring) {
+      approvedUnread = await approvedNeedsReading(d.db, app.userId, id).catch(() => true);
       resumeFile = await d.tailoring.approvedResume(app.userId, id).catch((e: unknown) => {
         tailorFailed(e);
         return null;
       });
     }
     const tailoredUsed = resumeFile !== null;
+    resumeUnread = tailoredUsed && approvedUnread;
     if (!resumeFile && prof.baseResumeKey) {
       try {
         resumeFile = await d.loadResume(prof.baseResumeKey);
@@ -746,6 +752,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         // Unchanged if the upload point was passed meanwhile: the form holds what it was given.
         if (result.kind === "TAILORED" && !ac.signal.aborted && !profile.resumeReached) {
           profile.resume = result.file;
+          resumeUnread = result.readFirst !== false;
           tailoredOnForm = await getApprovedTailoredId(d.db, app.userId, id);
         }
       } catch (e) {
@@ -844,6 +851,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
             page, target: step.submit, isConfirmed: step.isResolved, entries: report.entries(), ai, eeoConsented: eeoRead.eeo !== null,
             humanTouched: everAwaited, signal: ac.signal, log: autoLog,
             ...(prior && !prior.autoEligible ? { preparedHold: true } : {}),
+            ...(resumeUnread ? { unreadResume: true } : {}),
             onPressed: () => { pressedSubmit = true; },
             onConfirmed: () => { autoConfirmed = true; },
             ...(d.confirmTimeoutMs !== undefined ? { confirmTimeoutMs: d.confirmTimeoutMs } : {}),

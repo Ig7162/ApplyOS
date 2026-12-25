@@ -1,6 +1,7 @@
 /** Ties lint, PDF, storage and database together for the worker and the server actions. */
 import type { Db } from "@/db/application-transitions";
-import { getLatestTailored, getTailoringState, getTailorSubject, insertDraft, updateTailored, type TailorSubject } from "@/db/tailored-resumes";
+import { getLatestTailored, getTailoringState, getTailorSubject, insertDraft, isUntouchedDraft, updateTailored, type TailoredRow, type TailorSubject } from "@/db/tailored-resumes";
+import { autoUseBlockers, autoUseCode, differsFromSource, draftMatchesSource, isMachineContent, repairForAutoUse } from "@/domain/auto-use-gate";
 import { confirmClaims, hasErrors, lintTailoredResume, type ClaimRef, type LintReport } from "@/domain/resume-lint";
 import { realPosting } from "@/domain/job-posting";
 import { applyChange, undoApply, refusal, withoutUndo, type Apply } from "@/domain/draft-apply";
@@ -27,7 +28,7 @@ async function renderAndStore(storage: ObjectStorage, userId: string, content: T
   return { lint, fileKey, timing };
 }
 
-const removeOwn = async (storage: ObjectStorage, userId: string, keys: string[]) => {
+export const removeOwn = async (storage: ObjectStorage, userId: string, keys: string[]) => {
   for (const key of keys) if (resumeKeyOwner(key) === userId) await storage.delete(key);
 };
 
@@ -41,6 +42,45 @@ export async function saveNewDraft(
   const { id, staleKeys } = await insertDraft(db, { userId, applicationId, content, lint, fileKey });
   await removeOwn(storage, userId, staleKeys);
   return { id, lint, fileKey, timing };
+}
+
+export interface AutoUseCandidate {
+  id: string;
+  content: TailoredResume;
+  lint: LintReport;
+  fileKey: string;
+  /** The file the draft had before this check, to delete once the candidate replaces it. */
+  staleKey: string;
+}
+
+/**
+ * Re-checks a machine-written draft against the current profile for automatic use, repairing what it can. Returns what
+ * to approve, or a reason code. The stored draft is not changed here.
+ */
+export async function prepareAutoUse(
+  db: Db,
+  storage: ObjectStorage,
+  /** `waiting`: the draft was already there before this run. */
+  input: { userId: string; applicationId: string; row: TailoredRow; subject: TailorSubject; posting: string; waiting: boolean },
+): Promise<AutoUseCandidate | string> {
+  const { userId, applicationId, row, subject, posting, waiting } = input;
+  if (!isMachineContent(row.content) || !(await isUntouchedDraft(db, userId, applicationId, row.id))) return "DRAFT_WAITING";
+  if (!draftMatchesSource(row.content, subject.source)) return "DRAFT_OUTDATED";
+  let content: TailoredResume = { ...row.content, readFirst: waiting };
+  let made = await renderAndStore(storage, userId, content, subject, posting);
+  let blockers = autoUseBlockers(made.lint, content, subject.source);
+  if (blockers.length > 0) {
+    await removeOwn(storage, userId, [made.fileKey]);
+    content = { ...repairForAutoUse(content, blockers, subject.source), readFirst: true };
+    made = await renderAndStore(storage, userId, content, subject, posting);
+    blockers = autoUseBlockers(made.lint, content, subject.source);
+  }
+  const code = blockers.length > 0 ? autoUseCode(blockers) : differsFromSource(content, subject.source) ? null : "NO_CHANGE";
+  if (code) {
+    await removeOwn(storage, userId, [made.fileKey]);
+    return code;
+  }
+  return { id: row.id, content, lint: made.lint, fileKey: made.fileKey, staleKey: row.fileKey };
 }
 
 export type ReviewResult = { ok: true } | { ok: false; reason: "NOT_FOUND" | "ERRORS" | "CHANGED" } | { ok: false; reason: "REFUSED"; detail: string };
