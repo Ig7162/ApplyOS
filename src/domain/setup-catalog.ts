@@ -77,6 +77,13 @@ export const SETUP_GROUPS: readonly SetupGroup[] = [
     ],
   },
   {
+    id: "where-you-live", title: "Where you live", more: false, entries: [
+      { id: "addressLine1", store: "private", question: "What is your street address?", help: "Stored encrypted. Only typed into address boxes, never sent to AI.", input: "text", example: { label: "Address", kind: "text" } },
+      { id: "addressLine2", store: "private", question: "Apartment, suite or unit?", help: "Leave unset if you have none.", input: "text", example: { label: "Address Line 2", kind: "text" } },
+      { id: "county", store: "private", question: "Which county do you live in?", input: "text", example: { label: "County", kind: "text" } },
+    ],
+  },
+  {
     id: "applications", title: "About your applications", more: false, entries: [
       { id: "referralSource", store: "common", question: "Where do you usually hear about jobs?", help: "For example LinkedIn, Job board or Company website.", input: "text", example: { label: "How did you hear about us?", kind: "text" } },
       yesno("previouslyEmployedAtEmployer", "common", "Have you worked before at companies you are applying to?", "Have you previously been employed here?", "Leave unset if it differs by company."),
@@ -147,7 +154,7 @@ export const SETUP_GROUPS: readonly SetupGroup[] = [
   },
   {
     id: "citizenship", title: "Citizenship and clearance", more: true, entries: [
-      yesno("usCitizen", "common", "Are you a U.S. citizen?", "Are you a U.S. citizen?"),
+      yesno("usCitizen", "common", "Are you a U.S. citizen?", "Are you a U.S. citizen?", "Yes also answers \"Are you a U.S. person?\" when its definition includes U.S. citizens. With No, you answer those yourself."),
       { id: "citizenshipCountries", store: "common", question: "Which countries are you a citizen of?", help: "Up to 3.", input: "multi", options: opts(COUNTRIES), example: { label: "Country of citizenship", kind: "text" } },
       { id: "clearanceLevel", store: "private", question: "Which security clearance do you hold now?", help: "Stored encrypted. Never sent to AI.", input: "choice", options: opts(CLEARANCE_LEVELS, (v) => CLEARANCE_NAMES[v] ?? v), example: { label: "Do you currently have an active security clearance?", kind: "radio", options: YN } },
       yesno("heldH1B", "common", "Have you ever held H-1B status?", "Have you ever held H-1B status?"),
@@ -271,7 +278,7 @@ export function parseSetupAnswer(entry: CatalogEntry, posted: readonly string[])
         const region = findRegion(first);
         return region ? good(region.name) : bad("Enter a US state or Canadian province.");
       }
-      const max = entry.id === "referralSource" ? 80 : entry.id === "preferredName" ? 60 : 40;
+      const max = entry.id === "addressLine1" || entry.id === "addressLine2" ? 120 : entry.id === "referralSource" ? 80 : entry.id === "preferredName" || entry.id === "county" ? 60 : 40;
       return first.length > max ? bad(`Keep it under ${max} characters.`) : good(first);
     }
     case "url":
@@ -309,6 +316,7 @@ const RULE_IDS: Record<string, string> = {
   previouslyEmployed: "previouslyEmployedAtEmployer", inOffice: "inOfficeOk", workModel: "inOfficeOk", linkedin: "linkedinUrl", github: "githubUrl",
   githubOrPortfolio: "portfolioUrl", portfolio: "portfolioUrl", website: "portfolioUrl", residenceState: "residenceState", pronouns: "pronouns",
   sponsorshipFuture: "needsSponsorshipFuture", sponsorship: "needsSponsorshipNow", workAuthorization: "authorizedToWorkUS",
+  addressLine1: "addressLine1", addressLine2: "addressLine2", county: "county",
   relocation: "willingToRelocate", startDate: "earliestStartDate", salary: "salaryMin", source: "referralSource", spokenLanguages: "languages",
 };
 

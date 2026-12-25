@@ -4,6 +4,7 @@ import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/confirm-button";
 import { MoreList } from "@/components/ui/more-list";
 import type { PreparedItem } from "@/db/prepared";
+import { emptyParkReason } from "@/domain/stop-reason";
 import { formatWait } from "@/domain/wait-time";
 import { SummaryBox } from "./summary-box";
 
@@ -47,6 +48,8 @@ export function PreparedActions({ id, variant = "primary" }: { id: string; varia
 }
 
 function needsLine(item: PreparedItem): string {
+  const empty = emptyParkReason({ reason: item.reason, filled: item.filled, needs: item.needs.length });
+  if (empty) return item.needs.length > 0 ? `${empty}. Needs: ${item.needs.join(", ")}` : empty;
   if (item.needs.length > 0) return `Needs: ${item.needs.join(", ")}`;
   if (item.reason === "CAPTCHA") return "Needs: a CAPTCHA solved";
   if (item.reason === "LOGIN_REQUIRED") return "Needs: you to sign in";
@@ -81,7 +84,7 @@ export function PreparedList({ items, now, prompts, defaultOpen }: {
 }) {
   if (items.length === 0) return null;
   return (
-    <SummaryBox title="Prepared" hint="Filled forms parked for you" count={items.length} defaultOpen={defaultOpen}>
+    <SummaryBox title="Prepared" hint="Applications parked for you" count={items.length} defaultOpen={defaultOpen}>
       <MoreList
         className="flex flex-col divide-y divide-line"
         items={items.map((item) => (

@@ -8,6 +8,8 @@ import {
   type AckCategory,
 } from "./acknowledgments";
 import type { CandidateAnswers } from "./candidate-answers";
+import { homeAddressPart } from "./home-address";
+import { isAboutAnotherParty, isHistorySection } from "./other-party";
 import { companyKey } from "./company-match";
 import { isOneTimeCodeLabel } from "./label-safety";
 import { classifyComplianceQuestion, type ComplianceTopic } from "./compliance-answers";
@@ -60,6 +62,8 @@ export interface FieldDescriptor {
   /** A signature field sits right next to this one (so a bare "Date" means today). */
   besideSignature?: boolean;
   nearbyText?: string;
+  /** The page heading above the field: a work-history or school section's boxes are about that entry. */
+  section?: string;
 }
 
 export type NeedsHumanReason =
@@ -418,19 +422,66 @@ export function isPreviouslyAppliedQuestion(normalized: string): boolean {
   return /\b(have|did) you (ever |previously |already )*(applied|apply|submitted an application)\b/.test(normalized);
 }
 
+/** Could any of these employers be the one named? A blank key is a company we cannot name: it may be. */
+function mayBeEmployer(named: string, employers: readonly string[], label: string): boolean {
+  const wanted = companyKey(named);
+  // Not companyKey: it would drop "(outside of Twitch)".
+  const compactLabel = normalizeLabel(label).replace(/ /g, "");
+  return employers.some((e) => {
+    const key = companyKey(e);
+    return wanted === "" || key === "" || key.startsWith(wanted) || wanted.startsWith(key) || compactLabel.includes(key);
+  });
+}
+
 /** "No" only when no current or most recent employer could be the one named; otherwise unknown. */
 function currentEmployeeAnswer(label: string, a: CandidateAnswers): boolean | undefined {
   const named = currentEmployeeCompany(label);
   const employers = [a.currentCompany, ...(a.history?.work ?? []).filter((w) => !w.endDate).map((w) => w.company)].filter((e): e is string => !!e);
   if (!named || employers.length === 0) return undefined;
-  const wanted = companyKey(named);
-  // Not companyKey: it would drop "(outside of Twitch)".
-  const compactLabel = normalizeLabel(label).replace(/ /g, "");
-  const matches = employers.some((e) => {
-    const key = companyKey(e);
-    return key === "" || key.startsWith(wanted) || wanted.startsWith(key) || compactLabel.includes(key);
-  });
-  return matches ? undefined : false;
+  return mayBeEmployer(named, employers, label) ? undefined : false;
+}
+
+// ---------- worked there before ----------
+
+const FORMER_OR_CURRENT = "(?:current(?:ly)?,? or (?:a )?(?:previous|former|past)|(?:previous|former|past),? or (?:a )?current)";
+/** Whole-label wordings only, "us" and "here" meaning the company applied to. */
+const CURRENT_OR_FORMER_RES: readonly RegExp[] = [
+  `^[Aa]re you (?:an? )?${FORMER_OR_CURRENT} ${COMPANY} [Ee]mployee${END}`,
+  `^[Aa]re you (?:an? )?${FORMER_OR_CURRENT} [Ee]mployee (?:with|of|at) ${COMPANY}${GROUP_TAIL}${END}`,
+].map((p) => new RegExp(p, "u"));
+const WORKED_BEFORE_RE = new RegExp(
+  `^(?:[Hh]ave you (?:(?:ever|previously|formerly) )*(?:worked|been employed)|[Dd]id you (?:ever |previously )?work|[Ww]ere you (?:ever |previously )?employed)` +
+    ` (?:(?:with|for|at|by) )?(?:(us|here)|${COMPANY}${GROUP_TAIL})(?: (?:before|previously|in the past))?${END}`,
+  "u",
+);
+
+const plainQuestion = (label: string): string => label.replace(/\(\s*(required|optional)\s*\)/gi, " ").replace(/\s+/g, " ").trim();
+
+/** "Are you a current or previous X employee?": X, or null when the wording is not clearly that. */
+export function currentOrFormerCompany(label: string): string | null {
+  const text = plainQuestion(label);
+  for (const re of CURRENT_OR_FORMER_RES) {
+    const name = re.exec(text)?.[1]?.replace(/[.'’]+$/, "");
+    if (name) return NOT_A_COMPANY_RE.test(name) ? null : name;
+  }
+  return null;
+}
+
+/** Whom "have you worked at/with ... before?" asks about: a name, "us" (the company applied to), or null. */
+function workedBeforeCompany(label: string): string | null {
+  const m = WORKED_BEFORE_RE.exec(plainQuestion(label));
+  if (!m) return null;
+  if (m[1]) return "us";
+  const name = m[2]?.replace(/[.'’]+$/, "");
+  return name && !NOT_A_COMPANY_RE.test(name) ? name : null;
+}
+
+/** Whether any saved job could be at `named`; undefined when that cannot be told. */
+function workedThere(named: string | null, label: string, a: CandidateAnswers): boolean | undefined {
+  const company = named === "us" ? a.employerName : named;
+  const employers = [a.currentCompany, ...(a.history?.work ?? []).map((w) => w.company)].filter((e): e is string => !!e);
+  if (!company || companyKey(company) === "" || (a.history?.work.length ?? 0) === 0) return undefined;
+  return mayBeEmployer(company, employers, label);
 }
 
 // ---------- graduation date confirmation ----------
@@ -664,6 +715,10 @@ function combinedSponsorship(now: boolean | undefined, future: boolean | undefin
   return now === false ? false : undefined;
 }
 
+/** A suggestion box must show this very street in the candidate's own city; otherwise the typed text or the user. */
+const addressAnswer = (line: string | undefined, f: FieldDescriptor, a: CandidateAnswers): RuleAnswer =>
+  line ? { text: line, ...(f.kind === "combobox" && a.city ? { hints: [a.city] } : {}) } : undefined;
+
 const withAlt = (candidates: string[], match?: ComboboxMatch): RuleAnswer =>
   candidates.length === 0 ? undefined : { text: candidates[0], alt: candidates.slice(1), ...(match ? { match } : {}) };
 
@@ -766,6 +821,24 @@ function highestEducation(f: FieldDescriptor, a: CandidateAnswers, now: Date): R
   return { text: `${level}${field ? ` in ${field}` : ""}, ${expectedText(latest.endDate)}` };
 }
 
+/** What someone is or was paid is never answered with what they want. */
+const PAST_PAY_RE = /\b(history|previous|former|past|last|most recent|prior) |\b(salary|pay|compensation) history\b|\bcurrent (base |annual )?(salary|pay|compensation)\b(?! expectations?)/;
+
+/** Rules that hand out the candidate's own details: never for a box about somebody else (other-party.ts). */
+const OWN_DETAIL_RULES: ReadonlySet<string> = new Set([
+  "firstAndLastName", "firstName", "lastName", "fullName", "email", "phone", "linkedin", "githubOrPortfolio", "github", "portfolio", "website",
+  "currentCompany", "currentTitle", "city", "location", "region", "country", "postalCode", "addressLine1", "addressLine2", "county",
+  "residenceState", "school", "degree", "discipline", "educationDate",
+]);
+/** Inside a work-history or school entry these describe the entry, which holds no home or contact details. */
+const HOME_RULES: ReadonlySet<string> = new Set([
+  "firstAndLastName", "firstName", "lastName", "fullName", "email", "phone", "city", "location", "region", "country", "postalCode",
+  "addressLine1", "addressLine2", "county", "residenceState",
+]);
+
+const notTheirs = (rule: string, f: { label: string; section?: string }): boolean =>
+  (OWN_DETAIL_RULES.has(rule) && isAboutAnotherParty(f.label)) || (HOME_RULES.has(rule) && isHistorySection(f.section));
+
 const RULES: Rule[] = [
   {
     name: "experienceYears",
@@ -835,6 +908,13 @@ const RULES: Rule[] = [
     answer: (_n, _f, a) => (a.preferredCodingLanguage ? { text: a.preferredCodingLanguage, choose: "codingLanguage" } : undefined),
   },
   {
+    // Only "No", and only from the dated history: which kind of past or present employment applies is the user's call.
+    name: "currentOrFormerEmployee",
+    test: (_n, f) => currentOrFormerCompany(f.label) !== null,
+    answer: (_n, f, a) =>
+      a.previouslyEmployedAtEmployer !== true && workedThere(currentOrFormerCompany(f.label), f.label, a) === false ? yesNo(false) : undefined,
+  },
+  {
     name: "currentEmployee",
     test: (n) => isCurrentEmployeeQuestion(n),
     answer: (_n, f, a) => yesNo(currentEmployeeAnswer(f.label, a)),
@@ -847,12 +927,15 @@ const RULES: Rule[] = [
   },
   {
     name: "previouslyEmployed",
-    test: (n) => PREVIOUSLY_EMPLOYED_RE.test(n),
+    test: (n, f) => PREVIOUSLY_EMPLOYED_RE.test(n) || workedBeforeCompany(f.label) !== null,
     // Options are often sentences, not Yes/No (Affirm: "I have not previously been employed at Affirm", "I have been
     // employed at Affirm as a full-time employee", ...). "No" also tries the negative sentence; "Yes" stays Yes/No only,
     // because which kind of past employment applies is the human's call.
     answer: (_n, f, a) => {
-      const v = a.previouslyEmployedAtEmployer;
+      const saved = a.previouslyEmployedAtEmployer;
+      const history = workedThere(workedBeforeCompany(f.label), f.label, a);
+      // The dated history can say "No" by itself; a saved "No" it contradicts is the user's to sort out.
+      const v = saved === true ? true : history === true ? undefined : history === false ? false : saved;
       if (v === undefined) return undefined;
       if (v) return yesNo(true);
       if (f.kind === "combobox") return { text: "No", alt: ["I have not", "have not previously", "never", "not previously"], match: "contains" };
@@ -938,6 +1021,17 @@ const RULES: Rule[] = [
     },
   },
   { name: "postalCode", test: (n) => /\b(postal code|zip|zip code|postcode)\b/.test(n), answer: (_n, _f, a) => text(a.postalCode) },
+  { name: "addressLine1", test: (_n, f) => homeAddressPart(f.label) === "addressLine1", answer: (_n, f, a) => addressAnswer(a.addressLine1, f, a) },
+  { name: "addressLine2", test: (_n, f) => homeAddressPart(f.label) === "addressLine2", answer: (_n, _f, a) => text(a.addressLine2) },
+  {
+    name: "county",
+    test: (_n, f) => homeAddressPart(f.label) === "county",
+    answer: (_n, _f, a) => {
+      if (!a.county) return undefined;
+      const bare = a.county.replace(/\s+(county|parish)$/i, "");
+      return { text: a.county, alt: [bare, `${bare} County`].filter((c) => c !== a.county) };
+    },
+  },
   {
     name: "pronouns",
     test: (n) => /\bpronouns?\b/.test(n),
@@ -1020,11 +1114,11 @@ const RULES: Rule[] = [
   },
   {
     name: "salary",
-    test: (n) => /\b(salary|compensation|pay expectations?)\b/.test(n),
+    test: (n) => /\b(salary|compensation|pay expectations?|(desired|expected) pay|pay requirements?)\b/.test(n),
     // Only questions asking for a number ("desired salary", "salary expectations"). "Are you comfortable with the
     // compensation range advertised?" is a yes/no judgement for the human, never a number to type.
     answer: (n, f, a) =>
-      TEXT_KINDS.has(f.kind) && a.salaryMin !== undefined && !/\b(comfortable|okay|ok|agree|range advertised|advertised|accept)\b|\?\s*$/.test(n) && /\b(desired|expect\w*|requirement|target|minimum|what)\b/.test(n)
+      TEXT_KINDS.has(f.kind) && a.salaryMin !== undefined && !/\b(comfortable|okay|ok|agree|range advertised|advertised|accept)\b/.test(n) && !PAST_PAY_RE.test(n) && /\b(desired|expect\w*|requirements?|target|minimum|what)\b/.test(n)
         ? { text: String(a.salaryMin) }
         : undefined,
   },
@@ -1290,7 +1384,7 @@ export function mapField(field: FieldDescriptor, answers: CandidateAnswers, eeo?
   if (saved) return saved;
 
   const rule = RULES.find((r) => r.test(n, field));
-  if (!rule) return unanswered(field, "UNKNOWN_QUESTION");
+  if (!rule || notTheirs(rule.name, field)) return unanswered(field, "UNKNOWN_QUESTION");
   const ans = rule.answer(n, field, answers, now ?? new Date());
   if (!ans) return unanswered(field, "NO_ANSWER");
   return resolveAnswer(field, ans);
@@ -1306,6 +1400,8 @@ export function rulesRecognize(f: { label: string; kind: string; required: boole
     mapGraduationConfirmation(field, undefined) !== null ||
     isSpokenLanguageLabel(f.label) ||
     isSetupFactQuestion(f.label) ||
+    // About somebody else: never reclassified into a question about the candidate.
+    isAboutAnotherParty(f.label) ||
     RULES.some((r) => r.test(n, field))
   );
 }
@@ -1341,7 +1437,7 @@ export function ruleChoice(field: FieldDescriptor, answers: CandidateAnswers, no
   }
   const rule = RULES.find((r) => r.test(n, field));
   const ans = rule?.answer(n, field, answers, now);
-  if (!rule || !ans) return null;
+  if (!rule || !ans || notTheirs(rule.name, field)) return null;
   // The rules picked an option: whatever failed was not the wording.
   if (field.kind !== "combobox" && resolveAnswer(field, ans).kind === "VALUE") return null;
   if ("yesNo" in ans) return { rule: rule.name, values: [ans.yesNo ? "Yes" : "No"], yesNo: ans.yesNo };

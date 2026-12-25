@@ -19,7 +19,7 @@ export const bareLabel = (label: string): string => normalizeLabel(label.replace
 
 const isNameField = (f: GenericField): boolean => {
   const n = bareLabel(f.label);
-  return f.entry?.section === "experience" ? /^company/.test(n) : /^(school|university|institution)/.test(n);
+  return f.entry?.section === "experience" ? /^(company(?! phone)|employer(?! (phone|address)))/.test(n) : /^(school|university|institution)/.test(n);
 };
 export const entryNameFields = (fields: readonly GenericField[]): GenericField[] => fields.filter((f) => f.entry !== undefined && isNameField(f));
 
@@ -68,13 +68,14 @@ function entryField(f: GenericField, saved: number | undefined, history: History
   if (entry.section === "experience") {
     const job = history.work[saved];
     if (!job) return unanswered(f);
-    if (/^(job )?title/.test(n)) return value(job.title, f);
-    if (/^company/.test(n)) return value(job.company, f);
+    if (/^(job |position )?title|^position$/.test(n)) return value(job.title, f);
+    // Only the name: an employer's phone or address is not in the history, and never the candidate's.
+    if (/^(company|employer)( name)?$/.test(n)) return value(job.company, f);
     if (/^location/.test(n)) return value(job.location, f);
     if (/currently work/.test(n)) return job.endDate === null ? { kind: "VALUE", value: true } : "IGNORE";
-    if (/^from/.test(n)) return value(job.startDate, f);
+    if (/^(from|start date)/.test(n)) return value(job.startDate, f);
     // A current job has no end; ticking the box takes the field away.
-    if (/^to\b/.test(n)) return job.endDate === null ? "IGNORE" : value(job.endDate, f);
+    if (/^(to\b|end date)/.test(n)) return job.endDate === null ? "IGNORE" : value(job.endDate, f);
     if (/description/.test(n)) return value(job.highlights.join("\n"), f);
     return unanswered(f);
   }

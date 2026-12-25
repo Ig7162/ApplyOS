@@ -5,7 +5,7 @@ import type { PageControl } from "./scan";
  * control, never widen this. Anything not recognised is refused.
  */
 
-export type ClickKind = "apply" | "apply_manually" | "resume_application" | "tab" | "next" | "add" | "cookie_reject" | "back";
+export type ClickKind = "upload_method" | "apply" | "apply_manually" | "resume_application" | "tab" | "next" | "add" | "cookie_reject" | "back";
 
 /** Never clicked, whatever else the text says: sending the application, accounts, payments, consenting. */
 export const FORBIDDEN_TEXT =
@@ -27,6 +27,9 @@ const RESUME_APPLICATION_TEXT = /^(continue|resume)( (my|your))? application$/i;
 /** The site's way to an earlier page of the application. Never "Back to jobs" and the like. */
 const BACK_TEXT = /^([\u2190\u00ab\u2039<]\s*)?((go )?back|previous( step| page)?)$/i;
 
+/** A resume-first page's own way to a file. Never Dropbox, Google Drive, LinkedIn or Indeed. */
+const UPLOAD_METHOD_TEXT = /^(from (your )?device|upload from (your )?device|from my computer|upload( a)? resume)$/i;
+
 const EDUCATION_RE = /\b(education|school|degree)\b/i;
 const EXPERIENCE_RE = /\b(experience|employment|work history|position|job)\b/i;
 
@@ -43,6 +46,8 @@ export interface ClickContext {
   existing?: { education: number; experience: number };
   /** Set only while the agent walks back to what it left empty: Back, or a step link named like that page's heading. */
   returning?: { stepNames: readonly string[] };
+  /** Nothing is filled, a resume file input waits, and setting it brought no way on. */
+  resumeMethod?: boolean;
   /** "Add" clicks already made per section kind. */
   added: { education: number; experience: number };
 }
@@ -73,11 +78,13 @@ export function classifyClick(c: PageControl, ctx: ClickContext): ClickKind | nu
     const name = text.replace(/^(step )?\d+[.):]?\s*/i, "").toLowerCase();
     if (BACK_TEXT.test(text) || ctx.returning.stepNames.some((n) => clean(n).toLowerCase() === name && name !== "")) return "back";
   }
+  if (ctx.resumeMethod && c.region === "main" && UPLOAD_METHOD_TEXT.test(text)) return "upload_method";
   if (c.role === "tab") return TAB_TEXT.test(text) ? "tab" : null;
   if (!ctx.hasForm && ctx.workday && /^apply manually$/i.test(text)) return "apply_manually";
   if (!ctx.hasForm && ctx.workday && ctx.workdayAccount && c.region === "main" && RESUME_APPLICATION_TEXT.test(text)) return "resume_application";
   if (!ctx.hasForm && APPLY_TEXT.test(text) && !/\b(with|using|via|filters?)\b/i.test(text)) return "apply";
-  if (ADD_TEXT.test(text) && c.region === "main" && c.href === null) {
+  // A component's "+ Add" opens a sub-form with its own Save button: left to the user.
+  if (ADD_TEXT.test(text) && c.region === "main" && c.href === null && !c.inShadow) {
     const section = addSection(c);
     if (!section) return null;
     const have = ctx.existing ? ctx.existing[section] : ctx.added[section] + 1;

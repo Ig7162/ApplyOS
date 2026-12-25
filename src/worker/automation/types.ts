@@ -53,6 +53,8 @@ export type StepResult =
   /** Automation stops all input. `isResolved` is polled READ-ONLY while the human acts. */
   | {
       kind: "NEEDS_HUMAN";
+      /** Why automation could not go on at all, for the event's metadata. */
+      code?: "NO_FORM" | "STUCK_FIRST_PAGE";
       reason: HumanReason;
       isResolved: (page: PageLike) => Promise<boolean>;
       detail?: string;

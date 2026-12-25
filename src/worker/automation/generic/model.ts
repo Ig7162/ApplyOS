@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MAX_AI_OPTIONS, MAX_DRAFT_WORDS, parseModelJson, parseWriteReply, scrubContact, type AiContext, type AiQuestion, type ChatMessage } from "@/domain/ai-answer";
+import type { DraftClaim } from "@/domain/draft-claims";
 import type { PageControl } from "./scan";
 
 /**
@@ -73,6 +74,7 @@ export function buildAgentMessages(context: AiContext, snapshot: Snapshot, askCo
         '{"actions":[{"type":"fill"|"select"|"check"|"uncheck"|"pick_option"|"upload_resume"|"click","aid":"<aid>","value":"<text>"|["<option>"],"reason":"<short>"}],"page_state":"form"|"landing"|"final_review"|"login_required"|"captcha"|"confirmation"|"error","done":true|false}',
         "Use ONLY facts in DATA. Leave a field out when the profile does not establish the answer. Never guess or invent employers, dates, numbers, skills or credentials.",
         "Never name a technology, tool, platform or number that DATA.candidate does not contain, and never attribute a technology to a job or internship unless that role's own highlights name it.",
+        "Write no digit, percentage, count, team size or duration unless that exact figure is in DATA.candidate. Answer how success was measured in words when there is no figure.",
         "For an element with options, value must be one option copied character for character (an array only when multi is true).",
         `For text, write plain first-person text of at most ${MAX_DRAFT_WORDS - 30} words, with no placeholders, contact details, salary figures or links that are not in DATA. Motivation questions may connect the candidate's real background to the job.`,
         "click is only for reaching or moving through the application. Never click anything that submits, signs in, creates an account or accepts terms.",
@@ -117,7 +119,7 @@ export function parseAgentReply(raw: string): AgentReply | null {
 const checkText = (value: string, q: AiQuestion, context: AiContext) => parseWriteReply(JSON.stringify({ answer: value, confidence: "high", usedFacts: [] }), q, context);
 
 /** Why a drafted text was refused for claiming what the candidate's data does not show; null otherwise. */
-export function draftRefusal(action: AgentAction, q: AiQuestion, context: AiContext): string | null {
+export function draftRefusal(action: AgentAction, q: AiQuestion, context: AiContext): DraftClaim | null {
   if (action.type !== "fill" || typeof action.value !== "string" || (q.kind !== "text" && q.kind !== "textarea")) return null;
   const reply = checkText(action.value, q, context);
   return reply.kind === "UNSUPPORTED" ? reply.code : null;

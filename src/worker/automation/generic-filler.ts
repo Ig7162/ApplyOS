@@ -2,10 +2,11 @@ import { intentLabels } from "../ai/intent";
 import { isSetupFactQuestion } from "@/domain/setup-questions";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { isBesideSignature } from "@/domain/acknowledgments";
-import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind } from "@/domain/ai-answer";
+import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind, withCorrection } from "@/domain/ai-answer";
+import type { DraftClaim } from "@/domain/draft-claims";
 import { isWorkdayFinishDetail, isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
-import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
+import { chooseComboboxOption, isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption } from "@/domain/saved-choice";
@@ -14,6 +15,9 @@ import { actorWrite, fixField, withFieldFix } from "./field-fix";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import { reformatValue, sameValue } from "@/domain/field-format";
 import { withCoverLetter, type CoverOutcome, type CoverSlot } from "./cover-letter";
+import { blockFileChooser, installDom, readShadowText } from "./generic/dom";
+import { refineScan } from "./generic/refine";
+import { findRegion } from "@/domain/regions";
 import { classifyClick, isSubmitControl, addSection, type ClickKind } from "./generic/clicks";
 import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
 import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
@@ -73,6 +77,7 @@ const MSG = {
   stepCap: "This application has too many steps to continue automatically. Finish and submit it yourself.",
   done: "Everything is filled. Review the application and press Submit yourself.",
   partly: "Some fields may still be empty. Review the application and press Submit yourself.",
+  setPassword: "Choose a password for this site, then submit. The earlier pages are filled in.",
   rejected: "The site did not accept this page. Fix the highlighted fields, then press I'm done, resume.",
 };
 
@@ -90,10 +95,19 @@ const FILLED_OUTCOMES: ReadonlySet<string> = new Set(["FILLED", "AI_ANSWERED", "
 
 async function scan(page: PageLike, tag: boolean): Promise<PageScan> {
   await page.evaluate(installNameShim, undefined);
+  await page.evaluate(installDom, undefined);
   const workday = workdayTenantHost(page.url()) !== null;
   const parsed = pageScanSchema.safeParse(await page.evaluate(scanPage, { tag, max: MAX_FIELDS, maxControls: MAX_CONTROLS, ...(workday ? { workday } : {}) }));
   if (!parsed.success) throw new Error("Page scan returned an unexpected shape");
-  return parsed.data;
+  return refineScan(parsed.data);
+}
+
+/** The page's markup plus what only shadow roots show. */
+async function pageText(page: PageLike): Promise<string> {
+  const html = await page.content();
+  await page.evaluate(installDom, undefined);
+  const shadow = await page.evaluate(readShadowText, undefined);
+  return typeof shadow === "string" && shadow !== "" ? `${html}\n${shadow}` : html;
 }
 
 /** Where something is, without the query or fragment (they can carry tokens or personal data). */
@@ -105,13 +119,19 @@ function bareUrl(url: string, part: "origin" | "host"): string {
 
 /** A field's identity across re-scans: a reused DOM node with another question is a new field. */
 const keyOf = (f: GenericField): string => `${f.aid}|${f.label}`;
-const hasForm = (s: PageScan): boolean => s.fields.length >= 2 || s.fields.some((f) => f.kind === "file");
+/** A photo upload: never gets a document, and on its own is not an application form. */
+const isImageUpload = (f: GenericField): boolean =>
+  f.kind === "file" && (/\b(photo|image|picture|avatar|headshot)\b/.test(normalizeLabel(`${f.label} ${f.hint ?? ""}`)) || (!!f.accept && f.accept.split(",").every((a) => /^\s*(image\/|\.(png|jpe?g|gif|bmp|webp|heic)\s*$)/i.test(a))));
+const hasForm = (s: PageScan): boolean => {
+  const fields = s.fields.filter((f) => !isImageUpload(f));
+  return fields.length >= 2 || fields.some((f) => f.kind === "file");
+};
 
 /** Read-only: a confirmation replaced the form. Wording alone is not enough, job pages often say it ahead of time. */
 async function confirmationShown(page: PageLike): Promise<boolean> {
   if ((await scan(page, false)).fields.length > 0) return false;
   const path = URL.canParse(page.url()) ? new URL(page.url()).pathname : "";
-  return /\/(confirmation|thank[-_]?you|thanks|submitted)\b/i.test(path) || CONFIRM_TEXT.test(await page.content());
+  return /\/(confirmation|thank[-_]?you|thanks|submitted)\b/i.test(path) || CONFIRM_TEXT.test(await pageText(page));
 }
 
 const COVER_RE = /cover ?letter/;
@@ -119,15 +139,20 @@ const RESUME_RE = /(resume|résumé|curriculum|\bcv\b)/;
 /** A label that names nothing: an uploader's own wording, or none at all. */
 const NO_NAME_RE = /^(unlabelled field \d+ on this page|((upload|attach|choose|browse|add|drop)( (a|your))?( (file|document|attachment))?( here)?|file|document|attachment)?)$/;
 const fileName = (f: GenericField): string => normalizeLabel(`${f.label} ${f.hint ?? ""}`);
-const namesResume = (f: GenericField): boolean => f.zone !== "cover" && !COVER_RE.test(fileName(f)) && (f.zone === "resume" || RESUME_RE.test(fileName(f)));
+const namesResume = (f: GenericField): boolean =>
+  f.zone !== "cover" && !COVER_RE.test(fileName(f)) && (f.zone === "resume" || RESUME_RE.test(fileName(f)) || RESUME_RE.test(normalizeLabel(f.section ?? "")));
+/** "Easy Apply": an upload that only pre-fills the form. Used when it is the only one. */
+const isParserUpload = (f: GenericField): boolean => /\b(easy apply|autofill|auto fill|autocomplete)\b/.test(normalizeLabel(`${f.section ?? ""} ${f.label}`));
 /** Takes documents, or does not say. */
 const takesDocuments = (f: GenericField): boolean => !f.accept || /pdf|doc/i.test(f.accept);
 
 export function isResumeField(f: GenericField, all: readonly GenericField[]): boolean {
-  if (f.zone === "cover" || COVER_RE.test(fileName(f))) return false;
+  if (f.zone === "cover" || COVER_RE.test(fileName(f)) || isImageUpload(f)) return false;
+  const others = all.filter((x) => x !== f && x.kind === "file" && x.zone !== "cover" && !COVER_RE.test(fileName(x)) && !isImageUpload(x) && takesDocuments(x));
+  if (isParserUpload(f)) return others.length === 0;
   if (namesResume(f)) return true;
   // No upload names the resume and exactly one names nothing: that one.
-  const files = all.filter((x) => x.kind === "file");
+  const files = all.filter((x) => x.kind === "file" && !isImageUpload(x) && !isParserUpload(x));
   const unnamed = files.filter((x) => x.zone !== "cover" && NO_NAME_RE.test(normalizeLabel(x.label)) && takesDocuments(x));
   return !files.some(namesResume) && unnamed.length === 1 && unnamed[0] === f;
 }
@@ -163,6 +188,8 @@ function mapGeneric(f: GenericField, ctx: FillerContext, besideSignature: boolea
     ...(f.options ? { options: f.options } : {}),
     ...(f.multi ? { multi: true } : {}),
     ...(f.eeoSection ? { eeoSection: true } : {}),
+    // A history section's contact boxes are about that entry, also when no repeated panel was made out.
+    ...(f.section ? { section: f.section } : {}),
     ...(besideSignature ? { besideSignature: true } : {}),
   };
   return mapField(descriptor, ctx.profile.answers, ctx.eeo ?? null);
@@ -183,6 +210,8 @@ interface PageMemory {
   /** Fields already uploaded to or put to the model. */
   attempted: Set<string>;
   modelCalls: number;
+  /** The one more try for drafts the honesty checks refused was used. */
+  corrected: boolean;
   askedHuman: boolean;
   /** Saved answers were read again for this page. */
   reloaded: boolean;
@@ -200,7 +229,7 @@ interface PageMemory {
   logged: boolean;
 }
 
-const newPage = (id: number): PageMemory => ({ id, url: "", keys: new Set(), attempted: new Set(), modelCalls: 0, askedHuman: false, reloaded: false, fedErrors: false, rejected: false, written: new Set(), number: 0, wrote: new Map(), reformatted: new Set(), assigned: { experience: new Map(), education: new Map() }, logged: false });
+const newPage = (id: number): PageMemory => ({ id, url: "", keys: new Set(), attempted: new Set(), modelCalls: 0, corrected: false, askedHuman: false, reloaded: false, fedErrors: false, rejected: false, written: new Set(), number: 0, wrote: new Map(), reformatted: new Set(), assigned: { experience: new Map(), education: new Map() }, logged: false });
 
 /** Required fields gone past on one page, for the single handoff at the end. */
 interface Deferred {
@@ -222,6 +251,13 @@ function movedOn(before: { url: string; keys: ReadonlySet<string> }, after: Page
   const kept = [...before.keys].filter((k) => now.has(k)).length;
   return kept === 0 || (kept < before.keys.size && after.errors.length === 0);
 }
+
+/** A pick-only select takes exactly the option the user named; nothing is typed. */
+const menuWrite = (actor: WorkdayActor, selector: string) => async (values: string[]): Promise<void> => {
+  const [value = ""] = values;
+  if (values.length !== 1) throw new ActionError("REFUSED");
+  await actor.pickFromMenu(selector, (texts) => exactOptionIndex(texts, value));
+};
 
 export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
   const adapters = opts.adapters ?? [];
@@ -259,7 +295,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           sleep,
           read: async () => withValues(ctx.page, (await scan(ctx.page, false)).fields),
           targets: async () =>
-            (await scan(ctx.page, false)).fields.map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection === true, multi: f.multi, write: actorWrite(actor, f) })),
+            (await scan(ctx.page, false)).fields.map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection === true, multi: f.multi, write: f.widget === "menu" ? menuWrite(actor, f.selector) : actorWrite(actor, f) })),
         }),
       );
     },
@@ -282,7 +318,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         await settle();
       };
       const logDispatch = (url: string) => log("generic.dispatch", { host: new URL(url).hostname });
-      const human = (reason: "UNKNOWN_FIELD" | "LOGIN_REQUIRED" | "CAPTCHA", detail: string, isResolved: (p: PageLike) => Promise<boolean>): StepResult => ({
+      const human = (reason: "UNKNOWN_FIELD" | "LOGIN_REQUIRED" | "CAPTCHA", detail: string, isResolved: (p: PageLike) => Promise<boolean>): Extract<StepResult, { kind: "NEEDS_HUMAN" }> => ({
         kind: "NEEDS_HUMAN",
         reason,
         detail,
@@ -461,11 +497,49 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         return true;
       };
 
+      /**
+       * Waits for the way on after a resume-first upload. A site that only listens once its own "From Device" is pressed
+       * gets that one click (the native chooser cancelled) and the file again.
+       */
+      const resumeFirst = async (before: PageScan, file: FileUpload): Promise<void> => {
+        const wayOn = async () => {
+          let now = await scan(page, true);
+          for (let i = 0; i < Math.ceil(formWaitMs / pollMs); i++) {
+            if (find(now, "next") || now.fields.some((f) => f.kind !== "file")) return { now, found: true };
+            signal.throwIfAborted();
+            await sleep(pollMs);
+            now = await scan(page, true);
+          }
+          return { now, found: false };
+        };
+        const first = await wayOn();
+        if (first.found) return;
+        const method = first.now.controls.find(
+          (c) => classifyClick(c, { hasForm: true, entries: { education: 0, experience: 0 }, added, resumeMethod: true }) === "upload_method",
+        );
+        const input = before.fields.find((f) => isResumeField(f, before.fields));
+        if (!method || !input) return;
+        await page.evaluate(blockFileChooser, undefined);
+        log("agent.upload_method", {});
+        if (!(await press(method))) return;
+        const again = (await scan(page, true)).fields.find((f) => f.kind === "file" && isResumeField(f, [f]));
+        if (!again) return;
+        try {
+          await actor.uploadFile(again.selector, file);
+        } catch (e) {
+          signal.throwIfAborted();
+          if (!(e instanceof ActionError)) throw e;
+          return;
+        }
+        await wayOn();
+      };
+
       /** One model call about this page. Null when there is no model, the page's calls are spent, or the reply is unusable. */
-      const askModel = async (s: PageScan, fields: readonly AskableField[], errors: readonly string[]) => {
+      const askModel = async (s: PageScan, fields: readonly AskableField[], errors: readonly string[], rejected: ReadonlyArray<{ id: string; code: DraftClaim }> = []) => {
         if (!ai || memory.modelCalls >= maxModelCalls) return null;
         memory.modelCalls += 1;
-        const messages = buildAgentMessages(withPosting(ai.context, posting), buildSnapshot(fields, s.controls, errors), true);
+        const first = buildAgentMessages(withPosting(ai.context, posting), buildSnapshot(fields, rejected.length > 0 ? [] : s.controls, errors), true);
+        const messages = rejected.length > 0 ? withCorrection(first, rejected) : first;
         const res = await ai.ask("WRITE", messages, AGENT_MAX_TOKENS, signal);
         const reply = res.ok ? parseAgentReply(res.text) : null;
         if (!reply) log("ai.call_failed", { code: res.ok ? "INVALID_REPLY" : res.code, provider: res.provider ?? "none" });
@@ -682,7 +756,14 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           reachHandoff();
           loginHandedOff = true;
           step("login_required", 0, "none", "handoff");
-          yield human("LOGIN_REQUIRED", MSG.login, async (p) => !(await scan(p, false)).password);
+          // Choosing a password at the end of a filled application is not a failed sign-in.
+          const choosing = s.newPassword === true && filledAny;
+          yield human("LOGIN_REQUIRED", choosing ? MSG.setPassword : MSG.login, async (p) => !(await scan(p, false)).password);
+          if (choosing && (await confirmationShown(page))) {
+            slot.done();
+            yield { kind: "SUBMITTED" };
+            return;
+          }
           continue;
         }
         const atsFrame = s.iframes.find((src) => adapterFor(src) !== undefined);
@@ -806,6 +887,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             const seen = await scan(page, false);
             const frames = page.frames?.().length;
             log("agent.no_form", {
+              code: "NO_FORM",
+              shadowHosts: seen.shadowHosts ?? 0,
               url: bareUrl(page.url(), "origin"),
               fields: seen.fields.length,
               controls: seen.controls.length,
@@ -814,11 +897,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               cookieBanner: seen.cookieBanner,
             });
             const onTenant = tenant !== null;
-            yield human("UNKNOWN_FIELD", workdayHost && signedIn.has(workdayHost) ? WORKDAY_MESSAGES.returnFailed : MSG.noForm, async (p) => {
+            yield { ...human("UNKNOWN_FIELD", workdayHost && signedIn.has(workdayHost) ? WORKDAY_MESSAGES.returnFailed : MSG.noForm, async (p) => {
               const now = await scan(p, false);
               // On Workday the user may only get as far as the sign-in wall: the loop takes it from there.
               return hasForm(now) || (onTenant && walled(now)) || now.iframes.some((src) => adapterFor(src) !== undefined);
-            });
+            }), code: "NO_FORM" };
             continue;
           }
         }
@@ -891,6 +974,38 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             else await actor.clickRating(optionAt(value));
             return;
           }
+          if (f.widget === "choice") {
+            await actor.clickChoice(optionAt(values[0]));
+            return;
+          }
+          if (f.widget === "menu") {
+            const [value] = values;
+            if (typeof value !== "string") throw new ActionError("REFUSED");
+            const { pick, choose } = result;
+            await actor.pickFromMenu(f.selector, (texts) => {
+              if (pick) return pickSavedAnswer(pick, texts);
+              if (choose) return chooseSavedOption(choose, texts, value);
+              for (const target of [value, ...(result.alt ?? [])]) {
+                const found = chooseComboboxOption(texts, target, result.hints ?? [], result.match ?? "exact");
+                if (found !== null) return found;
+              }
+              return null;
+            });
+            return;
+          }
+          const city = profile.answers.city;
+          if (f.widget === "autocomplete" && city && !f.entry && /^(current )?(city|location)( city| of residence)?$/.test(normalizeLabel(f.label))) {
+            const region = profile.answers.region;
+            const found = region ? findRegion(region) : null;
+            const names = [region, found?.name, found?.code].filter((v): v is string => !!v).map(normalizeLabel);
+            await actor.pickSuggestion(f.selector, region ? [`${city}, ${region}`, city] : [city], (texts) => {
+              const norm = texts.map(normalizeLabel);
+              const hits = norm.flatMap((t, i) => (`${t} `.startsWith(`${normalizeLabel(city)} `) && (names.length === 0 || names.some((r) => ` ${t} `.includes(` ${r} `))) && norm.indexOf(t) === i ? [i] : []));
+              const [only] = hits;
+              return hits.length === 1 && only !== undefined ? only : null;
+            });
+            return;
+          }
           if (f.kind === "checkbox" && result.value === true) {
             await actor.checkBox(f.selector);
             return;
@@ -949,7 +1064,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               present: async () => (await now()) !== undefined,
               write: (letter) => (f.kind === "file" ? actor.uploadFile(f.selector, letter.file) : actor.fillText(f.selector, letter.text, "textarea")),
               // Some uploaders replace the input with the file's name.
-              filled: async () => (await now())?.filled === true || (f.kind === "file" && (await page.content()).includes("_Cover_Letter.pdf")),
+              filled: async () => (await now())?.filled === true || (f.kind === "file" && (await pageText(page)).includes("_Cover_Letter.pdf")),
               parked: f.kind === "textarea" ? [ctx.prepared?.(f)?.value].flat()[0]?.toString() : undefined,
             });
             coverDone.set(seen, outcome);
@@ -981,7 +1096,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 signal.throwIfAborted();
                 const now = (await scan(page, false)).fields.find((x) => x.aid === f.aid);
                 // Some uploaders replace the input with the file's name.
-                stuck = now?.filled === true || (await page.content()).includes(profile.resume.name);
+                stuck = now?.filled === true || (await pageText(page)).includes(profile.resume.name);
                 if (!stuck) await sleep(500);
               }
               if (!stuck) throw new ActionError("NOT_STUCK");
@@ -997,6 +1112,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (uploaded) {
           await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
           await sleep(parsePauseMs);
+          // A resume-first page shows nothing but the file: its way on may take a moment to appear.
+          if (current.fields.every((f) => f.kind === "file") && profile.resume) await resumeFirst(current, profile.resume);
         }
 
         // ---- rules; a second round picks up fields that answers revealed ----
@@ -1012,7 +1129,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           const labels = current.fields.map((f) => f.label);
           for (const label of labels) seenLabels.add(normalizeLabel(label));
           const history = profile.answers.history;
-          if (current.step && history) {
+          if (history && current.fields.some((f) => f.entry)) {
             // Which saved job or school each panel is, by the name already in it.
             const names = entryNameFields(current.fields);
             const read = await withValues(page, names);
@@ -1040,7 +1157,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               await answerCover(f);
               continue;
             }
-            const special = current.step ? mapWorkdayField(f, { answers: profile.answers, eeo: ctx.eeo, step: current.step, assigned: onPage.assigned }) : null;
+            // A field of a repeated job or school panel is answered from the history only, on any site.
+            const special = current.step || f.entry ? mapWorkdayField(f, { answers: profile.answers, eeo: ctx.eeo, step: current.step, assigned: onPage.assigned }) : null;
             if (special === "IGNORE") continue;
             let result: MappingResult = special ?? (modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f))));
             const canonical = via.get(keyOf(f));
@@ -1115,11 +1233,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 key,
                 choice,
                 options: f.options,
-                ...(f.kind === "combobox" ? { loadOptions: () => actor.listComboboxOptions(f.selector) } : {}),
+                ...(f.kind === "combobox" ? { loadOptions: () => (f.widget === "menu" ? actor.listMenu(f.selector) : actor.listComboboxOptions(f.selector)) } : {}),
                 model: past === null,
                 apply: async (option) => {
                   const result: MappingResult = { kind: "VALUE", value: option };
-                  if (f.kind === "combobox") await actor.pickComboboxBy(f.selector, option, (texts) => exactOptionIndex(texts, option), f.multi);
+                  if (f.kind === "combobox" && f.widget !== "menu") await actor.pickComboboxBy(f.selector, option, (texts) => exactOptionIndex(texts, option), f.multi);
                   else await apply(f, result);
                   if (past) fromPast.set(key, past.id);
                   results.set(key, result);
@@ -1168,7 +1286,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         // ---- the model, for what is left ----
         let pageState: PageState = s.fields.length > 0 ? "form" : "landing";
         let actions = 0;
-        let modelClick: AgentAction | undefined;
+        let modelClick = undefined as AgentAction | undefined;
         if (ai && !revisiting) {
           const askable = new Map<string, { field: GenericField; ask: AskableField }>();
           for (const [key, f] of unanswered) {
@@ -1198,7 +1316,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             }
             if (kind === "combobox" && !question.options) {
               try {
-                question.options = await actor.listComboboxOptions(f.selector);
+                question.options = f.widget === "menu" ? await actor.listMenu(f.selector) : await actor.listComboboxOptions(f.selector);
               } catch (e) {
                 signal.throwIfAborted();
                 if (!(e instanceof ActionError)) throw e;
@@ -1225,39 +1343,56 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             const reply = await askModel(current, [...askable.values()].map((a) => a.ask), errors);
             if (reply) {
               pageState = reply.pageState;
-              const applied = new Map<string, { field: GenericField; question: AiQuestion; answer: string[]; result: MappingResult; confidence?: AgentAction["confidence"] }>();
-              for (const action of reply.actions) {
-                signal.throwIfAborted();
-                if (action.type === "click") {
-                  modelClick ??= action;
-                  continue;
-                }
-                const target = askable.get(action.aid);
-                if (!target || applied.has(action.aid)) {
-                  log("agent.refused", { type: action.type });
-                  continue;
-                }
-                const { question } = target.ask;
-                const provider: ProviderName | "none" = reply.provider ?? "none";
-                // As in the AI step: an answer the model calls a guess is the user's.
-                if (action.confidence === "low") {
-                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_DECLINED", provider });
-                  continue;
-                }
-                const answer = acceptValue(action, question, ai.context);
-                if (!answer) {
-                  const claim = draftRefusal(action, question, ai.context);
-                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: claim ? "AI_BLOCKED" : "AI_ERROR", provider, code: claim ?? "INVALID_REPLY" });
-                  continue;
-                }
-                const result: MappingResult = { kind: "VALUE", value: question.kind === "checkboxes" || answer.length > 1 ? answer : (answer[0] ?? "") };
-                try {
-                  await apply(target.field, result);
-                  applied.set(action.aid, { field: target.field, question, answer, result, ...(action.confidence ? { confidence: action.confidence } : {}) });
-                } catch (e) {
+              const applied = new Map<string, { field: GenericField; question: AiQuestion; answer: string[]; result: MappingResult; provider: ProviderName | "none"; confidence?: AgentAction["confidence"] }>();
+              const refused = new Map<string, DraftClaim>();
+              const take = async (answered: typeof reply, only?: ReadonlyMap<string, DraftClaim>) => {
+                for (const action of answered.actions) {
                   signal.throwIfAborted();
-                  if (!(e instanceof ActionError)) throw e;
-                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_ERROR", provider, code: e.code });
+                  if (action.type === "click") {
+                    if (!only) modelClick ??= action;
+                    continue;
+                  }
+                  const target = askable.get(action.aid);
+                  if (!target || applied.has(action.aid) || (only ? !only.has(action.aid) : refused.has(action.aid))) {
+                    log("agent.refused", { type: action.type });
+                    continue;
+                  }
+                  const { question } = target.ask;
+                  const provider: ProviderName | "none" = answered.provider ?? "none";
+                  // As in the AI step: an answer the model calls a guess is the user's.
+                  if (action.confidence === "low") {
+                    log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_DECLINED", provider });
+                    continue;
+                  }
+                  const answer = acceptValue(action, question, ai.context);
+                  if (!answer) {
+                    const claim = draftRefusal(action, question, ai.context);
+                    if (claim && !only) refused.set(action.aid, claim);
+                    else log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: claim ? "AI_BLOCKED" : "AI_ERROR", provider, code: claim ?? "INVALID_REPLY" });
+                    continue;
+                  }
+                  const result: MappingResult = { kind: "VALUE", value: question.kind === "checkboxes" || answer.length > 1 ? answer : (answer[0] ?? "") };
+                  try {
+                    await apply(target.field, result);
+                    applied.set(action.aid, { field: target.field, question, answer, result, provider, ...(action.confidence ? { confidence: action.confidence } : {}) });
+                  } catch (e) {
+                    signal.throwIfAborted();
+                    if (!(e instanceof ActionError)) throw e;
+                    log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_ERROR", provider, code: e.code });
+                  }
+                }
+              };
+              await take(reply);
+              // One more try per page for the drafts the honesty checks refused, all together. Same checks.
+              if (refused.size > 0) {
+                signal.throwIfAborted();
+                const again = onPage.corrected ? null : await askModel(current, [...refused.keys()].flatMap((aid) => askable.get(aid)?.ask ?? []), [], [...refused].map(([id, code]) => ({ id, code })));
+                onPage.corrected = true;
+                if (again) await take(again, refused);
+                for (const [aid, code] of refused) {
+                  const question = askable.get(aid)?.ask.question;
+                  // What the second reply answered or was refused for is logged already.
+                  if (question && !again?.actions.some((a) => a.aid === aid)) log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_BLOCKED", provider: again?.provider ?? reply.provider ?? "none", code });
                 }
               }
               // Read back, refill a lost value once, read again.
@@ -1275,10 +1410,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   }
                 }
                 if (lost.length > 0) now = await filledNow();
-                for (const { field, question, answer, confidence } of applied.values()) {
+                for (const { field, question, answer, provider, confidence } of applied.values()) {
                   const draft = isTextKind(question.kind);
                   const outcome = now.has(keyOf(field)) ? (draft ? "AI_DRAFT" : "AI_FILLED") : "AI_ERROR";
-                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome, provider: reply.provider ?? "none", ...(outcome === "AI_ERROR" ? { code: "NOT_STUCK" } : {}) });
+                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome, provider, ...(outcome === "AI_ERROR" ? { code: "NOT_STUCK" } : {}) });
                   if (outcome === "AI_ERROR") continue;
                   results.set(keyOf(field), { kind: "VALUE", value: answer.length === 1 && question.kind !== "checkboxes" ? (answer[0] ?? "") : answer });
                   actions += 1;
@@ -1404,7 +1539,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (needHuman.size > 0) log("generic.needs_human_fields", { count: needHuman.size });
 
         // Another entry of the profile to add, or a tab the model asked for.
-        const wanted = modelClick ? s.controls.find((c) => c.aid === modelClick.aid) : undefined;
+        const clickAid = modelClick?.aid;
+        const wanted = clickAid ? s.controls.find((c) => c.aid === clickAid) : undefined;
         const add = find(s, "add");
         const other = add ?? (wanted && ["tab", "add"].includes(classify(s, wanted) ?? "") ? wanted : undefined);
         const otherKind = other ? classify(s, other) : null;
@@ -1433,7 +1569,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (s.password && passwordAsks < 2) {
           passwordAsks += 1;
           step("login_required", actions, "none", "handoff");
-          yield human("LOGIN_REQUIRED", MSG.login, async (p) => !(await scan(p, false)).password);
+          yield human("LOGIN_REQUIRED", s.newPassword && filledAny ? MSG.setPassword : MSG.login, async (p) => !(await scan(p, false)).password);
           continue;
         }
 
@@ -1534,7 +1670,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (!onPage.rejected) {
           onPage.rejected = true;
           step("error", actions, "next", "handoff");
-          yield human("UNKNOWN_FIELD", MSG.rejected, async (p) => movedOn(before, await scan(p, false), p.url()));
+          const first = onPage.number === 1;
+          if (first) log("agent.stuck", { code: "STUCK_FIRST_PAGE", fields: after.fields.length, shadowHosts: after.shadowHosts ?? 0, iframes: after.iframes.length });
+          const asked = human("UNKNOWN_FIELD", MSG.rejected, async (p) => movedOn(before, await scan(p, false), p.url()));
+          yield first ? { ...asked, code: "STUCK_FIRST_PAGE" as const } : asked;
           continue;
         }
         step("error", actions, "next", "stuck");

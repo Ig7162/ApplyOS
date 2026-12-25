@@ -69,6 +69,18 @@ describe("setup answers", () => {
     expect(await getSetupRecord(db, user.id, null)).toMatchObject({ unreadable: true, private: { clearanceLevel: null } });
   });
 
+  it("seals the street address beside the other private answers without losing any", async () => {
+    const [user] = await db.insert(users).values({ email: "address@example.com", name: "Address" }).returning();
+    for (const [id, value] of [["clearanceLevel", "secret"], ["addressLine1", "12 Test Street"], ["county", "New Hanover"]] as const) {
+      expect(await saveSetupAnswer(db, user!.id, id, [value], keyring)).toEqual({ ok: true });
+    }
+    expect((await getSetupRecord(db, user!.id, keyring)).private).toMatchObject({ clearanceLevel: "secret", addressLine1: "12 Test Street", county: "New Hanover" });
+    const [row] = await db.select().from(setupAnswers).where(eq(setupAnswers.userId, user!.id));
+    expect(JSON.stringify(row)).not.toContain("Test Street");
+    await saveSetupAnswer(db, user!.id, "county", [], keyring);
+    expect((await getSetupRecord(db, user!.id, keyring)).private).toMatchObject({ clearanceLevel: "secret", addressLine1: "12 Test Street", county: null });
+  });
+
   it("is scoped to its owner and goes with the user", async () => {
     const a = await seedApplication(db);
     const b = await seedApplication(db);

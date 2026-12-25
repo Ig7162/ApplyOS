@@ -22,6 +22,8 @@ export interface FakeField {
   eeoSection?: boolean;
   multi?: boolean;
   maxLength?: number;
+  /** The heading above it. */
+  section?: string;
   /** Shown only once this field holds something. */
   revealedBy?: string;
 }
@@ -116,6 +118,7 @@ export function createFakeSite(sites: Record<string, FakeSite>, options: { redir
           ...(f.accept ? { accept: f.accept } : {}),
           ...(f.hint ? { hint: f.hint } : {}),
           ...(f.eeoSection ? { eeoSection: true } : {}),
+          ...(f.section ? { section: f.section } : {}),
           ...(f.multi ? { multi: true } : {}),
           ...(f.maxLength ? { maxLength: f.maxLength } : {}),
         };

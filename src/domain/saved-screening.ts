@@ -62,7 +62,24 @@ const APPLIED_RE = new RegExp(
 );
 const NOT_A_NAME_RE = /^(this|that|our|the|us|any|an?|one|here)\b|\b(role|position|job|company)$/i;
 
+const US_PERSON_RE = /(?:^|[.?!:]\s+)are you (?:currently )?(?:a |an )?(?:us|u s|united states) person\b(.*)$/;
+/** After the question: nothing, or its definition. Anything else is another question riding along. */
+const DEFINITION_RE = /^\s*(?:$|[?.*]|\(|,?\s*(?:as defined|defined|meaning|that is|i\.?e\b|which (?:is|means|includes)))/;
+const US_PERSON_UNCLEAR_RE =
+  /\b(not|nor|other than|except|neither|unable|without|non|clearance|sponsor\w*|visa)\b|\b(and|or) (are|do|can|will|have) you\b|\b(do|have|can|will) you\b|\b(and|or) (able|willing|eligible|currently)\b/;
+
+/**
+ * "Are you a U.S. Person, meaning a U.S. citizen, ... or asylee?": a citizen is one, so a saved "yes" answers it. A
+ * "no" never does: the other statuses are not known. Null when the label does not ask it plainly.
+ */
+function isUsPersonWithCitizens(label: string): boolean {
+  const text = label.toLowerCase().replace(/\bu\.\s?s\.(?:\s?a\.)?/g, "us").replace(/\s+/g, " ").trim();
+  const tail = US_PERSON_RE.exec(text)?.[1];
+  return tail !== undefined && DEFINITION_RE.test(tail) && /\bcitizens?\b/.test(tail) && !US_PERSON_UNCLEAR_RE.test(text) && countriesNamed(label).every((c) => c === "United States");
+}
+
 function classifyCitizenship(label: string): ScreeningQuestion | null {
+  if (isUsPersonWithCitizens(label)) return { topic: "usCitizen", combined: true };
   const stripped = norm(label.replace(/\([^)]*\)/g, " "));
   const full = norm(label);
   const named = countriesNamed(label).filter((c) => c !== "United States");

@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import Link from "next/link";
 import { saveProfileAction, type ProfileFormState } from "@/app/profile/actions";
 import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
@@ -294,6 +295,9 @@ export function ProfileForm({ defaults, unset: unsetList, stopped }: {
           <Field label="State / region"><input name="region" defaultValue={basics?.location.region} className={field} /></Field>
           <Field label="Postal code"><input name="postalCode" defaultValue={basics?.location.postalCode} className={field} /></Field>
         </div>
+        <p className="text-[0.8125rem] text-muted">
+          Street address and county are saved on <Link href="/setup?g=where-you-live" className="text-link underline">Setup, Where you live</Link>.
+        </p>
         <Field label="Summary">
           <textarea name="summary" rows={3} defaultValue={basics?.summary} className={field} />
         </Field>

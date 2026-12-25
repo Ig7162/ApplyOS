@@ -412,3 +412,19 @@ describe("school combobox with a curated list", () => {
     expect(r.outcome(QUESTION)).toBe("DEGRADED:NO_OPTION");
   });
 });
+
+describe("U.S. person as Yes/No buttons", () => {
+  const PERSON =
+    "This position requires access to export-controlled technical data. Are you a U.S. person, meaning a U.S. citizen, U.S. national, lawful permanent resident, refugee under 8 U.S.C. § 1157, or asylee under 8 U.S.C. § 1158?";
+
+  it("presses Yes for a saved citizen", async () => {
+    const r = await run({ fields: [yesNoField(PERSON)], answers: { ...answers, usCitizen: true } });
+    expect(r.pressed(PERSON)).toEqual(["yes"]);
+  });
+
+  it("leaves it to the user otherwise", async () => {
+    const r = await run({ fields: [yesNoField(PERSON)], answers: { ...answers, usCitizen: false } });
+    expect(r.pressed(PERSON)).toEqual([]);
+    expect(r.reasons).toEqual(["UNKNOWN_FIELD", "FINAL_REVIEW"]);
+  });
+});

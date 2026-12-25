@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { installNameShim } from "../greenhouse-filler";
+import { installDom } from "./dom";
 import { GenericActor } from "./actions";
 import { pageScanSchema, scanPage } from "./scan";
 
@@ -28,6 +29,7 @@ describe.skipIf(!executablePath)("generic labels and masked phones on a real bro
       <div><input type="radio" name="textbox" aria-label="A"><input type="radio" name="textbox" aria-label="B"></div>
     </main>`);
     await page.evaluate(installNameShim);
+    await page.evaluate(installDom);
     const scan = pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120, workday: true }));
     const labels = scan.fields.map((f) => f.label);
     expect(labels.slice(0, 2)).toEqual(["Preferred shift", "How Did You Hear About Us? *"]);
@@ -43,6 +45,7 @@ describe.skipIf(!executablePath)("generic labels and masked phones on a real bro
       p.addEventListener('input', () => { p.value = p.value.replace(/\\D/g, '').slice(0, 10); });
     </script>`);
     await page.evaluate(installNameShim);
+    await page.evaluate(installDom);
     const actor = new GenericActor(page, { fieldTimeoutMs: 8000, optionWaitMs: 1000, sleep: async () => {} });
     await actor.fillText("#p", "+1 (910) 555-0188", "tel");
     expect(await page.locator("#p").inputValue()).toBe("9105550188");

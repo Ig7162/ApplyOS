@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
+import { mapField } from "@/domain/form-field-mapping";
 import { z } from "zod";
 import { GuardedActor, MENU_OPTION_SELECTORS, RESUME_FILE_GROUP, RESUME_REMOVE_SELECTOR, ResumeSwapActor, resolveOwnMenu } from "./greenhouse/actions";
 import { createFakeGreenhousePage, HIDDEN_COUNTRY_OPTIONS, isOptionClickSelector, type FakeFieldSpec } from "./fake-greenhouse-page";
@@ -1155,5 +1156,16 @@ describe("job description before the resume upload", () => {
     await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
     expect(seen).toBe(true);
     expect(fake.files.get("#resume")?.name).toBe("tailored.pdf");
+  });
+});
+
+describe("How did you hear about this opportunity?*", () => {
+  it("falls back to Other when neither the saved source nor a synonym is offered", async () => {
+    const answer = mapField({ key: "k", label: "How did you hear about this opportunity?*", kind: "combobox", required: true }, { fullName: "A B", email: "a@example.com", referralSource: "LinkedIn" });
+    if (answer.kind !== "VALUE" || typeof answer.value !== "string") throw new Error("no answer");
+    const fake = createFakeGreenhousePage([{ selector: "#heard", label: "How did you hear about this opportunity?*", kind: "combobox", required: true, menu: ["Friend", "Conference", "Other"] }]);
+    const actor = new GuardedActor(fake.page, { fieldTimeoutMs: 3000, optionWaitMs: 1500, sleep: async () => undefined });
+    await actor.pickComboboxOption("#heard", answer.value, [], { alt: answer.alt, match: answer.match });
+    expect(fake.actions.filter((a) => a.type === "click").map((a) => a.detail)).toEqual(["Other"]);
   });
 });

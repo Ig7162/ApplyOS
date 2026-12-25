@@ -167,3 +167,35 @@ describe("parseDraftBatch", () => {
     expect(parseDraftBatch("nope", [q("d1")], context)).toBeNull();
   });
 });
+
+describe("one retry for a draft the honesty checks refused", () => {
+  const BUILT = "Tell us about an application you built yourself. What was the problem you were solving, how did you build it, how did you measure success of the application?*";
+  const OWNED = "This role doesn't require professional experience -- Tell us about a time you took ownership";
+  const NUMBERED = "I built CI at Acme Widgets and cut build time by 40%.";
+  const essays = () => [field("x", { kind: "textarea", label: BUILT, options: undefined }), field("y", { kind: "textarea", label: OWNED, options: undefined })];
+  const reply = (r: SentRequest, answer: string) => {
+    const { questions } = dataOf(r);
+    return completion(JSON.stringify(questions ? { answers: questions.map((q) => draftItem(q.id, answer)) } : { answer, confidence: "high", usedFacts: [] }));
+  };
+
+  it("asks once, in one call, saying what was wrong", async () => {
+    const [a, b] = essays();
+    const r = await run([a!.candidate, b!.candidate], (req, n) => reply(req, n === 1 ? NUMBERED : DRAFT));
+    expect(r.sent).toHaveLength(2);
+    expect(r.calls).toBe(2);
+    const system = r.sent[1]!.body.messages[0]!.content;
+    expect(system).toContain("question d1 was rejected");
+    expect(system).toContain("question d2 was rejected");
+    expect(system).toContain("no numbers at all");
+    expect([a!.written, b!.written]).toEqual([[[DRAFT]], [[DRAFT]]]);
+    expect(r.fields.some((e) => e.outcome === "AI_BLOCKED")).toBe(false);
+  });
+
+  it("applies the same checks and leaves a still-unsupported draft to the user", async () => {
+    const [a] = essays();
+    const r = await run([a!.candidate], (req) => reply(req, NUMBERED));
+    expect(r.sent).toHaveLength(2);
+    expect(a!.written).toEqual([]);
+    expect(r.fields).toEqual([expect.objectContaining({ outcome: "AI_BLOCKED", code: "UNSUPPORTED_NUMBER" })]);
+  });
+});

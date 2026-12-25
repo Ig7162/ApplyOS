@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { chooseComboboxOption, searchQueries, type ComboboxMatch, normalizeOptionText } from "@/domain/form-field-mapping";
+import type { DomWindow } from "../generic/dom";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { APPLICATION_FORM_SELECTOR, APPLY_SELECTOR } from "./enumerate";
 
@@ -113,8 +114,16 @@ export interface ResolveMenuArg {
 export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
   const COMBO = 'input[role="combobox"], [aria-haspopup="listbox"] input, input[aria-autocomplete]';
   const emptyDiag = { expanded: null, hasControls: false, hasActiveDesc: false, inputId: "other", ancestorClasses: [] as string[] };
-  for (const old of Array.from(document.querySelectorAll("[data-applyos-opt]"))) old.removeAttribute("data-applyos-opt");
-  const input = document.querySelector(arg.inputSelector);
+  // Installed by the generic filler only (generic/dom.ts): the same reads, through open shadow roots.
+  const dom = (window as DomWindow).__applyosDom;
+  const find = (sel: string): Element[] => (dom ? dom.all(sel) : Array.from(document.querySelectorAll(sel)));
+  const up = (el: Element): Element | null => (dom ? dom.up(el) : el.parentElement);
+  const closest = (el: Element, sel: string): Element | null => (dom ? dom.closest(el, sel) : el.closest(sel));
+  const inside = (root: Element, sel: string): Element[] => (dom ? dom.all(sel, root) : Array.from(root.querySelectorAll(sel)));
+  const holds = (a: Element, b: Element): boolean => (dom ? dom.contains(a, b) : a.contains(b));
+  const textOf = (n: Node): string => (n.nodeType === 3 ? n.textContent || "" : dom ? dom.nodes(n).map(textOf).join("") : n.textContent || "");
+  for (const old of find("[data-applyos-opt]")) old.removeAttribute("data-applyos-opt");
+  const input = dom ? dom.first(arg.inputSelector) : document.querySelector(arg.inputSelector);
   if (!input) return { texts: [], via: "none", diag: emptyDiag };
 
   const isVisible = (el: Element): boolean => {
@@ -123,20 +132,21 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
     const st = window.getComputedStyle(el);
     return st.display !== "none" && st.visibility !== "hidden";
   };
-  const candidates = Array.from(document.querySelectorAll(arg.optionSelectors.join(", "))).filter(isVisible);
-  const within = (root: Element | null): Element[] => (root ? candidates.filter((c) => c !== root && root.contains(c)) : []);
+  const candidates = find(arg.optionSelectors.join(", ")).filter(isVisible);
+  const within = (root: Element | null): Element[] => (root ? candidates.filter((c) => c !== root && holds(root, c)) : []);
+  const byId = (id: string): Element | null => (dom ? dom.byId(input, id) : document.getElementById(id));
 
   const controlsId = (input.getAttribute("aria-controls") || input.getAttribute("aria-owns") || "").trim();
   const activeId = (input.getAttribute("aria-activedescendant") || "").trim();
   const idAttr = input.getAttribute("id") || "";
-  const shell = input.closest(".select-shell");
+  const shell = closest(input, ".select-shell");
 
   const ancestorClasses: string[] = [];
-  let up: Element | null = input.parentElement;
-  for (let i = 0; i < 8 && up; i += 1) {
-    const cls = (up.getAttribute("class") || "").split(/\s+/).filter((t) => t.length > 0).join(" ");
+  let box: Element | null = up(input);
+  for (let i = 0; i < 8 && box; i += 1) {
+    const cls = (box.getAttribute("class") || "").split(/\s+/).filter((t) => t.length > 0).join(" ");
     ancestorClasses.push(cls.slice(0, 60));
-    up = up.parentElement;
+    box = up(box);
   }
   const diag = {
     expanded: input.getAttribute("aria-expanded"),
@@ -149,13 +159,13 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
   let owned: Element[] = [];
   let via = "none";
   if (controlsId !== "") {
-    owned = within(document.getElementById(controlsId));
+    owned = within(byId(controlsId));
     if (owned.length > 0) via = "controls";
   }
   if (owned.length === 0 && activeId !== "") {
-    const active = document.getElementById(activeId);
-    const box = active ? active.closest('[role="listbox"], [class*="menu"], [class*="listbox"]') : null;
-    owned = within(box);
+    const active = byId(activeId);
+    const list = active ? closest(active, '[role="listbox"], [class*="menu"], [class*="listbox"]') : null;
+    owned = within(list);
     if (owned.length > 0) via = "activedescendant";
   }
   if (owned.length === 0 && shell) {
@@ -163,38 +173,41 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
     owned = within(shell);
     if (owned.length > 0) via = "ancestor";
   } else if (owned.length === 0) {
-    let anc: Element | null = input.parentElement;
-    for (let i = 0; i < 8 && anc; i += 1) {
-      if (anc.querySelectorAll(COMBO).length > 1) break; // wider than this field: every higher ancestor is too
+    let anc: Element | null = up(input);
+    for (let i = 0; i < (dom ? 16 : 8) && anc; i += 1) {
+      const combos = inside(anc, COMBO).length;
+      if (combos > 1) break; // wider than this field: every higher ancestor is too
       const here = within(anc);
-      if (here.length > 0 && anc.querySelectorAll(COMBO).length === 1) {
+      // A component's box may carry no ARIA at all: then the ancestor must hold no other control.
+      const alone = dom !== undefined && combos === 0 && inside(anc, "input:not([type=hidden]), select, textarea").every((c) => c === input);
+      if (here.length > 0 && (combos === 1 || alone)) {
         owned = here;
         via = "ancestor";
         break;
       }
-      anc = anc.parentElement;
+      anc = up(anc);
     }
   }
   if (owned.length === 0 && idAttr !== "") {
     // react-select derives its option ids and listbox id from the input's id.
     const prefix = "react-select-" + idAttr + "-option-";
     owned = candidates.filter((c) => (c.getAttribute("id") || "").startsWith(prefix));
-    if (owned.length === 0) owned = within(document.getElementById("react-select-" + idAttr + "-listbox"));
+    if (owned.length === 0) owned = within(byId("react-select-" + idAttr + "-listbox"));
     if (owned.length > 0) via = "instance";
   }
 
   const texts: string[] = [];
   owned.forEach((el, i) => {
     el.setAttribute("data-applyos-opt", String(i));
-    texts.push((el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 400));
+    texts.push(textOf(el).replace(/\s+/g, " ").trim().slice(0, 400));
   });
-  const noticeRoot = shell ?? input.parentElement;
-  const noOptions = texts.length === 0 && noticeRoot !== null && Array.from(noticeRoot.querySelectorAll('[class*="menu-notice--no-options"]')).some(isVisible);
-  const menuRoots = [noticeRoot, controlsId !== "" ? document.getElementById(controlsId) : null];
+  const noticeRoot = shell ?? up(input);
+  const noOptions = texts.length === 0 && noticeRoot !== null && inside(noticeRoot, '[class*="menu-notice--no-options"]').some(isVisible);
+  const menuRoots = [noticeRoot, controlsId !== "" ? byId(controlsId) : null];
   const loading = menuRoots.some(
     (root) =>
       root !== null &&
-      Array.from(root.querySelectorAll('[class*="menu-notice"]')).some(
+      inside(root, '[class*="menu-notice"]').some(
         (el) => isVisible(el) && ((el.getAttribute("class") || "").includes("menu-notice--loading") || /^loading/i.test((el.textContent || "").trim())),
       ),
   );
@@ -204,22 +217,26 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
 /** After an option click: does this input's field now hold a value? Self-contained (runs in the page). */
 export function fieldShowsValue(arg: { inputSelector: string }): boolean {
   const COMBO = 'input[role="combobox"], [aria-haspopup="listbox"] input, input[aria-autocomplete]';
-  const input = document.querySelector(arg.inputSelector);
+  const dom = (window as DomWindow).__applyosDom;
+  const up0 = (el: Element): Element | null => (dom ? dom.up(el) : el.parentElement);
+  const inside = (root: Element, sel: string): number => (dom ? dom.all(sel, root).length : root.querySelectorAll(sel).length);
+  const input = dom ? dom.first(arg.inputSelector) : document.querySelector(arg.inputSelector);
   if (!input) return false;
   if (input.getAttribute("aria-expanded") === "false") return true;
   if (input instanceof HTMLInputElement && input.value.trim() !== "") return true;
-  let up: Element | null = input.parentElement;
+  let up: Element | null = up0(input);
   for (let i = 0; i < 8 && up; i += 1) {
-    if (up.querySelectorAll(COMBO).length > 1) return false;
-    if (up.querySelector('[class*="single-value"], [class*="singleValue"]')) return true;
-    up = up.parentElement;
+    if (inside(up, COMBO) > 1) return false;
+    if (inside(up, '[class*="single-value"], [class*="singleValue"]') > 0) return true;
+    up = up0(up);
   }
   return false;
 }
 
 /** Takes focus off a combobox so its open menu closes and stops covering the next field. Self-contained; no key, no click. */
 export function blurCombobox(): void {
-  const el = document.activeElement;
+  const dom = (window as DomWindow).__applyosDom;
+  const el = dom ? dom.active() : document.activeElement;
   if (el instanceof HTMLInputElement && (el.getAttribute("role") === "combobox" || el.hasAttribute("aria-autocomplete"))) el.blur();
 }
 
@@ -466,7 +483,7 @@ export class GuardedActor {
    * real key events. fill() would not open the menu. A menu that is open but still loading gets a second wait; one that
    * is still closed with no options is clicked once more (react-select opens on click) and re-polled.
    */
-  private async typeQuery(page: PageLike, input: LocatorLike, selector: string, query: string, keepSelected = false, at?: Progress): Promise<{ probe: MenuProbe; stable: boolean }> {
+  protected async typeQuery(page: PageLike, input: LocatorLike, selector: string, query: string, keepSelected = false, at?: Progress): Promise<{ probe: MenuProbe; stable: boolean }> {
     mark(at, "open");
     await input.click();
     await this.clearSearch(input, keepSelected);
@@ -475,7 +492,7 @@ export class GuardedActor {
     return this.settledMenu(page, input, selector, at);
   }
 
-  private async settledMenu(page: PageLike, input: LocatorLike, selector: string, at?: Progress): Promise<{ probe: MenuProbe; stable: boolean }> {
+  protected async settledMenu(page: PageLike, input: LocatorLike, selector: string, at?: Progress): Promise<{ probe: MenuProbe; stable: boolean }> {
     mark(at, "poll");
     const first = await this.stableMenu(page, selector);
     if (first.stable) return first;
@@ -507,7 +524,7 @@ export class GuardedActor {
    * NO_OPTIONS_SETTLE_MS. A loading menu is never stable. At least STABLE_POLLS polls always run. `stable` is false on
    * timeout.
    */
-  private async stableMenu(page: PageLike, selector: string): Promise<{ probe: MenuProbe; stable: boolean }> {
+  protected async stableMenu(page: PageLike, selector: string): Promise<{ probe: MenuProbe; stable: boolean }> {
     const deadline = Date.now() + this.cfg.optionWaitMs;
     let prev: string[] = [];
     let repeats = 0;
@@ -527,7 +544,7 @@ export class GuardedActor {
     }
   }
 
-  private noOption(probe: MenuProbe): ActionError {
+  protected noOption(probe: MenuProbe): ActionError {
     return new ActionError("NO_OPTION", {
       optionsSeen: probe.texts.length,
       optionsSample: probe.texts.slice(0, SAMPLE_MAX_OPTIONS).map((t) => t.slice(0, SAMPLE_MAX_CHARS)),
@@ -537,7 +554,7 @@ export class GuardedActor {
   }
 
   /** Clicks the option tagged by the last probe, then checks the field shows a value. */
-  private async clickOption(page: PageLike, selector: string, idx: number): Promise<void> {
+  protected async clickOption(page: PageLike, selector: string, idx: number): Promise<void> {
     await page.locator(`[data-applyos-opt="${idx}"]`).click();
     if (!(await page.evaluate(fieldShowsValue, { inputSelector: selector }))) throw new ActionError("NOT_STUCK");
   }

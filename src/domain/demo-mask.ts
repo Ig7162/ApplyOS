@@ -227,7 +227,7 @@ export function createMasker(identity: DemoIdentity, options: DemoOptions, peopl
     const l = label.toLowerCase().replace(/[*:?]+/g, " ").replace(/\s+/g, " ").trim();
     if (!value) return value;
     if (/e-?mail/.test(l)) return value.includes("@") ? DEMO.email : text(value);
-    if (/\b(street|zip|postal)\b|address line|^(home |mailing |current |street )?address\b/.test(l)) return "";
+    if (/\b(street|county|zip|postal)\b|address line|^(home |mailing |current |street )?address\b/.test(l)) return "";
     if (/\b(phone|mobile|telephone|cell)\b/.test(l) && value.replace(/\D/g, "").length >= 4) return value.includes("***") ? DEMO.maskedPhone : DEMO.phone;
     if (/linkedin/.test(l) && /linkedin\.com|^https?:/i.test(value)) return DEMO.linkedin;
     if (/github/.test(l) && /github\.|^https?:/i.test(value)) return DEMO.github;

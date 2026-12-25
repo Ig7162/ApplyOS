@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { installDom, type DomWindow } from "./dom";
 import { datePattern, formatDate, parseDateValue, sameValue } from "@/domain/field-format";
 import { ActionError } from "../greenhouse/actions";
 import type { PageLike } from "../types";
@@ -18,6 +19,8 @@ const targetSchema = z.object({
   unsafe: z.boolean(),
   placeholder: z.string().max(200),
   rating: z.boolean(),
+  /** A masked date box that shows no format. */
+  masked: z.boolean().optional(),
   selected: z.boolean(),
   min: z.string().max(40),
   max: z.string().max(40),
@@ -26,7 +29,8 @@ const targetSchema = z.object({
 
 /** Self-contained; changes nothing. */
 export function inspectWidgetTarget(arg: { selector: string }): unknown {
-  const el = document.querySelector<HTMLElement>(arg.selector);
+  const dom = (window as DomWindow).__applyosDom;
+  const el = dom ? dom.first(arg.selector) : document.querySelector<HTMLElement>(arg.selector);
   const none = { found: false, tag: "", type: "", readonly: false, unsafe: true, placeholder: "", rating: false, selected: false, min: "", max: "", step: "" };
   if (!el) return none;
   const tag = el.tagName.toLowerCase();
@@ -38,9 +42,10 @@ export function inspectWidgetTarget(arg: { selector: string }): unknown {
     tag,
     type,
     readonly: (el as HTMLInputElement).readOnly === true,
-    unsafe: submits || el.closest("a[href]") !== null || (el as HTMLInputElement).disabled === true,
+    unsafe: submits || (dom ? dom.closest(el, "a[href]") : el.closest("a[href]")) !== null || (el as HTMLInputElement).disabled === true,
     placeholder: attr("placeholder").slice(0, 200),
     rating: /^\s*\d{1,2}\s*(((\/|out of)\s*\d{1,2}\s*)?stars?|out of\s*\d{1,2})\s*$/i.test(attr("aria-label")),
+    masked: /^[_\s/.-]{6,}$/.test(attr("placeholder")) || attr("inputmode") === "numeric",
     selected:
       ["aria-pressed", "aria-checked", "aria-selected"].some((n) => attr(n) === "true") ||
       /(^|[\s_-])(selected|active|checked|filled)([\s_-]|$)/i.test(attr("class")),
@@ -62,7 +67,9 @@ const calendarSchema = z.object({
 /** Self-contained. Finds the open calendar and marks its month buttons and this month's day cells. */
 export function probeCalendar(): unknown {
   const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
-  for (const old of Array.from(document.querySelectorAll("[data-applyos-cal]"))) old.removeAttribute("data-applyos-cal");
+  const dom = (window as DomWindow).__applyosDom;
+  const find = (sel: string): Element[] => (dom ? dom.all(sel) : Array.from(document.querySelectorAll(sel)));
+  for (const old of find("[data-applyos-cal]")) old.removeAttribute("data-applyos-cal");
   const shown = (el: Element) => el.getClientRects().length > 0 && window.getComputedStyle(el).visibility !== "hidden";
   const attr = (el: Element, n: string) => el.getAttribute(n) || "";
   const safe = (el: Element) => {
@@ -72,7 +79,7 @@ export function probeCalendar(): unknown {
     const link = el.closest("a[href]");
     return link === null || attr(link, "href") === "#";
   };
-  const boxes = Array.from(document.querySelectorAll('[role="dialog"], [class*="datepicker" i], [class*="date-picker" i], [class*="calendar" i]')).filter(shown);
+  const boxes = find('[role="dialog"], [class*="datepicker" i], [class*="date-picker" i], [class*="calendar" i]').filter(shown);
   for (const box of boxes) {
     const title = new RegExp(`(${MONTHS.join("|")})\\s*,?\\s*(\\d{4})`, "i").exec(box.textContent || "");
     if (!title) continue;
@@ -106,12 +113,14 @@ export function probeCalendar(): unknown {
 
 /** A slider or star the actor set counts as answered on the next scan. */
 export function markSet(arg: { selector: string }): void {
-  document.querySelector(arg.selector)?.setAttribute("data-applyos-set", "1");
+  const dom = (window as DomWindow).__applyosDom;
+  (dom ? dom.first(arg.selector) : document.querySelector(arg.selector))?.setAttribute("data-applyos-set", "1");
 }
 
 export const MAX_CALENDAR_STEPS = 24;
 
 async function look(page: PageLike, selector: string): Promise<z.infer<typeof targetSchema>> {
+  await page.evaluate(installDom, undefined);
   const parsed = targetSchema.safeParse(await page.evaluate(inspectWidgetTarget, { selector }));
   if (!parsed.success) throw new ActionError("FAILED");
   if (!parsed.data.found || parsed.data.unsafe) throw new ActionError("REFUSED");
@@ -132,7 +141,7 @@ export async function pickDate(page: PageLike, selector: string, value: string, 
     if ((await input.inputValue()) !== iso) throw new ActionError("NOT_STUCK");
     return;
   }
-  const pattern = datePattern(t.placeholder);
+  const pattern = datePattern(t.placeholder) ?? (t.masked ? "MM/DD/YYYY" : null);
   const written = pattern ? formatDate(value, pattern) : null;
   if (pattern && !written) throw new ActionError("REFUSED");
   if (written && !t.readonly) {

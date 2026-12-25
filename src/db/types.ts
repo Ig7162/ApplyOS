@@ -209,7 +209,12 @@ export type SetupFacts = z.infer<typeof setupFactsSchema>;
 export const EMPTY_SETUP_FACTS: SetupFacts = setupFactsSchema.parse({});
 
 /** Private screening answers: encrypted at rest (lib/setup-crypto.ts), rules only. */
-export const setupPrivateSchema = z.object({ clearanceLevel: z.enum(CLEARANCE_LEVELS).nullable().default(null) });
+export const setupPrivateSchema = z.object({
+  clearanceLevel: z.enum(CLEARANCE_LEVELS).nullable().default(null),
+  addressLine1: z.string().trim().max(120).nullable().optional(),
+  addressLine2: z.string().trim().max(120).nullable().optional(),
+  county: z.string().trim().max(60).nullable().optional(),
+});
 export type SetupPrivate = z.infer<typeof setupPrivateSchema>;
 
 /** When each permission on /setup/permissions was last switched, stamped by the server. */

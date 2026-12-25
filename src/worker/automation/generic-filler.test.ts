@@ -55,6 +55,7 @@ interface RunOptions {
   adapters?: FormFiller[];
   ai?: AiSession;
   eeo?: typeof eeo;
+  answers?: typeof answers;
   /** What the "human" does at each handoff. */
   onHuman?: (step: Human, n: number) => void;
 }
@@ -66,7 +67,7 @@ async function run(site: ReturnType<typeof createFakeSite>, jobUrl: string, opts
     page: site.page,
     jobUrl,
     signal: new AbortController().signal,
-    profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers, resume },
+    profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers: opts.answers ?? answers, resume },
     log: (event, data) => void events.push(JSON.stringify({ event, ...data })),
     report: (entry) => void report.push(entry),
     ...(opts.ai ? { ai: opts.ai } : {}),
@@ -430,6 +431,38 @@ describe("generic filler", () => {
     expect(bad.values.has("g4")).toBe(false);
   });
 
+  it("asks once more for drafts that claim too much, then leaves them to the user", async () => {
+    const fields: FakeField[] = [...basics, { id: "g4", kind: "textarea", label: "Why do you want to join?", required: true }];
+    const claim = "I ran workloads on AWS.";
+    for (const [second, filled] of [["I built CI at Acme Widgets.", true], [claim, false]] as const) {
+      const site = createFakeSite({ [JOB]: { fields } });
+      let calls = 0;
+      const { ai, sent } = makeAi((req) => model("", calls++ === 0 ? claim : second)(req));
+      const res = await run(site, JOB, { ai });
+      expect(sent).toHaveLength(2);
+      expect(sent[1]?.body.messages[0]?.content).toContain("was rejected");
+      expect(site.values.get("g4")).toBe(filled ? second : undefined);
+      expect(res.reasons).toEqual(filled ? ["FINAL_REVIEW"] : ["UNKNOWN_FIELD", "FINAL_REVIEW"]);
+      if (!filled) expect(res.logged).toContain("UNSUPPORTED_TECH");
+    }
+  });
+
+  it("never gives the candidate's address to a history section without panels", async () => {
+    const work = "Work Experience";
+    const home: FakeField[] = [
+      { id: "h1", kind: "text", label: "City", section: "Personal Information" },
+      { id: "h2", kind: "tel", label: "Company Phone Number", section: work },
+      { id: "h3", kind: "text", label: "City", section: work },
+      { id: "h4", kind: "text", label: "Address Line 1", section: work },
+      { id: "h5", kind: "text", label: "Address Line 1", section: "Contact" },
+    ];
+    const site = createFakeSite({ [JOB]: { fields: [...basics, ...home] } });
+    await run(site, JOB, { answers: { ...answers, addressLine1: "1 Sentinel Way" } });
+    expect(site.values.get("h1")).toBe("Wilmington");
+    expect(site.values.get("h5")).toBe("1 Sentinel Way");
+    for (const id of ["h2", "h3", "h4"]) expect(site.values.has(id)).toBe(false);
+  });
+
   it("never sends EEO questions or answers to the model, and leaves them blank without consent", async () => {
     const fields: FakeField[] = [
       ...basics,
@@ -505,7 +538,7 @@ describe("generic filler: no-form diagnostics", () => {
     expect(reasons).toEqual(["UNKNOWN_FIELD", "FINAL_REVIEW"]);
     const found = events.filter((e) => e.includes('"agent.no_form"'));
     expect(found.map((e) => JSON.parse(e) as unknown)).toEqual([
-      { event: "agent.no_form", url: "https://acme.example/careers/42", fields: 0, controls: 0, iframes: ["widgets.example/embed/panel", "srcdoc"], cookieBanner: true },
+      { event: "agent.no_form", code: "NO_FORM", shadowHosts: 0, url: "https://acme.example/careers/42", fields: 0, controls: 0, iframes: ["widgets.example/embed/panel", "srcdoc"], cookieBanner: true },
     ]);
     expect(found.join("")).not.toMatch(/SECRETQUERY|\?|#/);
   });

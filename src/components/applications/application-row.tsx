@@ -1,3 +1,4 @@
+import type { PreparedItem } from "@/db/prepared";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { cancelApplicationAction, queueForTonightAction, retryApplicationAction } from "@/app/applications/actions";
@@ -40,6 +41,8 @@ export interface ApplicationRowProps {
   overnight: boolean;
   /** Recorded outcome, already masked for demo mode. */
   outcome: string | null;
+  /** The parked row of a prepared application. */
+  parked?: Pick<PreparedItem, "reason" | "needs"> | undefined;
 }
 
 function IdForm({ id, action, children, className, confirm }: { id: string; action: (f: FormData) => Promise<void>; children: ReactNode; className: string; confirm?: string }) {
@@ -52,7 +55,7 @@ function IdForm({ id, action, children, className, confirm }: { id: string; acti
 }
 
 /** One application: who, where it stands, at most two tags, one action, and the rest behind a menu. */
-export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome }: ApplicationRowProps) {
+export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked }: ApplicationRowProps) {
   const at = pipelineStage(r);
   const live = `/applications/${r.id}/live` as const;
   const status = statusLine({
@@ -60,6 +63,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
     reason: r.humanActionReason,
     failureCode: r.failureCode,
     needsYou: report?.needsYou,
+    parked: parked ? { reason: parked.reason, filled: (report?.filled ?? 0) + (report?.ai ?? 0), needs: parked.needs.length } : undefined,
     tonight: r.overnightHold,
     submittedOn: submission?.submittedAt?.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
   });

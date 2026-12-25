@@ -1,3 +1,4 @@
+import { installDom, type DomWindow } from "./generic/dom";
 import { RESUME_REMOVE_SELECTOR, ResumeSwapActor, type ActorConfig } from "./greenhouse/actions";
 import type { FileUpload, FillerContext, PageLike, ResumeSwap, StepResult } from "./types";
 
@@ -32,7 +33,8 @@ export interface ResumeSlot {
 
 /** In-page, read-only: what a file input holds. Self-contained. */
 export function readHeldFile(arg: { selector: string }): { size: number } | null {
-  const el = document.querySelector(arg.selector);
+  const dom = (window as DomWindow).__applyosDom;
+  const el = dom ? dom.first(arg.selector) : document.querySelector(arg.selector);
   const file = el instanceof HTMLInputElement && el.type === "file" ? el.files?.[0] : undefined;
   return file ? { size: file.size } : null;
 }
@@ -65,6 +67,7 @@ async function replaceAt(page: PageLike, target: ResumeTarget, file: FileUpload,
     // The old and new files share a name, so while the input is there it must hold a file of the new size. Once it is
     // gone again, the old file was removed (or never attached), so the name the group shows is the new upload.
     for (let i = 0; i < POLLS; i++) {
+      await page.evaluate(installDom, undefined);
       const held = await page.evaluate(readHeldFile, { selector: target.inputSelector });
       if (held?.size === file.buffer.length) return { status: "REPLACED", label: target.label };
       if (!held && target.group && (await page.evaluate(readShownFileName, { group: target.group })) === file.name) {

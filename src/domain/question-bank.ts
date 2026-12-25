@@ -2,6 +2,7 @@
  * What the question bank keeps about a question seen on a run: its wording, kind and option texts. Pure. Never a value,
  * and never EEO, secrets, codes, signatures or a wording that held personal data.
  */
+import { isHomeAddressLabel } from "./home-address";
 import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
 import { DEMOGRAPHIC_RE, SECRET_RE, type FillReportEntry } from "./fill-report";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
@@ -40,7 +41,7 @@ export function bankQuestion(e: FillReportEntry, personal: readonly string[] = [
   if (labelKey.length < 3 || PII_KINDS.has(e.kind) || e.source === "eeo") return null;
   if (isEeoLabel(label) || (DEMOGRAPHIC_RE.test(labelKey) && !/\b(18|eighteen)\b/.test(labelKey)) || SECRET_RE.test(labelKey)) return null;
   if (isOneTimeCodeLabel(label) || isUnlabelledField(label) || isSignatureLabel(label) || isSignatureDateLabel(label) || isSignatureBlockLabel(label)) return null;
-  if (hasPersonalData(label)) return null;
+  if (hasPersonalData(label) || isHomeAddressLabel(label)) return null;
   const names = personal.flatMap((p) => normalizeLabel(p).split(" ")).filter((w) => w.length >= 3);
   if (names.some((w) => ` ${labelKey} `.includes(` ${w} `))) return null;
   const options = (e.options ?? []).filter((o) => !hasPersonalData(o)).slice(0, BANK_MAX_OPTIONS).map((o) => o.slice(0, MAX_OPTION));

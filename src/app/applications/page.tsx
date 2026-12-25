@@ -15,6 +15,7 @@ import { listApplications } from "@/db/applications";
 import { estimateForApplications } from "@/db/closing-soon";
 import { getOvernightSettings } from "@/db/overnight";
 import { listReportCounts } from "@/db/run-reports";
+import { listPrepared } from "@/db/prepared";
 import { loadForecasts } from "@/db/question-forecast";
 import { reportKeyring } from "@/lib/report-keyring";
 import { listSubmissions } from "@/db/submissions";
@@ -39,6 +40,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const rows = await listApplications(db, userId);
   const overnight = (await getOvernightSettings(db, userId)).enabled;
   const reports = await listReportCounts(db, userId, rows.map((r) => r.id));
+  const parked = new Map((await listPrepared(db, userId)).map((p) => [p.id, p]));
   const submitted = await listSubmissions(db, userId, rows.map((r) => r.id));
   const autoTailored = await listAutoTailored(db, userId, rows.map((r) => r.id));
   const known = await countContactsByCompany(db, userId, rows.map((r) => r.company));
@@ -65,6 +67,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
         key={r.id}
         row={r}
         report={reports.get(r.id)}
+              parked={parked.get(r.id)}
         submission={submitted.get(r.id)}
         resumeId={autoTailored.get(r.id)}
         known={known.get(r.company)}

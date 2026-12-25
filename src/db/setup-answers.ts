@@ -14,6 +14,7 @@ import {
   permissionGrantsSchema,
   resumeDataSchema,
   setupFactsSchema,
+  setupPrivateSchema,
   type ApplicationPreferences,
   type CommonAnswers,
   type PermissionGrants,
@@ -141,8 +142,12 @@ export async function saveSetupAnswer(db: Db, userId: string, id: string, posted
   if (entry.store === "private") {
     if (!keyring) return { ok: false, error: "This answer can't be saved: encryption isn't set up on this server." };
     await db.transaction(async (tx) => {
-      await lockSetup(tx, userId);
-      const sealed = value === undefined ? null : encryptSetup({ clearanceLevel: value as SetupPrivate["clearanceLevel"] }, userId, keyring);
+      const row = await lockSetup(tx, userId);
+      // One envelope holds every private answer: keep the others. One no key can read is replaced.
+      const envelope = setupEnvelopeSchema.safeParse(row.sealed);
+      const before = (envelope.success ? decryptSetup(envelope.data, userId, keyring) : null) ?? { clearanceLevel: null };
+      const next = setupPrivateSchema.parse({ ...before, [id]: value ?? null });
+      const sealed = Object.values(next).every((v) => v === null) ? null : encryptSetup(next, userId, keyring);
       await tx.update(setupAnswers).set({ sealed, updatedAt: new Date() }).where(eq(setupAnswers.userId, userId));
     });
     return { ok: true };

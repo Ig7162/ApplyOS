@@ -1,3 +1,4 @@
+import { installDom, type DomWindow } from "./generic/dom";
 import type { Db } from "@/db/application-transitions";
 import { claimSubmit, countAutoSubmitsToday, getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome, releaseSubmitClaim } from "@/db/submissions";
 import { evaluateAutoSubmit, formReasons, gateReasons, isForbiddenSubmitSite, onlyTheUserCanFix, type GateInput, type GatePage, type Verification } from "@/domain/auto-submit-gate";
@@ -64,14 +65,16 @@ const errName = (e: unknown) => (e instanceof Error ? e.name : "unknown");
 
 /** In-page, read-only: is a validation error on screen? Self-contained. */
 export function hasValidationErrors(): boolean {
+  const dom = (window as DomWindow).__applyosDom;
   const shown = (el: Element): boolean => {
     const style = window.getComputedStyle(el);
     return style.display !== "none" && style.visibility !== "hidden" && el.getClientRects().length > 0;
   };
-  return Array.from(document.querySelectorAll('[aria-invalid="true"], [role="alert"], [class*="error" i], [id*="error" i]')).some((el) => {
+  const query = '[aria-invalid="true"], [role="alert"], [class*="error" i], [id*="error" i]';
+  return (dom ? dom.all(query) : Array.from(document.querySelectorAll(query))).some((el) => {
     if (!shown(el)) return false;
     if (el.getAttribute("aria-invalid") === "true") return true;
-    if (el.querySelector("input, select, textarea, button")) return false;
+    if (dom ? dom.first("input, select, textarea, button", el) : el.querySelector("input, select, textarea, button")) return false;
     const text = (el.textContent || "").replace(/\s+/g, " ").trim();
     return text.length > 2 && text.length <= 200;
   });
@@ -79,6 +82,7 @@ export function hasValidationErrors(): boolean {
 
 async function validationErrors(page: PageLike): Promise<boolean> {
   await page.evaluate(installNameShim, undefined);
+  await page.evaluate(installDom, undefined);
   return (await page.evaluate(hasValidationErrors, undefined)) !== false;
 }
 

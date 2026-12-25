@@ -2,6 +2,7 @@
  * "Handoff killer": the questions that stop runs most often, across every site, so they can be answered once. Pure.
  * Works on labels, kinds, outcomes and option texts of past run reports, never on values.
  */
+import { homeAddressPart } from "./home-address";
 import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
 import { aiBlockReason, type AiBlockReason, type AiQuestionKind } from "./ai-answer";
 import type { CandidateAnswers } from "./candidate-answers";
@@ -78,7 +79,7 @@ const HINTS: readonly Hint[] = [
   hint("State of residence", COMMON, re(/\b(state|province)\b.*\b(reside|live)\b|\breside\b.*\b(state|province)\b/), (a) => !a.residenceState),
   hint("Willing to relocate", PREFS, re(/\brelocat/), (a) => a.willingToRelocate === undefined),
   hint("Earliest start date", PREFS, (n) => isStartDateLabel(n), (a) => !a.earliestStartDate),
-  hint("Minimum salary", PREFS, re(/\b(salary|compensation|pay expectations?)\b/), (a) => a.salaryMin === undefined),
+  hint("Minimum salary", PREFS, re(/\b(salary|compensation|pay expectations?|(desired|expected) pay|pay requirements?)\b/), (a) => a.salaryMin === undefined),
   hint("GPA", EDUCATION, re(/\bgpa\b|\bgrade point average\b/), (a) => !a.gpa),
   hint("Degree", EDUCATION, re(/\bdegree\b/), (a) => !a.degree),
   hint("School", EDUCATION, re(/\b(school|university|college)\b/), (a) => !a.school),
@@ -87,6 +88,7 @@ const HINTS: readonly Hint[] = [
   hint("GitHub link", BASICS, re(/\bgithub\b/), (a) => !a.githubUrl),
   hint("Portfolio or website link", BASICS, re(/\bportfolio\b|\bwebsite\b/), (a) => !a.portfolioUrl && !a.websiteUrl),
   hint("Phone", BASICS, re(/\b(phone|mobile|telephone)\b/), (a) => !a.phone),
+  hint("Street address or county (Setup, Where you live)", "/setup?g=where-you-live", (_n, label) => homeAddressPart(label) !== null, (a) => !a.addressLine1 || !a.county),
   hint("Postal code", BASICS, re(/\b(postal code|zip|zip code|postcode)\b/), (a) => !a.postalCode),
   hint("City", BASICS, re(/\bcity\b|^(current |your )?location$/), (a) => !a.city),
   hint("State / region", BASICS, re(/^(state|province|state province|region)( of residence)?$/), (a) => !a.region),
@@ -96,7 +98,7 @@ const HINTS: readonly Hint[] = [
 /** A profile with everything set: tells whether filling in the profile could answer a wording at all. */
 const PROBE: CandidateAnswers = {
   firstName: "A", lastName: "B", fullName: "A B", email: "a@example.com", phone: "5550100", city: "Raleigh", region: "NC",
-  country: "US", postalCode: "27601", linkedinUrl: "https://linkedin.com/in/a", githubUrl: "https://github.com/a",
+  country: "US", postalCode: "27601", addressLine1: "1 Main St", addressLine2: "Apt 1", county: "Wake", linkedinUrl: "https://linkedin.com/in/a", githubUrl: "https://github.com/a",
   portfolioUrl: "https://example.com", websiteUrl: "https://example.com", school: "State University", degree: "Bachelor of Science",
   educationField: "Computer Science", educationStart: "2022-08", educationEnd: "2026-12", gpa: "3.5", is18OrOlder: true,
   preferredCodingLanguage: "Python", authorizedToWorkInUS: true, requiresSponsorship: false, requiresSponsorshipFuture: false,

@@ -7,19 +7,22 @@ import {
   type KnownValues,
   type SnapshotNode,
 } from "@/domain/failure-snapshot";
+import { installDom, type DomWindow } from "./generic/dom";
 import type { AutomationLog, FailedField, PageLike } from "./types";
 
 /** One read-only look at a failed field's structure. Never clicks, types or reads a value. */
 
 /** Runs inside the page: self-contained. Returns the field's container as a plain tree, or null. */
 export function captureFieldStructure(arg: { selector: string }): SnapshotNode | null {
-  let root = document.querySelector(arg.selector);
+  const dom = typeof window === "undefined" ? undefined : (window as DomWindow).__applyosDom;
+  let root: Element | null = dom ? dom.first(arg.selector) : document.querySelector(arg.selector);
   if (!root) return null;
   // Up to the field's own wrapper: never past the point where a second control comes in.
   for (let i = 0; i < 4; i++) {
-    const parent: Element | null = root.parentElement;
+    const parent: Element | null = dom ? dom.up(root) : root.parentElement;
     if (!parent || /^(BODY|HTML|FORM|MAIN)$/.test(parent.tagName)) break;
-    const controls = parent.querySelectorAll("input:not([type=hidden]),select,textarea,[role=combobox]");
+    const query = "input:not([type=hidden]),select,textarea,[role=combobox]";
+    const controls: Element[] = dom ? dom.all(query, parent) : Array.from(parent.querySelectorAll(query));
     const names = new Set<unknown>();
     controls.forEach((c) => names.add(c.getAttribute("name") || c));
     if (names.size > 1) break;
@@ -53,12 +56,12 @@ export function captureFieldStructure(arg: { selector: string }): SnapshotNode |
       (textual || /^(label|legend|option|button|h[1-6])$/.test(tag) || role === "option" || /label|legend|question|description/i.test(marker));
     let text = "";
     if (here) {
-      for (const n of Array.from(el.childNodes)) if (n.nodeType === 3) text += n.textContent || "";
+      for (const n of dom ? dom.nodes(el) : Array.from(el.childNodes)) if (n.nodeType === 3) text += n.textContent || "";
       text = text.trim().slice(0, 400);
     }
     const children: SnapshotNode[] = [];
     if (tag !== "textarea" && !el.hasAttribute("contenteditable")) {
-      for (const child of Array.from(el.children)) {
+      for (const child of dom ? dom.children(el) : Array.from(el.children)) {
         const node = walk(child, here, depth + 1);
         if (node) children.push(node);
       }
@@ -100,6 +103,7 @@ export function createFailureCapture(deps: {
         const g = globalThis as { __name?: (f: unknown) => unknown };
         g.__name ??= (f) => f;
       }, undefined);
+      await deps.page.evaluate(installDom, undefined);
       const raw: unknown = await deps.page.evaluate(captureFieldStructure, { selector: field.selector });
       const structure = scrubSnapshot(raw, deps.known);
       if (!structure) return;

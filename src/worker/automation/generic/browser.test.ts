@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { createGenericFiller, isResumeField } from "../generic-filler";
 import { installNameShim } from "../greenhouse-filler";
+import { installDom } from "./dom";
 import type { FillerContext, PageLike, StepResult } from "../types";
 import { classifyClick, type ClickContext } from "./clicks";
 import { pageScanSchema, scanPage, type PageScan } from "./scan";
@@ -89,6 +90,7 @@ describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
     const page = await browser.newPage();
     await page.setContent(RIPPLING);
     await page.evaluate(installNameShim);
+    await page.evaluate(installDom);
     const read = async () => pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 })).fields;
     const fields = await read();
     expect(fields.map((f) => f.label)).toEqual(["Preferred office", "Notice period", "Favorite tool", "Unlabelled field 1 on this page", "Resume *", "Cover letter"]);
@@ -106,6 +108,7 @@ describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
     const read = async (body: string) => {
       await page.setContent(body);
       await page.evaluate(installNameShim);
+    await page.evaluate(installDom);
       return pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 }));
     };
     const ctx: ClickContext = { hasForm: false, entries: { education: 0, experience: 0 }, added: { education: 0, experience: 0 } };
@@ -135,6 +138,7 @@ describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
       <div><input name="${id(5)}" aria-label="${id(5)}"></div>
     </form>`);
     await page.evaluate(installNameShim);
+    await page.evaluate(installDom);
     const scan = pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 }));
     expect(scan.fields.map((f) => f.label)).toEqual(["Why this team?", "Describe a project you shipped", "Preferred office", "Nickname", "Unlabelled field 1 on this page"]);
   }, 60_000);
@@ -155,6 +159,7 @@ describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
       <div><label for="f">SyQErh5BOd</label><input id="f" role="combobox" aria-required="true"><label for="g">xKqPzRtwLm</label><input id="g" name="SyQErh5BOd"></div>
     </form>`);
     await page.evaluate(installNameShim);
+    await page.evaluate(installDom);
     const { fields } = pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 }));
     expect(fields.map((f) => [f.kind, f.label.replace(/\*$/, "")])).toEqual([
       ["radio", "Are you authorized to work here?"],
@@ -196,6 +201,7 @@ describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
       function pick(d) { document.getElementById("d3").value = String(m.getMonth() + 1).padStart(2, "0") + "/" + String(d).padStart(2, "0") + "/" + m.getFullYear(); }
     </script>`);
     await page.evaluate(installNameShim);
+    await page.evaluate(installDom);
     const { fields } = pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 }));
     const by = (label: string) => fields.find((f) => f.label.startsWith(label))!;
     expect(["Start date", "Available from", "Graduation date"].map((l) => by(l).widget)).toEqual(["datepicker", "datepicker", "datepicker"]);
@@ -224,6 +230,7 @@ describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
     const page = await browser.newPage();
     await page.setContent('<iframe srcdoc="<p>hi</p>" style="width:1px;height:1px"></iframe><iframe data-src="https://forms.example.test/embed?x=1" style="height:300px"></iframe><iframe></iframe>');
     await page.evaluate(installNameShim);
+    await page.evaluate(installDom);
     const scanned = pageScanSchema.parse(await page.evaluate(scanPage, { tag: false, max: 250, maxControls: 120 }));
     expect(scanned.iframes).toEqual(["srcdoc", "https://forms.example.test/embed?x=1"]);
   }, 60_000);
@@ -337,6 +344,7 @@ describe.skipIf(!executablePath)("generic filler on a real browser DOM", () => {
       ["City", true, undefined], ["Size", true, undefined], ["Remote?", true, undefined], ["Gender", true, undefined], ["Notes", false, undefined],
     ]);
     await page.evaluate(installNameShim);
+    await page.evaluate(installDom);
     expect(await page.content()).toBe(before);
     await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120 });
     const tagged = await createGenericFiller().recheck?.(page, page.url());

@@ -1,5 +1,6 @@
 import type { RecheckField } from "@/domain/fill-recheck";
 import { isEeoLabel } from "@/domain/form-field-mapping";
+import { installDom, type DomWindow } from "./generic/dom";
 import type { PageLike } from "./types";
 
 /**
@@ -7,7 +8,10 @@ import type { PageLike } from "./types";
  * A selector may name the control itself or the question's container. Passwords are never read.
  */
 export function readFieldValues(arg: { selectors: string[] }): string[][] {
-  const text = (e: Element | null): string => (e?.textContent || "").replace(/\s+/g, " ").trim();
+  // The generic filler installs these (generic/dom.ts), to read through open shadow roots.
+  const dom = (window as DomWindow).__applyosDom;
+  const words = (n: Node): string => (n.nodeType === 3 ? n.textContent || "" : dom ? dom.nodes(n).map(words).join(" ") : n.textContent || "");
+  const text = (e: Element | null): string => (e ? words(e) : "").replace(/\s+/g, " ").trim();
   const optionText = (i: HTMLInputElement): string => text(i.labels?.[0] ?? i.closest("label")) || i.value;
   const typed = 'input:not([type=hidden]):not([type=password]):not([type=radio]):not([type=checkbox]):not([type=submit]):not([type=button]), textarea, select';
   const chips = "[class*='single-value'], [class*='singleValue'], [class*='multi-value__label'], [class*='multiValueLabel']";
@@ -36,7 +40,7 @@ export function readFieldValues(arg: { selectors: string[] }): string[][] {
       if (el.type === "radio" || el.type === "checkbox") {
         const fieldset = el.closest("fieldset");
         const group = el.name
-          ? Array.from(document.querySelectorAll<HTMLInputElement>("input")).filter((i) => i.type === el.type && i.name === el.name)
+          ? ((dom ? dom.all("input") : Array.from(document.querySelectorAll("input"))) as HTMLInputElement[]).filter((i) => i.type === el.type && i.name === el.name)
           : Array.from((fieldset ?? el.parentElement ?? document.body).querySelectorAll<HTMLInputElement>(`input[type="${el.type}"]`));
         return group.filter((i) => i.checked).map(optionText);
       }
@@ -57,7 +61,7 @@ export function readFieldValues(arg: { selectors: string[] }): string[][] {
   };
 
   return arg.selectors.map((selector) => {
-    const el = selector ? document.querySelector(selector) : null;
+    const el = !selector ? null : dom ? dom.first(selector) : document.querySelector(selector);
     return el ? read(el).filter((v) => v.trim() !== "") : [];
   });
 }
@@ -77,6 +81,7 @@ export async function withValues(page: PageLike, fields: readonly LocatedField[]
   const eeo = fields.map((f) => f.eeoSection === true || isEeoLabel(f.label));
   // Selector "" reads nothing.
   const selectors = fields.map((f, i) => (f.filled && !eeo[i] ? f.selector : ""));
+  await page.evaluate(installDom, undefined);
   const values = await page.evaluate(readFieldValues, { selectors });
   return fields.map((f, i) => {
     const value = Array.isArray(values) ? values[i] : undefined;

@@ -1,6 +1,7 @@
 /** Prepared applications (domain/prepared.ts). Every function but the retention one is scoped by `userId`. */
 import { and, asc, count, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { transitionApplication, type Db } from "@/db/application-transitions";
+import { listReportCounts } from "@/db/run-reports";
 import { applications, jobPostings, notifications, preparedApplications, userSettings } from "@/db/schema";
 import { type HumanReason } from "@/domain/application-transition";
 import {
@@ -101,6 +102,8 @@ export interface PreparedItem {
   /** Answers are stored, so the form comes back as it was. */
   saved: boolean;
   postingClosed: boolean;
+  /** Fields the run filled (run report counts); 0 when there is no report. */
+  filled: number;
 }
 
 const isPrepared = (userId: string) =>
@@ -129,6 +132,7 @@ export async function listPrepared(db: Db, userId: string, applicationId?: strin
     .leftJoin(preparedApplications, and(eq(preparedApplications.applicationId, applications.id), eq(preparedApplications.userId, userId)))
     .where(and(isPrepared(userId), applicationId ? eq(applications.id, applicationId) : undefined))
     .orderBy(asc(applications.failedAt), asc(applications.id));
+  const counts = await listReportCounts(db, userId, rows.map((r) => r.id));
   return rows.map(({ failedAt, tailoredResumeId, needs, notes, humanTouched, saved, ...r }) => ({
     ...r,
     preparedAt: failedAt ?? new Date(0),
@@ -137,6 +141,7 @@ export async function listPrepared(db: Db, userId: string, applicationId?: strin
     humanTouched: humanTouched ?? false,
     tailored: tailoredResumeId !== null,
     saved: saved === true,
+    filled: (counts.get(r.id)?.filled ?? 0) + (counts.get(r.id)?.ai ?? 0),
   }));
 }
 

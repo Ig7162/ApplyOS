@@ -13,10 +13,13 @@ import {
   type AiQuestion,
   type ChatMessage,
   type WriteReply,
+  withCorrection,
   withPosting,
 } from "@/domain/ai-answer";
+import type { DraftClaim } from "@/domain/draft-claims";
 import { reportEntry, type FillReportEntry } from "@/domain/fill-report";
 import { normalizeLabel } from "@/domain/form-field-mapping";
+import { isAboutAnotherParty } from "@/domain/other-party";
 import { estimateTokens } from "@/domain/ai-pacing";
 import type { AiSession } from "../ai/session";
 import type { AiTask, ProviderName } from "../ai/providers";
@@ -39,7 +42,7 @@ const OPEN_BOX = /\b(anything else|additional (information|comments?|details|not
  * it cannot; these are simply left blank). What may be asked at all is still aiBlockReason's.
  */
 export const optionalForAi = (field: { required: boolean; label: string }, outcome: string | undefined): boolean =>
-  !field.required && (outcome === "SKIPPED" || outcome === "DEGRADED:NO_OPTION") && !ABOUT_OTHERS.test(normalizeLabel(field.label)) && !OPEN_BOX.test(normalizeLabel(field.label));
+  !field.required && (outcome === "SKIPPED" || outcome === "DEGRADED:NO_OPTION") && !ABOUT_OTHERS.test(normalizeLabel(field.label)) && !isAboutAnotherParty(field.label) && !OPEN_BOX.test(normalizeLabel(field.label));
 
 export interface AiCandidate {
   question: AiQuestion;
@@ -74,7 +77,7 @@ type Confidence = "high" | "medium" | "low";
 /** What the model's reply says about one field. */
 type Verdict =
   | { kind: "ANSWER"; values: string[]; confidence?: Confidence; check?: boolean }
-  | { kind: "UNSUPPORTED"; code: string }
+  | { kind: "UNSUPPORTED"; code: DraftClaim }
   | { kind: "DECLINED" }
   | { kind: "INVALID" };
 /** A field with the short id it has in the prompt. */
@@ -91,6 +94,8 @@ interface Batch {
   messages: (questions: AiQuestion[]) => ChatMessage[];
   /** By prompt id; null = the whole reply is unreadable. */
   read: (text: string, questions: AiQuestion[]) => Map<string, Verdict> | null;
+  /** Takes a reply the honesty checks refused, instead of reporting it: it is asked for once more. */
+  blocked?: (item: Item, code: DraftClaim, provider: ProviderName | null) => void;
 }
 
 // A draft's confidence only decides the "Check this" mark: the gate's own confidence test is about choices.
@@ -204,6 +209,7 @@ export async function runAiStep(
       const verdict = verdicts.get(question.id) ?? { kind: "DECLINED" };
       if (verdict.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check);
       else if (verdict.kind === "DECLINED") report(candidate.question, "AI_DECLINED", res.provider);
+      else if (verdict.kind === "UNSUPPORTED" && batch.blocked) batch.blocked({ candidate, question }, verdict.code, res.provider);
       else if (verdict.kind === "UNSUPPORTED") report(candidate.question, "AI_BLOCKED", res.provider, verdict.code);
       else report(candidate.question, "AI_ERROR", res.provider, "INVALID_REPLY");
     }
@@ -275,8 +281,8 @@ export async function runAiStep(
   );
 
   const writeContext = withPosting(ai.context, opts.posting);
-  await runBatch(
-    {
+  const refused: Array<Item & { code: DraftClaim; provider: ProviderName | null }> = [];
+  const essays: Batch = {
       task: "WRITE",
       maxItems: MAX_BATCH_DRAFTS,
       maxTokens: draftMaxTokens,
@@ -292,10 +298,22 @@ export async function runAiStep(
         const replies = parseDraftBatch(text, qs, ai.context);
         return replies ? new Map([...replies].map(([id, r]): [string, Verdict] => [id, draftVerdict(r)])) : null;
       },
-    },
-    texts,
-    "d",
-  );
+  };
+  await runBatch({ ...essays, blocked: (item, code, provider) => refused.push({ ...item, code, provider }) }, texts, "d");
+
+  // One more try for the drafts the honesty checks refused, all in one call. The checks are the same; no third try.
+  if (refused.length > 0) {
+    signal.throwIfAborted();
+    const questions = refused.map((r) => r.question);
+    const res = await ai.ask(essays.task, withCorrection(essays.messages(questions), refused.map((r) => ({ id: r.question.id, code: r.code }))), essays.maxTokens(refused.length), signal);
+    const verdicts = res.ok ? essays.read(res.text, questions) : null;
+    for (const { candidate, question, code, provider } of refused) {
+      signal.throwIfAborted();
+      const verdict = verdicts?.get(question.id);
+      if (res.ok && verdict?.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check);
+      else report(candidate.question, "AI_BLOCKED", res.provider ?? provider, verdict?.kind === "UNSUPPORTED" ? verdict.code : code);
+    }
+  }
 
   // Same verification as the rule fills: read back, refill a lost value once, read again.
   if (applied.length > 0) {

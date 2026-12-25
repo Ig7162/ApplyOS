@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ACK_DESCRIPTIONS, ackCategories } from "./acknowledgments";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
 import { isPrivateScreeningLabel } from "./saved-screening";
+import { isHomeAddressLabel } from "./home-address";
 
 /**
  * The review report: what a run filled, shown to the user before they press Submit. Pure. Entries hold personal data:
@@ -74,6 +75,8 @@ export function sanitizeReportValue(input: ReportValueInput): string | undefined
   let value = (typeof input.value === "string" ? input.value : (input.value ?? []).join("; ")).trim();
   if (value === "") return undefined;
 
+  // The street address and county are shown only as filled.
+  if (isHomeAddressLabel(input.label)) return "***";
   if (input.kind === "file") return truncate(value.split(/[\\/]/).pop() ?? "", REPORT_LABEL_MAX) || undefined;
   if (input.kind === "tel" || PHONE_SHAPE_RE.test(value)) return maskPhone(value);
   // A phone question answered in free text ("yes, 910...") is masked too; "Mobile Developer experience: yes" is not.

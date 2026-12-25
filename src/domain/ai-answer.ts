@@ -1,3 +1,4 @@
+import { isHomeAddressLabel } from "./home-address";
 import { isExperienceYearsLabel, isHighestEducationLabel } from "./experience-answers";
 import { isEmployeeReferralQuestion } from "./form-field-mapping";
 import { ackCategories } from "./acknowledgments";
@@ -110,13 +111,13 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (ackCategories({ label: q.label, options: q.options }).length > 0) return "ATTESTATION";
   if (CLEARANCE_RE.test(n)) return "CLEARANCE";
   if (COMPENSATION_RE.test(n) || /[$£€]\s?\d/.test(q.label)) return "COMPENSATION";
-  if (PERSONAL_RE.test(n) || (LINK_RE.test(n) && n.split(" ").length <= 8)) return "PERSONAL";
+  if (PERSONAL_RE.test(n) || isHomeAddressLabel(q.label) || (LINK_RE.test(n) && n.split(" ").length <= 8)) return "PERSONAL";
   if (isStartDateLabel(n)) return "DATE";
   if (ALWAYS_LEGAL_RE.test(n) || SAVED_ONLY_RE.test(n)) return "LEGAL_STATUS";
   if (SPONSORSHIP_RE.test(n) && !facts.sponsorship) return "LEGAL_STATUS";
   if (AUTHORIZATION_RE.test(n) && !facts.workAuthorization) return "LEGAL_STATUS";
   if (/\brelocat/.test(n) && !facts.relocation) return "NOT_ESTABLISHED";
-  if (PREVIOUS_EMPLOYER_RE.test(n) && !facts.previouslyEmployed) return "NOT_ESTABLISHED";
+  if ((PREVIOUS_EMPLOYER_RE.test(n) || /\b(worked|been employed) (with|for|at|by) us\b/.test(n)) && !facts.previouslyEmployed) return "NOT_ESTABLISHED";
   // Ranked choices must not repeat each other: the saved ranking (through the rules) or the human.
   if (!isTextKind(q.kind) && (isRankedPreferenceLabel(q.label) || isOfficeChoiceLabel(q.label))) return "NOT_ESTABLISHED";
   // Office attendance is a commitment: only the saved answer (through the rules) speaks for the candidate.
@@ -321,6 +322,7 @@ function writeRules(context: AiContext, shape: string, length: string): string {
         ...BASE_RULES,
         "Draft the candidate's answer from DATA.candidate. Never invent facts about the candidate (employers, titles, dates, numbers, skills, credentials, projects): use only what DATA.candidate contains.",
         "Use only facts stated in DATA.candidate. Never name a technology, tool, platform or number that DATA.candidate does not contain, not even one the job asks for.",
+        "Write no digit, percentage, count, team size or duration unless that exact figure is in DATA.candidate. A question asking how success was measured is answered in words when DATA.candidate has no figure.",
         "Never attribute a technology to a job or internship unless that role's own highlights name it. Skills and otherTechnologies are not tied to any role: mention them without saying where they were used.",
         "Motivation and fit questions (why this company or role, what interests you, why you are a good fit) ARE answerable: connect the candidate's real background, skills and projects in DATA.candidate to what the company and role do. Give these confidence \"medium\" or \"high\".",
         "Answer null only when the question asks for a specific fact DATA.candidate does not contain (e.g. a list of tools they have used that is not in DATA, a number, a date, a credential).",
@@ -360,6 +362,18 @@ export function buildDraftBatchMessages(context: AiContext, questions: AiQuestio
       })}`,
     },
   ];
+}
+
+const CORRECTIONS: Record<DraftClaim, string> = {
+  UNSUPPORTED_NUMBER: "it stated a number that DATA.candidate does not contain. Write it again with no numbers at all, as digits or words.",
+  UNSUPPORTED_TECH: "it named a technology that DATA.candidate does not list. Write it again naming only technologies DATA.candidate lists.",
+  UNSUPPORTED_ATTRIBUTION: "it tied a technology to a job or internship whose highlights do not show it. Write it again naming a technology for a role only when that role's own highlights name it.",
+};
+
+/** The same request again, saying which check the earlier drafts failed. The same checks apply to the reply. */
+export function withCorrection(messages: ChatMessage[], rejected: ReadonlyArray<{ id: string; code: DraftClaim }>): ChatMessage[] {
+  const note = rejected.map((r) => `Your earlier draft for question ${r.id} was rejected: ${CORRECTIONS[r.code]}`).join("\n");
+  return messages.map((m) => (m.role === "system" ? { ...m, content: `${m.content}\n${note}` } : m));
 }
 
 // ---------- batching ----------

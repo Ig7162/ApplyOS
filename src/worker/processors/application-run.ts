@@ -639,6 +639,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     });
     const answers = buildCandidateAnswers(resume, prefsParsed.success ? prefsParsed.data : {}, commonParsed.success ? commonParsed.data : undefined, setup);
     // Without these the two questions they answer simply stay the user's.
+    answers.employerName = app.company?.trim() || undefined;
     answers.jobOrigin = await getJobOrigin(d.db, app.userId, id).catch(() => undefined);
     if (answers.noOutsideApplications) {
       answers.appliedCompanyKeys = await getAppliedCompanyKeys(d.db, app.userId, id).catch(() => {
@@ -899,6 +900,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       await transitionApplication(d.db, {
         id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: step.reason, expectedAttempt: attempt, onCommitted: publish,
         ...(detail ? { message: detail } : {}),
+        ...(step.code ? { metadata: { reasonCode: step.code } } : {}),
         ...(step.workday ? { metadata: { workdayTenant: step.workday.tenantHost } } : {}),
         // The ready page offers "Submit" only when this run can press it and photograph the form first.
         ...(step.reason === "FINAL_REVIEW" && step.submit && d.storage ? { metadata: { [CAN_SUBMIT_KEY]: true } } : {}),

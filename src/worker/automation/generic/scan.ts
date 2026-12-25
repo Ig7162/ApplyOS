@@ -1,8 +1,10 @@
 import { z } from "zod";
+import type { DomWindow } from "./dom";
 
 /**
  * The page snapshot: ONE in-page evaluate reads the fields, the buttons / links / tabs, validation errors, iframes,
- * password and CAPTCHA markers. It changes nothing but `data-applyos-*` marker attributes. The result is page content, so it is
+ * password and CAPTCHA markers. It changes nothing but `data-applyos-*` marker attributes. It reads the rendered tree, open
+ * shadow roots included, so `installDom` (dom.ts) must have run on the page first. The result is page content, so it is
  * Zod-validated in the worker like any other untrusted input.
  */
 
@@ -34,11 +36,16 @@ const fieldSchema = z.object({
   accept: z.string().max(300).optional(),
   hint: z.string().max(200).optional(),
   /** dropdown / prompt / date: Workday's, for workday/actor.ts. datepicker / range / rating: generic/widgets.ts. */
-  widget: z.enum(["dropdown", "prompt", "date", "datepicker", "range", "rating"]).optional(),
+  /** choice: a yes/no or radio pair built from buttons or ARIA radios. menu: a pick-only custom select. autocomplete: typed, then picked from suggestions. */
+  widget: z.enum(["dropdown", "prompt", "date", "datepicker", "range", "rating", "choice", "menu", "autocomplete"]).optional(),
   /** The box's placeholder, and the validation message beside it. Page text: never log. */
   placeholder: z.string().max(200).optional(),
   error: z.string().max(200).optional(),
-  /** The Workday "Work Experience N" / "Education N" panel the field is in (N counted from 1). */
+  /** Text the control shows as its current or empty value: refine.ts takes it out of the label. */
+  current: z.array(z.string().max(200)).max(6).optional(),
+  /** Under a work or education heading (which one, in page order): refine.ts turns this into `entry`. */
+  panel: z.object({ section: z.enum(["experience", "education"]), heading: z.number().int(), number: z.number().int().positive().optional() }).optional(),
+  /** The "Work Experience N" / "Education N" panel the field is in (N counted from 1): the employer's or school's, not the candidate's. */
   entry: z.object({ section: z.enum(["experience", "education"]), index: z.number().int().positive() }).optional(),
 });
 export type GenericField = z.infer<typeof fieldSchema>;
@@ -57,6 +64,8 @@ const controlSchema = z.object({
   /** The form it belongs to has fields on screen: a submit control there is that form's submit. */
   inForm: z.boolean(),
   disabled: z.boolean(),
+  /** Part of a web component. */
+  inShadow: z.boolean().optional(),
 });
 export type PageControl = z.infer<typeof controlSchema>;
 
@@ -75,6 +84,10 @@ export const pageScanSchema = z.object({
   step: z.enum(["my_information", "my_experience", "application_questions", "voluntary_disclosures", "self_identify", "review", "other"]).optional(),
   entries: z.object({ experience: z.number().int(), education: z.number().int() }).optional(),
   busy: z.boolean().optional(),
+  /** How many open shadow roots the page holds. */
+  shadowHosts: z.number().int().optional(),
+  /** The password boxes ask for a new password, not a sign-in. */
+  newPassword: z.boolean().optional(),
   /** Workday only: a sign-in wall that shows social buttons and "Sign in with email" before any password box. */
   emailSignIn: z.boolean().optional(),
 });
@@ -85,7 +98,13 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   const wd = arg.workday === true;
   const CONTROLS = 'input, select, textarea, [contenteditable=""], [contenteditable="true"], [role="combobox"], [role="listbox"], [role="radiogroup"], [role="checkbox"], button[aria-pressed], button[aria-label*="star" i], button[aria-label*="out of" i]' + (wd ? ', button[aria-haspopup="listbox"]' : "");
   const NATIVE = "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]), select, textarea";
-  const all = (sel: string, root: ParentNode = document): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>(sel));
+  const dom = (window as DomWindow).__applyosDom!;
+  // The whole rendered tree once; smaller searches walk their own subtree.
+  const FLAT = dom.all("*");
+  const order = new Map<Element, number>(FLAT.map((e, i): [Element, number] => [e, i]));
+  const all = (sel: string, root: Element | Document = document): HTMLElement[] => (root === document ? FLAT.filter((e) => e.matches(sel)) : dom.all(sel, root));
+  const up = (el: Element): Element | null => dom.up(el);
+  const closest = (el: Element, sel: string): Element | null => dom.closest(el, sel);
   const clean = (s: string | null | undefined): string => (s || "").replace(/\s+/g, " ").trim();
   const attr = (el: Element, n: string): string => el.getAttribute(n) || "";
 
@@ -98,26 +117,27 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       if (n.nodeType !== 1 || depth > 12) return;
       const e = n as Element;
       if (/^(SELECT|INPUT|TEXTAREA|BUTTON|SCRIPT|STYLE|NOSCRIPT|SVG)$/i.test(e.tagName) || e.getAttribute("role") === "listbox") return;
-      for (const c of Array.from(e.childNodes)) walk(c, depth + 1);
+      for (const c of dom.nodes(e)) walk(c, depth + 1);
     };
     walk(node, 0);
     return clean(parts.join(" "));
   };
-  const byIds = (ids: string): string => clean(ids.split(/\s+/).filter(Boolean).map((id) => clean(document.getElementById(id)?.textContent)).join(" "));
+  const byIds = (ids: string, from: Element): string => clean(ids.split(/\s+/).filter(Boolean).map((id) => textContent(dom.byId(from, id))).join(" "));
+  const textContent = (el: Element | null): string => (el ? (el.shadowRoot || dom.first("slot", el) ? textOf(el) : clean(el.textContent)) : "");
   /** An aria-labelledby chain: parts that are only a role or a menu's placeholder are dropped, references are followed. */
   const labelledBy = (el: Element, depth = 0): string =>
     clean(
       attr(el, "aria-labelledby").split(/\s+/).filter(Boolean).map((id) => {
-        const ref = document.getElementById(id);
-        if (!ref || ref === el) return "";
-        const own = clean(ref.textContent) || clean(attr(ref, "aria-label"));
+        const ref = dom.byId(el, id);
+        if (!ref || ref === el || dom.contains(el, ref)) return "";
+        const own = textContent(ref) || clean(attr(ref, "aria-label"));
         const t = own || (depth < 2 ? labelledBy(ref, depth + 1) : "");
         return generic(t) ? "" : t;
       }).join(" "),
     );
 
   const shown = (el: Element): boolean => {
-    for (let e: Element | null = el; e; e = e.parentElement) {
+    for (let e: Element | null = el; e; e = up(e)) {
       const st = window.getComputedStyle(e);
       if (st.display === "none" || st.visibility === "hidden" || e.hasAttribute("hidden")) return false;
     }
@@ -128,17 +148,17 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     return r.right + window.scrollX <= 0 || r.bottom + window.scrollY <= 0;
   };
   const transparent = (el: Element): boolean => {
-    for (let e: Element | null = el; e; e = e.parentElement) if (window.getComputedStyle(e).opacity === "0") return true;
+    for (let e: Element | null = el; e; e = up(e)) if (window.getComputedStyle(e).opacity === "0") return true;
     return false;
   };
   const inCookieBanner = (el: Element): boolean => {
-    for (let e: Element | null = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+    for (let e: Element | null = el; e && e !== document.body && e !== document.documentElement; e = up(e)) {
       if (/cookie|onetrust|cc-window|cc-banner|cky-|truste|cookiebot/i.test(`${e.id} ${attr(e, "class")} ${attr(e, "aria-label")}`)) return true;
-      if (/dialog/.test(attr(e, "role")) && /\bcookies?\b/i.test(e.textContent || "") && !e.querySelector("input[type=file], textarea")) return true;
+      if (/dialog/.test(attr(e, "role")) && /\bcookies?\b/i.test(e.textContent || "") && !dom.first("input[type=file], textarea", e)) return true;
     }
     return false;
   };
-  const inChrome = (el: Element): boolean => el.closest('nav, header, footer, [role="search"], [role="navigation"]') !== null;
+  const inChrome = (el: Element): boolean => closest(el, 'nav, header, footer, [role="search"], [role="navigation"]') !== null;
   const isCombo = (el: Element): boolean =>
     el.tagName === "INPUT" && (attr(el, "role") === "combobox" || /^(list|both)$/.test(attr(el, "aria-autocomplete")) || attr(el, "aria-haspopup") === "listbox");
 
@@ -161,7 +181,28 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   };
   const readable = (...texts: string[]): string => texts.find((t) => t !== "" && !machine(t) && !generic(t)) || "";
   const directLabel = (el: Element): string =>
-    readable(clean(labelElements(el).map(textOf).join(" ")), clean(attr(el, "aria-label")), labelledBy(el));
+    readable(clean(labelElements(el).map(textOf).join(" ")), clean(attr(el, "aria-label")), labelledBy(el)) || componentLabel(el);
+  /** A web component keeps its label on the host element or slots it in. Only a host that holds this field alone. */
+  const componentLabel = (el: Element): string => {
+    for (let h = dom.host(el), i = 0; h && i < 4; h = dom.host(h), i += 1) {
+      if (holdsOthers(h, [el])) break;
+      const slotted = Array.from(h.children).filter((c) => c.tagName === "LABEL" || attr(c, "slot") === "label");
+      const found = readable(
+        clean(slotted.map(textOf).join(" ")), clean(labelElements(h).map(textOf).join(" ")),
+        clean(attr(h, "label")), clean(attr(h, "data-label")), clean(attr(h, "aria-label")), labelledBy(h),
+      );
+      if (found) return found;
+    }
+    return "";
+  };
+  /** The attribute on a component that holds only this field. */
+  const hostHas = (el: Element, test: (h: Element) => boolean): boolean => {
+    for (let h = dom.host(el), i = 0; h && i < 4; h = dom.host(h), i += 1) {
+      if (holdsOthers(h, [el])) break;
+      if (test(h)) return true;
+    }
+    return false;
+  };
   /** The machine id a field was labelled with: the last resort. Never a generated one. */
   const rawLabel = (el: Element): string => {
     const t = clean(labelElements(el).map(textOf).join(" ")) || clean(attr(el, "aria-label"));
@@ -171,34 +212,38 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   const optionWord = (t: string): boolean => /^(yes|no|true|false|n\/?a)[\s*\u2731]*$/i.test(t);
   const OTHER_FIELDS = `${NATIVE}, [role="combobox"], [role="textbox"], [contenteditable="true"]`;
   const holdsOthers = (box: Element, own: Element[]): boolean =>
-    all(OTHER_FIELDS, box).some((c) => !own.some((o) => o === c || o.contains(c) || c.contains(o)));
+    dom.some(box, (c) => c.matches(OTHER_FIELDS) && !own.some((o) => o === c || dom.contains(o, c) || dom.contains(c, o)));
 
   /** Legend, heading or text just before the element; never climbs into a container that holds other fields. */
   const nearbyText = (start: Element, own: Element[]): string => {
     let el: Element | null = start;
-    for (let depth = 0; el && el !== document.body && depth < 4; depth += 1) {
-      for (let s: Element | null = el.previousElementSibling; s; s = s.previousElementSibling) {
-        if (s.matches(CONTROLS) || s.querySelector(CONTROLS)) break;
+    for (let depth = 0; el && el !== document.body && depth < 4; ) {
+      const parent: Element | null = up(el);
+      const siblings: Element[] = parent ? dom.children(parent) : [];
+      for (let i = siblings.indexOf(el) - 1; i >= 0; i -= 1) {
+        const s = siblings[i]!;
+        if (s.matches(CONTROLS) || dom.first(CONTROLS, s)) break;
         const t = textOf(s);
         if (t && t.length <= 300 && readable(t)) return t;
       }
-      const parent: Element | null = el.parentElement;
       if (!parent) break;
       if (holdsOthers(parent, own)) break;
       if (parent.tagName === "FIELDSET") {
-        const legend = readable(textOf(parent.querySelector("legend")));
+        const legend = readable(textOf(dom.first("legend", parent)));
         if (legend) return legend;
       }
+      // Stepping out of a shadow root or through a slot is not another level of the page.
+      if (parent === el.parentElement) depth += 1;
       el = parent;
     }
     return "";
   };
   /** A "label" element of a custom component, inside the wrapper that holds only this field. */
   const wrapperLabel = (start: Element): string => {
-    for (let box = start.parentElement, i = 0; box && box !== document.body && i < 6; box = box.parentElement, i += 1) {
+    for (let box = up(start), i = 0; box && box !== document.body && i < 6; box = up(box), i += 1) {
       if (holdsOthers(box, [start])) break;
       for (const l of all('[data-testid*="label" i], [class*="label" i]', box)) {
-        if (l === start || l.contains(start) || l.querySelector(CONTROLS)) continue;
+        if (l === start || dom.contains(l, start) || dom.first(CONTROLS, l)) continue;
         const t = textOf(l);
         if (t && t.length <= 300 && readable(t)) return t;
       }
@@ -219,40 +264,40 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
 
   /** What the text around a file input says it takes, and whether that area is marked required. */
   const fileZone = (input: Element): { zone: "resume" | "cover"; name: string; required: boolean } | null => {
-    for (let box = input.parentElement, i = 0; box && box !== document.body && box.tagName !== "FORM" && i < 6; box = box.parentElement, i += 1) {
+    for (let box = up(input), i = 0; box && box !== document.body && box.tagName !== "FORM" && i < 10; box = up(box), i += 1) {
       if (holdsOthers(box, [input])) break;
       const text = textOf(box);
       if (text.length > 600) break;
       const cover = /cover ?letter/i.test(text);
       if (!cover && !/resume|résumé|curriculum vitae|\bcv\b/i.test(text)) continue;
       const marked =
-        /\*|\u2731|\(required\)/i.test(text) || box.closest('[aria-required="true"]') !== null || box.querySelector('[aria-required="true"], [required], [class*="required" i]') !== null;
+        /\*|\u2731|\(required\)/i.test(text) || closest(box, '[aria-required="true"]') !== null || dom.first('[aria-required="true"], [required], [class*="required" i]', box) !== null;
       return { zone: cover ? "cover" : "resume", name: cover ? "Cover letter" : "Resume", required: marked };
     }
     return null;
   };
 
   const commonAncestor = (els: Element[]): Element => {
-    let a: Element = els[0]?.parentElement || document.body;
-    while (a !== document.body && !els.every((e) => a.contains(e))) a = a.parentElement || document.body;
+    let a: Element = (els[0] && up(els[0])) || document.body;
+    while (a !== document.body && !els.every((e) => dom.contains(a, e))) a = up(a) || document.body;
     return a;
   };
   const groupQuestion = (els: HTMLElement[]): string => {
     const box = commonAncestor(els);
-    const holder = box.closest('fieldset, [role="group"], [role="radiogroup"]');
+    const holder = closest(box, 'fieldset, [role="group"], [role="radiogroup"]');
     if (holder && all(NATIVE, holder).every((c) => els.includes(c))) {
-      const t = readable(textOf(holder.querySelector("legend")), byIds(attr(holder, "aria-labelledby")), clean(attr(holder, "aria-label")));
+      const t = readable(textOf(dom.first("legend", holder)), byIds(attr(holder, "aria-labelledby"), holder), clean(attr(holder, "aria-label")));
       if (t) return t;
     }
-    return nearbyText(box, els);
+    return nearbyText(box, els) || readable(clean(attr(box, "label"))) || (dom.host(box) ? readable(clean(attr(dom.host(box)!, "label"))) : "");
   };
 
   /** A label element of the group's own wrapper that belongs to none of its options. */
   const wrapperQuestion = (els: HTMLElement[]): string => {
-    for (let box: Element | null = commonAncestor(els), i = 0; box && box !== document.body && i < 4; box = box.parentElement, i += 1) {
+    for (let box: Element | null = commonAncestor(els), i = 0; box && box !== document.body && i < 4; box = up(box), i += 1) {
       if (all(NATIVE, box).some((c) => !els.includes(c))) break;
       for (const l of all('legend, label, [data-testid*="label" i], [class*="label" i], [class*="question" i], p', box)) {
-        if (els.some((e) => l.contains(e) || labelElements(e).includes(l)) || l.querySelector(CONTROLS)) continue;
+        if (els.some((e) => dom.contains(l, e) || labelElements(e).includes(l)) || dom.first(CONTROLS, l)) continue;
         const t = textOf(l);
         if (t && t.length <= 300 && readable(t) && !optionWord(t)) return t;
       }
@@ -261,25 +306,48 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   };
   /** The same-type inputs of the fieldset or ARIA group around one, when that group asks one question. */
   const holderOf = (el: HTMLElement, type: string): HTMLElement[] | null => {
-    const holder = el.closest('fieldset, [role="group"], [role="radiogroup"]');
+    const holder = closest(el, 'fieldset, [role="group"], [role="radiogroup"]');
     if (!holder) return null;
     const inside = all(NATIVE, holder);
     if (inside.length < 2 || !inside.every((c) => c.tagName === "INPUT" && attr(c, "type").toLowerCase() === type)) return null;
-    const asks = holder.querySelector("legend") !== null || holder.hasAttribute("aria-labelledby") || holder.getAttribute("role") === "radiogroup";
+    const asks = dom.first("legend", holder) !== null || holder.hasAttribute("aria-labelledby") || holder.getAttribute("role") === "radiogroup";
     return asks ? inside : null;
   };
 
-  const headings = all("h1, h2, h3, h4, h5, h6, legend");
+  const headings = all('h1, h2, h3, h4, h5, h6, legend, [role="heading"]');
+  const headingsBefore = (el: Element): HTMLElement[] => {
+    const at = order.get(el) ?? FLAT.length;
+    return headings.filter((h) => (order.get(h) ?? FLAT.length) < at && !dom.contains(h, el));
+  };
   const sectionOf = (el: Element): string => {
-    const before = headings.filter((h) => h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const before = headingsBefore(el);
     return textOf(before[before.length - 1] || null).slice(0, 200);
   };
   const inEeoSection = (el: Element): boolean => {
     const re = /voluntary self|self.?identif|equal (employment )?opportunity|\beeoc?\b|demographic/i;
-    const fieldset = el.closest("fieldset");
-    if (fieldset && re.test(textOf(fieldset.querySelector("legend")))) return true;
-    const before = headings.filter((h) => h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const fieldset = closest(el, "fieldset");
+    if (fieldset && re.test(textOf(dom.first("legend", fieldset)))) return true;
+    const before = headingsBefore(el);
     return re.test(textOf(before[before.length - 1] || null));
+  };
+  /** The work or education heading a field sits under, with no heading of the same or a higher rank in between. */
+  const ENTRY_HEADING =
+    /^((work|professional|employment|job) (experience|history)|work history|(experience|employment|education)( history| information| details)?|(previous|past|prior) (employers?|employment)|employer|school)\s*(#?\s*\d{1,2})?\s*\*?$/i;
+  const rank = (h: Element): number => (/^H[1-6]$/.test(h.tagName) ? Number(h.tagName[1]) : Number(attr(h, "aria-level")) || (h.tagName === "LEGEND" ? 7 : 3));
+  const panelOf = (el: Element): { section: "experience" | "education"; heading: number; number?: number } | null => {
+    const before = headingsBefore(el);
+    let highest = 99;
+    for (let i = before.length - 1; i >= 0; i -= 1) {
+      const h = before[i]!;
+      const text = textOf(h);
+      const hit = ENTRY_HEADING.exec(text);
+      if (hit && highest > rank(h)) {
+        const n = /(\d{1,2})\s*\*?$/.exec(text);
+        return { section: /education|school/i.test(text) ? "education" : "experience", heading: order.get(h) ?? 0, ...(n && Number(n[1]) > 0 ? { number: Number(n[1]) } : {}) };
+      }
+      highest = Math.min(highest, rank(h));
+    }
+    return null;
   };
 
   let counter = all("[data-applyos-aid]").reduce((m, e) => Math.max(m, Number(attr(e, "data-applyos-aid").slice(1)) || 0), 0);
@@ -296,7 +364,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   const starred = (label: string, el: Element): boolean =>
     /\*|\u2731|\(required\)/i.test(label) || labelElements(el).some((l) => /(^|[\s_-])required([\s_-]|$)/i.test(attr(l, "class")));
   const isRequired = (label: string, el: Element): boolean =>
-    el.hasAttribute("required") || attr(el, "aria-required") === "true" || el.closest('[aria-required="true"]') !== null || starred(label, el);
+    el.hasAttribute("required") || attr(el, "aria-required") === "true" || closest(el, '[aria-required="true"]') !== null || starred(label, el) ||
+    hostHas(el, (h) => (h.hasAttribute("required") && attr(h, "required") !== "false") || /\*/.test(attr(h, "label")));
 
   // ---- Workday: its widgets and its repeated "Work Experience N" panels ----
   /** A Workday field's question. Its widgets' aria-label carries the current value, so that is never used. */
@@ -313,7 +382,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     if (own) return own;
     if (attr(el, "role") !== "group") return null;
     const head = el.querySelector(":scope > h3, :scope > h4, :scope > h5, :scope > div > h3, :scope > div > h4, :scope > div > h5");
-    return PANEL.exec(byIds(attr(el, "aria-labelledby"))) || PANEL.exec(textOf(head));
+    return PANEL.exec(byIds(attr(el, "aria-labelledby"), el)) || PANEL.exec(textOf(head));
   };
   const sectionName = (m: RegExpExecArray): "experience" | "education" => (/^work/i.test(m[1] || "") ? "experience" : "education");
   const panels: Record<"experience" | "education", number[]> = { experience: [], education: [] };
@@ -336,11 +405,11 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   const ERRORS = '[role="alert"], [class*="error" i], [id*="error" i], [data-automation-id="errorMessage"], [data-automation-id="inputAlert"]';
   const errorNear = (el: Element): string => {
     const ids = `${attr(el, "aria-errormessage")} ${attr(el, "aria-invalid") === "true" ? attr(el, "aria-describedby") : ""}`;
-    const named = ids.split(/\s+/).filter(Boolean).map((id) => document.getElementById(id));
+    const named = ids.split(/\s+/).filter(Boolean).map((id) => dom.byId(el, id));
     for (const n of named) if (n && shown(n) && textOf(n)) return textOf(n).slice(0, 200);
-    for (let box = el.parentElement, i = 0; box && box !== document.body && i < 3; box = box.parentElement, i += 1) {
+    for (let box = up(el), i = 0; box && box !== document.body && i < 3; box = up(box), i += 1) {
       if (holdsOthers(box, [el])) break;
-      const hit = all(ERRORS, box).find((e) => shown(e) && !e.querySelector("input, select, textarea") && textOf(e).length > 2);
+      const hit = all(ERRORS, box).find((e) => shown(e) && !dom.first("input, select, textarea", e) && textOf(e).length > 2);
       if (hit) return textOf(hit).slice(0, 200);
     }
     return "";
@@ -356,8 +425,20 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     if (wd || el.tagName !== "INPUT" || !/^(text)?$/i.test(attr(el, "type"))) return false;
     if (/\b(mm|dd|yyyy)\s*[\/.-]\s*(mm|dd|yyyy)\b/i.test(attr(el, "placeholder"))) return true;
     const opens = attr(el, "aria-haspopup") === "dialog" || /date-?picker|calendar|flatpickr/i.test(`${attr(el, "class")} ${attr(el.parentElement || el, "class")}`);
-    return opens && /\bdate\b|calendar/i.test(`${label} ${attr(el, "class")} ${attr(el, "name")}`);
+    if (opens && /\bdate\b|calendar/i.test(`${label} ${attr(el, "class")} ${attr(el, "name")}`)) return true;
+    // A masked "Available to start" box that shows no format.
+    const masked = /^[_\s/.-]{6,}$/.test(attr(el, "placeholder")) || (attr(el, "inputmode") === "numeric" && /date/i.test(`${attr(el, "class")} ${attr(el, "name")} ${el.id} ${attr(el, "data-testid")}`));
+    return masked && /\b(date|available to start|availability|start)\b/i.test(label) && !/\b(phone|zip|postal)\b/i.test(label);
   };
+
+  const textOf0 = (o: Element | undefined): string => clean(o?.textContent);
+  const UPLOAD_METHOD = /^(from (your )?(device|computer)|from my (device|computer)|upload( from (your |my )?(device|computer)| a| your| my)?( resume| cv| file)?|choose( a)? file|attach( a| your)? (resume|cv))$/i;
+  const offersUpload = FLAT.some(
+    (e) => e.matches('a, button, [role="button"], label') && UPLOAD_METHOD.test(clean(e.textContent)) && shown(e) && !offScreen(e),
+  );
+  /** A resume-first page: the file input stays hidden behind "From Device" and the like. */
+  const hiddenResume = (el: Element): boolean =>
+    offersUpload && /resume|r\u00e9sum\u00e9|curriculum|(^|[^a-z])cv([^a-z]|$)/i.test(`${attr(el, "name")} ${el.id} ${attr(el, "aria-label")}`) && !/cover/i.test(`${attr(el, "name")} ${el.id}`);
 
   const fields: Record<string, unknown>[] = [];
   const done = new Set<Element>();
@@ -368,20 +449,33 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const label = (clean(String(field.label || "")).slice(0, 400 - suffix.length) + suffix).trim();
     const placeholder = clean(attr(el, "placeholder")).slice(0, 200);
     const error = errorNear(el);
-    fields.push({ ...field, ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}) });
+    const panel = entry || wd ? null : panelOf(el);
+    const value = (el as HTMLInputElement).value;
+    const singles = up(el) ? all('[class*="single-value"], [class*="singleValue"], [class*="selected-value"]', up(el)!).map(textOf) : [];
+    const chosen = el.tagName === "SELECT" ? textOf0((el as HTMLSelectElement).options[(el as HTMLSelectElement).selectedIndex]) : "";
+    const first = el.tagName === "SELECT" ? textOf0((el as HTMLSelectElement).options[0]) : "";
+    const current = [chosen, first, placeholder, ...singles, typeof value === "string" && el.tagName === "INPUT" && !/^(radio|checkbox|file)$/.test(attr(el, "type")) ? value : "", el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA" ? "" : clean(el.textContent)]
+      .map((t) => clean(t).slice(0, 200)).filter(Boolean).slice(0, 6);
+    const kind = String(field.kind);
+    fields.push({ ...field, ...(panel ? { panel } : {}), ...((kind === "select" || kind === "combobox" || kind === "unknown") && current.length > 0 ? { current } : {}), ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}) });
   };
 
-  for (const el of all(CONTROLS)) {
+  // Buttons too: a yes/no pair or a pick-only select is one. Every other button is skipped below.
+  for (const el of all(`${CONTROLS}, [role="radio"], button`)) {
     if (fields.length >= arg.max) break;
     if (done.has(el)) continue;
     const tag = el.tagName;
     const type = tag === "INPUT" ? (attr(el, "type") || "text").toLowerCase() : "";
     if (["hidden", "submit", "button", "reset", "image", "password", "search"].includes(type)) continue;
-    if ((el as HTMLInputElement).disabled || attr(el, "aria-disabled") === "true" || el.closest("fieldset[disabled]")) continue;
+    if ((el as HTMLInputElement).disabled || attr(el, "aria-disabled") === "true" || closest(el, "fieldset[disabled]")) continue;
     // A password box shown as text ("show password") is still a password: its value is never read.
     if (tag === "INPUT" && /password/i.test(`${attr(el, "autocomplete")} ${attr(el, "name")} ${el.id} ${attr(el, "data-automation-id")}`)) continue;
     // Upload components often mark their own hidden file input aria-hidden.
-    if ((type === "file" ? el.parentElement : el)?.closest('[aria-hidden="true"]') || inCookieBanner(el) || inChrome(el)) continue;
+    const concealed = type === "file" && hiddenResume(el);
+    const outer = type === "file" ? up(el) : el;
+    if ((outer && !concealed && closest(outer, '[aria-hidden="true"]')) || inCookieBanner(el) || inChrome(el)) continue;
+    // The search box of a phone's country list is not a question.
+    if (tag === "INPUT" && /^search\b.{0,12}\b(country|countries|region|dial|code)/i.test(`${attr(el, "aria-label") || attr(el, "placeholder")}`)) continue;
     if (wd) {
       // Chosen pills and an open option list belong to their widget.
       if (el.closest('[data-automation-id="selectedItemList"], [data-automation-id="selectedItem"], [data-automation-id="activeListContainer"]')) continue;
@@ -418,9 +512,9 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const labelShown = labelElements(el).some((l) => shown(l) && !offScreen(l));
     if (type === "file") {
       // Uploaders usually hide the real input behind a styled control: its surroundings must be on screen.
-      let host = el.parentElement;
-      for (let i = 0; host && i < 2 && !shown(host); i += 1) host = host.parentElement;
-      if (!labelShown && !(host && host !== document.body && shown(host) && !offScreen(host))) continue;
+      let box = up(el);
+      for (let i = 0; box && i < 2 && !shown(box); i += 1) box = up(box);
+      if (!concealed && !labelShown && !(box && box !== document.body && shown(box) && !offScreen(box))) continue;
     } else if (choiceInput) {
       if (!labelShown && !(shown(el) && !offScreen(el))) continue;
     } else {
@@ -431,8 +525,37 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     if (type !== "file" && attr(el, "tabindex") === "-1" && !directLabel(el)) continue; // honeypot
     if (!isCombo(el) && (el as HTMLInputElement).readOnly && !isDateBox(el, directLabel(el))) continue;
 
+    const role0 = attr(el, "role");
+    // Plain Yes / No buttons: only ones that cannot submit a form (type="button", or outside every form).
+    const plainYesNo =
+      tag === "BUTTON" && !el.hasAttribute("aria-pressed") && /^(yes|no)$/i.test(clean(el.textContent)) &&
+      (attr(el, "type").toLowerCase() === "button" || ((el as HTMLButtonElement).form === null && !el.hasAttribute("type")));
+    if ((role0 === "radio" && tag !== "INPUT" && !starOf(el)) || plainYesNo) {
+      const holder = closest(el, '[role="radiogroup"]') || up(el);
+      const group = holder
+        ? plainYesNo
+          ? dom.children(holder).filter((c): c is HTMLElement => c.tagName === "BUTTON" && /^(yes|no)$/i.test(clean(c.textContent)))
+          : all('[role="radio"]', holder)
+        : [];
+      group.forEach((c) => done.add(c));
+      // Native radios inside are read as what they are.
+      const native = group.some((c) => dom.first('input[type="radio"]', c) !== null);
+      const texts = group.map((c) => textOf0(c) || textOf(c) || clean(attr(c, "aria-label")));
+      if (!native && group.length >= 2 && group.length <= 8 && (!plainYesNo || group.length === 2) && texts.every(Boolean)) {
+        const label = groupQuestion(group) || placeholderName(el);
+        push(el, {
+          kind: "yesno", widget: "choice", label,
+          required: isRequired(label, el) || (holder !== null && isRequired(label, holder)),
+          filled: group.some((c) => ["aria-checked", "aria-pressed", "aria-selected", "data-selected"].some((n) => attr(c, n) === "true") || /(^|[\s_-])(selected|active|checked)([\s_-]|$)/i.test(attr(c, "class"))),
+          options: texts,
+          optionSelectors: group.map((c) => selectorOf(aidOf(c))),
+        });
+      }
+      continue;
+    }
+
     if (tag === "BUTTON" && starOf(el)) {
-      const holder = el.closest('[role="radiogroup"], [role="group"], fieldset') || el.parentElement;
+      const holder = closest(el, '[role="radiogroup"], [role="group"], fieldset') || up(el);
       const stars = holder ? all("button", holder).filter((b) => starOf(b) !== "" && ((b as HTMLButtonElement).type === "button" || !(b as HTMLButtonElement).form)) : [];
       stars.forEach((b) => done.add(b));
       if (stars.length >= 3) {
@@ -447,7 +570,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
         continue;
       }
     }
-    if (tag === "BUTTON") {
+    const opener = tag === "BUTTON" && attr(el, "aria-haspopup") === "listbox" && dom.host(el) !== null;
+    if (tag === "BUTTON" && !opener) {
       if (!el.hasAttribute("aria-pressed")) continue;
       const parent = el.parentElement;
       if (!parent) continue;
@@ -465,15 +589,15 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       });
     } else if (choiceInput) {
       const name = attr(el, "name");
-      const scope: ParentNode = el.closest("form") || document;
-      const fieldset = el.closest("fieldset");
+      const scope: Element | Document = closest(el, "form") || document;
+      const fieldset = closest(el, "fieldset");
       let group = name
         ? all(`input[type="${type}"]`, scope).filter((r) => attr(r, "name") === name)
-        : fieldset && fieldset.querySelector("legend")
+        : fieldset && dom.first("legend", fieldset)
           ? all(`input[type="${type}"]`, fieldset)
           : [el];
       // Differently named checkboxes under one legend are one "check all that apply" question.
-      if (type === "checkbox" && group.length === 1 && fieldset && fieldset.querySelector("legend") && !fieldset.querySelector('input:not([type="checkbox"]), select, textarea')) {
+      if (type === "checkbox" && group.length === 1 && fieldset && dom.first("legend", fieldset) && !dom.first('input:not([type="checkbox"]), select, textarea', fieldset)) {
         group = all('input[type="checkbox"]', fieldset);
       }
       // Options named apart (no shared name) under one question are still one question.
@@ -484,11 +608,11 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       group.forEach((g) => done.add(g));
       const optionLabel = (r: Element): string => directLabel(r) || clean(r.nextElementSibling?.textContent) || rawLabel(r) || clean(attr(r, "value"));
       if (type === "checkbox" && group.length === 1) {
-        const found = [directLabel(el), byIds(attr(el, "aria-describedby")), nearbyText(el, [el]), rawLabel(el)].find((t) => t !== "" && !optionWord(t) && !random(t));
+        const found = [directLabel(el), byIds(attr(el, "aria-describedby"), el), nearbyText(el, [el]), rawLabel(el)].find((t) => t !== "" && !optionWord(t) && !random(t));
         const label = found || groupQuestion([el]) || placeholderName(el);
         push(el, { kind: "checkbox", label, required: isRequired(label, el), filled: (el as HTMLInputElement).checked });
       } else {
-        const found = [groupQuestion(group), readable(byIds(attr(el, "aria-describedby"))), wrapperQuestion(group)].find((t) => t !== "" && !optionWord(t));
+        const found = [groupQuestion(group), readable(byIds(attr(el, "aria-describedby"), el)), wrapperQuestion(group)].find((t) => t !== "" && !optionWord(t));
         const label = found || placeholderName(el);
         push(el, {
           kind: type === "radio" ? "radio" : "checkboxes",
@@ -505,33 +629,46 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       done.add(el);
       const role = attr(el, "role");
       // A listbox or menu that belongs to another control is not a field of its own.
-      if (role === "listbox" && el.id && document.querySelector(`[aria-controls="${CSS.escape(el.id)}"], [aria-owns="${CSS.escape(el.id)}"]`)) continue;
+      if (role === "listbox" && el.id && all(`[aria-controls="${CSS.escape(el.id)}"], [aria-owns="${CSS.escape(el.id)}"]`).length > 0) continue;
       // A wrapper around real inputs is listed through them.
-      if (/^(radiogroup|checkbox|listbox)$/.test(role) && tag !== "INPUT" && tag !== "SELECT" && el.querySelector('input:not([type=hidden]), button[aria-pressed]')) continue;
+      if (/^(radiogroup|checkbox|listbox|combobox)$/.test(role) && tag !== "INPUT" && tag !== "SELECT" && dom.first('input:not([type=hidden]), button[aria-pressed]', el)) continue;
+      // ARIA radios under a radiogroup are read one group at a time, above.
+      if (role === "radiogroup" && tag !== "INPUT" && dom.first('[role="radio"], button', el)) continue;
       if (role === "checkbox" && tag === "INPUT") continue;
       // A description is only the question when the field's own label is a machine id.
-      const described = machine(clean(labelElements(el).map(textOf).join(" ")) || clean(attr(el, "aria-label"))) ? readable(byIds(attr(el, "aria-describedby"))) : "";
+      const described = machine(clean(labelElements(el).map(textOf).join(" ")) || clean(attr(el, "aria-label"))) ? readable(byIds(attr(el, "aria-describedby"), el)) : "";
       const zone = type === "file" ? fileZone(el) : null;
       const resolved =
-        directLabel(el) || described || (role === "radiogroup" ? readable(textOf(el.querySelector("legend"))) : "") || nearbyText(el, [el]) ||
+        directLabel(el) || described || (role === "radiogroup" ? readable(textOf(dom.first("legend", el))) : "") || nearbyText(el, [el]) ||
         wrapperLabel(el) || readable(clean(attr(el, "placeholder")), clean(attr(el, "title"))) || rawLabel(el);
       // Never the name or id attribute, and never an option's own word.
       const found = optionWord(resolved) ? groupQuestion([el]) : resolved;
       // An uploader's own wording ("Upload file") gives way to what its area is for.
       const named = zone && !/resume|résumé|curriculum|\bcv\b|cover ?letter/i.test(found) ? zone.name : found;
-      const label = named || placeholderName(el);
-      const required = isRequired(label, el) || (zone?.zone === "resume" && zone.required);
+      const label = concealed && (!named || /^(choose|select|browse|from )/i.test(named)) ? "Resume" : named || placeholderName(el);
+      const required = isRequired(label, el) || (zone?.zone === "resume" && zone.required) || concealed;
       const value = clean((el as HTMLInputElement).value);
       const limit = Number(attr(el, "maxlength"));
       const base = { label, required, ...(Number.isInteger(limit) && limit > 0 ? { maxLength: limit } : {}) };
-      if (isCombo(el)) {
+      // Inside an autocomplete component a plain box is one too.
+      let suggests = false;
+      let menu = false;
+      for (let h = dom.host(el), i = 0; h && i < 3; h = dom.host(h), i += 1) {
+        if (holdsOthers(h, [el])) break;
+        if (/autocomplete|typeahead|autosuggest/i.test(h.tagName)) suggests = true;
+        if (/-select$/i.test(h.tagName)) menu = true;
+      }
+      if (isCombo(el) || opener || (suggests && tag === "INPUT" && /^(text)?$/i.test(type))) {
         let single = false;
-        for (let up = el.parentElement, i = 0; up && i < 6; up = up.parentElement, i += 1) {
-          if (all(NATIVE, up).filter((c) => c !== el && shown(c) && !c.closest('[aria-hidden="true"]')).length > 0) break;
-          if (all('[class*="single-value"], [class*="singleValue"], [class*="multi-value"], [class*="multiValue"]', up).some(shown)) single = true;
+        for (let box = up(el), i = 0; box && i < 6; box = up(box), i += 1) {
+          if (all(NATIVE, box).filter((c) => c !== el && shown(c) && !closest(c, '[aria-hidden="true"]')).length > 0) break;
+          if (all('[class*="single-value"], [class*="singleValue"], [class*="multi-value"], [class*="multiValue"]', box).some(shown)) single = true;
         }
-        const multi = el.closest('[class*="is-multi"], [class*="--is-multi"]') !== null || attr(el, "aria-multiselectable") === "true";
-        push(el, { ...base, kind: "combobox", filled: value !== "" || single, ...(multi ? { multi: true } : {}) });
+        const multi = closest(el, '[class*="is-multi"], [class*="--is-multi"]') !== null || attr(el, "aria-multiselectable") === "true";
+        const pickOnly = opener || (tag === "INPUT" && (el as HTMLInputElement).readOnly && (menu || dom.host(el) !== null));
+        const widget = pickOnly ? "menu" : suggests || dom.host(el) !== null ? "autocomplete" : undefined;
+        const held = opener ? !generic(clean(el.textContent)) && clean(el.textContent) !== "" : value !== "";
+        push(el, { ...base, ...(widget ? { widget } : {}), kind: "combobox", filled: held || single, ...(multi ? { multi: true } : {}) });
       } else if (tag === "SELECT") {
         const select = el as HTMLSelectElement;
         const placeholder = (o: HTMLOptionElement) => o.value === "" || /^(select\b|choose\b|please\b|--|\u2014)/i.test(clean(o.textContent));
@@ -584,11 +721,27 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   }
 
   // ---- the page's own controls (what may be clicked is decided outside the page, by clicks.ts) ----
+  // A button in a component takes its words through a slot, which innerText does not follow.
+  const composed = (el: Element): boolean => dom.host(el) !== null || el.shadowRoot !== null || dom.first("slot", el) !== null;
+  /** A slot has no box of its own, so only an outright hidden element is left out. */
+  const unrendered = (el: Element): boolean => window.getComputedStyle(el).display === "none" || window.getComputedStyle(el).visibility === "hidden";
+  const buttonText = (el: Element): string =>
+    clean(dom.nodes(el).map((n) => (n.nodeType === 3 ? n.textContent || "" : n.nodeType === 1 && !/^(STYLE|SCRIPT|SVG)$/i.test((n as Element).tagName) && !unrendered(n as Element) ? buttonText(n as Element) || "" : "")).join(" "));
   const controlText = (el: Element): string =>
-    clean(el.tagName === "INPUT" ? (el as HTMLInputElement).value : (el as HTMLElement).innerText || attr(el, "aria-label") || attr(el, "title")).slice(0, 200);
+    clean(
+      el.tagName === "INPUT"
+        ? (el as HTMLInputElement).value
+        : (composed(el) ? buttonText(el) : (el as HTMLElement).innerText) || attr(el, "aria-label") || attr(el, "title") || (dom.host(el) ? attr(dom.host(el)!, "label") || attr(dom.host(el)!, "aria-label") : ""),
+    ).slice(0, 200);
+  /** What a component says its button is. */
+  const hostType = (el: Element): string => {
+    const h = dom.host(el);
+    return h ? attr(h, "type").toLowerCase() : "";
+  };
   const controls: Record<string, unknown>[] = [];
   const clickables = all('a, button, [role="button"], [role="tab"], input[type="button"], input[type="submit"]')
-    .filter((el) => !done.has(el) && !el.hasAttribute("aria-pressed") && shown(el) && !offScreen(el));
+    // A component with a button's role around its real button is listed once, through the button.
+    .filter((el) => !done.has(el) && !el.hasAttribute("aria-pressed") && shown(el) && !offScreen(el) && !(el.shadowRoot && dom.first("button, a", el)));
   // Workday's Back / Save and Continue / Submit bar is a footer, but it is the application's own.
   const wdFooter = (el: Element): boolean => wd && /^(pageFooter|bottom-navigation)/.test(attr(el, "data-automation-id"));
   const regionOf = (el: Element): string => (inCookieBanner(el) ? "cookie" : inChrome(el) && !wdFooter(el) ? "chrome" : "main");
@@ -598,7 +751,12 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     if (controls.length >= arg.maxControls) break;
     const text = controlText(el);
     if (!text) continue;
-    const form = (el as HTMLButtonElement).form || el.closest("form");
+    const form = (el as HTMLButtonElement).form || closest(el, "form");
+    const declared = hostType(el);
+    // Inside a shadow root a button has no form of its own: only what it or its component declares makes it a submit.
+    const submits =
+      declared === "submit" ||
+      (declared !== "button" && form !== null && (el as HTMLButtonElement).type === "submit" && ((el as HTMLButtonElement).form !== null || attr(el, "type").toLowerCase() === "submit" || el.tagName === "INPUT"));
     const anchor = el.tagName === "A" ? (el as HTMLAnchorElement) : null;
     const leaves = anchor !== null && /^https?:/i.test(anchor.href) && !(attr(el, "href") || "#").startsWith("#");
     const aid = aidOf(el);
@@ -607,20 +765,21 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       selector: selectorOf(aid),
       role: attr(el, "role") === "tab" ? "tab" : anchor ? "link" : "button",
       text,
-      type: form && (el as HTMLButtonElement).type === "submit" ? "submit" : "button",
+      type: submits ? "submit" : "button",
       href: anchor && leaves ? anchor.href.slice(0, 4000) : null,
       region: regionOf(el),
+      ...(dom.host(el) ? { inShadow: true } : {}),
       // Workday's "Add" sits in its section's group; the nearest heading would be a date's legend inside the last entry.
-      section: (wd ? byIds(el.closest('[role="group"][aria-labelledby]')?.getAttribute("aria-labelledby") || "").slice(0, 200) : "") || sectionOf(el),
-      inForm: form !== null && all(NATIVE, form).some(shown),
+      section: (wd ? byIds(el.closest('[role="group"][aria-labelledby]')?.getAttribute("aria-labelledby") || "", el).slice(0, 200) : "") || sectionOf(el),
+      inForm: form !== null ? all(NATIVE, form).some(shown) : declared === "submit",
       disabled: (el as HTMLButtonElement).disabled === true || attr(el, "aria-disabled") === "true",
     });
   }
 
   const WD_ERRORS = wd ? ', [data-automation-id="errorMessage"], [data-automation-id="inputAlert"]' : "";
   const errors = all('[role="alert"], [class*="error" i], [id*="error" i]' + WD_ERRORS)
-    .filter((el) => shown(el) && !offScreen(el) && !inCookieBanner(el) && !el.querySelector("input, select, textarea, button"))
-    .map((el) => clean(el.textContent))
+    .filter((el) => shown(el) && !offScreen(el) && !inCookieBanner(el) && !dom.first("input, select, textarea, button", el))
+    .map((el) => textContent(el))
     .filter((t) => t.length > 2 && t.length <= 200);
   const reviewPage = headings
     .filter(shown)
@@ -683,7 +842,11 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     iframes: iframes.slice(0, 30),
     // A sign-in box in the site header is not a wall.
     password: all('input[type="password"]').some((p) => shown(p) && !offScreen(p) && !inChrome(p)),
-    captcha: document.querySelector(captchaSelector) !== null,
+    captcha: all(captchaSelector).length > 0,
+    shadowHosts: FLAT.filter((e) => e.shadowRoot !== null).length,
+    newPassword:
+      all('input[type="password"]').filter(shown).length > 1 || all('input[autocomplete="new-password"]').some(shown) ||
+      headings.some((h) => shown(h) && /(set.?up|create|choose|set) (your |a )?(new )?password/i.test(textOf(h))),
   };
 }
 

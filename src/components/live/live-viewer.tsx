@@ -67,7 +67,7 @@ function FieldProgress() {
 const EXHAUSTED = "Could not reach the live view. Click Reconnect to try again.";
 const UNEXPECTED_CLOSE = "Connection closed by the server (the run may have changed state).";
 
-export function LiveViewer({ applicationId, initial, demo, header, task, inline = false, prepared, preparedAction, preparedMenu, evidence, retry, submitted, support }: {
+export function LiveViewer({ applicationId, initial, demo, header, task, inline = false, prepared, preparedEmpty, preparedAction, preparedMenu, evidence, retry, submitted, support }: {
   applicationId: string;
   initial: LiveStatus;
   /** Demo mode: the live browser shows real data, so Highlights is the view that opens. */
@@ -81,6 +81,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   prepared?: ReactNode;
   /** "Open & finish" for a prepared application. */
   preparedAction?: ReactNode;
+  /** Why nothing was filled; unset when the form is there to reopen. */
+  preparedEmpty?: string | undefined;
   /** Overflow entries for a prepared application (Discard). */
   preparedMenu?: ReactNode;
   /** Proof of a press of Submit, if there was one. */
@@ -484,8 +486,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
       {parked ? (
         <section aria-labelledby="prepared-title" className={`${cardClass} flex flex-col gap-4`}>
           <div>
-            <h2 id="prepared-title" className="text-base font-semibold">The form is saved for you</h2>
-            <p className="mt-1 text-sm text-muted">Open it to refill the form, then finish and submit.</p>
+            <h2 id="prepared-title" className="text-base font-semibold">{preparedEmpty ?? "The form is saved for you"}</h2>
+            <p className="mt-1 text-sm text-muted">{preparedEmpty ? "Nothing is filled in yet. Open it to try again." : "Open it to refill the form, then finish and submit."}</p>
           </div>
           {prepared}
           {task}

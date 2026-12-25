@@ -42,6 +42,7 @@ import { ReferralPanel } from "@/components/network/referral-panel";
 import { CompanyBriefCard } from "@/components/company-brief/company-brief-card";
 import { HiringManagerCard } from "@/components/hiring-manager/hiring-manager-card";
 import { verifySession } from "@/lib/session";
+import { emptyParkReason } from "@/domain/stop-reason";
 
 /** Retry for a failed run. After a press of Submit nobody knows about, it needs the "I checked" box. */
 function RetryForm({ id, unknown }: { id: string; unknown: boolean }) {
@@ -145,7 +146,9 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
           {...(prepared
             ? {
                 prepared: <PreparedDetails item={prepared} now={new Date()} />,
-                preparedAction: <OpenPreparedForm id={app.id} />,
+                preparedEmpty: emptyParkReason({ reason: prepared.reason, filled: prepared.filled, needs: prepared.needs.length }) ?? undefined,
+                // One filled button: beside an account card that offers to create it, that one leads.
+                preparedAction: <OpenPreparedForm id={app.id} variant={workday && usableVaultKeyring() !== null ? "secondary" : "primary"} />,
                 preparedMenu: <DiscardPreparedItem id={app.id} className={`${menuItemClass} text-danger-ink`} />,
               }
             : {})}

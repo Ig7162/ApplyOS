@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { abortablePage, ActionError, GuardedActor, type ActorConfig, singleUse, type SubmitControl } from "../greenhouse/actions";
+import { abortablePage, ActionError, fieldShowsValue, GuardedActor, type ActorConfig, singleUse, type SubmitControl } from "../greenhouse/actions";
 import { installNameShim } from "../greenhouse-filler";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { FORBIDDEN_TEXT } from "./clicks";
+import { installDom, type DomWindow } from "./dom";
 import { MAX_CONTROLS, MAX_FIELDS, pageScanSchema, scanPage } from "./scan";
 import { clickStar, pickDate, setRange } from "./widgets";
 import { isForbidden } from "./urls";
@@ -32,33 +33,57 @@ const targetSchema = z.object({
   editable: z.boolean(),
   pressed: z.boolean(),
   value: z.string().max(20_000),
+  /** An ARIA radio, or a plain Yes / No button that cannot submit a form; and whether it reads chosen. */
+  choice: z.boolean().optional(),
+  chosen: z.boolean().optional(),
+  /** A button that only opens a custom select's list. */
+  opener: z.boolean().optional(),
 });
 export type Target = z.infer<typeof targetSchema>;
 
 /** Self-contained: it runs inside the page and changes nothing. */
 export function inspectTarget(arg: { selector: string }): unknown {
-  const el = document.querySelector<HTMLElement>(arg.selector);
+  // Shadow roots are only reachable through the helpers (dom.ts); without them this is the plain document.
+  const dom = (window as DomWindow).__applyosDom;
+  const el = dom ? dom.first(arg.selector) : document.querySelector<HTMLElement>(arg.selector);
   const none = { found: false, tag: "", type: "", text: "", inLink: false, buttonType: "", combo: false, option: false, toggle: false, editable: false, pressed: false, value: "" };
   if (!el) return none;
   const tag = el.tagName.toLowerCase();
   const type = tag === "input" || tag === "button" ? (el as HTMLInputElement).type : "";
   const role = el.getAttribute("role") || "";
-  const button = el.parentElement ? el.parentElement.closest("button") : null;
+  const above = dom ? dom.up(el) : el.parentElement;
+  const button = above ? ((dom ? dom.closest(above, "button") : above.closest("button")) as HTMLButtonElement | null) : null;
+  // A component says what its inner button is: a declared submit is one, form or none.
+  const host = dom ? dom.host(el) : null;
+  const declared = host && (tag === "button" || tag === "input") ? (host.getAttribute("type") || "").toLowerCase() : "";
+  let suggests = false;
+  for (let h = host, i = 0; dom && h && i < 3; h = dom.host(h), i += 1) suggests ||= /autocomplete|typeahead|autosuggest/i.test(h.tagName);
+  const words = (n: Node): string => (n.nodeType === 3 ? n.textContent || "" : dom ? dom.nodes(n).map(words).join(" ") : n.textContent || "");
   const siblings = el.parentElement ? Array.from(el.parentElement.children).filter((c) => c.matches("button[aria-pressed]")).length : 0;
   const editable = el.isContentEditable;
   return {
     found: true,
     tag,
-    type,
-    text: ((tag === "input" && (type === "button" || type === "submit") ? (el as HTMLInputElement).value : el.textContent) || "").replace(/\s+/g, " ").trim().slice(0, 400),
-    inLink: el.closest("a") !== null,
+    type: declared === "submit" && type === "button" ? "submit" : type,
+    text: ((tag === "input" && (type === "button" || type === "submit") ? (el as HTMLInputElement).value : host || el.shadowRoot || (dom && dom.first("slot", el)) ? words(el) : el.textContent) || "").replace(/\s+/g, " ").trim().slice(0, 400),
+    inLink: (dom ? dom.closest(el, "a") : el.closest("a")) !== null,
     buttonType: button ? button.type : "",
-    combo: tag === "input" && (role === "combobox" || el.hasAttribute("aria-autocomplete") || el.getAttribute("aria-haspopup") === "listbox"),
+    combo: tag === "input" && (suggests || role === "combobox" || el.hasAttribute("aria-autocomplete") || el.getAttribute("aria-haspopup") === "listbox"),
     option: role === "option" || el.hasAttribute("data-applyos-opt"),
     toggle: tag === "button" && el.hasAttribute("aria-pressed") && siblings >= 2,
     editable,
     pressed: el.getAttribute("aria-pressed") === "true",
     value: (editable ? el.textContent || "" : "").slice(0, 20_000),
+    choice:
+      (role === "radio" && tag !== "input") ||
+      (tag === "button" && declared !== "submit" && /^\s*(yes|no)\s*$/i.test(el.textContent || "") &&
+        (el.getAttribute("type") === "button" || (!el.hasAttribute("type") && (el as HTMLButtonElement).form === null))),
+    chosen:
+      ["aria-checked", "aria-pressed", "aria-selected", "data-selected"].some((n) => el.getAttribute(n) === "true") ||
+      /(^|[\s_-])(selected|active|checked)([\s_-]|$)/i.test(el.getAttribute("class") || ""),
+    opener:
+      tag === "button" && el.getAttribute("aria-haspopup") === "listbox" && declared !== "submit" &&
+      (el as HTMLButtonElement).getAttribute("type") !== "submit" && (el as HTMLButtonElement).form === null,
   };
 }
 
@@ -73,12 +98,14 @@ const unsafe = (t: Target) => !t.found || t.inLink || BLOCKED_TYPES.has(t.type) 
 export function mayClick(t: Target): boolean {
   if (unsafe(t)) return false;
   if (t.combo && TEXT_TYPES.has(t.type)) return true;
+  if (t.opener) return true;
   if (CONTROL_TEXT.test(t.text)) return false;
   if (t.option) return true;
   return t.toggle && t.type === "button";
 }
 
 async function inspect(page: PageLike, selector: string): Promise<Target> {
+  await page.evaluate(installDom, undefined);
   const parsed = targetSchema.safeParse(await page.evaluate(inspectTarget, { selector }));
   if (!parsed.success) throw new ActionError("FAILED");
   return parsed.data;
@@ -139,15 +166,20 @@ function guardedPage(page: PageLike): PageLike {
     content: () => page.content(),
     locator: wrap,
     waitForLoadState: (s) => page.waitForLoadState(s),
-    evaluate: (fn, arg) => page.evaluate(fn, arg),
+    // GuardedActor's menu probes read shadow roots through these.
+    evaluate: async (fn, arg) => {
+      await page.evaluate(installDom, undefined);
+      return page.evaluate(fn, arg);
+    },
   };
 }
 
 export class GenericActor extends GuardedActor {
   constructor(
     private readonly rawPage: PageLike,
-    timeouts: ActorConfig,
+    private readonly config: ActorConfig,
   ) {
+    const timeouts = config;
     super(rawPage, timeouts);
     this.widgetSleep = timeouts.sleep;
     // Walking a calendar is many small clicks.
@@ -160,6 +192,78 @@ export class GenericActor extends GuardedActor {
   /** The submit/link guard runs on top of the abort check, so an abort during inspection still stops the action. */
   protected override pageFor(signal: AbortSignal): PageLike {
     return guardedPage(abortablePage(this.rawPage, signal));
+  }
+
+  /** One option of a yes/no or radio pair made of buttons or ARIA radios; it must then read chosen. */
+  clickChoice(selector: string): Promise<void> {
+    return this.timed(async (_guarded, raw) => {
+      const t = await inspect(raw, selector);
+      if (!t.found || t.inLink || !t.choice || CONTROL_TEXT.test(t.text)) throw new ActionError("REFUSED");
+      await raw.locator(selector).click();
+      if (!(await inspect(raw, selector)).chosen) throw new ActionError("NOT_STUCK");
+    });
+  }
+
+  /** Opens a pick-only custom select, without typing, and returns its options (and leaves it open). */
+  private async openMenu(guarded: PageLike, raw: PageLike, selector: string) {
+    const t = await inspect(raw, selector);
+    if (!t.opener && !t.combo) throw new ActionError("REFUSED");
+    if (t.opener) await raw.locator(selector).click();
+    else await guarded.locator(selector).click();
+    return this.stableMenu(guarded, selector);
+  }
+
+  listMenu(selector: string): Promise<string[]> {
+    return this.timed(async (guarded, raw) => {
+      const { probe, stable } = await this.openMenu(guarded, raw, selector);
+      await this.closeMenu(raw, selector);
+      return stable ? probe.texts : [];
+    }, this.menuBudget());
+  }
+
+  /** A second click on the opener closes its list, so it does not cover the next field. */
+  private async closeMenu(raw: PageLike, selector: string): Promise<void> {
+    const t = await inspect(raw, selector);
+    if (t.opener || t.combo) await raw.locator(selector).click();
+  }
+
+  pickFromMenu(selector: string, choose: (texts: string[]) => number | null): Promise<void> {
+    return this.timed(async (guarded, raw) => {
+      const { probe, stable } = await this.openMenu(guarded, raw, selector);
+      const idx = stable ? choose(probe.texts) : null;
+      if (idx === null) {
+        await this.closeMenu(raw, selector);
+        throw this.noOption(probe);
+      }
+      const picked = probe.texts[idx] ?? "";
+      const option = `[data-applyos-opt="${idx}"]`;
+      await guarded.locator(option).click();
+      const after = await inspect(raw, selector);
+      const shows = after.text.includes(picked) || (await raw.evaluate(fieldShowsValue, { inputSelector: selector })) === true;
+      if (!shows) throw new ActionError("NOT_STUCK");
+    }, this.menuBudget());
+  }
+
+  /** Types into an autocomplete and clicks the suggestion `choose` names; queries are tried in turn. */
+  pickSuggestion(selector: string, queries: readonly string[], choose: (texts: string[]) => number | null): Promise<void> {
+    return this.timed(async (guarded) => {
+      const input = guarded.locator(selector);
+      let last = null;
+      for (const query of queries) {
+        const { probe, stable } = await this.typeQuery(guarded, input, selector, query);
+        last = probe;
+        const idx = stable ? choose(probe.texts) : null;
+        if (idx === null) continue;
+        await this.clickOption(guarded, selector, idx);
+        return;
+      }
+      if (!last) throw new ActionError("NO_OPTION");
+      throw this.noOption(last);
+    }, this.menuBudget() * queries.length);
+  }
+
+  private menuBudget(): number {
+    return this.config.fieldTimeoutMs + 3 * this.config.optionWaitMs + 2000;
   }
 
   /** Clicks one button of a field's own toggle group and checks it reads pressed. */
@@ -239,6 +343,7 @@ export class GenericSubmitActor {
   private async find(): Promise<string> {
     if (isForbidden(this.page.url())) throw new ActionError("REFUSED");
     await this.page.evaluate(installNameShim, undefined);
+    await this.page.evaluate(installDom, undefined);
     const scan = pageScanSchema.safeParse(await this.page.evaluate(scanPage, { tag: true, max: MAX_FIELDS, maxControls: MAX_CONTROLS }));
     if (!scan.success) throw new ActionError("FAILED");
     const hits = scan.data.controls.filter(

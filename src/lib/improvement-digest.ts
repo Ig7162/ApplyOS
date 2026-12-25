@@ -22,6 +22,8 @@ export const DIGEST_EVENTS = [
   "ai.field",
   "agent.fallback",
   "agent.step",
+  "agent.no_form",
+  "agent.stuck",
 ] as const;
 const EVENT_SET: ReadonlySet<string> = new Set(DIGEST_EVENTS);
 
@@ -176,7 +178,7 @@ interface Group {
 
 /** The issue types of one log record; a record can be both a failed field and a handoff. */
 function classify(r: LogRecord): IssueType[] {
-  if (r.event === "agent.fallback") return ["FORM_NOT_FOUND"];
+  if (r.event === "agent.fallback" || r.event === "agent.no_form" || r.event === "agent.stuck") return ["FORM_NOT_FOUND"];
   if (r.event === "agent.step") return r.pageState === "login_required" ? ["LOGIN_REQUIRED"] : [];
   const outcome = r.outcome ?? "";
   if (r.event === "ai.field") {

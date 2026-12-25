@@ -17,6 +17,12 @@ export interface CandidateAnswers {
   region?: string;
   country?: string;
   postalCode?: string;
+  /** Street address and county, saved on /setup (sealed). Rules only: never in the AI context, a log or a report value. */
+  addressLine1?: string;
+  addressLine2?: string;
+  county?: string;
+  /** The company applied to; set by the worker. What "us" and "here" mean in "have you worked with us before?". */
+  employerName?: string;
   linkedinUrl?: string;
   githubUrl?: string;
   portfolioUrl?: string;
@@ -177,6 +183,9 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
   return {
     ...(setup ? { setup: setup.facts } : {}),
     clearanceLevel: setup?.private.clearanceLevel ?? undefined,
+    addressLine1: clean(setup?.private.addressLine1),
+    addressLine2: clean(setup?.private.addressLine2),
+    county: clean(setup?.private.county),
     certificationNames: certificationNames.length > 0 ? certificationNames : undefined,
     noticePeriodDays: prefs.noticePeriodDays,
     remotePreference: prefs.remotePreference,

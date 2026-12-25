@@ -24,7 +24,7 @@ const COMMON = commonAnswersSchema.parse({
   referredBySeniorLeader: false, aiToolsUsage: "daily",
 });
 const PREFS: ApplicationPreferences = { willingToRelocate: true, earliestStartDate: "2027-01-04", salaryExpectation: { min: 90000, currency: "USD" }, noticePeriodDays: 14, remotePreference: "HYBRID" };
-const SETUP: SetupInput = { facts: FACTS, private: { clearanceLevel: "none" }, grants: {} };
+const SETUP: SetupInput = { facts: FACTS, private: { clearanceLevel: "none", addressLine1: "12 Test Street", addressLine2: "Apt 4", county: "Wake" }, grants: {} };
 
 const answers: CandidateAnswers = { ...buildCandidateAnswers(resume, PREFS, COMMON, SETUP), appliedCompanyKeys: new Set<string>() };
 const unset = buildCandidateAnswers(resume, {}, commonAnswersSchema.parse({}));
