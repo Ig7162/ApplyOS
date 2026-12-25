@@ -17,7 +17,8 @@ import { gotoWithRetry } from "../automation/navigation";
 import { isSiteBlocked } from "../automation/site-blocked";
 import { tabDecision, type Tabs } from "../automation/tabs";
 import type { PageLike } from "../automation/types";
-import { isPageMoved, type LookStage } from "./failure";
+import { isPageMoved, steadyRead } from "../automation/steady-read";
+import type { LookStage } from "./failure";
 import { lookOnly, type LookOnly } from "./look-page";
 
 export interface LookOptions {
@@ -58,18 +59,8 @@ async function settle(s: Session): Promise<void> {
   s.signal.throwIfAborted();
 }
 
-/** A read, done again once the page has settled if it was replaced meanwhile. Only ever wraps reads. */
-async function steady<T>(s: Session, read: () => Promise<T>): Promise<T> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await read();
-    } catch (e) {
-      s.signal.throwIfAborted();
-      if (attempt >= MAX_READS || !isPageMoved(e)) throw e;
-      await settle(s);
-    }
-  }
-}
+const steady = <T>(s: Session, read: () => Promise<T>): Promise<T> =>
+  steadyRead(s.page, read, { attempts: MAX_READS, signal: s.signal, settle: () => settle(s) });
 
 async function open(s: Session, url: string): Promise<void> {
   try {

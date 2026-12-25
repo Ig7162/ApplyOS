@@ -9,7 +9,7 @@ import { estimateByUrl, failAsClosed } from "@/db/closing-soon";
 import { speedForApplications } from "@/db/outcomes";
 import { applications } from "@/db/schema";
 import { failsAsClosed } from "@/domain/closing-soon";
-import { runPriority } from "@/domain/fast-lane";
+import { queuePriority } from "@/domain/fast-lane";
 
 /** The parts of a BullMQ job and queue used here. */
 export interface WaitingJob {
@@ -33,7 +33,7 @@ export async function runClosingSoon(deps: ClosingSoonDeps): Promise<{ repriorit
   const queued = await deps.db
     .select({
       id: applications.id, userId: applications.userId, url: applications.jobUrlNormalized, startedAt: applications.startedAt,
-      attemptCount: applications.attemptCount, fastLane: applications.fastLane,
+      attemptCount: applications.attemptCount, fastLane: applications.fastLane, returnUrgentUntil: applications.returnUrgentUntil,
     })
     .from(applications)
     .where(eq(applications.status, "QUEUED"));
@@ -58,7 +58,7 @@ export async function runClosingSoon(deps: ClosingSoonDeps): Promise<{ repriorit
         continue;
       }
       if (!job || !WAITING.has(await job.getState())) continue;
-      const priority = runPriority(app.fastLane, estimate?.urgency ?? null, fast.has(app.id));
+      const priority = queuePriority(app, now, estimate?.urgency ?? null, fast.has(app.id));
       if (job.priority === priority) continue;
       await job.changePriority({ priority });
       report.reprioritized += 1;

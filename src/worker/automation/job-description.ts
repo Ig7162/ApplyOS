@@ -5,6 +5,7 @@ import { boundedWait } from "./greenhouse/settle";
 import { installNameShim } from "./greenhouse-filler";
 import { gotoWithRetry } from "./navigation";
 import type { AutomationLog, PageLike } from "./types";
+import { steadyRead } from "./steady-read";
 
 /**
  * Read-only capture of the job description for the AI step. The text is held in memory for one run: it is never logged
@@ -63,8 +64,10 @@ export interface CaptureOptions {
 export async function readJobDescription(page: PageLike, source: DescriptionSource, opts: CaptureOptions): Promise<string | null> {
   opts.signal.throwIfAborted();
   try {
-    await page.evaluate(installNameShim, undefined);
-    const raw = await page.evaluate(extractJobDescription, { ...source, min: MIN_CHARS, usable: MIN_POSTING_CHARS, max: MAX_POSTING_CHARS });
+    const raw = await steadyRead(page, async () => {
+      await page.evaluate(installNameShim, undefined);
+      return page.evaluate(extractJobDescription, { ...source, min: MIN_CHARS, usable: MIN_POSTING_CHARS, max: MAX_POSTING_CHARS });
+    });
     const parsed = descriptionSchema.safeParse(raw);
     const text = parsed.success ? parsed.data.replace(/\s+/g, " ").trim().slice(0, MAX_POSTING_CHARS) : "";
     opts.log(`${opts.ats}.description`, { found: text !== "" });

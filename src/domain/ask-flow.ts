@@ -107,15 +107,17 @@ export function buildQuestions(entries: readonly FillReportEntry[], o: { prepare
     .filter((e) => e.required && (e.outcome === "NEEDS_YOU" || e.outcome === "FAILED" || (e.source === "you" && isAnswered(e))))
     .map((e) => {
       const answered = isAnswered(e);
-      const status = e.fix?.state === "FAILED" ? "failed" : e.fix?.state === "BUSY" ? "busy" : answered ? "saved" : "open";
+      // Saved for the next run: a consent is never "filled" until the box is ticked.
+      const granted = e.kind === "checkbox" && e.fix?.state === "SAVED";
+      const status = e.fix?.state === "FAILED" ? "failed" : e.fix?.state === "BUSY" ? "busy" : answered || granted ? "saved" : "open";
       const fix = o.demo ? null : answerFix(e, entries, o.prepared);
       const consent = !o.demo && consentTick(e, entries) !== null;
       const control: AskControl = o.demo
         ? { type: "blocked", why: "Demo mode is on, so answering is off." }
         : consent
-          ? // A prepared application has no form open, and a consent is never stored to be ticked later.
-            o.prepared
-            ? { type: "blocked", why: "This box is ticked on the live form. Open it, then tick it." }
+          ? // With no form open it is a one-time permission for the next run (db/consent-grants.ts).
+            granted
+            ? { type: "none" }
             : { type: "consent" }
           : fix
             ? controlFor(fix, e.label)

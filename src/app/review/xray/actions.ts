@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { returnAnswered } from "@/lib/return-answered";
 import { z } from "zod";
 import { db } from "@/db";
 import { releaseXray } from "@/db/xray";
@@ -43,6 +44,7 @@ export async function answerXrayAction(key: string, values: string[]): Promise<A
   const result = await saveAskAnswer(db, userId, reportKeyring(), input.data.key, input.data.values);
   if (!result.ok) return { ok: false, error: ERRORS[result.error] };
   await wake(result.woken);
+  await returnAnswered(userId);
   refresh();
   return { ok: true, unblocked: result.woken.length };
 }

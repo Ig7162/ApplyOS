@@ -1,9 +1,9 @@
 import { SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
 import { DelayedError, type Job } from "bullmq";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
-import { applicationEvents, applications, candidateProfiles } from "@/db/schema";
+import { applicationEvents, applications, candidateProfiles, preparedApplications } from "@/db/schema";
 import { saveFailureSnapshot } from "@/db/failure-snapshots";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
 import { createFailureCapture } from "../automation/failure-snapshot";
@@ -22,13 +22,17 @@ import { FAST_LANE_RECHECK_MS } from "@/domain/fast-lane";
 import { CAN_SUBMIT_KEY, SUBMIT_BUTTON_KEY } from "@/domain/submit-now";
 import { loadBoardHint } from "./board-hint";
 import { submitForUser } from "./submit-now";
-import { announcePrepared, getParkAfterMinutes, loadPrepared, savePrepared, type PriorPrepared } from "@/db/prepared";
+import { announcePrepared, getHoldSettings, loadPrepared, savePrepared, type PriorPrepared } from "@/db/prepared";
+import { takeConsentGrant } from "@/db/consent-grants";
+import { maybeReturn, recordWaiting, recoveryDelayMs } from "@/db/returns";
+import { savePreparedConsent, savePreparedFix } from "@/db/inline-fix";
+import { shouldPark } from "@/domain/hold-policy";
+import { KEPT_NOTE, MAYBE_PRESSED_NOTE, RECOVERABLE, recoveryNote } from "@/domain/recovery";
+import { CONSENT_VALUE, consentTick } from "@/domain/ask-flow";
 import { getOvernightSettings, overnightHoldDelay } from "@/db/overnight";
-import { getFreeSlotAfterMinutes } from "@/db/free-slot";
 import { parksAtHandoff } from "@/domain/overnight";
 import { decideDrain, PAUSED_FOR_UPDATE_NOTE } from "@/domain/drain-plan";
 import type { DrainController } from "../drain";
-import { slotReleaser } from "./free-slot";
 import { approvedNeedsReading, getApprovedTailoredId, getResumeFacts, getTailoringState } from "@/db/tailored-resumes";
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
 import { usableVaultKeyring, type VaultKeyring } from "@/lib/workday-crypto";
@@ -75,7 +79,7 @@ import { capacityRecheckMs, claimIfFree, hasFreeSlot } from "./run-capacity";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { applicationRunPayload } from "@/queue/payloads";
 import { classifyRunFailure, networkFailureMessage } from "@/domain/run-failure";
-import { APP_STATUS_CHANNEL, cancelRequestKey, controlInputRecent, heartbeatKey, signalsStreamKey } from "@/lib/redis";
+import { APP_STATUS_CHANNEL, cancelRequestKey, controlInputKey, controlInputRecent, heartbeatKey, signalsStreamKey, viewerKey } from "@/lib/redis";
 import { untilAborted, withTimeout } from "../abort";
 import { deriveRunnerSecret, runnerHostName, RUNNER_WEBSOCKIFY_PORT } from "@/lib/runner-secret";
 import type { WorkerEnv } from "../env";
@@ -130,8 +134,8 @@ export interface RunDeps {
   /** Runs being driven by this process, so shutdown can stop what the drain did not. */
   active: Map<string, AbortController>;
   recheckIntervalMs?: number;
-  /** How long one "Free the slot" minute lasts (tests shorten it). */
-  freeSlotMinuteMs?: number;
+  /** How long one "second" of the hold policy lasts (tests shorten it). */
+  holdSecondMs?: number;
   /** Phone notifications (lib/push.ts). Absent = none. Never awaited: a run must not wait on a push service. */
   push?: SendPush;
   /** The clock for the overnight hold (tests inject one). */
@@ -149,7 +153,8 @@ export interface RunDeps {
 }
 
 class RunAbort extends Error {
-  constructor(readonly code: FailureCode, message: string) {
+  /** `final`: starting again could not end differently. */
+  constructor(readonly code: FailureCode, message: string, readonly final = false) {
     super(message);
   }
 }
@@ -237,6 +242,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       userId: applications.userId, company: applications.company, role: applications.role,
       overnightHold: applications.overnightHold, overnightNight: applications.overnightNight, fastLane: applications.fastLane,
       url: applications.jobUrlNormalized, startedAt: applications.startedAt, atsProvider: applications.atsProvider,
+      autoReturn: applications.autoReturn,
     })
     .from(applications)
     .where(eq(applications.id, id));
@@ -421,6 +427,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
    */
   const park = async (page: PageLike | undefined, reason: HumanReason, humanTouched: boolean): Promise<boolean> => {
     try {
+      await settleCheckpoints();
       if (pressedSubmit || (await getAutoSubmitAttempt(d.db, id)) !== null) return false;
       // No page: it is gone or in an unknown state, so what was already read is what is kept.
       if (page && d.filler.recheck) {
@@ -430,7 +437,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
       const entries = report.entries();
       parkedForReview = reason === "FINAL_REVIEW" && neededLabels(entries).length === 0;
-      return await savePrepared(
+      const saved = await savePrepared(
         d.db,
         {
           userId: app.userId, applicationId: id, attempt, reason, humanTouched, tailoredResumeId: tailoredOnForm,
@@ -438,6 +445,13 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         },
         readKeyring(),
       );
+      if (saved) {
+        // The report first: what the park waits for is read back from it.
+        await report.flush();
+        await recordWaiting(d.db, app.userId, id, { reason, entries, keyring: readKeyring() })
+          .catch(() => log.warn("could not note what the application waits for"));
+      }
+      return saved;
     } catch (e) {
       // Never the error itself: a database error can quote the query parameters.
       log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not park the application");
@@ -467,6 +481,51 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not keep the answers");
     }
   };
+  /**
+   * The checkpoint: the answers and the report so far, written while the run goes on (encrypted, the same never-kept
+   * list), so a crash, kill -9 or lost runner never starts from nothing. One write at a time; none after Submit.
+   */
+  let writing: Promise<void> = Promise.resolve();
+  let soon: NodeJS.Timeout | undefined;
+  const checkpoint = (): Promise<void> => {
+    writing = writing.then(async () => {
+      try {
+        const entries = report.entries();
+        if (pressedSubmit || entries.length === 0 || (await getAutoSubmitAttempt(d.db, id)) !== null) return;
+        await report.flush();
+        await savePrepared(
+          d.db,
+          {
+            userId: app.userId, applicationId: id, attempt, reason: waitingFor ?? "UNKNOWN_FIELD", checkpoint: true,
+            humanTouched: userAwaited || userActed || formChanged || changedBefore, tailoredResumeId: tailoredOnForm,
+            answers: capture.answers(entries), needs: neededLabels(entries), notes: gateNotes,
+          },
+          readKeyring(),
+        );
+      } catch (e) {
+        log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not write the checkpoint");
+      }
+    });
+    return writing;
+  };
+  const checkpointSoon = () => {
+    soon ??= setTimeout(() => {
+      soon = undefined;
+      void checkpoint();
+    }, 500);
+  };
+  /** Nothing of the checkpoint is left in flight, so it cannot overwrite what is written next. */
+  const settleCheckpoints = async () => {
+    clearTimeout(soon);
+    soon = undefined;
+    await writing;
+  };
+  /** Someone had the live view's mouse or keyboard during this run. */
+  let hadControl = false;
+  /** The run was ended by someone else (cancel, reaper): their record stands. */
+  let endedOutside = false;
+  /** A "Ready" or "needs you" push went out for this run. */
+  let told = false;
   const ac = new AbortController();
   d.active.set(id, ac);
   const abortWith = (code: FailureCode, msg: string) => ac.abort(new RunAbort(code, msg));
@@ -571,6 +630,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           .where(and(eq(applications.id, id), eq(applications.userId, app.userId)));
         if (!watching) return;
         if (!row || row.attemptCount !== attempt || !isLive(row.status)) {
+          endedOutside = true;
           abortWith(FAILURE_CODES.find((c) => c === row?.failureCode) ?? "CANCELLED", "The run was ended outside this worker");
         }
       } catch (e) {
@@ -578,6 +638,25 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         log.warn({ err: e }, "cancel watcher read failed; retrying");
         await new Promise((res) => setTimeout(res, WATCH_INTERVAL_MS));
       }
+    }
+  };
+  /**
+   * Answers sent while the run was closing: the signal would never be read, so they are saved as a prepared
+   * application's answers instead.
+   */
+  const absorbAnswers = async (): Promise<void> => {
+    try {
+      const sent = parseSignalEntries((await d.redis.xrange(key, "-", "+")) as Array<[string, string[]]>);
+      for (const sig of sent.signals) {
+        if (sig.kind !== "FILL_FIELD" || sig.attempt !== attempt || sig.userId !== app.userId) continue;
+        const entry = report.entries().find((e) => e.label === sig.label);
+        if (!entry || entry.fix?.at === sig.at) continue;
+        const consent = sig.values.length === 1 && sig.values[0] === CONSENT_VALUE ? consentTick(entry, report.entries()) : null;
+        if (consent) await savePreparedConsent(d.db, app.userId, id, { label: sig.label, wording: consent.wording, at: sig.at }, readKeyring());
+        else await savePreparedFix(d.db, app.userId, id, { label: sig.label, values: sig.values, at: sig.at }, readKeyring());
+      }
+    } catch (e) {
+      log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not keep a late answer");
     }
   };
   const stopWatcher = () => {
@@ -624,6 +703,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   const drainAction = (state: "RUNNING" | "AWAITING_HUMAN") =>
     decideDrain({
       state, pressedSubmit, humanInvolved: everAwaited || prior?.humanTouched === true,
+      canReplay: readKeyring() !== null,
       restartRequeued: payload.restartRequeued === true, graceExpired: d.drain?.graceExpired() ?? false, maxExpired: false,
     });
   /** Parks because of the restart, saying so on the prepared application. */
@@ -738,7 +818,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         and(eq(candidateProfiles.id, applications.candidateProfileId), eq(candidateProfiles.userId, applications.userId)),
       )
       .where(eq(applications.id, id));
-    if (!prof) throw new RunAbort("AUTOMATION_ERROR", "Candidate profile not found for this application");
+    if (!prof) throw new RunAbort("AUTOMATION_ERROR", "Candidate profile not found for this application", true);
     const basics = resumeDataSchema.shape.basics.parse(prof.resumeData.basics);
     const fullResume = resumeDataSchema.safeParse(prof.resumeData);
     const resume: ResumeData = fullResume.success
@@ -792,7 +872,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     personal = [basics.fullName, basics.email];
     const autoLog: AutomationLog = (event, data) => {
       log.info({ event, ...data }, "automation");
-      if (event.endsWith(".fields_found") || event === "agent.step") timeline.step("PAGE", { label: "Application form" });
+      if (event.endsWith(".fields_found") || event === "agent.step") {
+        timeline.step("PAGE", { label: "Application form" });
+        // A new page: what the last one holds is saved.
+        void checkpoint();
+      }
     };
 
     prior = await loadPrepared(d.db, app.userId, id, readKeyring()).catch((e: unknown) => {
@@ -800,6 +884,18 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       return null;
     });
     capture = createPreparedCapture(prior?.answers);
+    /** Parked earlier and opened again, as against a checkpoint of a run that was lost. */
+    const reopened = prior !== null && !prior.checkpoint;
+    const [queued] = await d.db
+      .select({ actor: applicationEvents.actor })
+      .from(applicationEvents)
+      .where(and(eq(applicationEvents.applicationId, id), eq(applicationEvents.toStatus, "QUEUED")))
+      .orderBy(desc(applicationEvents.createdAt))
+      .limit(1);
+    /** The user tapped to open or retry this one, so they are probably here. */
+    const openedByUser = attempt > 0 && queued?.actor === "USER";
+    // "I agree" given while no form was open: this run's only, gone once read.
+    let grant = await takeConsentGrant(d.db, app.userId, id, attempt, readKeyring()).catch(() => null);
     /** Who wrote each replayed answer, by report label. */
     const replayed = new Map<string, PreparedOrigin>();
 
@@ -926,6 +1022,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         const reported = origin ? relabelReplayed(entry, origin) : entry;
         report.add(reported);
         timeline.field(reported);
+        checkpointSoon();
       },
       prepared: (question) => {
         const hit = findPrepared(question, prior?.answers ?? []);
@@ -995,7 +1092,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           gateNotes = auto.reasons;
           // Only the user can finish this and nobody is here: park it now rather than hold a runner. Not for a run the
           // user opened themselves, and not without a key (the filled form would simply be lost).
-          if (auto.parkable && !everAwaited && !prior && !app.fastLane && readKeyring()) {
+          if (auto.parkable && !everAwaited && !reopened && !app.fastLane && readKeyring()) {
             await report.flush();
             if (await park(page, step.reason, false)) {
               outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
@@ -1042,7 +1139,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
       // Overnight nobody is there: park the form now and let the next one run (domain/overnight.ts). With something to
       // look for in the inbox, only once that has found nothing.
-      const attended = userAwaited || app.fastLane || (prior !== null && !app.overnightHold);
+      const attended = userAwaited || app.fastLane || grant !== null || (reopened && !app.autoReturn && !app.overnightHold);
       const parksNow = async () => parksAtHandoff(await getOvernightSettings(d.db, app.userId), d.now?.() ?? new Date(), attended);
       if (!mailAsk && (await parksNow())) {
         await report.flush();
@@ -1059,6 +1156,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           .then((fields) => report.options(fields))
           .catch(() => ac.signal.throwIfAborted());
       }
+      await checkpoint();
       await report.flush();
       // Only of a form: a login or CAPTCHA page has nothing worth keeping.
       const handoffShot = step.reason === "FINAL_REVIEW" || step.reason === "UNKNOWN_FIELD" ? await untilAborted(timeline.snapshot(page), ac.signal) : null;
@@ -1081,13 +1179,26 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       userActed = false;
       timeline.step("WAITING_FOR_YOU", { label: step.reason, counts: tallyEntries(report.entries()), snapshotKey: handoffShot });
       everAwaited = true;
-      const tellUser = () => notify(
-        step.reason === "FINAL_REVIEW" ? readyMessage(pushRef, app.fastLane)
-        : isWorkdayFinishDetail(step.detail) ? finishWorkdayMessage(pushRef)
-        : needsYouMessage(pushRef, step.reason === "UNKNOWN_FIELD" && answerableHere(report.entries())),
-      );
-      // With the inbox looking, the phone is only told if it finds nothing.
-      if (!mailAsk) tellUser();
+      const tellUser = async () => {
+        told = true;
+        if (step.reason === "FINAL_REVIEW" && app.autoReturn) {
+          // One "Ready to submit" per application, however often it comes back.
+          const first = await d.db
+            .update(applications)
+            .set({ readyPushedAt: new Date() })
+            .where(and(eq(applications.id, id), isNull(applications.readyPushedAt)))
+            .returning({ id: applications.id })
+            .catch(() => []);
+          if (first.length === 0) return;
+        }
+        notify(
+          step.reason === "FINAL_REVIEW" ? readyMessage(pushRef, app.fastLane)
+          : isWorkdayFinishDetail(step.detail) ? finishWorkdayMessage(pushRef)
+          : needsYouMessage(pushRef, step.reason === "UNKNOWN_FIELD" && answerableHere(report.entries())),
+        );
+      };
+      // With the inbox looking, the phone is only told if it finds nothing; with a box agreed to, only if it stays.
+      if (!mailAsk && !grant) await tellUser();
       if (d.push) {
         void pushHandoffGroup({ db: d.db, redis: d.redis, push: d.push, keyring: readKeyring(), userId: app.userId, applicationId: id })
           .catch(() => log.warn("handoff group push failed"));
@@ -1161,6 +1272,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           ac.signal,
         );
         if (result === "FILLED") formChanged = true;
+        if (result === "FILLED") await checkpoint();
         // An answer can switch a greyed-out button on: look again.
         if (result === "FILLED" && noButton && submitAts) {
           const now = await untilAborted(checkSubmitButton({ page, ats: submitAts, signal: ac.signal, log: autoLog }), ac.signal);
@@ -1226,7 +1338,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
       swapCursor = startId;
 
-      const parkAfterMs = (await getParkAfterMinutes(d.db, app.userId)) * 60_000;
+      const hold = await getHoldSettings(d.db, app.userId);
       activeAt = Date.now();
       formSeen = undefined;
       const rechecks = startRechecks(page);
@@ -1248,17 +1360,39 @@ export async function processApplicationRun(job: Job, token: string | undefined,
                 .catch(() => log.warn("could not record that the inbox found nothing"));
               activeAt = Date.now();
               parkAfterLook = await parksNow();
-              if (!parkAfterLook) tellUser();
+              if (!parkAfterLook) await tellUser();
             },
           })
         : null;
       const watch = inboxWatch;
-      const release = slotReleaser({
-        deps: d, applicationId: id, afterMinutes: await getFreeSlotAfterMinutes(d.db, app.userId),
-        formActiveAt: () => activeAt, submitPressed: () => pressedSubmit,
-        look: () => untilAborted(rechecks.now(), ac.signal), park: () => park(page, step.reason, true), log,
-      });
-      const res = await untilAborted(
+      // The box the user agreed to while it was closed: ticked only if its wording is the same, to the letter.
+      let consented = false;
+      if (grant) {
+        const given = grant;
+        const entry = report.entries().find((e) => e.label === given.label);
+        if (entry && step.fillField && consentTick(entry, report.entries())?.wording === given.wording) {
+          grant = null;
+          await onFillField({ kind: "FILL_FIELD", label: entry.label, fieldKind: "checkbox", values: [CONSENT_VALUE], attempt, actor: "USER", userId: app.userId, at: new Date().toISOString() });
+          consented = step.reason === "UNKNOWN_FIELD" && neededLabels(report.entries()).length === 0;
+        }
+      }
+      if (!mailAsk && !consented && !told) await tellUser();
+      const waitStartedAt = Date.now();
+      let cannotPark = false;
+      /** The one rule for giving the browser up (domain/hold-policy.ts). */
+      const holdOver = async () => {
+        const [control, viewer] = await Promise.all([d.redis.get(controlInputKey(id)), d.redis.get(viewerKey(id))]);
+        if (control !== null) hadControl = true;
+        return shouldPark({
+          now: Date.now(), waitStartedAt, activeAt: Math.max(activeAt, Number(control) || 0),
+          viewerSeenAt: viewer === null ? null : Number(viewer), busy: watch?.searching() === true,
+          attended: app.fastLane || openedByUser,
+          // Without the key nothing typed could be kept, so the form stays open as long as presence would hold it.
+          keepOpenSeconds: readKeyring() ? hold.keepOpenSeconds : hold.parkAfterMinutes * 60,
+          parkAfterMinutes: hold.parkAfterMinutes, ...(d.holdSecondMs !== undefined ? { secondMs: d.holdSecondMs } : {}),
+        });
+      };
+      const res = consented ? "RESOLVED" : await untilAborted(
         waitForHuman({
           readSignals: async (lastId, blockMs) => {
             const read = await readSignals(blocking, lastId, blockMs);
@@ -1280,14 +1414,18 @@ export async function processApplicationRun(job: Job, token: string | undefined,
                 },
               }
             : {}),
-          idle: { ms: parkAfterMs, lastActivityAt: () => (watch?.searching() ? Date.now() : activeAt) },
           ...(watch ? { mail: () => watch.found() } : {}),
           release: async () => {
             if (d.drain?.draining() && drainAction("AWAITING_HUMAN") === "PARK") return parkForRestart(page, step.reason, true);
-            // The look is bounded; a slot is not freed in the middle of it.
+            // The look is bounded; a form is not parked in the middle of it.
             if (watch?.searching()) return false;
             if (parkAfterLook) return park(page, step.reason, userAwaited || mailUsed);
-            return release ? release() : false;
+            if (cannotPark || pressedSubmit || !(await holdOver())) return false;
+            // One fresh look, so typing since the last read counts.
+            await rechecks.now();
+            if (!(await holdOver())) return false;
+            cannotPark = !(await park(page, step.reason, userAwaited || userActed || formChanged || changedBefore || hadControl));
+            return !cannotPark;
           },
           isResolved: step.isResolved, page, attempt, timeoutMs: d.env.HUMAN_WAIT_TIMEOUT_MS, signal: ac.signal, startId,
         }),
@@ -1296,6 +1434,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         rechecks.stop();
         watch?.stop();
       });
+      if (consented) {
+        rechecks.stop();
+        watch?.stop();
+      }
       if (res === "CANCEL") abortWith("CANCELLED", "Cancelled by user");
       ac.signal.throwIfAborted();
       if (res === "SUBMITTED") {
@@ -1368,38 +1510,60 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       // An earlier attempt's press counts too; unreadable means "do not retry".
       pressedSubmit = await getAutoSubmitAttempt(d.db, id).then((a) => a !== null, () => true);
     }
-    // An error never costs the user a form they worked on: it is kept as prepared, unless Submit may have been pressed.
-    if (thrown !== undefined && outcome.to === "FAILED" && outcome.code !== "CANCELLED") {
+    await settleCheckpoints();
+    // "Never lose" (domain/recovery.ts): a lost run starts again from its checkpoint, then is kept as prepared. It never
+    // ends as a plain failure with the work thrown away, and none of this applies once Submit may have been pressed.
+    const final = thrown instanceof RunAbort && thrown.final;
+    // A group's test whose form cannot be worked: said at once, and not tried again for the same result.
+    let testFailed = false;
+    if (testTurn && outcome.to === "FAILED" && canaryResultAtEnd({ submitted: false, code: outcome.code, reason: outcome.reason }) === "failed") {
+      testFailed = true;
+      await judge("failed");
+    }
+    if (thrown !== undefined && outcome.to === "FAILED" && outcome.code !== "CANCELLED" && !endedOutside && !final) {
       await report.learn();
       const worked = userAwaited || changedBefore || formChanged || prior?.humanTouched === true;
       if (worked && waitingFor) await keepAnswers(waitingFor);
       const filled = report.entries().some((e) => e.outcome === "FILLED" || e.outcome === "AI_FILLED" || e.outcome === "AI_DRAFT");
+      const cls = classifyRunFailure(outcome.code, outcome.reason);
       // A network blip before anyone was involved is still just tried again.
-      const retried = classifyRunFailure(outcome.code, outcome.reason).transient && !everAwaited && autoRetries < MAX_AUTO_RETRIES && !ac.signal.aborted;
-      if (
-        !pressedSubmit && !retried && !drainRequeue && outcome.code !== "PREPARED" && outcome.code !== "HUMAN_TIMEOUT" &&
-        ((worked && (filled || prior !== null)) || (thrown instanceof HandoffCapError && filled))
-      ) {
-        const notes = gateNotes;
-        gateNotes = ["ApplyOS hit a problem, so your form was saved"];
-        // Already prepared on an earlier park, and never on a page this time: that row still holds the answers.
-        if (await park(undefined, waitingFor ?? "UNKNOWN_FIELD", worked)) {
-          log.warn({ code: outcome.code }, "run failed; kept as prepared");
-          outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
-        } else {
-          gateNotes = notes;
+      const retried = cls.transient && !everAwaited && autoRetries < MAX_AUTO_RETRIES && !ac.signal.aborted;
+      if (!pressedSubmit && !retried && !drainRequeue && outcome.code !== "PREPARED" && outcome.code !== "HUMAN_TIMEOUT") {
+        // The user had the controls on the page to review: they may have pressed the site's own button.
+        const maybePressed = waitingFor === "FINAL_REVIEW" && (hadControl || formChanged);
+        // Out of network or runner retries already: not started yet again.
+        const spent = cls.transient && !everAwaited;
+        // A run that was waiting for the user has nothing to do until they come: it is kept, not started again.
+        const startAgain =
+          RECOVERABLE.has(outcome.code) && !(thrown instanceof HandoffCapError) && current === "RUNNING" && !maybePressed && !spent && !testFailed;
+        const keep = RECOVERABLE.has(outcome.code) && !spent && (startAgain || current === "AWAITING_HUMAN" || testFailed);
+        const again = startAgain ? await recoveryDelayMs(d.db, id).catch(() => null) : null;
+        if (again && (await d.redis.exists(cancelRequestKey(id, attempt))) === 0) {
+          await checkpoint();
+          requeue = { note: recoveryNote(again.n), metadata: { recovery: outcome.code }, payload, delayMs: again.delayMs };
+        } else if (keep || maybePressed || ((worked || thrown instanceof HandoffCapError) && (filled || prior !== null))) {
+          const notes = gateNotes;
+          gateNotes = [maybePressed ? MAYBE_PRESSED_NOTE : KEPT_NOTE];
+          // Already prepared on an earlier park, and never on a page this time: that row still holds the answers.
+          if (await park(undefined, waitingFor ?? "UNKNOWN_FIELD", worked || maybePressed)) {
+            log.warn({ code: outcome.code }, "run failed; kept as prepared");
+            outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
+          } else {
+            gateNotes = notes;
+          }
         }
       }
     }
-    if (outcome.to === "FAILED") {
+    if (outcome.to === "FAILED" && !requeue) {
       const cls = classifyRunFailure(outcome.code, outcome.reason);
       const tries = autoRetries + 1;
       const canRetry = cls.transient && !everAwaited && !pressedSubmit && autoRetries < MAX_AUTO_RETRIES && !ac.signal.aborted;
-      const restart = drainRequeue && outcome.code === "WORKER_SHUTDOWN" && !everAwaited && !pressedSubmit;
+      const restart = drainRequeue && outcome.code === "WORKER_SHUTDOWN" && !pressedSubmit && (!everAwaited || readKeyring() !== null);
       // A cancel the watcher has not seen yet must not be undone by an automatic re-queue.
       if ((canRetry || restart) && (await d.redis.exists(cancelRequestKey(id, attempt))) === 1) {
         outcome = { to: "FAILED", code: "CANCELLED", reason: "Cancelled by user" };
       } else if (restart) {
+        await checkpoint();
         const note = "Paused for an update; queued again automatically";
         requeue = { note, metadata: { event: "WORKER_RESTART_REQUEUED" }, payload: { ...payload, restartRequeued: true }, delayMs: RESTART_REQUEUE_DELAY_MS };
         outcome = { to: "FAILED", code: "WORKER_SHUTDOWN", reason: note };
@@ -1441,6 +1605,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         });
       }
       recorded = true;
+      if (outcome.to === "FAILED" && outcome.code === "CANCELLED") {
+        await d.db.delete(preparedApplications).where(and(eq(preparedApplications.applicationId, id), eq(preparedApplications.checkpoint, true)));
+      }
     } catch (e) {
       requeue = undefined;
       // Already moved on (cancelled by the web app, failed by the reaper): that record stands.
@@ -1460,8 +1627,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         return 0;
       });
       // Waited on: say this one is ready, and open it. Others get the count. A restart sends one push per user instead.
-      if (!drainParked && app.fastLane && parkedForReview) notify(readyMessage(pushRef, true));
-      else if (!drainParked && ready > 0) notify(preparedMessage(ready));
+      // Told at the handoff already: parking it is not news.
+      if (!drainParked && !told && app.fastLane && parkedForReview) notify(readyMessage(pushRef, true));
+      else if (!drainParked && !told && ready > 0) notify(preparedMessage(ready));
+      if (recorded) await absorbAnswers();
     }
     clearInterval(heartbeat);
     await d.redis.del(heartbeatKey(id)).catch((e: unknown) => log.warn({ err: e }, "could not clear the heartbeat"));
@@ -1482,6 +1651,16 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         log.warn({ ...requeue.metadata, delayMs: requeue.delayMs }, "run re-queued");
       } catch (e) {
         log.error({ err: e }, "could not finish re-queueing; the reaper or the user retry will pick it up");
+      }
+    }
+    // Answered while it was closing: straight back, under the same job.
+    if (recorded && outcome.to === "FAILED" && outcome.code === "PREPARED" && !d.drain?.draining()) {
+      const back = await maybeReturn(d.db, app.userId, id, readKeyring()).catch(() => null);
+      if (back) {
+        await job.updateData({ applicationId: id, attempt: back.attemptCount, autoRetries: 0 });
+        await job.moveToDelayed(Date.now(), token);
+        delayRun = true;
+        publish({ id, status: "QUEUED", attemptCount: back.attemptCount });
       }
     }
     joined?.leave(

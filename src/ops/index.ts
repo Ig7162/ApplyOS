@@ -91,7 +91,7 @@ async function main() {
       recoverStuckRuns(
         {
           db, redis, docker: runners, workerHostId: opsEnv.WORKER_HOST_ID, log: logger,
-          enqueue: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
+          enqueue: async (id, attempt, delayMs) => void (await enqueueApplicationRun(runQueue, db, id, attempt, delayMs)),
         },
         STUCK_RUN_MS,
       ),

@@ -6,27 +6,34 @@ import { applications, jobPostings, notifications, preparedApplications, userSet
 import { type HumanReason } from "@/domain/application-transition";
 import {
   DEFAULT_PARK_AFTER_MINUTES,
-  parkAfterSchema,
   PREPARED_RETENTION_DAYS,
   preparedTitle,
   replayMayAutoSubmit,
   type PreparedAnswer,
 } from "@/domain/prepared";
+import { keepOpenSchema, keepOpenSeconds } from "@/domain/hold-policy";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { decryptPrepared, encryptPrepared } from "@/lib/prepared-crypto";
 
-export async function getParkAfterMinutes(db: Db, userId: string): Promise<number> {
-  const [row] = await db.select({ m: userSettings.parkAfterMinutes }).from(userSettings).where(eq(userSettings.userId, userId)).limit(1);
-  return row?.m ?? DEFAULT_PARK_AFTER_MINUTES;
+/** "How long to keep a form open for me", and the longest presence alone holds it. */
+export async function getHoldSettings(db: Db, userId: string): Promise<{ keepOpenSeconds: number; parkAfterMinutes: number }> {
+  const [row] = await db
+    .select({ keepOpenSeconds: userSettings.keepOpenSeconds, parkAfterMinutes: userSettings.parkAfterMinutes, freeSlotAfterMinutes: userSettings.freeSlotAfterMinutes })
+    .from(userSettings)
+    .where(eq(userSettings.userId, userId))
+    .limit(1);
+  return { keepOpenSeconds: keepOpenSeconds(row), parkAfterMinutes: row?.parkAfterMinutes ?? DEFAULT_PARK_AFTER_MINUTES };
 }
 
-export async function setParkAfterMinutes(db: Db, userId: string, raw: unknown): Promise<number> {
-  const parkAfterMinutes = parkAfterSchema.parse(raw);
+export async function setKeepOpenSeconds(db: Db, userId: string, raw: unknown): Promise<number> {
+  const value = keepOpenSchema.parse(raw);
+  // Presence may hold a form at least as long as the chosen time.
+  const parkAfterMinutes = Math.max(DEFAULT_PARK_AFTER_MINUTES, Math.ceil(value / 60));
   await db
     .insert(userSettings)
-    .values({ userId, parkAfterMinutes })
-    .onConflictDoUpdate({ target: userSettings.userId, set: { parkAfterMinutes, updatedAt: new Date() } });
-  return parkAfterMinutes;
+    .values({ userId, keepOpenSeconds: value, parkAfterMinutes })
+    .onConflictDoUpdate({ target: userSettings.userId, set: { keepOpenSeconds: value, parkAfterMinutes, updatedAt: new Date() } });
+  return value;
 }
 
 export interface SavePrepared {
@@ -39,9 +46,12 @@ export interface SavePrepared {
   reason: HumanReason;
   humanTouched: boolean;
   tailoredResumeId: string | null;
+  /** Saved mid-run against a crash, not a park. */
+  checkpoint?: boolean;
 }
 
 export interface PriorPrepared {
+  checkpoint: boolean;
   answers: PreparedAnswer[];
   humanTouched: boolean;
   autoEligible: boolean;
@@ -63,6 +73,7 @@ export async function savePrepared(db: Db, p: SavePrepared, keyring: EeoKeyring 
   const humanTouched = p.humanTouched || (before?.humanTouched ?? false);
   const row = {
     ...rest,
+    checkpoint: p.checkpoint ?? false,
     answers: keyring && answers.length > 0 ? encryptPrepared(answers, { userId, applicationId }, keyring) : null,
     humanTouched,
     autoEligible: (before?.autoEligible ?? true) && replayMayAutoSubmit({ humanTouched, answers, notes: p.notes }),
@@ -86,6 +97,7 @@ export async function loadPrepared(db: Db, userId: string, applicationId: string
     answers: decryptPrepared(row.answers, { userId, applicationId }, keyring) ?? [],
     humanTouched: row.humanTouched,
     autoEligible: row.autoEligible,
+    checkpoint: row.checkpoint,
   };
 }
 

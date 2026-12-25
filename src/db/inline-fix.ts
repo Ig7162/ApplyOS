@@ -1,9 +1,11 @@
 /** Inline fixes on a PREPARED application: the answer is saved for "Open & finish". Scoped by `userId`. */
 import { and, eq, max } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
+import { saveConsentGrant } from "@/db/consent-grants";
 import { getRunReport, saveRunReport } from "@/db/run-reports";
 import { insertRunSteps } from "@/db/run-timeline";
 import { applications, preparedApplications, runSteps } from "@/db/schema";
+import { consentTick } from "@/domain/ask-flow";
 import { reportEntry } from "@/domain/fill-report";
 import { normalizeLabel } from "@/domain/form-field-mapping";
 import { answerFix, checkFixValues } from "@/domain/inline-fix";
@@ -75,5 +77,43 @@ export async function savePreparedFix(
       label: sanitizeStepLabel(entry.label) ?? null, counts: tallyEntries(next), acted: true, snapshotKey: null,
     }]);
     return { ok: true, label: entry.label, kind: entry.kind, values, options: entry.options };
+  });
+}
+
+/**
+ * "I agree - tick this box" on a prepared application (no form open): a one-time grant for the next run, and the report
+ * shows the box as answered. `wording` must be exactly what the report holds. Nothing else is stored or learned.
+ */
+export async function savePreparedConsent(
+  db: Db,
+  userId: string,
+  applicationId: string,
+  input: { label: string; wording: string; at: string },
+  keyring: EeoKeyring | null,
+): Promise<PreparedFix> {
+  if (!keyring) return { ok: false, reason: "no_key" };
+  return db.transaction(async (tx): Promise<PreparedFix> => {
+    const [app] = await tx
+      .select({ attempt: applications.attemptCount })
+      .from(applications)
+      .where(and(eq(applications.id, applicationId), eq(applications.userId, userId), eq(applications.status, "FAILED"), eq(applications.failureCode, "PREPARED")))
+      .for("update");
+    const mine = and(eq(preparedApplications.applicationId, applicationId), eq(preparedApplications.userId, userId));
+    const [row] = await tx.select().from(preparedApplications).where(mine);
+    const report = app && row ? await getRunReport(tx, userId, applicationId, keyring) : null;
+    if (!app || !row || !report?.readable) return { ok: false, reason: "not_pending" };
+    const { needsYou, ai, filled, autoAck, skipped } = report.view;
+    const entries = [...needsYou, ...ai, ...filled, ...autoAck, ...skipped];
+    const entry = entries.find((e) => e.label === input.label);
+    const consent = entry ? consentTick(entry, entries) : null;
+    if (!entry || !consent || consent.wording !== input.wording) return { ok: false, reason: "not_pending" };
+    // For the next run of this application only.
+    await saveConsentGrant(tx, userId, applicationId, app.attempt + 1, { label: entry.label, wording: consent.wording }, keyring);
+    await tx.update(preparedApplications).set({ needs: row.needs.filter((n) => n !== entry.label), humanTouched: true, autoEligible: false, createdAt: new Date() }).where(mine);
+    const marked = reportEntry({
+      label: consent.wording, kind: entry.kind, required: entry.required, outcome: entry.outcome, source: entry.source, fix: { state: "SAVED", at: input.at },
+    });
+    await saveRunReport(tx, { userId, applicationId, attempt: app.attempt, entries: entries.map((e) => (e === entry ? marked : e)) }, keyring);
+    return { ok: true, label: entry.label, kind: entry.kind, values: [], options: undefined };
   });
 }

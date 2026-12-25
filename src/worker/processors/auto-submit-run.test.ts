@@ -18,6 +18,7 @@ import { reportEntry } from "@/domain/fill-report";
 import { LocalDiskStorage, signStorageKey, storageKeyOwner, verifyStorageToken } from "@/lib/storage";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import type { AiRuntime } from "../ai/session";
+import { confirmationShown } from "../automation/greenhouse-filler";
 import type { FormFiller, LocatorLike, PageLike, StepResult } from "../automation/types";
 import type { DockerClient, ManagedContainer } from "../docker/client";
 import { loadWorkerEnv } from "../env";
@@ -69,13 +70,19 @@ const docker: DockerClient = {
   listManaged: async (): Promise<ManagedContainer[]> => [],
 };
 
-type AfterClick = "confirm" | "captcha" | "nothing";
+/** "swap…": the one click replaces the page, so it and the reads right after it lose their context. */
+type AfterClick = "confirm" | "captcha" | "nothing" | "swap-confirm" | "swap-nothing";
+const LOST = "Execution context was destroyed, most likely because of a navigation";
 
 function fakePage(after: AfterClick) {
-  const state = { clicks: 0 };
+  const state = { clicks: 0, lost: 0 };
   const page = {
     url: () => (state.clicks > 0 && after === "confirm" ? "https://job-boards.greenhouse.io/acme/jobs/1/confirmation" : "https://job-boards.greenhouse.io/acme/jobs/1"),
-    content: async () => "<form></form>",
+    content: async () => {
+      if (state.lost > 0 && state.lost-- > 0) throw new Error(LOST);
+      return state.clicks > 0 && after === "swap-confirm" ? "Thank you for applying" : "<form></form>";
+    },
+    waitForLoadState: async () => {},
     evaluate: async (fn: { name: string }) => (fn.name === "hasValidationErrors" ? false : fn.name === "visibleChallenge" ? true : fn.name === "scanSubmitButtons" ? SUBMIT_SCAN : undefined),
     screenshot: async () => Buffer.from("jpeg"),
     locator: (selector: string) => {
@@ -84,14 +91,20 @@ function fakePage(after: AfterClick) {
       return {
         count: async () => (captcha ? 1 : 0),
         nth: () => ({ allTextContents: async () => [], getAttribute: async () => null }),
-        click: async () => void (submit ? (state.clicks += 1) : 0),
+        click: async () => {
+          if (!submit) return;
+          state.clicks += 1;
+          if (!after.startsWith("swap")) return;
+          state.lost = 2;
+          throw new Error(LOST);
+        },
       } as unknown as LocatorLike;
     },
   } as unknown as PageLike;
   return { page, state };
 }
 
-const confirmed = async (p: PageLike) => p.url().endsWith("/confirmation");
+const confirmed = async (p: PageLike) => p.url().endsWith("/confirmation") || (await confirmationShown(p));
 
 const filler: FormFiller = {
   matches: () => true,
@@ -169,6 +182,16 @@ describe("a run at the page to review", () => {
     expect(r.after).toMatchObject({ status: "FAILED", failureCode: "SUBMIT_UNKNOWN", failureReason: SUBMIT_UNKNOWN_MESSAGE });
   });
 
+  it("a page lost to the one click is waited for, not clicked again", async () => {
+    const done = await run("swap-confirm");
+    expect(done.clicks).toBe(1);
+    expect(done.after.status).toBe("SUBMITTED");
+    const unsure = await run("swap-nothing");
+    expect(unsure.clicks).toBe(1);
+    expect(handoffMessage(unsure.events)).toMatch(/Tried to submit automatically/);
+    expect(unsure.after).toMatchObject({ status: "FAILED", failureCode: "SUBMIT_UNKNOWN" });
+  });
+
   it("does not submit over a tailored resume it cannot vouch for", async () => {
     const tailored = { name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("t") };
     // No approved row can be read for it, so it is held (fail closed) and parked for the user.
@@ -229,12 +252,12 @@ describe("after a crash", () => {
     expect(await load(unknown.app.id)).toMatchObject({ status: "FAILED", failureCode: "SUBMIT_UNKNOWN" });
     expect(await load(done.app.id)).toMatchObject({ status: "SUBMITTED" });
     expect(deps.enqueue).toHaveBeenCalledTimes(1);
-    expect(deps.enqueue).toHaveBeenCalledWith(safe.app.id, 1);
+    expect(deps.enqueue).toHaveBeenCalledWith(safe.app.id, 1, 15_000);
   });
 
   it("decides the same, also after a first re-queue or while awaiting a human", () => {
     const apps = [{ id: "a", status: "RUNNING" as const, attemptCount: 0 }, { id: "b", status: "AWAITING_HUMAN" as const, attemptCount: 0 }];
-    expect(decideStartupRecovery([], apps, new Set(), new Map([["a", false], ["b", false]])).map((x) => x.kind)).toEqual(["FAIL", "FAIL"]);
+    expect(decideStartupRecovery([], apps, new Map(), new Map([["a", false], ["b", false]])).map((x) => x.kind)).toEqual(["FAIL", "FAIL"]);
   });
 
   it("the reaper marks it unknown (or submitted) and never re-queues it", async () => {

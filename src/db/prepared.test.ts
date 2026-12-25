@@ -7,8 +7,8 @@ import { applications, jobPostings, jobSources, preparedApplications } from "@/d
 import { parseEeoKey } from "@/lib/eeo-crypto";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import {
-  announcePrepared, discardPrepared, expirePreparedAnswers, getParkAfterMinutes, listPrepared, loadPrepared, resumePrepared, savePrepared,
-  setParkAfterMinutes, type SavePrepared,
+  announcePrepared, discardPrepared, expirePreparedAnswers, getHoldSettings, listPrepared, loadPrepared, resumePrepared, savePrepared,
+  setKeepOpenSeconds, type SavePrepared,
 } from "./prepared";
 
 let ctx: Awaited<ReturnType<typeof createTestDb>>;
@@ -114,13 +114,13 @@ describe("the alert", () => {
   });
 });
 
-describe("park after", () => {
-  it("defaults to 10 minutes and accepts 2 to 60", async () => {
+describe("how long a form is kept open", () => {
+  it("defaults to 45 seconds and accepts 30 seconds to an hour", async () => {
     const { user } = await seedApplication(db);
-    expect(await getParkAfterMinutes(db, user.id)).toBe(10);
-    expect(await setParkAfterMinutes(db, user.id, "25")).toBe(25);
-    await expect(setParkAfterMinutes(db, user.id, 1)).rejects.toThrow();
-    await expect(setParkAfterMinutes(db, user.id, 61)).rejects.toThrow();
-    expect(await getParkAfterMinutes(db, user.id)).toBe(25);
+    expect(await getHoldSettings(db, user.id)).toEqual({ keepOpenSeconds: 45, parkAfterMinutes: 10 });
+    await setKeepOpenSeconds(db, user.id, "1800");
+    expect(await getHoldSettings(db, user.id)).toEqual({ keepOpenSeconds: 1800, parkAfterMinutes: 30 });
+    await expect(setKeepOpenSeconds(db, user.id, 10)).rejects.toThrow();
+    await expect(setKeepOpenSeconds(db, user.id, 4000)).rejects.toThrow();
   });
 });

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
-import { savePreparedFix } from "@/db/inline-fix";
+import { savePreparedConsent, savePreparedFix } from "@/db/inline-fix";
 import { saveLearnedAnswers } from "@/db/learned-answers";
 import { getRunReport } from "@/db/run-reports";
 import { CONSENT_VALUE, consentTick } from "@/domain/ask-flow";
@@ -15,6 +15,7 @@ import { learnedKindSchema } from "@/domain/learned-answers";
 import { getRedis } from "@/lib/queue-server";
 import { controlInputRecent } from "@/lib/redis";
 import { reportKeyring } from "@/lib/report-keyring";
+import { returnAnswered } from "@/lib/return-answered";
 import { verifySession } from "@/lib/session";
 import { sendRunSignal } from "@/queue/enqueue";
 
@@ -54,6 +55,8 @@ export async function submitInlineFixAction(applicationId: string, label: string
         { label: saved.label, labelKey: normalizeLabel(saved.label), kind: kind.data, values: saved.values, ...(saved.options ? { optionsSeen: saved.options } : {}) },
       ]);
     }
+    // That may have been the last open question: then it carries on by itself.
+    await returnAnswered(userId);
     revalidatePath(`/applications/${id}/live`);
     revalidatePath("/review");
     return { ok: true, saved: true, at };
@@ -76,8 +79,9 @@ export async function submitInlineFixAction(applicationId: string, label: string
 }
 
 /**
- * "I agree - tick this box", for ONE lone consent box of this waiting run (domain/ask-flow.ts). `wording` is what the
- * user was shown and must be exactly the report's. Never saved for a prepared application, learned or reused.
+ * "I agree - tick this box", for ONE lone consent box (domain/ask-flow.ts). `wording` is what the user was shown and
+ * must be exactly the report's. A waiting run ticks it now; a prepared application keeps it for its very next run only
+ * (db/consent-grants.ts). Never learned or reused.
  */
 export async function tickConsentAction(applicationId: string, label: string, wording: string): Promise<InlineFixResult> {
   const { userId } = await verifySession();
@@ -87,6 +91,15 @@ export async function tickConsentAction(applicationId: string, label: string, wo
   const id = input.data.applicationId;
   const app = await getOwnedLiveSummary(db, userId, id);
   if (!app) return { ok: false, error: "Not found." };
+  if (app.status === "FAILED" && app.failureCode === "PREPARED") {
+    const at = new Date().toISOString();
+    const saved = await savePreparedConsent(db, userId, id, { label: input.data.label, wording: input.data.wording, at }, reportKeyring());
+    if (!saved.ok) return { ok: false, error: saved.reason === "no_key" ? "Answers can't be saved without the encryption key." : GONE };
+    await returnAnswered(userId);
+    revalidatePath(`/applications/${id}/live`);
+    revalidatePath("/review");
+    return { ok: true, saved: true, at };
+  }
   if (app.status !== "AWAITING_HUMAN") return { ok: false, error: GONE };
   const report = await getRunReport(db, userId, id, reportKeyring());
   if (!report?.readable) return { ok: false, error: GONE };
@@ -111,5 +124,6 @@ export async function getInlineFixStateAction(applicationId: string, label: stri
   if (!report?.readable) return "PENDING";
   const { needsYou, ai, filled, skipped } = report.view;
   const mark = [...needsYou, ...ai, ...filled, ...skipped].find((e) => e.label === label && e.fix?.at === at)?.fix;
-  return mark && mark.state !== "SAVED" ? mark.state : "PENDING";
+  // SAVED: the run had closed by then, and the answer is kept for the next one.
+  return mark ? (mark.state === "SAVED" ? "FILLED" : mark.state) : "PENDING";
 }

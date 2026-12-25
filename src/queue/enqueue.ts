@@ -5,7 +5,7 @@ import { applications } from "@/db/schema";
 import type { Db } from "@/db/application-transitions";
 import { estimateByUrl } from "@/db/closing-soon";
 import { speedForApplications } from "@/db/outcomes";
-import { runPriority } from "@/domain/fast-lane";
+import { queuePriority } from "@/domain/fast-lane";
 import { signalsStreamKey } from "@/lib/redis";
 import { QUEUE_APPLICATION_RUN, QUEUE_JOB_FEED, QUEUE_JOB_SYNC, QUEUE_OUTREACH_SEND, QUEUE_REFERRAL_DRAFT, QUEUE_RESUME_TAILOR, QUEUE_XRAY, BULLET_REWRITE_JOB, STARTUP_DISCOVERY_JOB } from "./names";
 import { applicationRunPayload, bulletRewritePayload, type BulletRewritePayload, jobSyncPayload, outreachSendPayload, referralDraftPayload, resumeTailorPayload, xrayPayload } from "./payloads";
@@ -24,14 +24,15 @@ export function createRunQueue(connection: Redis) {
  */
 export const RUN_JOB_ATTEMPTS = 5;
 export const RUN_JOB_BACKOFF_MS = 15_000;
-export async function enqueueApplicationRun(queue: Queue, db: Db, applicationId: string, attempt: number) {
+export async function enqueueApplicationRun(queue: Queue, db: Db, applicationId: string, attempt: number, delayMs = 0) {
   const payload = applicationRunPayload.parse({ applicationId, attempt });
-  const [app] = await db.select({ userId: applications.userId, fastLane: applications.fastLane, url: applications.jobUrlNormalized }).from(applications).where(eq(applications.id, applicationId));
+  const [app] = await db.select({ userId: applications.userId, fastLane: applications.fastLane, url: applications.jobUrlNormalized, returnUrgentUntil: applications.returnUrgentUntil }).from(applications).where(eq(applications.id, applicationId));
   const urgency = app && !app.fastLane ? (await estimateByUrl(db, [app.url], new Date())).get(app.url)?.urgency ?? null : null;
   const movesFast = app && !app.fastLane ? (await speedForApplications(db, app.userId, [applicationId])).get(applicationId)?.speed === "fast" : false;
   const job = await queue.add("run", payload, {
     jobId: applicationId,
-    priority: runPriority(app?.fastLane ?? false, urgency, movesFast),
+    priority: queuePriority({ fastLane: app?.fastLane ?? false, returnUrgentUntil: app?.returnUrgentUntil ?? null }, new Date(), urgency, movesFast),
+    ...(delayMs > 0 ? { delay: delayMs } : {}),
     attempts: RUN_JOB_ATTEMPTS,
     backoff: { type: "exponential", delay: RUN_JOB_BACKOFF_MS },
     removeOnComplete: true,

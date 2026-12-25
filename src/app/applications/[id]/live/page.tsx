@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { Presence } from "@/components/presence/presence";
+import { FINISHING } from "@/domain/ending";
 import { Suspense, type ReactNode } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { PhoneAsk } from "@/components/ask/phone-ask";
@@ -138,6 +140,8 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
       {needsNow ? (
         <Link href={`/applications/${app.id}/ask`} className="tap mb-2 inline-flex min-h-11 items-center text-sm text-link underline">Answer one question at a time</Link>
       ) : null}
+      <Presence applicationId={app.id} />
+      {app.autoReturn && (app.status === "QUEUED" || app.status === "RUNNING") ? <p role="status" className="mb-3 rounded-lg bg-inset p-3 text-sm">{FINISHING}</p> : null}
       {app.status === "QUEUED" ? <XrayQueuedNote userId={userId} applicationId={app.id} /> : null}
       {clearanceAsked ? <p role="alert" className="mb-3 rounded-lg bg-warn p-3 text-sm text-warn-ink">{CLEARANCE_WARNING}.</p> : null}
       <RunStepsProvider

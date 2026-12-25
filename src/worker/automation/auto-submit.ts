@@ -14,6 +14,7 @@ import {
 } from "./submit-actors";
 import type { AutomationLog, PageLike, SubmitTarget } from "./types";
 import { verifyForm } from "./verify-form";
+import { steadyRead } from "./steady-read";
 
 /**
  * The ONLY place a Submit button is pressed: when the user switched automatic submission on and every gate passes, or
@@ -86,15 +87,19 @@ export function hasValidationErrors(): boolean {
 
 /** For the "not submitted yet" note: true only when the page positively shows an error. */
 export async function showsErrors(page: PageLike): Promise<boolean> {
-  await page.evaluate(installNameShim, undefined);
-  await page.evaluate(installDom, undefined);
-  return (await page.evaluate(hasValidationErrors, undefined)) === true;
+  return steadyRead(page, async () => {
+    await page.evaluate(installNameShim, undefined);
+    await page.evaluate(installDom, undefined);
+    return (await page.evaluate(hasValidationErrors, undefined)) === true;
+  });
 }
 
 async function validationErrors(page: PageLike): Promise<boolean> {
-  await page.evaluate(installNameShim, undefined);
-  await page.evaluate(installDom, undefined);
-  return (await page.evaluate(hasValidationErrors, undefined)) !== false;
+  return steadyRead(page, async () => {
+    await page.evaluate(installNameShim, undefined);
+    await page.evaluate(installDom, undefined);
+    return (await page.evaluate(hasValidationErrors, undefined)) !== false;
+  });
 }
 
 async function readPage(d: Pick<AutoSubmitDeps, "page" | "target" | "signal" | "log">): Promise<{ gate: GatePage; fields: RecheckField[] }> {

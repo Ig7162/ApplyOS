@@ -31,7 +31,7 @@ describe("recoverStuckRuns", () => {
     } as unknown as RecoverDeps;
 
     expect(await recoverStuckRuns(deps, 5 * 60_000)).toBe(1);
-    expect(enqueue).toHaveBeenCalledWith(stuck.app.id, expect.any(Number));
+    expect(enqueue).toHaveBeenCalledWith(stuck.app.id, expect.any(Number), 15_000);
     const status = async (id: string) => (await t.db.select({ s: applications.status }).from(applications).where(eq(applications.id, id)))[0]?.s;
     expect(await status(stuck.app.id)).toBe("QUEUED");
     expect(await status(beating.app.id)).toBe("RUNNING");

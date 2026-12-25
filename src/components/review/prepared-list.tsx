@@ -6,6 +6,7 @@ import { ConfirmButton } from "@/components/ui/confirm-button";
 import { MoreList } from "@/components/ui/more-list";
 import type { PreparedItem } from "@/db/prepared";
 import { isSiteBlockedNotes } from "@/domain/block-page";
+import { ENDING_ORDER, ENDING_TITLES, preparedEnding } from "@/domain/ending";
 import { emptyParkReason } from "@/domain/stop-reason";
 import { formatWait } from "@/domain/wait-time";
 import { SummaryBox } from "./summary-box";
@@ -69,6 +70,7 @@ function needsLine(item: PreparedItem): string {
 export function PreparedDetails({ item, now }: { item: PreparedItem; now: Date }) {
   return (
     <div className="flex min-w-0 flex-col">
+      <span className="text-sm font-medium">{preparedEnding(item).sentence} {preparedEnding(item).action === "Open it when you're ready" ? "Open it when you're ready." : ""}</span>
       <span className={muted}>{needsLine(item)}</span>
       {item.notes.map((note) => (
         <span key={note} className="text-xs text-muted">{note}</span>
@@ -93,9 +95,14 @@ export function PreparedList({ items, now, prompts, defaultOpen }: {
   if (items.length === 0) return null;
   return (
     <SummaryBox title="Prepared" hint="Applications parked for you" count={items.length} defaultOpen={defaultOpen}>
+      {ENDING_ORDER.map((ending) => ({ ending, rows: items.filter((i) => preparedEnding(i).ending === ending) }))
+        .filter((g) => g.rows.length > 0)
+        .map((g) => (
+      <section key={g.ending}>
+      <h3 className="pt-3 text-xs font-medium text-muted">{ENDING_TITLES[g.ending]} ({g.rows.length})</h3>
       <MoreList
         className="flex flex-col divide-y divide-line"
-        items={items.map((item) => (
+        items={g.rows.map((item) => (
           <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
             <div className="flex min-w-0 flex-col">
               <span className="text-sm"><span className="font-medium">{item.company}</span> <span className="text-muted">{item.role}</span></span>
@@ -107,6 +114,8 @@ export function PreparedList({ items, now, prompts, defaultOpen }: {
           </li>
         ))}
       />
+      </section>
+        ))}
     </SummaryBox>
   );
 }

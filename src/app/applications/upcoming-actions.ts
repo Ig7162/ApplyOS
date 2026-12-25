@@ -9,6 +9,7 @@ import { learnableValues, type CapturedAnswer } from "@/domain/learned-answers";
 import { MAX_FORECAST } from "@/domain/question-forecast";
 import { reportKeyring } from "@/lib/report-keyring";
 import { verifySession } from "@/lib/session";
+import { returnAnswered } from "@/lib/return-answered";
 
 const inputSchema = z.object({
   applicationId: z.string().uuid(),
@@ -40,6 +41,7 @@ export async function saveUpcomingAnswersAction(formData: FormData): Promise<voi
   });
   if (captured.length === 0) return;
   await saveLearnedAnswers(db, userId, applicationId, captured);
+  await returnAnswered(userId);
   revalidatePath(`/applications/${applicationId}/live`);
   revalidatePath("/applications");
   revalidatePath("/review");

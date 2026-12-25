@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { returnAnswered } from "@/lib/return-answered";
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
@@ -80,7 +81,11 @@ export async function reviewCoverLetterAction(input: z.input<typeof reviewSchema
     ...(text === undefined ? {} : { text }), ...(confirm ? { confirm } : {}), ...(action ? { action } : {}),
   });
   if (!result.ok) return { error: REVIEW_ERRORS[result.reason] };
-  if (action === "approve") await deliver(userId, applicationId);
+  if (action === "approve") {
+    await deliver(userId, applicationId);
+    // A prepared application that was waiting for this letter carries on.
+    await returnAnswered(userId);
+  }
   // Autosaves don't revalidate: fresh props would fight the text being typed.
   if (action) revalidatePath(livePath(applicationId));
   const row = await getCoverLetter(db, userId, applicationId);

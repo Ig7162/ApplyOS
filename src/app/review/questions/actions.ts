@@ -9,6 +9,7 @@ import { saveLearnedAnswers } from "@/db/learned-answers";
 import { exactOptionIndex, learnableValues, MAX_LEARNED_OPTIONS_SEEN } from "@/domain/learned-answers";
 import { reportKeyring } from "@/lib/report-keyring";
 import { verifySession } from "@/lib/session";
+import { returnAnswered } from "@/lib/return-answered";
 
 const onlySchema = z.string().max(300).nullable();
 const valuesSchema = z.array(z.string().max(300)).max(20);
@@ -34,6 +35,7 @@ export async function saveTopAnswersAction(formData: FormData): Promise<void> {
     const optionsSeen = q.options.length > 0 ? { optionsSeen: q.options.slice(0, MAX_LEARNED_OPTIONS_SEEN) } : {};
     saved += await saveLearnedAnswers(db, userId, q.sourceApplicationId, [{ label: q.label, labelKey: q.labelKey, kind: q.kind, values, ...optionsSeen }]);
   }
+  await returnAnswered(userId);
   revalidatePath("/review");
   revalidatePath("/review/questions");
   redirect(`/review/questions?saved=${saved}`);

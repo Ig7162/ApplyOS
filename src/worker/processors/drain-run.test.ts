@@ -160,7 +160,7 @@ describe("draining the worker", () => {
     expect((await app(a.id)).failureCode).toBe("PREPARED");
   });
 
-  it("parks, not re-queues, a running run the user has already had", async () => {
+  it("queues a running run the user has already had again, so it carries on by itself", async () => {
     const { app: a } = await seedApplication(db);
     const { drain } = drainer();
     let resumed = false;
@@ -175,9 +175,9 @@ describe("draining the worker", () => {
     };
     const done = run(job(a.id), deps(filler, { drain }));
     await until(() => expect(resumed).toBe(true));
-    expect(await drain.drain()).toMatchObject({ parked: 1, requeued: 0 });
-    await done;
-    expect((await app(a.id)).failureCode).toBe("PREPARED");
+    expect(await drain.drain()).toMatchObject({ parked: 0, requeued: 1 });
+    await done.catch(() => {});
+    expect((await app(a.id)).status).toBe("QUEUED");
   });
 
   it("never parks or re-queues once Submit is on record: SUBMIT_UNKNOWN when time runs out", async () => {

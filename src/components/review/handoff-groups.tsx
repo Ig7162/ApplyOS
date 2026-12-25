@@ -28,7 +28,7 @@ interface Answered {
   rows: Row[];
 }
 
-const WORDS: Record<Outcome, string> = { PENDING: "Filling…", FILLED: "Filled ✓", SAVED: "Saved for Open & finish", FAILED: "Couldn't fill — open it" };
+const WORDS: Record<Outcome, string> = { PENDING: "Filling…", FILLED: "Filled ✓", SAVED: "Saved ✓", FAILED: "Couldn't fill — open it" };
 
 function GroupForm({ group, onAnswered }: { group: GroupView; onAnswered: (results: GroupMemberResult[]) => Promise<void> }) {
   const [values, setValues] = useState<string[]>([]);

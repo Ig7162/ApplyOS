@@ -2,6 +2,7 @@ import type { RecheckField } from "@/domain/fill-recheck";
 import { isEeoLabel } from "@/domain/form-field-mapping";
 import { installDom, type DomWindow } from "./generic/dom";
 import type { PageLike } from "./types";
+import { steadyRead } from "./steady-read";
 
 /**
  * In-page, read-only: what each field currently holds, for the review screen. Self-contained (runs in the page).
@@ -78,17 +79,19 @@ export interface LocatedField {
 
 /** Adds current values to enumerated fields. EEO fields are not even read. */
 export async function withValues(page: PageLike, fields: readonly LocatedField[]): Promise<RecheckField[]> {
-  const eeo = fields.map((f) => f.eeoSection === true || isEeoLabel(f.label));
-  // Selector "" reads nothing.
-  const selectors = fields.map((f, i) => (f.filled && !eeo[i] ? f.selector : ""));
-  await page.evaluate(installDom, undefined);
-  const values = await page.evaluate(readFieldValues, { selectors });
-  return fields.map((f, i) => {
-    const value = Array.isArray(values) ? values[i] : undefined;
-    return {
-      label: f.label, kind: f.kind, required: f.required, filled: f.filled, eeo: eeo[i] ?? false,
-      ...(f.options ? { options: f.options } : {}),
-      ...(value && value.length > 0 ? { value: value.length === 1 ? value[0] : value } : {}),
-    };
+  return steadyRead(page, async () => {
+    const eeo = fields.map((f) => f.eeoSection === true || isEeoLabel(f.label));
+    // Selector "" reads nothing.
+    const selectors = fields.map((f, i) => (f.filled && !eeo[i] ? f.selector : ""));
+    await page.evaluate(installDom, undefined);
+    const values = await page.evaluate(readFieldValues, { selectors });
+    return fields.map((f, i) => {
+      const value = Array.isArray(values) ? values[i] : undefined;
+      return {
+        label: f.label, kind: f.kind, required: f.required, filled: f.filled, eeo: eeo[i] ?? false,
+        ...(f.options ? { options: f.options } : {}),
+        ...(value && value.length > 0 ? { value: value.length === 1 ? value[0] : value } : {}),
+      };
+    });
   });
 }

@@ -189,7 +189,7 @@ describe("a parked application with nothing filled", () => {
     expect(line("LOGIN_REQUIRED")).toBe("Needs you to sign in");
   });
   it("keeps the ready wording when the form was filled", () => {
-    expect(line("FINAL_REVIEW", 0, 9)).toBe("Prepared · ready to finish");
-    expect(line("UNKNOWN_FIELD", 2, 9)).toBe("Prepared · 2 questions left");
+    expect(line("FINAL_REVIEW", 0, 9)).toBe("Ready to submit");
+    expect(line("UNKNOWN_FIELD", 2, 9)).toBe("Needs an answer · 2 questions");
   });
 });

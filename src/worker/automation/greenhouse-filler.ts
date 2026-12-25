@@ -31,6 +31,7 @@ import { withValues } from "./recheck";
 import { expectedOf, finalCheck, type Redo } from "./self-check";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
+import { bindReadSignal, steadyRead } from "./steady-read";
 
 /**
  * Greenhouse hosted boards (job-boards / boards, US and EU, including /embed/job_app) and company career pages that
@@ -90,34 +91,50 @@ export function installNameShim(): void {
   if (typeof g.__name !== "function") g.__name = (f: unknown) => f;
 }
 
+/** Marks the page's own "Apply" control, if it has one. */
+function offersApply(page: PageLike): Promise<unknown> {
+  return steadyRead(page, async () => {
+    await page.evaluate(installNameShim, undefined);
+    return page.evaluate(tagApplyControl, undefined);
+  });
+}
+
 export async function readFormFields(page: PageLike, tag: boolean): Promise<RawField[]> {
-  await page.evaluate(installNameShim, undefined);
-  const raw = await page.evaluate(enumerateFormFields, { tag });
-  const parsed = rawFieldsSchema.safeParse(raw);
-  if (!parsed.success) throw new Error("Greenhouse form enumeration returned an unexpected shape");
-  return parsed.data;
+  return steadyRead(page, async () => {
+    await page.evaluate(installNameShim, undefined);
+    const raw = await page.evaluate(enumerateFormFields, { tag });
+    const parsed = rawFieldsSchema.safeParse(raw);
+    if (!parsed.success) throw new Error("Greenhouse form enumeration returned an unexpected shape");
+    return parsed.data;
+  });
 }
 
 export async function challengeShowing(page: PageLike): Promise<boolean> {
-  // detectCaptcha also matches Greenhouse's invisible reCAPTCHA badge frame, which is always present, so a hit only
-  // counts when a challenge is actually visible or the page says so.
-  if (!(await detectCaptcha(page))) return false;
-  if ((await page.locator("[data-applyos-captcha]").count()) > 0) return true;
-  if ((await page.content()).toLowerCase().includes("verify you are human")) return true;
-  await page.evaluate(installNameShim, undefined);
-  return page.evaluate(visibleChallenge, undefined);
+  return steadyRead(page, async () => {
+    // detectCaptcha also matches Greenhouse's invisible reCAPTCHA badge frame, which is always present, so a hit only
+    // counts when a challenge is actually visible or the page says so.
+    if (!(await detectCaptcha(page))) return false;
+    if ((await page.locator("[data-applyos-captcha]").count()) > 0) return true;
+    if ((await page.content()).toLowerCase().includes("verify you are human")) return true;
+    await page.evaluate(installNameShim, undefined);
+    return page.evaluate(visibleChallenge, undefined);
+  });
 }
 
 export async function loginWall(page: PageLike): Promise<boolean> {
-  if (/\/(login|sign_in|users\/sign_in)(\/|\?|$)/.test(new URL(page.url()).pathname)) return true;
-  return (await page.locator('input[type="password"]').count()) > 0;
+  return steadyRead(page, async () => {
+    if (/\/(login|sign_in|users\/sign_in)(\/|\?|$)/.test(new URL(page.url()).pathname)) return true;
+    return (await page.locator('input[type="password"]').count()) > 0;
+  });
 }
 
 /** Read-only: a Greenhouse confirmation is on screen. */
 export async function confirmationShown(page: PageLike): Promise<boolean> {
-  if (page.url().includes("/confirmation")) return true;
-  const html = (await page.content()).toLowerCase();
-  return html.includes("thank you for applying") || html.includes("application has been submitted");
+  return steadyRead(page, async () => {
+    if (page.url().includes("/confirmation")) return true;
+    const html = (await page.content()).toLowerCase();
+    return html.includes("thank you for applying") || html.includes("application has been submitted");
+  });
 }
 
 type Handoff = Extract<StepResult, { kind: "NEEDS_HUMAN" }>;
@@ -192,12 +209,14 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
   async function findBoard(page: PageLike): Promise<EmbedBoard | null> {
     // A lazy embed only loads once its box is on screen.
     await page.evaluate(revealEmbed, undefined).catch(() => undefined);
-    const frame = page.locator(EMBED_IFRAME_SELECTOR);
-    if ((await frame.count()) > 0) {
-      const found = boardFromIframeSrc((await frame.nth(0).getAttribute("src")) ?? "");
-      if (found) return found;
-    }
-    return boardFromHtml(await page.content());
+    return steadyRead(page, async () => {
+      const frame = page.locator(EMBED_IFRAME_SELECTOR);
+      if ((await frame.count()) > 0) {
+        const found = boardFromIframeSrc((await frame.nth(0).getAttribute("src")) ?? "");
+        if (found) return found;
+      }
+      return boardFromHtml(await page.content());
+    });
   }
 
   /** On a company page: read it, use its own "Apply" control at most once, and return the Greenhouse embed URL. */
@@ -229,8 +248,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     // A late script gets a few seconds before anything is clicked.
     if (!found) await waitForBoard(Math.min(5_000, embedWaitMs));
     if (!found) {
-      await page.evaluate(installNameShim, undefined);
-      if (await page.evaluate(tagApplyControl, undefined)) {
+      if (await offersApply(page)) {
         signal.throwIfAborted();
         try {
           await actor.clickApply();
@@ -267,6 +285,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
   };
 
   async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot, boardHint, eyes }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+    bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
       const actor = new GuardedActor(page, actorConfig);
@@ -318,11 +337,10 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       const polls = Math.max(1, Math.ceil(formWaitMs / pollMs));
       for (let i = 0; ; i++) {
         signal.throwIfAborted();
-        if ((await page.locator(APPLICATION_FORM_SELECTOR).count()) > 0) break;
+        if ((await steadyRead(page, () => page.locator(APPLICATION_FORM_SELECTOR).count())) > 0) break;
         if (!applyTried) {
           applyTried = true;
-          await page.evaluate(installNameShim, undefined);
-          if (await page.evaluate(tagApplyControl, undefined)) {
+          if (await offersApply(page)) {
             try {
               await actor.clickApply();
             } catch (e) {

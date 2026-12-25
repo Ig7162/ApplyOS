@@ -58,6 +58,8 @@ export interface GatewayDeps {
   log: Logger;
   /** A CONTROL session sent input (at most every few seconds per session). The worker reads it before parking a wait. */
   onControlInput?: (applicationId: string, at: number) => void;
+  /** A live view is connected (said on open and on every ping), so the run keeps its browser for a while. */
+  onViewer?: (applicationId: string) => void;
   upstreamUrl?: (applicationId: string, secret: string) => string;
   limiter?: RateLimiter;
   limits?: Partial<GatewayLimits>;
@@ -215,6 +217,7 @@ export function createGateway(deps: GatewayDeps) {
     if (!sessions.has(appId)) sessions.set(appId, new Set());
     sessions.get(appId)!.add(session);
     deps.log.info({ applicationId: appId, scope }, "live view opened");
+    deps.onViewer?.(appId);
 
     let reportedAt = 0;
     const filter = new RfbClientFilter({
@@ -245,6 +248,7 @@ export function createGateway(deps: GatewayDeps) {
     let slowSince = 0;
     timers.push(setInterval(() => {
       if (!alive) return session.close(1001, "ping timeout");
+      deps.onViewer?.(appId);
       alive = false;
       client.ping();
       if (client.bufferedAmount > limits.slowClientBytes) {

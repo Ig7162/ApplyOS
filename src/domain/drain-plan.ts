@@ -7,7 +7,7 @@ export const DRAIN_MAX_MS = 180_000;
 /** How much longer than the drain itself the supervisor and updater wait before giving up on it. */
 export const DRAIN_ACK_SLACK_MS = 10_000;
 /** Shown with the prepared application. */
-export const PAUSED_FOR_UPDATE_NOTE = "Paused for an update — tap Open & finish";
+export const PAUSED_FOR_UPDATE_NOTE = "Paused for an update. Open it when you're ready";
 
 /** A time limit from the environment; anything unusable is the default. */
 export function drainMs(raw: string | undefined, fallback: number): number {
@@ -21,6 +21,8 @@ export interface DrainRun {
   pressedSubmit: boolean;
   /** The user has had this form (answered a handoff, now or before it was reopened). */
   humanInvolved: boolean;
+  /** What was typed and filled can be replayed (the encryption key is there). */
+  canReplay: boolean;
   /** This run was already re-queued for a restart once. */
   restartRequeued: boolean;
   graceExpired: boolean;
@@ -41,5 +43,6 @@ export function decideDrain(run: DrainRun): DrainAction {
   if (run.pressedSubmit) return "CONTINUE";
   if (run.state === "AWAITING_HUMAN") return "PARK";
   if (!run.graceExpired) return "CONTINUE";
-  return run.humanInvolved || run.restartRequeued ? "PARK" : "REQUEUE";
+  // Queued again it carries on by itself; without its answers a form the user had a say in is parked instead.
+  return run.restartRequeued || (run.humanInvolved && !run.canReplay) ? "PARK" : "REQUEUE";
 }

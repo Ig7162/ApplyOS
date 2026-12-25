@@ -3,7 +3,9 @@ import { Suspense } from "react";
 import { z } from "zod";
 import { AskFlow, type AskState } from "@/components/ask/ask-flow";
 import { PageSkeleton } from "@/components/page-skeleton";
+import { Presence } from "@/components/presence/presence";
 import { OpenPreparedForm } from "@/components/review/prepared-list";
+import { returnsByItself } from "@/domain/ending";
 import { WorkdayCard } from "@/components/workday/workday-card";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
@@ -66,6 +68,8 @@ async function AskContent({ params, searchParams }: { params: Promise<{ id: stri
   const total = questions.length;
 
   return (
+    <>
+    <Presence applicationId={app.id} />
     <AskFlow
       key={`${app.id}:${app.attemptCount}`}
       applicationId={app.id}
@@ -78,9 +82,11 @@ async function AskContent({ params, searchParams }: { params: Promise<{ id: stri
       initialIndex={indexFromSearch(typeof q === "string" ? `q=${q}` : "", startIndex(questions), total)}
       nextHref={nextId ? `/applications/${nextId}/ask` : null}
       demo={demo.on}
+      returns={preparedItem !== undefined && returnsByItself(preparedItem)}
       finish={isPrepared ? <OpenPreparedForm id={app.id} /> : null}
       task={workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat /> : null}
     />
+    </>
   );
 }
 

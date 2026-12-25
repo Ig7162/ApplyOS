@@ -24,6 +24,7 @@ import { withValues } from "./recheck";
 import { finalCheck, type Redo } from "./self-check";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
+import { bindReadSignal, steadyRead } from "./steady-read";
 
 /**
  * Lever hosted postings (jobs.lever.co, jobs.eu.lever.co). Same hard rules as Greenhouse (CLAUDE.md "Form filling"):
@@ -76,18 +77,22 @@ const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(reso
 const HIDDEN_LOCATION = 'input[name="selectedLocation"]';
 
 export async function readLeverFields(page: PageLike, tag: boolean): Promise<LeverField[]> {
-  await page.evaluate(installNameShim, undefined);
-  const parsed = leverFieldsSchema.safeParse(await page.evaluate(enumerateLeverFields, { tag }));
-  if (!parsed.success) throw new Error("Lever form enumeration returned an unexpected shape");
-  return parsed.data;
+  return steadyRead(page, async () => {
+    await page.evaluate(installNameShim, undefined);
+    const parsed = leverFieldsSchema.safeParse(await page.evaluate(enumerateLeverFields, { tag }));
+    if (!parsed.success) throw new Error("Lever form enumeration returned an unexpected shape");
+    return parsed.data;
+  });
 }
 
 /** Read-only: Lever's "thanks" page. Page text only counts once the application form is gone. */
 export async function leverConfirmationShown(page: PageLike): Promise<boolean> {
-  if (URL.canParse(page.url()) && /\/thanks\/?$/.test(new URL(page.url()).pathname)) return true;
-  if ((await page.locator(LEVER_FORM_SELECTOR).count()) > 0) return false;
-  const html = (await page.content()).toLowerCase();
-  return ["application submitted!", "thanks for applying", "thank you for applying", "your application has been submitted"].some((t) => html.includes(t));
+  return steadyRead(page, async () => {
+    if (URL.canParse(page.url()) && /\/thanks\/?$/.test(new URL(page.url()).pathname)) return true;
+    if ((await page.locator(LEVER_FORM_SELECTOR).count()) > 0) return false;
+    const html = (await page.content()).toLowerCase();
+    return ["application submitted!", "thanks for applying", "thank you for applying", "your application has been submitted"].some((t) => html.includes(t));
+  });
 }
 
 type Plan =
@@ -285,6 +290,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
   };
 
   async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot: keepStructure, eyes }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+    bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
 
@@ -315,7 +321,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       yield* clearBlockers();
 
       const polls = Math.max(1, Math.ceil(formWaitMs / pollMs));
-      for (let i = 0; (await page.locator(LEVER_FORM_SELECTOR).count()) === 0; i++) {
+      for (let i = 0; (await steadyRead(page, () => page.locator(LEVER_FORM_SELECTOR).count())) === 0; i++) {
         signal.throwIfAborted();
         if (i >= polls) throw new FormNotFoundError("Lever application form not found on the page");
         await sleep(pollMs);

@@ -17,6 +17,7 @@ import {
 } from "drizzle-orm/pg-core";
 import type { LetterContent, LetterLint } from "../domain/cover-letter";
 import type { SnapshotNode } from "../domain/failure-snapshot";
+import type { WaitingFor } from "../domain/auto-return";
 import type { OutcomeStage } from "../domain/outcomes";
 import type { OvernightSource } from "../domain/overnight";
 import type { SkillPlanStatus, StoredPlan } from "../domain/skill-plan";
@@ -44,6 +45,7 @@ import type { TailoredResume } from "@/domain/resume-tailor";
 import type { PreparedEnvelope } from "@/lib/prepared-crypto";
 import type { StoredReportEntries } from "@/lib/report-crypto";
 import type { VaultEnvelope } from "@/lib/workday-crypto";
+import type { ConsentEnvelope } from "@/lib/consent-crypto";
 
 /* -------------------------------------------------------------------------- */
 /* Enums                                                                      */
@@ -282,6 +284,12 @@ export const applications = pgTable(
     overnightHold: boolean("overnight_hold").notNull().default(false),
     /** The night (overnight_runs.night) it was last released for. */
     overnightNight: text("overnight_night"),
+    /** Queued again by itself because everything it asked for was answered (domain/auto-return.ts). */
+    autoReturn: boolean("auto_return").notNull().default(false),
+    /** Until then the returned run goes just behind fast lane. */
+    returnUrgentUntil: tstz("return_urgent_until"),
+    /** The one "Ready to submit" push for returned runs was sent. */
+    readyPushedAt: tstz("ready_pushed_at"),
     startedAt: tstz("started_at"),
     awaitingHumanSince: tstz("awaiting_human_since"),
     submittedAt: tstz("submitted_at"),
@@ -877,6 +885,8 @@ export const userSettings = pgTable(
     parkAfterMinutes: integer("park_after_minutes").notNull().default(10),
     /** Park an idle wait sooner when another application is waiting for a runner (domain/free-slot.ts). Null or 0 = off. */
     freeSlotAfterMinutes: integer("free_slot_after_minutes").default(2),
+    /** "How long to keep a form open for me" (domain/hold-policy.ts). Null = derived from the two older settings above. */
+    keepOpenSeconds: integer("keep_open_seconds"),
     watchlistSeededAt: tstz("watchlist_seeded_at"),
     /** Automatic submission: opt-in, off by default (domain/auto-submit-gate.ts). */
     autoSubmitEnabled: boolean("auto_submit_enabled").notNull().default(false),
@@ -918,6 +928,7 @@ export const userSettings = pgTable(
     check("user_settings_xray_wait_range", sql`${t.xrayWaitMinutes} between 0 and 240`),
     check("user_settings_cover_letter_mode", sql`${t.coverLetterMode} in ('off', 'when_required', 'always_when_offered')`),
     check("user_settings_park_after_range", sql`${t.parkAfterMinutes} between 2 and 60`),
+    check("user_settings_keep_open_range", sql`${t.keepOpenSeconds} between 30 and 3600`),
     check("user_settings_free_slot_range", sql`${t.freeSlotAfterMinutes} between 0 and 30`),
     check("user_settings_daily_run_cap_range", sql`${t.dailyRunCap} between 1 and 100`),
     check("user_settings_auto_submit_cap_range", sql`${t.autoSubmitDailyCap} between 1 and 50`),
@@ -1148,10 +1159,30 @@ export const preparedApplications = pgTable(
     /** False once anything on the form needs the user's eyes: such a form is never submitted automatically. Sticky. */
     autoEligible: boolean("auto_eligible").notNull(),
     tailoredResumeId: uuid("tailored_resume_id").references(() => tailoredResumes.id, { onDelete: "set null" }),
+    /** Saved while the run was still going (not a park): answers kept against a crash. */
+    checkpoint: boolean("checkpoint").notNull().default(false),
+    /** What a park waits for before it comes back by itself (domain/auto-return.ts). Labels only. */
+    waiting: jsonb("waiting").$type<WaitingFor>(),
     createdAt: createdAt(),
   },
   (t) => [index("prepared_applications_user_idx").on(t.userId), index("prepared_applications_created_idx").on(t.createdAt)],
 );
+
+/**
+ * One "I agree - tick this box" given while the browser was closed: one application, the next run only, at most 24 h.
+ * `envelope` holds the label and the exact wording, encrypted. Deleted when taken.
+ */
+export const consentGrants = pgTable("consent_grants", {
+  applicationId: uuid("application_id")
+    .primaryKey()
+    .references(() => applications.id, { onDelete: "cascade" }),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  forAttempt: integer("for_attempt").notNull(),
+  envelope: jsonb("envelope").$type<ConsentEnvelope>().notNull(),
+  createdAt: createdAt(),
+});
 
 /** What the ops service did (restarts, requeues, updates). System-wide: no user data, ids or values. 30 days. */
 export const opsEvents = pgTable(

@@ -28,6 +28,7 @@ import { isSiteBlocked } from "../site-blocked";
 import type { AutomationLog, PageLike } from "../types";
 import { decodePng, encodePng } from "./png";
 import { findSensitive, findUnreadDropdowns, listMarks, observeField } from "./probe";
+import { steadyRead } from "../steady-read";
 
 export interface LookItem {
   key: string;
@@ -132,9 +133,11 @@ export function createEyes(deps: EyesDeps): Eyes {
 
   const run = async <A, R>(fn: (arg: A) => R, arg: A): Promise<R> => {
     signal.throwIfAborted();
-    await page.evaluate(installNameShim, undefined);
-    await page.evaluate(installDom, undefined);
-    return page.evaluate(fn, arg);
+    return steadyRead(page, async () => {
+      await page.evaluate(installNameShim, undefined);
+      await page.evaluate(installDom, undefined);
+      return page.evaluate(fn, arg);
+    }, { signal });
   };
 
   const shoot = async (r: Rect): Promise<Bitmap> => {

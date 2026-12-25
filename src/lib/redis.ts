@@ -24,3 +24,9 @@ export async function controlInputRecent(redis: { get(key: string): Promise<stri
 export const focusResultKey = (applicationId: string, userId: string, at: string) => `applyos:run:${applicationId}:focus:${userId}:${at}`;
 export const FOCUS_RESULT_TTL_S = 60;
 export const signalsStreamKey = (applicationId: string) => `applyos:run:${applicationId}:signals`;
+
+/** Last sign of a connected live view or an in-use question screen (domain/hold-policy.ts). Holds only a time. */
+export const viewerKey = (applicationId: string) => `applyos:run:${applicationId}:viewer`;
+export const VIEWER_TTL_S = 30;
+export const noteViewer = (redis: { set(k: string, v: string, ex: "EX", ttl: number): Promise<unknown> }, applicationId: string) =>
+  redis.set(viewerKey(applicationId), String(Date.now()), "EX", VIEWER_TTL_S);

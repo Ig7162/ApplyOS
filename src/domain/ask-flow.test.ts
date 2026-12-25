@@ -66,8 +66,8 @@ describe("buildQuestions", () => {
     expect(openCount(qs)).toBe(5);
   });
 
-  it("sends a prepared application's consent to the live form, and hides everything in demo mode", () => {
-    expect(buildQuestions(entries, { prepared: true })[3]?.control.type).toBe("blocked");
+  it("offers a prepared application's consent here too, and hides everything in demo mode", () => {
+    expect(buildQuestions(entries, { prepared: true })[3]?.control.type).toBe("consent");
     expect(buildQuestions(entries, { prepared: false, demo: true }).every((q) => q.control.type === "blocked" && q.value.length === 0)).toBe(true);
     expect(answerableHere(entries)).toBe(true);
     expect(answerableHere([open("Signature", "text")])).toBe(false);

@@ -9,7 +9,7 @@ import { LearnedAnswers } from "@/components/profile/learned-answers";
 import { ANSWER_GROUPS, stoppedByField, unsetAnswers, unsetByGroup, unsetOnTabs, type AnswerGroupId } from "@/components/profile/answer-fields";
 import { AnswerGroup, AnswerLayout, type GroupSummary } from "@/components/profile/answer-groups";
 import { OvernightForm } from "@/components/profile/overnight-form";
-import { ParkAfterForm } from "@/components/profile/park-after-form";
+import { KeepOpenForm } from "@/components/profile/keep-open-form";
 import { XrayForm } from "@/components/profile/xray-form";
 import { getXraySettings } from "@/db/xray";
 import { PhoneApp } from "@/components/profile/phone-app";
@@ -37,8 +37,7 @@ import { Tabs, TabSection } from "@/components/ui/tabs";
 import { db } from "@/db";
 import { EeoKeyMissingError } from "@/db/eeo-storage";
 import { countHeld, getLastSummary, getOvernightSettings } from "@/db/overnight";
-import { getFreeSlotAfterMinutes } from "@/db/free-slot";
-import { getParkAfterMinutes } from "@/db/prepared";
+import { getHoldSettings } from "@/db/prepared";
 import { getDefaultProfile, type EditableProfile } from "@/db/profiles";
 import { demoSource, getDemoSettings, loadDemo } from "@/db/demo-mode";
 import { getProfileFacts, isTailorAutoUse, isTailoringEnabled } from "@/db/tailored-resumes";
@@ -120,9 +119,8 @@ async function ProfileContent() {
   }
   const now = new Date();
   const autoSubmit = await getAutoSubmitSettings(db, session.userId);
-  const parkAfter = await getParkAfterMinutes(db, session.userId);
+  const hold = await getHoldSettings(db, session.userId);
   const xray = await getXraySettings(db, session.userId);
-  const freeSlotAfter = (await getFreeSlotAfterMinutes(db, session.userId)) ?? 0;
   const pushEnabled = await getPushEnabled(db, session.userId);
   const runCap = await getDailyRunCap(db, session.userId);
   const runsUsed = await getRunsUsedToday(db, session.userId, now);
@@ -216,7 +214,7 @@ async function ProfileContent() {
             </SettingsGroup>
             <SettingsGroup title="Timing">
               <XrayForm {...xray} />
-              <ParkAfterForm minutes={parkAfter} freeSlotMinutes={freeSlotAfter} />
+              <KeepOpenForm seconds={hold.keepOpenSeconds} />
               <OvernightForm settings={overnight} held={held} lastNight={lastNight} timeZones={Intl.supportedValuesOf("timeZone")} />
             </SettingsGroup>
             <SettingsGroup title="Resume and letters">

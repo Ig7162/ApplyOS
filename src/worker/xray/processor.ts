@@ -7,7 +7,7 @@ import { and, eq } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
-import { hasClaimableQueued } from "@/db/free-slot";
+import { hasClaimableQueued } from "@/db/claimable";
 import { applications } from "@/db/schema";
 import { finishXray, getXray, loadXrayViews, markXrayLooking, releaseXray, rememberedQuestions, requestXray, type XrayFinding } from "@/db/xray";
 import { xrayUnfinished, xrayUnread } from "@/db/xray-batch";

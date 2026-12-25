@@ -128,6 +128,41 @@ export interface XrayView {
   summary: XraySummary;
 }
 
+/** What would answer a question of this user's application now: the fillers' own inputs. Null = no usable profile. */
+export async function answerContexts(db: Db, userId: string, keyring: EeoKeyring | null, profileIds: readonly string[]) {
+  const learned = await listLearnedAnswers(db, userId);
+  const cover = await getCoverSettings(db, userId);
+  const setup = await loadSetupInput(db, userId, keyring).catch(() => undefined);
+  const profiles = await db
+    .select({
+      id: candidateProfiles.id, resumeData: candidateProfiles.resumeData, preferences: candidateProfiles.preferences,
+      commonAnswers: candidateProfiles.commonAnswers, baseResumeKey: candidateProfiles.baseResumeKey, eeoDefaults: candidateProfiles.eeoDefaults,
+    })
+    .from(candidateProfiles)
+    .where(and(eq(candidateProfiles.userId, userId), inArray(candidateProfiles.id, [...new Set(profileIds)])));
+
+  return async (a: { applicationId: string; company: string; profileId: string; aiOn: boolean }): Promise<AnswerContext | null> => {
+    const profile = profiles.find((p) => p.id === a.profileId);
+    if (!profile) return null;
+    const parsed = resumeDataSchema.safeParse(profile.resumeData);
+    const basics = resumeDataSchema.shape.basics.safeParse((profile.resumeData as { basics?: unknown }).basics);
+    if (!parsed.success && !basics.success) return null;
+    const resume: ResumeData = parsed.success
+      ? parsed.data
+      : { schemaVersion: 1, basics: basics.data!, work: [], education: [], skills: [], certifications: [], projects: [] };
+    const common = commonAnswersSchema.safeParse(profile.commonAnswers);
+    const prefs = applicationPreferencesSchema.safeParse(profile.preferences);
+    const answers = buildCandidateAnswers(resume, prefs.success ? prefs.data : {}, common.success ? common.data : undefined, setup);
+    answers.employerName = a.company.trim() || undefined;
+    answers.jobOrigin = await getJobOrigin(db, userId, a.applicationId).catch(() => undefined);
+    if (answers.noOutsideApplications) answers.appliedCompanyKeys = await getAppliedCompanyKeys(db, userId, a.applicationId).catch(() => undefined);
+    return {
+      answers, learned, aiOn: a.aiOn, hasResume: profile.baseResumeKey !== null, eeoConsented: isEeoEnvelope(profile.eeoDefaults),
+      coverMode: cover.mode, company: a.company,
+    };
+  };
+}
+
 /**
  * The user's read forms, each question judged against what is saved NOW. Applications without a row are left out.
  * `queuedWaiting` keeps only queued ones still being held or able to be answered ahead.
@@ -157,37 +192,11 @@ export async function loadXrayViews(
     .limit(200);
   if (rows.length === 0) return [];
 
-  const learned = await listLearnedAnswers(db, userId);
-  const cover = await getCoverSettings(db, userId);
-  const setup = await loadSetupInput(db, userId, keyring).catch(() => undefined);
-  const profiles = await db
-    .select({
-      id: candidateProfiles.id, resumeData: candidateProfiles.resumeData, preferences: candidateProfiles.preferences,
-      commonAnswers: candidateProfiles.commonAnswers, baseResumeKey: candidateProfiles.baseResumeKey, eeoDefaults: candidateProfiles.eeoDefaults,
-    })
-    .from(candidateProfiles)
-    .where(and(eq(candidateProfiles.userId, userId), inArray(candidateProfiles.id, [...new Set(rows.map((r) => r.profileId))])));
-
+  const contextFor = await answerContexts(db, userId, keyring, rows.map((r) => r.profileId));
   const views: XrayView[] = [];
   for (const r of rows) {
-    const profile = profiles.find((p) => p.id === r.profileId);
-    if (!profile) continue;
-    const parsed = resumeDataSchema.safeParse(profile.resumeData);
-    const basics = resumeDataSchema.shape.basics.safeParse((profile.resumeData as { basics?: unknown }).basics);
-    if (!parsed.success && !basics.success) continue;
-    const resume: ResumeData = parsed.success
-      ? parsed.data
-      : { schemaVersion: 1, basics: basics.data!, work: [], education: [], skills: [], certifications: [], projects: [] };
-    const common = commonAnswersSchema.safeParse(profile.commonAnswers);
-    const prefs = applicationPreferencesSchema.safeParse(profile.preferences);
-    const answers = buildCandidateAnswers(resume, prefs.success ? prefs.data : {}, common.success ? common.data : undefined, setup);
-    answers.employerName = r.company.trim() || undefined;
-    answers.jobOrigin = await getJobOrigin(db, userId, r.row.applicationId).catch(() => undefined);
-    if (answers.noOutsideApplications) answers.appliedCompanyKeys = await getAppliedCompanyKeys(db, userId, r.row.applicationId).catch(() => undefined);
-    const context: AnswerContext = {
-      answers, learned, aiOn: r.row.aiOn, hasResume: profile.baseResumeKey !== null, eeoConsented: isEeoEnvelope(profile.eeoDefaults),
-      coverMode: cover.mode, company: r.company,
-    };
+    const context = await contextFor({ applicationId: r.row.applicationId, company: r.company, profileId: r.profileId, aiOn: r.row.aiOn });
+    if (!context) continue;
     const stored = xrayQuestionsSchema.safeParse(r.row.questions);
     const questions = (stored.success ? stored.data : []).map((question) => ({ question, status: questionStatus(question, context) }));
     views.push({

@@ -69,6 +69,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
     needsYou: report?.needsYou,
     parked: parked ? { reason: parked.reason, filled: (report?.filled ?? 0) + (report?.ai ?? 0), needs: parked.needs.length, notes: parked.notes } : undefined,
     tonight: r.overnightHold,
+    autoReturn: r.autoReturn,
     submittedOn: submission?.submittedAt?.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
   });
   const ats = URL.canParse(r.jobUrl) ? ATS_NAME[detectAts(new URL(r.jobUrl)) ?? ""] : undefined;

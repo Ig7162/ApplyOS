@@ -10,9 +10,7 @@ export interface WaitDeps {
   page: PageLike;
   attempt: number;
   timeoutMs: number;
-  /** Ends the wait (TIMEOUT) sooner once this long has passed with no activity. `timeoutMs` stays the hard limit. */
-  idle?: { ms: number; lastActivityAt(): number };
-  /** Asked on every poll. True = the run was parked to free its runner; ends the wait with RELEASED. */
+  /** Asked on every poll. True = the run was parked (domain/hold-policy.ts); ends the wait with RELEASED. */
   release?(): Promise<boolean>;
   /** Asked on every poll. True = the emailed code or link was found and handed to the filler. */
   mail?(): Promise<boolean>;
@@ -50,13 +48,11 @@ export interface WaitDeps {
  */
 export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
   const now = d.now ?? Date.now;
-  const startedAt = now();
-  const deadline = startedAt + d.timeoutMs;
-  const idleOver = () => d.idle !== undefined && now() - Math.max(startedAt, d.idle.lastActivityAt()) >= d.idle.ms;
+  const deadline = now() + d.timeoutMs;
   let lastId = d.startId;
   const pollMs = d.pollMs ?? 2000;
 
-  while (now() < deadline && !idleOver()) {
+  while (now() < deadline) {
     if (d.signal.aborted) return "ABORTED";
     const read = await d.readSignals(lastId, pollMs);
     lastId = read.lastId;

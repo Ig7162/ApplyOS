@@ -1,5 +1,6 @@
 /** Why an application stopped, in the words the lists show. Pure, client safe. */
 import { isSiteBlockedNotes } from "./block-page";
+import { endingOf, ENDING_TITLES, FINISHING } from "./ending";
 import type { HumanReason } from "./application-transition";
 import { failureWording } from "./failure-wording";
 import { pipelineStage } from "./pipeline";
@@ -68,6 +69,9 @@ export interface StatusFacts {
   failureCode: string | null;
   needsYou?: number;
   tonight?: boolean;
+  /** Queued again by itself because everything it asked for was answered. */
+  autoReturn?: boolean;
+  postingClosed?: boolean;
   /** Already formatted, e.g. "Dec 22". */
   submittedOn?: string | null;
   /** A parked application's row and report: why it stopped, how much was filled, what it still asks. */
@@ -80,14 +84,20 @@ export function statusLine(f: StatusFacts): { text: string; tone: StatusTone } {
     case "needs-you":
       return { text: stopReason(f), tone: "needs-you" };
     case "running":
-      return { text: "Filling now", tone: "active" };
+      return { text: f.autoReturn ? FINISHING : "Filling now", tone: "active" };
     case "queued":
-      return { text: f.tonight ? "Queued for tonight" : "Queued", tone: "prepared" };
+      return { text: f.autoReturn ? FINISHING : f.tonight ? "Queued for tonight" : "Queued", tone: "prepared" };
     case "prepared": {
-      const empty = f.parked ? emptyParkReason(f.parked) : null;
+      const p = f.parked;
+      const { ending, sentence } = endingOf({
+        status: "FAILED", failureCode: "PREPARED", reason: p?.reason ?? null, needs: p?.needs ?? f.needsYou ?? 0,
+        blocked: isSiteBlockedNotes(p?.notes), ...(f.postingClosed ? { postingClosed: true } : {}),
+      })!;
+      if (ending === "CANT") return { text: `${ENDING_TITLES.CANT} · ${sentence}`, tone: "prepared" };
+      const empty = p ? emptyParkReason(p) : null;
       if (empty) return { text: empty, tone: "prepared" };
-      const left = f.needsYou ?? 0;
-      return { text: left > 0 ? `Prepared · ${left === 1 ? "1 question" : `${left} questions`} left` : "Prepared · ready to finish", tone: "prepared" };
+      const left = p?.needs ?? f.needsYou ?? 0;
+      return { text: ending === "ANSWER" && left > 0 ? `${ENDING_TITLES.ANSWER} · ${left === 1 ? "1 question" : `${left} questions`}` : ENDING_TITLES[ending], tone: "prepared" };
     }
     case "submitted":
       return { text: f.submittedOn ? `Submitted · ${f.submittedOn}` : "Submitted", tone: "submitted" };

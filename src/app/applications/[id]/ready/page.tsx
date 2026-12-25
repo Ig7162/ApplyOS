@@ -9,6 +9,7 @@ import { getReadyView, submitOffer } from "@/db/ready";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { ActionBar, NotNow, ReadyActions, RefreshWhileFilling } from "@/components/ready/ready-actions";
 import { OutcomeSection } from "@/components/applications/outcome-section";
+import { Presence } from "@/components/presence/presence";
 import { OpenPreparedForm } from "@/components/review/prepared-list";
 import { ChangeControl } from "@/components/live/change-control";
 import { CheckChip } from "@/components/live/check-chip";
@@ -75,6 +76,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
 
   return (
     <main className={`${pageClass} max-sm:pb-40`}>
+      <Presence applicationId={id} />
       <header className="flex items-center gap-3">
         <Initial name={view.company} />
         <div className="min-w-0 flex-1">
@@ -94,7 +96,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
       ) : view.status === "FAILED" && !prepared ? (
         <p role="alert" className="text-sm text-danger-ink">This run ended before it could be submitted.</p>
       ) : prepared ? (
-        <p className="text-sm">The form was saved for you. Open it to refill, then submit.</p>
+        <p className="text-sm">The form was saved for you. Open it to fill it again up to that place, then submit.</p>
       ) : null}
       {filling ? <RefreshWhileFilling /> : null}
       {view.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={id} /> : null}

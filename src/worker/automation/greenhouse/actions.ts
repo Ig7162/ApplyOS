@@ -3,6 +3,7 @@ import { chooseComboboxOption, searchQueries, type ComboboxMatch, normalizeOptio
 import type { DomWindow } from "../generic/dom";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { APPLY_SELECTOR } from "./enumerate";
+import { movedIsDone } from "../steady-read";
 
 /**
  * The ONLY code that touches the page's controls. Everything the Greenhouse adapter is allowed to do is a method here:
@@ -688,7 +689,7 @@ export class GuardedActor {
   /** Clicks the page's own "Apply" control, which tagApplyControl() only tags when its text is exactly Apply / Apply Now / Apply for this job. */
   clickApply(): Promise<void> {
     return this.timed(async (page) => {
-      await page.locator(APPLY_SELECTOR).click();
+      await page.locator(APPLY_SELECTOR).click().catch(movedIsDone);
     });
   }
 }

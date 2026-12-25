@@ -1,6 +1,7 @@
 import { installDom, type DomWindow } from "./generic/dom";
 import { RESUME_REMOVE_SELECTOR, ResumeSwapActor, type ActorConfig } from "./greenhouse/actions";
 import type { FileUpload, FillerContext, PageLike, ResumeSwap, StepResult } from "./types";
+import { steadyRead } from "./steady-read";
 
 /**
  * The one thing automation may do while a human has the page: put an approved tailored resume where this run already
@@ -68,9 +69,12 @@ async function replaceAt(page: PageLike, target: ResumeTarget, file: FileUpload,
     // gone again, the old file was removed (or never attached), so the name the group shows is the new upload.
     for (let i = 0; i < POLLS; i++) {
       await page.evaluate(installDom, undefined);
-      const held = await page.evaluate(readHeldFile, { selector: target.inputSelector });
+      const held = await steadyRead(page, async () => {
+        await page.evaluate(installDom, undefined);
+        return page.evaluate(readHeldFile, { selector: target.inputSelector });
+      });
       if (held?.size === file.buffer.length) return { status: "REPLACED", label: target.label };
-      if (!held && target.group && (await page.evaluate(readShownFileName, { group: target.group })) === file.name) {
+      if (!held && target.group && (await steadyRead(page, () => page.evaluate(readShownFileName, { group: target.group! }))) === file.name) {
         return { status: "REPLACED", label: target.label };
       }
       await sleep(POLL_MS);

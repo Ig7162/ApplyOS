@@ -1,16 +1,14 @@
-/** "Free the slot" and "Ready before you wake" through the run processor (PGlite, real Redis). */
+/** "Ready before you wake" through the run processor (PGlite, real Redis). */
 import { spawn, type ChildProcess } from "node:child_process";
 import { and, eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getBatch } from "@/db/batch-review";
-import { getFreeSlotAfterMinutes, setFreeSlotAfterMinutes } from "@/db/free-slot";
 import { saveOvernightSettings } from "@/db/overnight";
 import { listPrepared, resumePrepared } from "@/db/prepared";
-import { applicationEvents, applications, submissions, users } from "@/db/schema";
+import { applicationEvents, applications, users } from "@/db/schema";
 import type { HumanReason } from "@/domain/application-transition";
-import { controlInputKey } from "@/lib/redis";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import type { FormFiller, StepResult } from "../automation/types";
 import type { DockerClient } from "../docker/client";
@@ -65,7 +63,7 @@ function deps(over: Partial<RunDeps> = {}, reason: HumanReason = "FINAL_REVIEW",
     } as never),
     seccompProfileJson: "{}", filler: handoff(reason), loadResume: async () => null,
     connectBrowser: async () => ({ page: async () => ({ url: () => "http://x", evaluate: async () => false, locator: () => ({ count: async () => 0 }) }) as never, close: async () => {} }),
-    log: pino({ level: "silent" }), active: new Map(), freeSlotMinuteMs: 50, ...over,
+    log: pino({ level: "silent" }), active: new Map(), ...over,
   };
 }
 const run = (id: string, d: RunDeps, attempt = 0) =>
@@ -73,61 +71,6 @@ const run = (id: string, d: RunDeps, attempt = 0) =>
 const row = async (id: string) => (await db.select().from(applications).where(eq(applications.id, id)))[0]!;
 const waited = async (id: string) =>
   (await db.select().from(applicationEvents).where(and(eq(applicationEvents.applicationId, id), eq(applicationEvents.toStatus, "AWAITING_HUMAN")))).length > 0;
-/** How the wait ended: parked early to free the slot (well before the 20 s limit) or still there. */
-async function timed(p: Promise<void>) {
-  const from = Date.now();
-  await p;
-  return Date.now() - from;
-}
-
-describe("free the slot", () => {
-  it("parks an idle wait when another user's application is queued", async () => {
-    const a = await seedApplication(db);
-    await seedApplication(db);
-    const ms = await timed(run(a.app.id, deps({}, "LOGIN_REQUIRED", 20_000)));
-    expect(ms).toBeLessThan(10_000);
-    expect(await waited(a.app.id)).toBe(true);
-    expect(await row(a.app.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED", containerId: null });
-    expect(await listPrepared(db, a.user.id)).toMatchObject([{ reason: "LOGIN_REQUIRED", humanTouched: true }]);
-  });
-
-  it.each([
-    ["nothing else is queued", async () => {}],
-    ["the other one is held for tonight", async () => {
-      const b = await seedApplication(db);
-      await db.update(applications).set({ overnightHold: true }).where(eq(applications.id, b.app.id));
-    }],
-    ["it is switched off", async (userId: string) => {
-      await seedApplication(db);
-      await setFreeSlotAfterMinutes(db, userId, 0);
-    }],
-    ["the user is typing in a control session", async (_u: string, id: string) => {
-      await seedApplication(db);
-      await redis.set(controlInputKey(id), String(Date.now() + 60_000), "EX", 60);
-    }],
-  ])("keeps waiting when %s", async (_name, arrange) => {
-    const a = await seedApplication(db);
-    await arrange(a.user.id, a.app.id);
-    // Ends only at the hard limit, so it lasts the whole of it.
-    expect(await timed(run(a.app.id, deps({}, "FINAL_REVIEW", 4000)))).toBeGreaterThanOrEqual(4000);
-  });
-
-  it("never parks with a Submit press on record", async () => {
-    const a = await seedApplication(db);
-    await seedApplication(db);
-    await db.insert(submissions).values({ userId: a.user.id, applicationId: a.app.id, attempt: 0, gateSnapshot: { reasons: [], labels: [] } });
-    expect(await timed(run(a.app.id, deps({}, "FINAL_REVIEW", 4000)))).toBeGreaterThanOrEqual(4000);
-    expect((await row(a.app.id)).failureCode).toBe("SUBMIT_UNKNOWN");
-  });
-
-  it("defaults to 2 minutes and reads 0 as off", async () => {
-    const a = await seedApplication(db);
-    expect(await getFreeSlotAfterMinutes(db, a.user.id)).toBe(2);
-    await setFreeSlotAfterMinutes(db, a.user.id, "0");
-    expect(await getFreeSlotAfterMinutes(db, a.user.id)).toBeNull();
-  });
-});
-
 const NIGHT = new Date("2026-12-23T23:30:00-05:00");
 const DAY = new Date("2026-12-23T12:00:00-05:00");
 async function nightOwl() {

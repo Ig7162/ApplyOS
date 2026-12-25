@@ -5,6 +5,7 @@ import { workdayTenantHost } from "@/domain/workday-account";
 import { abortablePage, ActionError } from "./greenhouse/actions";
 import { installNameShim } from "./greenhouse-filler";
 import type { PageLike, WorkdayCredentials } from "./types";
+import { movedIsDone, steadyRead } from "./steady-read";
 
 /**
  * Workday sign-in and account creation. WorkdayAuthActor is constructed only here and is the ONLY code that types into
@@ -150,8 +151,10 @@ export function inspectWorkdaySession(): unknown {
 
 export async function isSignedInToWorkday(page: PageLike): Promise<boolean> {
   try {
-    await page.evaluate(installNameShim, undefined);
-    return (await page.evaluate(inspectWorkdaySession, undefined)) === true;
+    return await steadyRead(page, async () => {
+      await page.evaluate(installNameShim, undefined);
+      return (await page.evaluate(inspectWorkdaySession, undefined)) === true;
+    });
   } catch {
     // A page in mid-navigation says nothing: not signed in as far as we know.
     return false;
@@ -161,8 +164,10 @@ export async function isSignedInToWorkday(page: PageLike): Promise<boolean> {
 /** Read-only: the create-account form is still in front of us, so no account was made. */
 export async function isCreateAccountFormShowing(page: PageLike): Promise<boolean> {
   try {
-    await page.evaluate(installNameShim, undefined);
-    return formSchema.parse(await page.evaluate(inspectAuthForm, undefined)).mode === "CREATE";
+    return await steadyRead(page, async () => {
+      await page.evaluate(installNameShim, undefined);
+      return formSchema.parse(await page.evaluate(inspectAuthForm, undefined)).mode === "CREATE";
+    });
   } catch {
     // Mid-navigation: unknown, so carry on as before.
     return false;
@@ -219,7 +224,7 @@ class WorkdayAuthActor {
   }
 
   read(): Promise<AuthForm> {
-    return this.guarded(async () => formSchema.parse(await this.page.evaluate(inspectAuthForm, undefined)));
+    return this.guarded(() => steadyRead(this.page, async () => formSchema.parse(await this.page.evaluate(inspectAuthForm, undefined)), { signal: this.ctx.signal }));
   }
 
   /** The form as expected: one email box, one button, posting nowhere else. */
@@ -242,14 +247,14 @@ class WorkdayAuthActor {
 
   async submit(mode: "SIGN_IN" | "CREATE"): Promise<void> {
     await this.require(mode);
-    await this.guarded(() => this.page.locator(marked("submit")).click());
+    await this.guarded(() => this.page.locator(marked("submit")).click().catch(movedIsDone));
   }
 
   /** Social buttons first: ONE click on "Sign in with email", then wait for the form it shows. */
   private async revealEmailForm(): Promise<AuthForm> {
     let form = await this.read();
     if (form.mode !== "NONE" || form.emailSignIn !== 1) return form;
-    await this.guarded(() => this.page.locator(marked("email-signin")).click());
+    await this.guarded(() => this.page.locator(marked("email-signin")).click().catch(movedIsDone));
     await this.ctx.settle();
     for (let i = 0; i < 10 && form.mode === "NONE"; i++) {
       await this.ctx.sleep(500);
@@ -263,7 +268,7 @@ class WorkdayAuthActor {
     let form = await this.revealEmailForm();
     if (form.mode === mode) return true;
     if (form.mode === "NONE" || form.mode === "UNKNOWN" || form.switches !== 1) return false;
-    await this.guarded(() => this.page.locator(marked("switch")).click());
+    await this.guarded(() => this.page.locator(marked("switch")).click().catch(movedIsDone));
     await this.ctx.settle();
     for (let i = 0; i < 10 && form.mode !== mode; i++) {
       await this.ctx.sleep(500);

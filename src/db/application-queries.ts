@@ -10,6 +10,7 @@ export interface LiveSummary {
   role: string;
   failureCode: string | null;
   humanActionReason: string | null;
+  autoReturn: boolean;
   /** The worker's note on the current handoff (e.g. which answers the AI wrote); only while waiting for a human. */
   humanActionDetail: string | null;
 }
@@ -25,6 +26,7 @@ export async function getOwnedLiveSummary(db: Db, userId: string, applicationId:
       role: applications.role,
       failureCode: applications.failureCode,
       humanActionReason: applications.humanActionReason,
+      autoReturn: applications.autoReturn,
     })
     .from(applications)
     .where(and(eq(applications.id, applicationId), eq(applications.userId, userId)))

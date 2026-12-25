@@ -123,13 +123,12 @@ describe("parking and reopening", () => {
     expect((await app(a.id)).failureCode).toBe("PREPARED");
   });
 
-  it("tells the phone: ready at the handoff, then the prepared count, with no answers in either", async () => {
+  it("tells the phone: ready at the handoff, and no second push for parking it", async () => {
     const { app: a, user } = await seedApplication(db);
     const push = vi.fn<NonNullable<RunDeps["push"]>>(async () => ({ sent: 1, removed: 0, failed: 0 }));
     await run(a.id, deps(form({ Team: "Growth" }).filler, {}, { push }));
     expect(push.mock.calls).toEqual([
       [user.id, { title: "Acme is ready — tap to review", body: "Engineer", url: `/applications/${a.id}/ready` }],
-      [user.id, { title: "ApplyOS", body: "1 application ready for you", url: "/review" }],
     ]);
   });
 

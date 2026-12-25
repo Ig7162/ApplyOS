@@ -9,6 +9,7 @@ import { saveBankAnswer, saveEmployerDetails, saveSetupAnswer, setPermission } f
 import { PERMISSION_KEYS } from "@/domain/permissions";
 import { reportKeyring } from "@/lib/report-keyring";
 import { verifySession } from "@/lib/session";
+import { returnAnswered } from "@/lib/return-answered";
 
 export interface SetupFormState {
   saved?: boolean;
@@ -30,6 +31,7 @@ export async function saveAnswerAction(_prev: SetupFormState, formData: FormData
   if (!id.success || !values.success) return { error: "That is too long." };
   const result = await saveSetupAnswer(db, userId, id.data, formData.has("clear") ? [] : values.data, reportKeyring());
   if (!result.ok) return { error: result.error, typed: values.data[0] ?? "" };
+  await returnAnswered(userId);
   revalidatePath("/setup");
   return { saved: true };
 }
@@ -42,6 +44,7 @@ export async function saveEmployerAction(_prev: SetupFormState, formData: FormDa
   if (!parsed.success || !key) return { error: "That is too long." };
   const result = await saveEmployerDetails(db, userId, key, parsed.data);
   if (!result.ok) return { error: result.error };
+  await returnAnswered(userId);
   revalidatePath("/setup");
   return { saved: true };
 }
@@ -54,6 +57,7 @@ export async function saveNewQuestionAction(_prev: SetupFormState, formData: For
   if (!id.success || !value.success) return { error: "Type an answer first." };
   const result = await saveBankAnswer(db, userId, id.data, value.data);
   if (!result.ok) return { error: result.error, typed: value.data };
+  await returnAnswered(userId);
   revalidatePath("/setup");
   return { saved: true };
 }
@@ -73,6 +77,7 @@ export async function setPermissionAction(_prev: SetupFormState, formData: FormD
   if (!key.success || !name.success) return { error: "That didn't work. Try again." };
   const result = await setPermission(db, userId, key.data, formData.get("on") === "on", name.data ? { name: name.data } : {});
   if (!result.ok) return { error: result.error };
+  await returnAnswered(userId);
   revalidatePath("/setup/permissions");
   return { saved: true };
 }

@@ -74,6 +74,9 @@ import { reportKeyring } from "@/lib/report-keyring";
 import { processOutreachSend } from "./processors/outreach-send";
 import { runOutreachReconcile } from "./processors/reconcile-outreach";
 import { runReconcile } from "./processors/reconcile-run";
+import { deleteExpiredConsents } from "@/db/consent-grants";
+import { sweepReturns } from "@/db/returns";
+import { heartbeatKey } from "@/lib/redis";
 import { recoverLostRuns } from "./processors/recover-startup";
 import { deleteOldXrays } from "@/db/xray";
 import { processXrayLook, removeLeftoverLooks, sweepXrays } from "./xray/processor";
@@ -147,7 +150,7 @@ async function main() {
   // Before consuming jobs: runs whose runner vanished while the worker was down (restart, Mac sleep) can never finish.
   await recoverLostRuns({
     db, redis, docker, workerHostId: env.WORKER_HOST_ID, log: logger,
-    enqueue: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
+    enqueue: async (id, attempt, delayMs) => void (await enqueueApplicationRun(runQueue, db, id, attempt, delayMs)),
   }).catch((e) => logger.error({ err: e }, "startup recovery failed"));
 
   const ai = createAiRuntime(env, { fetch: (url, init) => fetch(url, init), redis, clock: realClock });
@@ -254,6 +257,15 @@ async function main() {
       }
       await runReconcile({ db, redis, runQueue, docker, env, log: logger }).catch((e) => logger.error({ err: e }, "reconcile failed"));
       if (!drain.draining()) await sweepXrays({ db, enqueueLook }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form read sweep failed"));
+      // Backstop for "comes back by itself": answers given anywhere the web app did not queue them itself.
+      if (!drain.draining()) {
+        await (async () => {
+          await deleteExpiredConsents(db);
+          const back = await sweepReturns(db, reportKeyring(), { busy: async (id) => (await redis.exists(heartbeatKey(id))) === 1 });
+          for (const r of back) await enqueueApplicationRun(runQueue, db, r.applicationId, r.attemptCount);
+          if (back.length > 0) logger.info({ returned: back.length }, "returns.sweep");
+        })().catch((e: unknown) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "return sweep failed"));
+      }
       await deleteOldXrays(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form read retention failed"));
       await runHandoffKillerPush({ db, redis, push, keyring: reportKeyring() }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "handoff killer reminder failed"));
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));

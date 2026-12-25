@@ -11,6 +11,7 @@ import { installDom, readShadowText } from "./generic/dom";
 import type { GenericField, PageControl, PageScan } from "./generic/scan";
 import type { Tabs } from "./tabs";
 import type { PageLike } from "./types";
+import { steadyRead } from "./steady-read";
 
 const CODE_LABEL = /^(enter (the |your )?code\b|(enter )?(verification |security )?(code|passcode)\s*\*?$)/i;
 const NOT_A_CODE = /captcha|robot|human|zip|postal|country|area|promo|referr|discount|source|phone/i;
@@ -36,11 +37,13 @@ export function codeEntry(s: PageScan): GenericField[] | null {
 
 /** What the page shows, open shadow roots included. */
 export async function visibleText(page: PageLike): Promise<string> {
-  await page.evaluate(installNameShim, undefined);
-  await page.evaluate(installDom, undefined);
-  const main = await page.evaluate(() => document.body?.innerText ?? "", undefined);
-  const shadow = await page.evaluate(readShadowText, undefined);
-  return [main, shadow].filter((t): t is string => typeof t === "string").join("\n");
+  return steadyRead(page, async () => {
+    await page.evaluate(installNameShim, undefined);
+    await page.evaluate(installDom, undefined);
+    const main = await page.evaluate(() => document.body?.innerText ?? "", undefined);
+    const shadow = await page.evaluate(readShadowText, undefined);
+    return [main, shadow].filter((t): t is string => typeof t === "string").join("\n");
+  });
 }
 
 export interface CodeActor {

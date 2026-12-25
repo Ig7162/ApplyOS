@@ -42,6 +42,7 @@ import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike, St
 import { WorkdayActor } from "./workday/actor";
 import { assignEntries, entryNameFields, mapWorkdayField } from "./workday/rules";
 import { isCreateAccountFormShowing, createWorkdayAccountOnPage, isSignedInToWorkday, signInToWorkday, type WorkdayPage } from "./workday-auth";
+import { bindReadSignal, steadyRead } from "./steady-read";
 
 /**
  * The page-agnostic agent ("AI filler v2"), for any job page no dedicated adapter claims. A bounded loop: snapshot the
@@ -103,20 +104,24 @@ const OPEN_QUESTION = /^(why|describe|tell|explain|share|please (describe|tell|e
 const FILLED_OUTCOMES: ReadonlySet<string> = new Set(["FILLED", "AI_ANSWERED", "ALREADY_FILLED", "RESUME_UPLOADED", "COVER_FILLED"]);
 
 export async function scan(page: PageLike, tag: boolean): Promise<PageScan> {
-  await page.evaluate(installNameShim, undefined);
-  await page.evaluate(installDom, undefined);
-  const workday = workdayTenantHost(page.url()) !== null;
-  const parsed = pageScanSchema.safeParse(await page.evaluate(scanPage, { tag, max: MAX_FIELDS, maxControls: MAX_CONTROLS, ...(workday ? { workday } : {}) }));
-  if (!parsed.success) throw new Error("Page scan returned an unexpected shape");
-  return refineScan(parsed.data);
+  return steadyRead(page, async () => {
+    await page.evaluate(installNameShim, undefined);
+    await page.evaluate(installDom, undefined);
+    const workday = workdayTenantHost(page.url()) !== null;
+    const parsed = pageScanSchema.safeParse(await page.evaluate(scanPage, { tag, max: MAX_FIELDS, maxControls: MAX_CONTROLS, ...(workday ? { workday } : {}) }));
+    if (!parsed.success) throw new Error("Page scan returned an unexpected shape");
+    return refineScan(parsed.data);
+  });
 }
 
 /** The page's markup plus what only shadow roots show. */
 async function pageText(page: PageLike): Promise<string> {
-  const html = await page.content();
-  await page.evaluate(installDom, undefined);
-  const shadow = await page.evaluate(readShadowText, undefined);
-  return typeof shadow === "string" && shadow !== "" ? `${html}\n${shadow}` : html;
+  return steadyRead(page, async () => {
+    const html = await page.content();
+    await page.evaluate(installDom, undefined);
+    const shadow = await page.evaluate(readShadowText, undefined);
+    return typeof shadow === "string" && shadow !== "" ? `${html}\n${shadow}` : html;
+  });
 }
 
 /** Where something is, without the query or fragment (they can carry tokens or personal data). */
@@ -164,9 +169,11 @@ export const identifierSignIn = (s: PageScan, url: string): boolean => !s.passwo
 
 /** Read-only: a confirmation replaced the form. Wording alone is not enough, job pages often say it ahead of time. */
 async function confirmationShown(page: PageLike): Promise<boolean> {
-  if ((await scan(page, false)).fields.length > 0) return false;
-  const path = URL.canParse(page.url()) ? new URL(page.url()).pathname : "";
-  return /\/(confirmation|thank[-_]?you|thanks|submitted)\b/i.test(path) || CONFIRM_TEXT.test(await pageText(page));
+  return steadyRead(page, async () => {
+    if ((await scan(page, false)).fields.length > 0) return false;
+    const path = URL.canParse(page.url()) ? new URL(page.url()).pathname : "";
+    return /\/(confirmation|thank[-_]?you|thanks|submitted)\b/i.test(path) || CONFIRM_TEXT.test(await pageText(page));
+  });
 }
 
 const COVER_RE = /cover ?letter/;
@@ -369,6 +376,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
   async function* steps(ctx: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const { page, jobUrl, signal, profile, ai, report } = ctx;
       const log: AutomationLog = ctx.log ?? (() => undefined);
+      bindReadSignal(page, signal);
       const actor = new WorkdayActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("generic.actor_stuck") });
 
       const settle = async () => {
@@ -576,7 +584,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         const here = page.url();
         // With tabs the popup really opens (keeping what the site puts in it); without, its address is followed here.
         if (ctx.tabs) ctx.tabs.opened();
-        else await page.evaluate(captureWindowOpen, undefined);
+        else await steadyRead(page, () => page.evaluate(captureWindowOpen, undefined));
         lastPressAt = Date.now();
         try {
           await actor.clickControl(c.selector);
@@ -589,7 +597,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         await settle();
         if (ctx.tabs) await followTab(here);
         else {
-          const opened = await page.evaluate(readWindowOpen, undefined);
+          const opened = await steadyRead(page, () => page.evaluate(readWindowOpen, undefined));
           if (typeof opened === "string" && opened !== "" && followable(opened, here)) await open(opened);
         }
         return true;
@@ -623,7 +631,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         const method = methods.find((c) => !TYPE_MYSELF_TEXT.test(c.text.trim()));
         const input = before.fields.find((f) => isResumeField(f, before.fields));
         if (!method || !input) return void (await typeIt());
-        await page.evaluate(blockFileChooser, undefined);
+        await steadyRead(page, () => page.evaluate(blockFileChooser, undefined));
         log("agent.upload_method", {});
         if (!(await press(method))) return;
         const again = (await scan(page, true)).fields.find((f) => f.kind === "file" && isResumeField(f, [f]));
@@ -1685,7 +1693,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         });
         /** A value the site calls badly shaped is written once more in the shape it asks for. */
         const reformat = async (messages: readonly string[]): Promise<number> => {
-          if (onPage.wrote.size === 0) return 0;
+          if (onPage.wrote.size === 0 || page.url() !== here) return 0;
           let count = 0;
           const fields = (await scan(page, false)).fields;
           const values = await withValues(page, fields);
@@ -1731,6 +1739,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               return new Map(fields.map((f, i): [string, Shown] => [keyOf(f), { filled: f.filled, value: values[i]?.value, options: f.options }]));
             },
             refill: async (key) => {
+              // Another page is showing: nothing is written again on the strength of the old one.
+              if (page.url() !== here) return;
               const entry = done.get(key);
               const ruled = retreat(key);
               if (ruled?.kind === "VALUE") {
@@ -1813,7 +1823,14 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         }
 
         // ---------- move on ----------
+        const filledOn = new Set(s.fields.map((f) => normalizeLabel(f.label)));
         s = await scan(page, true);
+        // The page was replaced while it was being filled: what was decided belongs to the old one. Look again.
+        const replaced = bareUrl(page.url(), "origin") !== bareUrl(here, "origin") || (filledOn.size > 0 && !s.fields.some((f) => filledOn.has(normalizeLabel(f.label))));
+        if (replaced) {
+          step(pageState, actions, "none", "moved");
+          continue;
+        }
         onPage.keys = new Set(s.fields.map(keyOf));
         if (needHuman.size > 0) log("generic.needs_human_fields", { count: needHuman.size });
 
@@ -1931,7 +1948,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           await sleep(pollMs);
           after = await scan(page, false);
         }
-        if (pressed && movedOn(before, after, page.url())) {
+        // A click that lost the page to its own navigation, or a page that moved by itself: the new one says so.
+        if (!spent && movedOn(before, after, page.url())) {
           step(pageState, actions, "next", "moved");
           if (left.length > 0) {
             const count = [...deferred.values()].reduce((sum, d) => sum + d.labels.length, 0);

@@ -40,6 +40,7 @@ import { withValues } from "./recheck";
 import { finalCheck, type Redo } from "./self-check";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
+import { bindReadSignal, steadyRead } from "./steady-read";
 
 /**
  * Ashby hosted job boards (jobs.ashbyhq.com) only.
@@ -90,16 +91,20 @@ export interface AshbyOptions {
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export async function readAshbyFields(page: PageLike, tag: boolean): Promise<AshbyField[]> {
-  await page.evaluate(installNameShim, undefined);
-  const parsed = ashbyFieldsSchema.safeParse(await page.evaluate(enumerateAshbyFields, { tag }));
-  if (!parsed.success) throw new Error("Ashby form enumeration returned an unexpected shape");
-  return parsed.data;
+  return steadyRead(page, async () => {
+    await page.evaluate(installNameShim, undefined);
+    const parsed = ashbyFieldsSchema.safeParse(await page.evaluate(enumerateAshbyFields, { tag }));
+    if (!parsed.success) throw new Error("Ashby form enumeration returned an unexpected shape");
+    return parsed.data;
+  });
 }
 
 /** Read-only: Ashby's success state is on screen. */
 export async function ashbyConfirmationShown(page: PageLike): Promise<boolean> {
-  await page.evaluate(installNameShim, undefined);
-  return (await page.evaluate(ashbyConfirmation, undefined)) === true;
+  return steadyRead(page, async () => {
+    await page.evaluate(installNameShim, undefined);
+    return (await page.evaluate(ashbyConfirmation, undefined)) === true;
+  });
 }
 
 type Plan =
@@ -298,6 +303,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
   };
 
   async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, snapshot, eyes }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+    bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
       const actor = new AshbyActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("ashby.actor_stuck") });
@@ -332,7 +338,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       yield* clearBlockers();
 
       const polls = Math.max(1, Math.ceil(formWaitMs / pollMs));
-      for (let i = 0; (await page.locator(FIELD_ENTRY_SELECTOR).count()) === 0; i++) {
+      for (let i = 0; (await steadyRead(page, () => page.locator(FIELD_ENTRY_SELECTOR).count())) === 0; i++) {
         signal.throwIfAborted();
         if (i >= polls) throw new FormNotFoundError("Ashby application form not found on the page");
         await sleep(pollMs);

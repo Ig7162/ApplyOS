@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { logger } from "@/lib/logger";
-import { APP_STATUS_CHANNEL, CONTROL_INPUT_TTL_S, controlInputKey, createRedis } from "@/lib/redis";
+import { APP_STATUS_CHANNEL, CONTROL_INPUT_TTL_S, controlInputKey, createRedis, noteViewer } from "@/lib/redis";
 import { createAuth } from "@/lib/auth-factory";
 import { loadGatewayEnv } from "./env";
 import { createSessionAuthenticator } from "./session-auth";
@@ -36,6 +36,7 @@ async function main() {
       : undefined,
     statusEvents: { subscribe: (cb) => (listeners.add(cb), () => void listeners.delete(cb)) },
     log: logger,
+    onViewer: (id) => void noteViewer(redis, id).catch(() => logger.warn("could not record the viewer")),
     onControlInput: (id, at) =>
       void redis.set(controlInputKey(id), String(at), "EX", CONTROL_INPUT_TTL_S).catch(() => logger.warn("could not record control input")),
   });

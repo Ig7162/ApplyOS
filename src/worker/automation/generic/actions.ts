@@ -5,6 +5,7 @@ import { FORBIDDEN_TEXT } from "./clicks";
 import { installDom, type DomWindow } from "./dom";
 import { clickStar, pickDate, setRange } from "./widgets";
 import { buttonWords, CODE_BUTTON_RE } from "@/domain/verification-mail";
+import { movedIsDone } from "../steady-read";
 
 /**
  * The ONLY code that touches controls on an unknown page. It is GuardedActor (the same fill / select / check / upload /
@@ -472,7 +473,7 @@ export class GenericActor extends GuardedActor {
     return this.timed(async (_guarded, raw) => {
       const t = await inspect(raw, selector);
       if (!t.found || t.type === "image" || t.type === "reset" || FORBIDDEN_TEXT.test(t.text)) throw new ActionError("REFUSED");
-      await raw.locator(selector).click();
+      await raw.locator(selector).click().catch(movedIsDone);
     });
   }
 }

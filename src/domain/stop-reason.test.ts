@@ -26,7 +26,7 @@ describe("statusLine", () => {
   it("gives each stage one line and one colour", () => {
     expect(statusLine({ ...base, status: "RUNNING" })).toEqual({ text: "Filling now", tone: "active" });
     expect(statusLine({ ...base, status: "QUEUED", tonight: true })).toEqual({ text: "Queued for tonight", tone: "prepared" });
-    expect(statusLine({ ...base, status: "FAILED", failureCode: "PREPARED", needsYou: 2 })).toEqual({ text: "Prepared · 2 questions left", tone: "prepared" });
+    expect(statusLine({ ...base, status: "FAILED", failureCode: "PREPARED", needsYou: 2 })).toEqual({ text: "Needs an answer · 2 questions", tone: "prepared" });
     expect(statusLine({ ...base, status: "SUBMITTED", submittedOn: "Dec 22" })).toEqual({ text: "Submitted · Dec 22", tone: "submitted" });
     expect(statusLine({ ...base, status: "FAILED", failureCode: "NETWORK_ERROR" })).toEqual({ text: "Couldn't reach the job site", tone: "failed" });
     expect(statusLine({ ...base, status: "FAILED", failureCode: "CANCELLED" })).toEqual({ text: "Cancelled", tone: "prepared" });

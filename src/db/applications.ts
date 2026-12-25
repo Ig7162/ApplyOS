@@ -81,6 +81,8 @@ export interface ApplicationRow {
   queuedAt: Date;
   /** Held for the overnight window. */
   overnightHold: boolean;
+  /** Queued again by itself (domain/auto-return.ts). */
+  autoReturn: boolean;
   /** Queued by first-hour mode. */
   firstHour: boolean;
 }
@@ -98,6 +100,7 @@ export async function listApplications(db: Db, userId: string, limit = 100): Pro
       attemptCount: applications.attemptCount,
       queuedAt: applications.queuedAt,
       overnightHold: applications.overnightHold,
+      autoReturn: applications.autoReturn,
     })
     .from(applications)
     .where(eq(applications.userId, userId))

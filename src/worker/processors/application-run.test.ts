@@ -197,12 +197,20 @@ describe("processApplicationRun", () => {
     expect((await finalState(app.id)).status).toBe("SUBMITTED");
   });
 
-  it("automation errors become AUTOMATION_ERROR and still clean up", async () => {
+  /** One automatic restart: the failure is recorded, then the run is queued again for later. */
+  async function restarted(id: string, run: Promise<void>, code: string) {
+    await expect(run).rejects.toBeInstanceOf(DelayedError);
+    expect(await finalState(id)).toMatchObject({ status: "QUEUED", attemptCount: 1 });
+    const evs = await ctx.db.select().from(applicationEvents).where(eq(applicationEvents.applicationId, id));
+    expect(evs.some((e) => (e.metadata as Record<string, unknown>).recovery === code)).toBe(true);
+  }
+  const delayed = (id: string) => ({ data: { applicationId: id, attempt: 0 }, updateData: vi.fn(async () => {}), moveToDelayed: vi.fn(async () => {}) }) as never;
+
+  it("an automation error starts the run again, and still cleans up", async () => {
     const { app } = await seedApplication(db);
     const { docker, removed } = makeDocker();
     const filler = scripted(async function* (): AsyncGenerator<StepResult> { throw new Error("selector exploded"); });
-    await processApplicationRun(job(app.id), "t", makeDeps(filler, docker));
-    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "AUTOMATION_ERROR", failureReason: "selector exploded" });
+    await restarted(app.id, processApplicationRun(delayed(app.id), "t", makeDeps(filler, docker)), "AUTOMATION_ERROR");
     expect(removed).toEqual(["cid-1"]);
   });
 
@@ -275,12 +283,16 @@ describe("processApplicationRun", () => {
     expect(state?.failureReason).not.toContain("secret-token");
   });
 
-  it("does not retry permanent automation errors", async () => {
+  it("an error that keeps coming back ends as prepared after two restarts, never a bare failure", async () => {
     const { app } = await seedApplication(db);
     const { docker } = makeDocker();
     const filler = scripted(async function* () { throw new Error("Greenhouse application form not found on the page"); });
-    await processApplicationRun(job(app.id), "t", makeDeps(filler, docker));
-    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "AUTOMATION_ERROR" });
+    for (const attempt of [0, 1]) {
+      const j = { data: { applicationId: app.id, attempt }, updateData: vi.fn(async () => {}), moveToDelayed: vi.fn(async () => {}) } as never;
+      await expect(processApplicationRun(j, "t", makeDeps(filler, docker))).rejects.toBeInstanceOf(DelayedError);
+    }
+    await processApplicationRun(job(app.id, 2), "t", makeDeps(filler, docker));
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED", attemptCount: 2 });
   });
 
   it("preflight failure keeps the application QUEUED and throws a retryable error", async () => {
@@ -306,7 +318,7 @@ describe("processApplicationRun", () => {
     expect(docker.createAndStart).not.toHaveBeenCalled();
   });
 
-  it("shutdown abort fails the run as WORKER_SHUTDOWN", async () => {
+  it("shutdown abort keeps a waiting run as prepared", async () => {
     const { app } = await seedApplication(db);
     const { docker, removed } = makeDocker();
     const deps = makeDeps(scripted([{ kind: "NEEDS_HUMAN", reason: "CAPTCHA", isResolved: neverResolved }]), docker);
@@ -315,7 +327,7 @@ describe("processApplicationRun", () => {
     const { abortAllRuns } = await import("./application-run");
     abortAllRuns(deps.active);
     await run;
-    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "WORKER_SHUTDOWN" });
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED" });
     expect(removed).toEqual(["cid-1"]);
   });
 
@@ -598,12 +610,12 @@ describe("hard abort", () => {
     const { docker, killed } = makeDocker();
     const { filler, inStep } = hung();
     const deps = makeDeps(filler, docker);
-    const run = processApplicationRun(job(app.id), "t", deps);
+    const run = processApplicationRun({ data: { applicationId: app.id, attempt: 0 }, updateData: vi.fn(async () => {}), moveToDelayed: vi.fn(async () => {}) } as never, "t", deps).catch(() => {});
     await inStep;
     abortAllRuns(deps.active);
     expect(await closeWithin([run], 3000)).toBe(true);
     expect(killed).toEqual(["cid-1"]);
-    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "WORKER_SHUTDOWN" });
+    expect(await finalState(app.id)).toMatchObject({ status: "QUEUED", attemptCount: 1 });
     expect(await closeWithin([new Promise(() => {})], 50)).toBe(false);
   });
 });
@@ -881,7 +893,7 @@ describe("a finished form is never lost", () => {
       },
     };
     const deps = { ...makeDeps(filler, makeDocker().docker), eeoKeyring: () => keyring, recheckIntervalMs: 50 };
-    const running = processApplicationRun(job(app.id), "t", deps);
+    const running = processApplicationRun({ data: { applicationId: app.id, attempt: 0 }, updateData: vi.fn(async () => {}), moveToDelayed: vi.fn(async () => {}) } as never, "t", deps);
     await waitForStatus(app.id, "AWAITING_HUMAN");
     // The empty form is read once before the user types into it.
     await vi.waitFor(() => expect(looks).toBeGreaterThan(1), { timeout: 8000 });
@@ -889,13 +901,16 @@ describe("a finished form is never lost", () => {
     await vi.waitFor(async () => expect((await loadPrepared(db, user.id, app.id, keyring))?.answers).toHaveLength(1), { timeout: 8000 });
     if (after === "throws") await resume(app.id, user.id);
     else await sendRunSignal(redis, app.id, { kind: "CANCEL", attempt: 0, actor: "USER", userId: user.id, at: new Date().toISOString() });
-    await running;
+    await running.catch((e: unknown) => {
+      // An automatic restart.
+      if (!(e instanceof DelayedError)) throw e;
+    });
     return { app, user };
   }
 
-  it("an error after the user worked on the form parks it with their answers", async () => {
+  it("an error after the user worked on the form starts again with their answers kept", async () => {
     const { app, user } = await typedThen("throws");
-    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED" });
+    expect(await finalState(app.id)).toMatchObject({ status: "QUEUED", attemptCount: 1 });
     expect((await loadPrepared(db, user.id, app.id, keyring))?.answers).toMatchObject([{ labelKey: "favorite color", values: ["Teal"] }]);
     expect((await listLearnedAnswers(db, user.id)).map((a) => a.values)).toEqual([["Teal"]]);
   });

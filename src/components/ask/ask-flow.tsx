@@ -1,5 +1,6 @@
 "use client";
 
+import { ANSWERED } from "@/domain/ending";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -85,7 +86,7 @@ function Crop({ src, latest, label }: { src: string; latest: string | undefined;
   );
 }
 
-export function AskFlow({ applicationId, company, role, questions, state, reason, gate, initialIndex, nextHref, finish, task, demo = false }: {
+export function AskFlow({ applicationId, company, role, questions, state, reason, gate, initialIndex, nextHref, finish, task, demo = false, returns = false }: {
   applicationId: string;
   company: string;
   role: string;
@@ -96,6 +97,8 @@ export function AskFlow({ applicationId, company, role, questions, state, reason
   gate?: string | null;
   initialIndex?: number;
   nextHref: string | null;
+  /** Prepared, and it carries on by itself once everything asked here is answered. */
+  returns?: boolean;
   /** "Open & finish" of a prepared application. */
   finish?: ReactNode;
   /** The Workday account question. */
@@ -322,13 +325,15 @@ export function AskFlow({ applicationId, company, role, questions, state, reason
     let action: ReactNode = null;
     if (state === "submitted") title = "Submitted";
     else if (state === "over") [title, line] = ["Nothing to answer here", "This application isn't waiting for you any more."];
-    else if (state === "running") [title, line] = ["All set", "It's finishing by itself. You'll be told if it needs you again."];
+    else if (state === "running") [title, line] = [ANSWERED, "It's finishing by itself. You'll be told if it needs you again."];
     else if (total === 0 && (gate || task)) {
       [title, line] = ["Needs you on the page", gate ?? null];
       action = openLive("primary", "Open live view", "w-full") ?? finish;
     } else if (left > 0) {
       [title, line] = [`${left} left to answer`, "You skipped some. They're still waiting."];
       action = <button type="button" className={big("primary", "w-full")} onClick={() => go(startIndex(shown.map((x) => ({ ...x, status: statusOf(x) }))))}>Go back to them</button>;
+    } else if (state === "prepared" && returns && total > 0) {
+      [title, line] = [ANSWERED, "It fills the form again and carries on. You'll be told when it needs you or is ready."];
     } else if (state === "prepared") {
       line = "Open it to refill the form with your answers, then finish and submit.";
       action = finish;

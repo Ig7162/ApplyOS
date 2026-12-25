@@ -46,6 +46,14 @@ export async function transitionApplication(db: Db, p: TransitionParams): Promis
     if (p.to === "QUEUED" && p.actor === "USER") {
       set.overnightHold = false;
       set.overnightNight = null;
+      set.autoReturn = false;
+      set.returnUrgentUntil = null;
+    }
+    // A run that came back by itself stays one through restarts and retries of it.
+    if (p.to === "QUEUED" && metadata.autoReturn === true) {
+      set.autoReturn = true;
+      set.overnightHold = false;
+      set.overnightNight = null;
     }
 
     const conditions = [eq(applications.id, p.id), eq(applications.status, p.from)];
