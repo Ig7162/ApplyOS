@@ -5,12 +5,13 @@
  */
 import { z } from "zod";
 import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
-import { aiBlockReason } from "./ai-answer";
+import { aiBlockReason, type AiQuestionKind } from "./ai-answer";
 import { reportLabelKey, type RecheckField } from "./fill-recheck";
 import { DEMOGRAPHIC_RE, SECRET_RE, type FillReportEntry, type FillSource } from "./fill-report";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
 import { compatible, resolveStored, type LearnedHit, type LearnedQuestion } from "./learned-answers";
 import { isAboutAnotherParty } from "./other-party";
+import { isSetupFactQuestion } from "./setup-questions";
 
 export const DEFAULT_PARK_AFTER_MINUTES = 10;
 export const MIN_PARK_AFTER_MINUTES = 2;
@@ -31,7 +32,7 @@ const originSchema = z.enum(["rules", "ai", "draft", "you"]);
 export type PreparedOrigin = z.infer<typeof originSchema>;
 
 export const preparedAnswerSchema = z.object({
-  labelKey: z.string().min(1).max(500),
+  labelKey: z.string().min(1).max(2000),
   kind: kindSchema,
   values: z.array(z.string().min(1).max(MAX_VALUE)).min(1).max(MAX_VALUES),
   origin: originSchema,
@@ -125,6 +126,12 @@ export interface PreparedHit extends LearnedHit {
   origin: PreparedOrigin;
 }
 
+/** A wording the model may not answer today: an answer it gave under older rules is not typed back. */
+function neverForModel(q: LearnedQuestion): boolean {
+  const options = q.options ? { options: [...q.options] } : {};
+  return isSetupFactQuestion(q.label) || aiBlockReason({ label: q.label, kind: q.kind as AiQuestionKind, ...options }, FACTS) !== null;
+}
+
 /** The saved answer for this question, or null. Choices must still be options the form offers now. */
 export function findPrepared(
   q: LearnedQuestion & { multi?: boolean | undefined; maxLength?: number | undefined },
@@ -132,7 +139,9 @@ export function findPrepared(
 ): PreparedHit | null {
   if (answers.length === 0 || q.eeoSection || !mayKeep(q.label, q.kind, q.options)) return null;
   const key = normalizeLabel(q.label);
+  const blocked = neverForModel(q);
   const candidates = answers
+    .filter((a) => !(blocked && (a.origin === "ai" || a.origin === "draft")))
     // The candidate's own email and phone come from the profile as it is now, not from a copy a rule made earlier.
     .filter((a) => a.labelKey === key && compatible(a.kind, q.kind) && !notOurs(q.label, a.origin) && !(a.origin === "rules" && (q.kind === "email" || q.kind === "tel")))
     .sort((a, b) => Number(b.kind === q.kind) - Number(a.kind === q.kind))

@@ -52,3 +52,19 @@ describe("Workday rules", () => {
     for (const text of ["Delete", "Submit"]) expect(classifyClick({ ...add, text }, base)).toBeNull();
   });
 });
+
+describe("an employer's address and the reason for leaving", () => {
+  const details = { key: "k", city: "Raleigh", state: "NC", reasonForLeaving: "Internship ended" };
+  const saved = { ...ctx, answers: { ...answers, city: "Wilmington", history: { ...history, work: [history.work[0]!, { ...history.work[1]!, details }] } } };
+  const entry = { section: "experience" as const, index: 1 };
+  const ask = (label: string, more: Partial<GenericField> = {}) => mapWorkdayField(field(`${label} (Work Experience 1)`, { entry, ...more }), saved);
+
+  it("comes only from what was saved for that job", () => {
+    expect(ask("City")).toEqual({ kind: "VALUE", value: "Raleigh" });
+    expect(ask("State")).toEqual({ kind: "VALUE", value: "North Carolina", alt: ["NC"] });
+    expect(ask("Reason for Leaving")).toEqual({ kind: "VALUE", value: "Internship ended" });
+    expect(ask("Zip Code")).toEqual({ kind: "NEEDS_HUMAN", reason: "NO_ANSWER" });
+    expect(ask("Address Line 1", { required: false })).toEqual({ kind: "SKIP" });
+    expect(mapWorkdayField(field("City (Work Experience 1)", { entry }), ctx)).toEqual({ kind: "NEEDS_HUMAN", reason: "NO_ANSWER" });
+  });
+});

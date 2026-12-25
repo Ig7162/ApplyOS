@@ -1,3 +1,4 @@
+import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { normalizeLabel } from "@/domain/form-field-mapping";
 import type { GenericField, PageScan } from "./scan";
 
@@ -37,7 +38,7 @@ export function withEntries(fields: readonly GenericField[]): GenericField[] {
     const name = normalizeLabel(f.label);
     const labelled = (section: "experience" | "education", index: number) => {
       const suffix = ` (${section === "experience" ? "Work Experience" : "Education"} ${index})`;
-      return { ...f, label: `${f.label.slice(0, 400 - suffix.length)}${suffix}`, entry: { section, index } };
+      return { ...f, label: `${f.label.slice(0, MAPPING_LABEL_MAX - suffix.length)}${suffix}`, entry: { section, index } };
     };
     if (panel && !f.entry && panel.at !== undefined) {
       if (f.kind === "file") return f;
@@ -62,8 +63,26 @@ export function withEntries(fields: readonly GenericField[]): GenericField[] {
   });
 }
 
+const MONTH_RE = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*$/i;
+
+/** Which part of a date a list holds, from what it offers. */
+function partOf(f: GenericField): "Day" | "Month" | "Year" | null {
+  const options = (f.options ?? []).filter((o) => !/^[-\u2014 ]*$/.test(o));
+  if (options.length === 0) return null;
+  if (options.length >= 12 && options.filter((o) => MONTH_RE.test(o)).length >= 12) return "Month";
+  if (options.every((o) => /^(19|20)\d\d$/.test(o))) return "Year";
+  return options.length >= 28 && options.length <= 31 && options.every((o) => /^0?([1-9]|[12]\d|3[01])$/.test(o)) ? "Day" : null;
+}
+
+/** One question asked as day / month / year lists: each is named by its part. */
+export function withDateParts(fields: readonly GenericField[]): GenericField[] {
+  const parts = fields.map((f) => (f.kind === "select" ? partOf(f) : null));
+  const shared = (i: number, j: number) => parts[i] != null && parts[j] != null && parts[i] !== parts[j] && fields[i]!.label === fields[j]!.label;
+  return fields.map((f, i) => (shared(i, i - 1) || shared(i, i + 1) ? { ...f, label: `${f.label.slice(0, MAPPING_LABEL_MAX - 10)} (${parts[i]})` } : f));
+}
+
 export function refineScan(scan: PageScan): PageScan {
-  const fields = withEntries(scan.fields.map(({ current, ...f }) => ({ ...f, label: cleanLabel({ ...f, current }) })));
+  const fields = withEntries(withDateParts(scan.fields.map(({ current, ...f }) => ({ ...f, label: cleanLabel({ ...f, current }) }))));
   const count = (section: "experience" | "education") => Math.max(0, ...fields.map((f) => (f.entry?.section === section ? f.entry.index : 0)));
   const panels = { experience: count("experience"), education: count("education") };
   return { ...scan, fields, ...(!scan.entries && (panels.experience || panels.education) ? { panels } : {}) };

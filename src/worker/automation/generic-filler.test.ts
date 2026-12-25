@@ -59,6 +59,8 @@ interface RunOptions {
   prepared?: FillerContext["prepared"];
   /** What the "human" does at each handoff. */
   onHuman?: (step: Human, n: number) => void;
+  /** Stop watching here (a final review always stops). */
+  stop?: (step: Human) => boolean;
 }
 
 async function run(site: ReturnType<typeof createFakeSite>, jobUrl: string, opts: RunOptions = {}) {
@@ -79,7 +81,7 @@ async function run(site: ReturnType<typeof createFakeSite>, jobUrl: string, opts
   for await (const step of createGenericFiller({ ...fast, adapters: opts.adapters ?? [] }).run(ctx)) {
     if (step.kind !== "NEEDS_HUMAN") continue;
     handoffs.push(step);
-    if (step.reason === "FINAL_REVIEW") break;
+    if (step.reason === "FINAL_REVIEW" || opts.stop?.(step)) break;
     opts.onHuman?.(step, handoffs.length);
   }
   return { handoffs, reasons: handoffs.map((h) => h.reason), events, logged: events.join("\n"), report };
@@ -203,8 +205,9 @@ describe("generic filler", () => {
     const at = (i: number) => `https://careers.example.test/p${i}`;
     for (let i = 0; i < 50; i++) sites[at(i)] = { fields: [{ id: `a${i}`, kind: "text", label: "First name" }, { id: `b${i}`, kind: "text", label: "Last name" }], next: { text: "Next", to: at(i + 1) } };
     const site = createFakeSite(sites);
-    const { handoffs, reasons } = await run(site, at(0));
-    expect(reasons).toEqual(["FINAL_REVIEW"]);
+    const { handoffs, reasons } = await run(site, at(0), { stop: () => true });
+    // Nothing to send on screen, so it is not called ready.
+    expect(reasons).toEqual(["UNKNOWN_FIELD"]);
     expect(site.clicks()).toHaveLength(40);
     expect(handoffs[0]?.detail).toContain("too many steps");
   });
@@ -244,8 +247,9 @@ describe("generic filler", () => {
       [FORM]: { fields: [...basics, { id: "g3", kind: "textarea", label: "Why join?" }], next: { text: "Next", to: `${FORM}/2` }, rejects: ["Why join is required"] },
     });
     const { ai, sent } = makeAi(() => reply([]));
-    const { reasons } = await run(site, FORM, { ai });
-    expect(reasons).toEqual(["UNKNOWN_FIELD", "FINAL_REVIEW"]);
+    const { reasons } = await run(site, FORM, { ai, stop: (step) => step.detail?.includes("did not accept") !== true });
+    // The page was never accepted: the last handoff is not a "ready".
+    expect(reasons).toEqual(["UNKNOWN_FIELD", "UNKNOWN_FIELD"]);
     expect(sent).toHaveLength(2);
     expect(JSON.stringify(sent[1]?.body)).toContain("Why join is required");
     expect(site.clicks().length).toBeLessThanOrEqual(3);

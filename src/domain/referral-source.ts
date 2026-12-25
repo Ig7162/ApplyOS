@@ -27,17 +27,26 @@ export function sourceGroup(source: string): SourceGroup | null {
   return null;
 }
 
-/** Candidates for a saved source: the saved text, its synonyms, then "Other" last. */
-export function referralCandidates(source: string): string[] {
+/** A saved source's other spellings. */
+function spellings(source: string): string[] {
   const group = sourceGroup(source);
-  const more =
+  return (
     group === null ? []
     : group === "linkedin" ? ["LinkedIn", ...SYNONYMS.job_board.slice(0, 3)]
     : group === "handshake" ? ["Handshake", "Job Board"]
     : group === "company_site" ? [...SYNONYMS.company_site, "Website"]
-    : [...SYNONYMS[group]];
+    : [...SYNONYMS[group]]
+  );
+}
+
+/**
+ * Candidates for a saved source: the saved text, its synonyms, then the user's second choice and its synonyms, then
+ * "Other" last.
+ */
+export function referralCandidates(source: string, second?: string): string[] {
+  const fallback = second ? [second, ...spellings(second)] : [];
   const seen = new Set<string>();
-  return [source, ...more, "Other"].filter((c) => {
+  return [source, ...spellings(source), ...fallback, "Other"].filter((c) => {
     const k = norm(c);
     if (!k || seen.has(k)) return false;
     seen.add(k);

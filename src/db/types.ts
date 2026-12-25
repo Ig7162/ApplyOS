@@ -172,6 +172,20 @@ export const CLEARANCE_LEVELS = ["none", "public_trust", "secret", "top_secret",
 export const EDUCATION_LEVELS = ["high_school", "associate", "bachelor", "master", "doctorate"] as const;
 export const TRAVEL_PERCENTS = [0, 10, 25, 50, 75, 100] as const;
 
+/** Where a past employer is and why the user left (domain/employer-details.ts). `key` names the job. */
+export const employerDetailsSchema = z.object({
+  key: z.string().min(1).max(200),
+  addressLine1: z.string().trim().max(120).optional(),
+  city: z.string().trim().max(80).optional(),
+  state: z.string().trim().max(60).optional(),
+  zip: z.string().trim().max(20).optional(),
+  county: z.string().trim().max(60).optional(),
+  country: z.string().trim().max(60).optional(),
+  reasonForLeaving: z.string().trim().max(300).optional(),
+});
+export type EmployerDetails = z.infer<typeof employerDetailsSchema> & { addressLine2?: string };
+export const MAX_EMPLOYERS = 40;
+
 const flag = z.boolean().nullable().default(null);
 const link = z.string().trim().url().regex(/^https:\/\//i).max(200).nullable().default(null);
 
@@ -184,6 +198,7 @@ export const setupFactsSchema = z.object({
   travelPercent: z.union([z.literal(0), z.literal(10), z.literal(25), z.literal(50), z.literal(75), z.literal(100)]).nullable().default(null),
   nightShifts: flag,
   weekends: flag,
+  holidays: flag,
   overtime: flag,
   onCall: flag,
   driversLicense: flag,
@@ -197,6 +212,11 @@ export const setupFactsSchema = z.object({
   contactCurrentEmployer: flag,
   currentlyEnrolled: flag,
   relativesAtEmployers: flag,
+  /** Household or immediate family at a trading firm, hedge fund or brokerage. */
+  relativeAtFinancialFirm: flag,
+  /** Picked when the saved referral source is not on a form's list. */
+  referralSecondChoice: optionalText(80),
+  employers: z.array(employerDetailsSchema).max(MAX_EMPLOYERS).default([]),
   highestCompletedEducation: z.enum(EDUCATION_LEVELS).nullable().default(null),
   certifications: z.array(z.string().trim().min(1).max(80)).max(20).default([]),
   /** Years of work or internship experience with a technology the user typed; 0 = none, 0.5 = under a year. */

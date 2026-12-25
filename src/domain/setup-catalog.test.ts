@@ -10,7 +10,7 @@ const resume = resumeDataSchema.parse({ schemaVersion: 1, basics: { fullName: "S
 const FACTS = setupFactsSchema.parse({
   preferredName: "Sammy", travelPercent: 25, nightShifts: true, weekends: true, overtime: true, onCall: true, driversLicense: true,
   reliableTransport: true, reliableInternet: true, needsRelocationAssistance: false, openToContract: true, openToPartTime: false,
-  openToInternship: true, currentlyEmployed: true, contactCurrentEmployer: false, currentlyEnrolled: true, relativesAtEmployers: false,
+  openToInternship: true, holidays: true, relativeAtFinancialFirm: false, referralSecondChoice: "Company website", currentlyEmployed: true, contactCurrentEmployer: false, currentlyEnrolled: true, relativesAtEmployers: false,
   highestCompletedEducation: "bachelor", certifications: ["AWS Cloud Practitioner"],
   technologies: [{ name: "React", years: 2 }, { name: "C++", years: 0 }, { name: "Go", years: 0.5 }],
   linkedinUrl: "https://linkedin.com/in/sam", githubUrl: "https://github.com/sam", portfolioUrl: "https://sam.example.com",
@@ -44,7 +44,8 @@ describe("setup catalog", () => {
     for (const g of SETUP_GROUPS) expect(g.entries.length).toBeLessThanOrEqual(4);
   });
 
-  it.each(SETUP_CATALOG.map((e) => [e.id, e] as const))("%s is wired to a rule", (_id, e) => {
+  // The second choice has no wording of its own: it rides on "how did you hear" (live-test-3.test.ts).
+  it.each(SETUP_CATALOG.filter((e) => e.id !== "referralSecondChoice").map((e) => [e.id, e] as const))("%s is wired to a rule", (_id, e) => {
     const { label, kind, options } = e.example;
     const f: FieldDescriptor = { key: "k", label, kind, required: true, ...(options ? { options } : {}) };
     expect(mapField(f, answers)).toMatchObject({ kind: "VALUE" });
@@ -74,7 +75,7 @@ describe("setup questions are strict", () => {
   it.each([
     "Are you unable to work weekends?",
     "Are you willing to work weekends without overtime pay?",
-    "Are you able to work weekends and holidays?",
+    "Are you able to work weekends and public transport strikes?",
     "If hired, can you work weekends?",
     "Do you not have a valid driver's license?",
     "Do you have a valid driver's license and a clean driving record?",

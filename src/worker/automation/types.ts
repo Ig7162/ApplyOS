@@ -158,6 +158,8 @@ export interface FillerContext {
   page: PageLike;
   jobUrl: string;
   signal: AbortSignal;
+  /** The Greenhouse board already known for this job (public shared lists), used when its page does not show one. */
+  boardHint?: { board: string; eu: boolean };
   /** Redacted view of the candidate. Never log any of it. */
   profile: {
     fullName: string;

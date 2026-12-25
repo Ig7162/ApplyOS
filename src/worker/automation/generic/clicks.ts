@@ -28,7 +28,10 @@ const RESUME_APPLICATION_TEXT = /^(continue|resume)( (my|your))? application$/i;
 const BACK_TEXT = /^([\u2190\u00ab\u2039<]\s*)?((go )?back|previous( step| page)?)$/i;
 
 /** A resume-first page's own way to a file. Never Dropbox, Google Drive, LinkedIn or Indeed. */
-const UPLOAD_METHOD_TEXT = /^(from (your )?device|upload from (your )?device|from my computer|upload( a)? resume)$/i;
+const UPLOAD_METHOD_TEXT = /^(from (your )?device|upload from (your )?device|from my computer|upload( a)? resume|use my (resume|cv))$/i;
+
+/** The way past a resume-first choice by typing: a start click, only on such a page. */
+export const TYPE_MYSELF_TEXT = /^type it in myself$/i;
 
 const EDUCATION_RE = /\b(education|school|degree)\b/i;
 const EXPERIENCE_RE = /\b(experience|employment|work history|position|job)\b/i;
@@ -78,7 +81,7 @@ export function classifyClick(c: PageControl, ctx: ClickContext): ClickKind | nu
     const name = text.replace(/^(step )?\d+[.):]?\s*/i, "").toLowerCase();
     if (BACK_TEXT.test(text) || ctx.returning.stepNames.some((n) => clean(n).toLowerCase() === name && name !== "")) return "back";
   }
-  if (ctx.resumeMethod && c.region === "main" && UPLOAD_METHOD_TEXT.test(text)) return "upload_method";
+  if (ctx.resumeMethod && c.region === "main" && (UPLOAD_METHOD_TEXT.test(text) || TYPE_MYSELF_TEXT.test(text))) return "upload_method";
   if (c.role === "tab") return TAB_TEXT.test(text) ? "tab" : null;
   if (!ctx.hasForm && ctx.workday && /^apply manually$/i.test(text)) return "apply_manually";
   if (!ctx.hasForm && ctx.workday && ctx.workdayAccount && c.region === "main" && RESUME_APPLICATION_TEXT.test(text)) return "resume_application";

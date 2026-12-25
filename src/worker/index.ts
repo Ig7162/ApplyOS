@@ -27,7 +27,8 @@ import { runFeedDiscovery, runJobFeed } from "./processors/job-feed";
 import { runSimplifyFeed } from "./processors/simplify-feed";
 import { runStartupDiscovery } from "./processors/startup-discovery";
 import { stubFiller } from "./automation/stub-filler";
-import { greenhouseFiller } from "./automation/greenhouse-filler";
+import { denyPermissionPrompts } from "./automation/permissions";
+import { greenhouseFiller, isGreenhouseHost } from "./automation/greenhouse-filler";
 import { ashbyFiller } from "./automation/ashby-filler";
 import { leverFiller } from "./automation/lever-filler";
 import { withAgentFallback } from "./automation/form-not-found";
@@ -87,12 +88,15 @@ async function main() {
   // storage-server.ts is `server-only`, so the worker builds its own reader over the same directory.
   const storage = new LocalDiskStorage(path.resolve(process.env.STORAGE_DIR ?? ".data/uploads"));
   // An adapter that cannot find its form hands the page to the agent (which then has no adapters, so it cannot loop).
-  const adapters = [greenhouseFiller, ashbyFiller, leverFiller].map((a) => withAgentFallback(a, createGenericFiller()));
+  // A company page the agent ends up on may hold the Greenhouse iframe: that hosted form still goes to its adapter.
+  const embedded = { ...withAgentFallback(greenhouseFiller, createGenericFiller()), matches: isGreenhouseHost };
+  const adapters = [greenhouseFiller, ashbyFiller, leverFiller].map((a) => withAgentFallback(a, createGenericFiller({ adapters: [embedded] })));
   // The stub only drives the local fixture pages; every other unclaimed URL goes to the generic filler.
   const filler = createSelectFiller([...adapters, { ...stubFiller, matches: isFixtureUrl }], createGenericFiller({ adapters }));
 
   const connectBrowser = async (cdpUrl: string, secret: string): Promise<BrowserHandle> => {
     const browser = await chromium.connectOverCDP(cdpUrl, { headers: { Authorization: `Bearer ${secret}` }, timeout: 30_000 });
+    await denyPermissionPrompts(browser);
     const handle: BrowserHandle = {
       page: async () => {
         const ctx = browser.contexts()[0] ?? (await browser.newContext());

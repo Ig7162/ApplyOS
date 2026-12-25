@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { NewQuestionRow } from "@/components/setup/new-question";
 import { QuestionRow } from "@/components/setup/question-row";
+import { PastEmployers } from "@/components/setup/past-employers";
 import { buttonClass } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass, pillClass } from "@/components/ui/page";
@@ -13,6 +14,7 @@ import { loadTopQuestions } from "@/db/handoff-killer";
 import { listLearnedAnswers } from "@/db/learned-answers";
 import { listBank } from "@/db/question-bank";
 import { loadSetupView } from "@/db/setup-answers";
+import { employerKey } from "@/domain/employer-details";
 import { catalogIdFor } from "@/domain/setup-catalog";
 import { setupOverview } from "@/domain/setup-overview";
 import { reportKeyring } from "@/lib/report-keyring";
@@ -112,6 +114,19 @@ async function Setup({ searchParams }: { searchParams: Promise<{ g?: string }> }
           <div className="flex flex-wrap gap-2">{jump(true)}</div>
         </nav>
       </details>
+
+      {(view.sources.resume?.work.length ?? 0) > 0 ? (
+        <PastEmployers
+          demo={demo.on}
+          jobs={demo.mask(
+            (view.sources.resume?.work ?? []).map((job) => {
+              const key = employerKey(job);
+              // Nothing saved is sent to the browser in demo mode.
+              return { key, company: job.company, title: job.title, saved: demo.on ? undefined : view.facts.employers.find((e) => e.key === key) };
+            }),
+          )}
+        />
+      ) : null}
 
       {overview.newQuestions.length > 0 ? (
         <details className="max-w-2xl border-t border-line pt-2">

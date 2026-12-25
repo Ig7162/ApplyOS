@@ -12,6 +12,12 @@ export type AskResult = { ok: true; text: string; provider: ProviderName } | { o
 export interface AskOptions {
   interactive: true;
   timeoutMs: number;
+  /** Ask this provider only. */
+  only?: ProviderName;
+  /** Leave this provider out. */
+  exclude?: ProviderName;
+  /** A provider whose own pacing would take longer than this is not waited for at all. */
+  maxPaceWaitMs?: number;
 }
 
 /** An interactive call moves on rather than sleeping longer than this for a rate limit. */
@@ -78,16 +84,24 @@ export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: Cou
           const tokens = estimateTokens(messages.reduce((sum, m) => sum + m.content.length, 0), maxTokens);
           let last: AskResult = { ok: false, code: "CAP", provider: null };
           let order = providersFor(env, task);
+          const busy = (name: ProviderName) => {
+            const wait = pacers[name]?.delayFor(tokens) ?? 0;
+            return wait > INTERACTIVE_MAX_WAIT_MS ? wait : 0;
+          };
           if (options?.interactive) {
+            order = order.filter((p) => p.name !== options.exclude && (options.only === undefined || p.name === options.only));
+            const limit = options.maxPaceWaitMs;
+            if (limit !== undefined) {
+              order = order.filter((p) => (pacers[p.name]?.delayFor(tokens) ?? 0) <= limit);
+              last = { ok: false, code: "RATE_LIMITED", provider: null };
+            }
             // A provider whose own pacing would stall the call goes to the back of the line.
-            const busy = (name: ProviderName) => {
-              const wait = pacers[name]?.delayFor(tokens) ?? 0;
-              return wait > INTERACTIVE_MAX_WAIT_MS ? wait : 0;
-            };
             order = [...order].sort((a, b) => busy(a.name) - busy(b.name));
           }
           for (const [i, provider] of order.entries()) {
             const isLast = i === order.length - 1;
+            // After a failure, a rate limit is not slept out: the caller gets the failure now.
+            if (options?.interactive && i > 0 && busy(provider.name) > 0) continue;
             const result = await chatCompletion(provider, { messages, maxTokens }, signal, {
               fetch: deps.fetch,
               clock: deps.clock,

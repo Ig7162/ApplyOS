@@ -8,6 +8,7 @@ import { z } from "zod";
 import { parseModelJson, MAX_AI_OPTIONS, type ChatMessage } from "./ai-answer";
 import { countriesNamed, findCountry } from "./countries";
 import { degreeLevelOption, isOtherSchoolOption, mayBeSchool, type RuleChoice } from "./form-field-mapping";
+import { sourceGroup } from "./referral-source";
 import { findRegion } from "./regions";
 
 /** Rules whose saved answer may be put to the model. Work authorization and sponsorship are left out on purpose. */
@@ -100,6 +101,12 @@ export function acceptEquivalent(choice: RuleChoice, option: string): boolean {
     case "codingLanguage":
     case "spokenLanguages":
       return holds(value);
+    case "source": {
+      // Never a site the user did not use, and only the same kind of source.
+      const named = words(option).match(/\b(indeed|glassdoor|linkedin|handshake|ziprecruiter|monster|circa|dice|wellfound)\b/g) ?? [];
+      const saved = choice.values.map(words).join(" ");
+      return named.every((site) => saved.includes(site)) && choice.values.some((v) => sourceGroup(v) !== null && sourceGroup(v) === sourceGroup(option));
+    }
     case "phoneType":
       return /\b(mobile|cell\w*|smart ?phone)\b/i.test(option);
     default:

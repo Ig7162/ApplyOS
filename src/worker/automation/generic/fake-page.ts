@@ -100,6 +100,8 @@ export function createFakeSite(sites: Record<string, FakeSite>, options: { redir
       ...(s.apply ? [make({ aid: "capply", text: s.apply.text, href: s.apply.href ?? null, ...(s.apply.href ? { role: "link" as const } : {}), ...(s.apply.to ? { to: s.apply.to } : {}) })] : []),
       ...(s.next ? [make({ aid: "cnext", text: s.next.text, to: s.next.to })] : []),
       ...(s.buttons ?? []).map(make),
+      // A form on a real page has a way to send it; without one the agent does not call it ready.
+      ...(!s.next && !s.password && visibleFields().length > 0 && !(s.buttons ?? []).some((b) => b.type === "submit") ? [make({ aid: "csubmit", text: "Submit application", type: "submit", inForm: true })] : []),
     ];
   };
 

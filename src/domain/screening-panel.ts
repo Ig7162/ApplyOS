@@ -5,11 +5,13 @@
  */
 import { z } from "zod";
 import { aiBlockReason, parseModelJson, scrubContact, type ChatMessage, type KnownFacts } from "./ai-answer";
+import { isEmployerDetailLabel } from "./employer-details";
 import { DEMOGRAPHIC_RE, SECRET_RE, type FillReportEntry } from "./fill-report";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
 import { extractMinYears } from "./job-experience";
 import type { SimResume } from "./job-fit-sim";
 import { extractJobSignals } from "./job-signals";
+import { asksActiveClearance } from "./posting-requirements";
 import { escapeAngles, relevantPosting } from "./resume-tailor";
 import { backedNumbers } from "./resume-lint";
 import { numbersIn } from "./resume-numbers";
@@ -58,7 +60,7 @@ export function screeningAnswers(entries: readonly FillReportEntry[]): Screening
   return entries
     .flatMap((e): ScreeningAnswer[] => {
       const label = normalizeLabel(e.label);
-      if (e.source === "eeo" || e.outcome === "AUTO_ACK" || SKIPPED_KINDS.has(e.kind)) return [];
+      if (e.source === "eeo" || e.outcome === "AUTO_ACK" || SKIPPED_KINDS.has(e.kind) || isEmployerDetailLabel(e.label)) return [];
       if (isEeoLabel(e.label) || DEMOGRAPHIC_RE.test(label) || SECRET_RE.test(label)) return [];
       const blocked = aiBlockReason({ label: e.label, kind: "text" }, ALL_KNOWN);
       if (blocked === "EEO" || blocked === "PERSONAL" || blocked === "COMPENSATION") return [];
@@ -88,7 +90,6 @@ export function screeningResume(resume: SimResume): ScreeningInputs["resume"] {
 const NO_RE = /^\s*no\b/i;
 const YES_RE = /^\s*yes\b/i;
 const CITIZEN_ASK = /\b(must be|requires?|required)\b[^.\n]{0,40}\b(u\.?s\.? citizen\w*|citizenship)\b|\b(u\.?s\.? citizen(ship)?)\b[^.\n]{0,20}\brequired\b/i;
-const CLEARANCE_ASK = /\b(active|current)\b[^.\n]{0,30}\bclearance\b|\bclearance\b[^.\n]{0,20}\brequired\b|\bmust (have|hold|possess)\b[^.\n]{0,30}\bclearance\b/i;
 const RELOCATE_ASK = /\bmust\b[^.\n]{0,30}\brelocat\w*|\brelocation (is )?required\b/i;
 
 /** Answers that conflict with the posting's own wording. Rules only. */
@@ -103,7 +104,7 @@ export function knockouts(input: { posting: string; answers: readonly ScreeningA
   }
   if (answered(/\b(authori[sz]ed|eligible|right) to work\b|\bwork authori[sz]ation\b/, NO_RE)) out.push("A form answer says you are not authorized to work.");
   if (CITIZEN_ASK.test(posting) && answered(/\bcitizen\w*\b/, NO_RE)) out.push("The posting requires U.S. citizenship, and a form answer says no.");
-  if (CLEARANCE_ASK.test(posting) && answered(/\bclearance\b/, NO_RE)) out.push("The posting requires a security clearance, and a form answer says no.");
+  if (asksActiveClearance(posting) && answered(/\bclearance\b/, NO_RE)) out.push("The posting requires a security clearance, and a form answer says no.");
   if (RELOCATE_ASK.test(posting) && answered(/\brelocat\w*\b/, NO_RE)) out.push("The posting requires relocation, and a form answer says no.");
   const years = extractMinYears(posting);
   if (years !== null && years >= 1 && input.experienceMonths < years * 12) {

@@ -1,4 +1,6 @@
-import type { ApplicationPreferences, CommonAnswers, PermissionGrants, ResumeData, SetupFacts, SetupPrivate } from "@/db/types";
+import type { ApplicationPreferences, CommonAnswers, EmployerDetails, PermissionGrants, ResumeData, SetupFacts, SetupPrivate } from "@/db/types";
+import { employerKey } from "./employer-details";
+import type { EducationLevel } from "./posting-requirements";
 import type { JobOrigin } from "./referral-source";
 import { normalizeGpa } from "./saved-choice";
 
@@ -106,7 +108,9 @@ export interface CandidateAnswers {
   /** Normalized labels the user unlinked ("this isn't the same question"): no rule answers them. */
   unlinked?: ReadonlySet<string>;
   /** Every saved job and school, most recent first, for forms that ask for each (Workday). Absent when none. */
-  history?: { work: ResumeData["work"]; education: ResumeData["education"] };
+  history?: { work: Array<ResumeData["work"][number] & { details?: EmployerDetails }>; education: ResumeData["education"] };
+  /** The education level the captured posting requires; set by the worker. */
+  requiredEducation?: EducationLevel;
 }
 
 const clean = (v: string | undefined | null): string | undefined => {
@@ -147,6 +151,12 @@ export function parseUsWorkAuthorization(text: string | undefined): boolean | un
     return true;
   }
   return undefined;
+}
+
+/** Adds what /setup saved about this employer; details of a job that is gone match nothing. */
+function withDetails(job: ResumeData["work"][number], saved: SetupFacts["employers"] | undefined) {
+  const details = saved?.find((e) => e.key === employerKey(job));
+  return details ? { ...job, details } : job;
 }
 
 /** What /setup saved (db/setup-answers.ts). */
@@ -245,6 +255,6 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     nonCompete: common?.nonCompete ?? undefined,
     futureOpportunities: common?.futureOpportunities ?? undefined,
     noOutsideApplications: common?.noOutsideApplications || undefined,
-    ...(jobs.length > 0 || schools.length > 0 ? { history: { work: jobs, education: schools } } : {}),
+    ...(jobs.length > 0 || schools.length > 0 ? { history: { work: jobs.map((j) => withDetails(j, setup?.facts.employers)), education: schools } } : {}),
   };
 }

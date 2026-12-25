@@ -118,6 +118,30 @@ export function markSet(arg: { selector: string }): void {
 }
 
 export const MAX_CALENDAR_STEPS = 24;
+const KEY_DELAY_MS = 60;
+
+/** In-page. */
+function blurActive(): void {
+  const dom = (window as DomWindow).__applyosDom;
+  const el = dom ? dom.active() : document.activeElement;
+  if (el instanceof HTMLElement) el.blur();
+}
+
+/** In-page: tags the one dialog button in the date box's own wrapper (never one that could submit). */
+function tagCalendarButton(arg: { selector: string }): boolean {
+  const dom = (window as DomWindow).__applyosDom;
+  const el = dom ? dom.first(arg.selector) : document.querySelector(arg.selector);
+  for (let box = el?.parentElement, i = 0; box && i < 3; box = box.parentElement, i += 1) {
+    if (box.querySelectorAll("input:not([type=hidden])").length > 1) return false;
+    const buttons = Array.from(box.querySelectorAll('[aria-haspopup="dialog"]')).filter((b) => b.tagName !== "INPUT");
+    if (buttons.length === 0) continue;
+    const b = buttons[0] as HTMLButtonElement;
+    if (buttons.length !== 1 || b.closest("a[href]") || (b.tagName === "BUTTON" && b.form !== null && b.type !== "button")) return false;
+    b.setAttribute("data-applyos-cal", "open");
+    return true;
+  }
+  return false;
+}
 
 async function look(page: PageLike, selector: string): Promise<z.infer<typeof targetSchema>> {
   await page.evaluate(installDom, undefined);
@@ -145,13 +169,19 @@ export async function pickDate(page: PageLike, selector: string, value: string, 
   const written = pattern ? formatDate(value, pattern) : null;
   if (pattern && !written) throw new ActionError("REFUSED");
   if (written && !t.readonly) {
+    // Read only after the box lost focus: that is when some of them empty or rewrite what they hold.
+    const held = async (): Promise<boolean> => {
+      await page.evaluate(blurActive, undefined);
+      await sleep(150);
+      return sameValue(written, await input.inputValue());
+    };
     await input.fill(written);
-    if (sameValue(written, await input.inputValue())) return;
-    // A masked box takes its digits one at a time.
+    if (await held()) return;
+    // A masked box takes its digits one at a time, at a person's pace.
     if (input.pressSequentially) {
       await input.fill("");
-      await input.pressSequentially(written);
-      if (sameValue(written, await input.inputValue())) return;
+      await input.pressSequentially(written, { delay: KEY_DELAY_MS });
+      if (await held()) return;
     }
   }
   const { year, month, day } = parts;
@@ -162,7 +192,9 @@ export async function pickDate(page: PageLike, selector: string, value: string, 
     if (!parsed.success) throw new ActionError("FAILED");
     const cal = parsed.data;
     if (!cal.found) {
-      if ((waits += 1) > 3) throw new ActionError("NOT_STUCK");
+      // The box itself opens nothing: the calendar button beside it may.
+      if (waits === 3 && (await page.evaluate(tagCalendarButton, { selector })) === true) await page.locator('[data-applyos-cal="open"]').click();
+      if ((waits += 1) > 6) throw new ActionError("NOT_STUCK");
       await sleep(150);
       continue;
     }
@@ -170,6 +202,7 @@ export async function pickDate(page: PageLike, selector: string, value: string, 
     if (away === 0) {
       if (!cal.days.includes(Number(day))) throw new ActionError("NO_OPTION");
       await page.locator(`[data-applyos-cal="d${Number(day)}"]`).click();
+      await sleep(100);
       const got = await input.inputValue();
       const read = parseDateValue(got);
       const ok = written ? sameValue(written, got) : read ? read.year === year && read.month === month && read.day === day : got.includes(year);

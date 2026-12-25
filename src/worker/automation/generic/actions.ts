@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { abortablePage, ActionError, fieldShowsValue, GuardedActor, type ActorConfig, singleUse, type SubmitControl } from "../greenhouse/actions";
+import { abortablePage, ActionError, blurCombobox, fieldShowsValue, GuardedActor, type ActorConfig, singleUse, type SubmitControl } from "../greenhouse/actions";
 import { installNameShim } from "../greenhouse-filler";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { FORBIDDEN_TEXT } from "./clicks";
@@ -95,18 +95,38 @@ export function inspectTarget(arg: { selector: string }): unknown {
 }
 
 /** In-page: tags the label of a radio or checkbox that cannot be clicked itself (no link or button inside it). */
-export function markCoveringLabel(arg: { selector: string }): boolean {
+export function markCoveringLabel(arg: { selector: string; untick?: boolean }): boolean {
   const dom = (window as DomWindow).__applyosDom;
   for (const old of dom ? dom.all("[data-applyos-hit]") : Array.from(document.querySelectorAll("[data-applyos-hit]"))) old.removeAttribute("data-applyos-hit");
   const el = (dom ? dom.first(arg.selector) : document.querySelector(arg.selector)) as HTMLInputElement | null;
   const label = el?.labels?.[0];
-  if (!el || !label || el.checked || dom?.host(el) || label.querySelector("a, button")) return false;
+  if (!el || !label || el.checked !== (arg.untick === true) || dom?.host(el) || label.querySelector("a, button")) return false;
   el.scrollIntoView({ block: "center" });
   const r = el.getBoundingClientRect();
   const style = window.getComputedStyle(el);
   const seen = r.width >= 3 && r.height >= 3 && style.opacity !== "0" && style.visibility !== "hidden";
   if (seen && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el) return false;
   label.setAttribute("data-applyos-hit", "1");
+  return true;
+}
+
+/**
+ * In-page: a drawn dropdown's input can be a sliver, or sit under the value it shows, and then never takes a click
+ * itself. Tags the control box around it (this one input, no button or link in it) to take the click instead.
+ */
+export function markComboControl(arg: { selector: string }): boolean {
+  const dom = (window as DomWindow).__applyosDom;
+  for (const old of dom ? dom.all("[data-applyos-hit]") : Array.from(document.querySelectorAll("[data-applyos-hit]"))) old.removeAttribute("data-applyos-hit");
+  const el = dom ? dom.first(arg.selector) : document.querySelector<HTMLElement>(arg.selector);
+  if (!el || el.tagName !== "INPUT" || dom?.host(el)) return false;
+  el.scrollIntoView({ block: "center" });
+  const r = el.getBoundingClientRect();
+  if (r.width >= 3 && r.height >= 3 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el) return false;
+  let box = el.parentElement;
+  for (let i = 0; box && i < 4 && !/[_-]control($|[\s_-])/i.test(box.getAttribute("class") || ""); i += 1) box = box.parentElement;
+  // Chips carry their own remove marks: a click in the middle could take one away.
+  if (!box || !/[_-]control($|[\s_-])/i.test(box.getAttribute("class") || "") || box.querySelectorAll("input:not([type=hidden])").length !== 1 || box.querySelector('button, a, select, [class*="multi-value"]')) return false;
+  box.setAttribute("data-applyos-hit", "1");
   return true;
 }
 
@@ -148,7 +168,8 @@ function guardedPage(page: PageLike): PageLike {
       },
       click: async () => {
         await allow(mayClick);
-        await raw().click();
+        if ((await page.evaluate(markComboControl, { selector })) === true) await page.locator('[data-applyos-hit="1"]').click();
+        else await raw().click();
       },
       press: async (key) => {
         if (!CLEAR_KEYS.has(key)) throw new ActionError("REFUSED");
@@ -174,7 +195,11 @@ function guardedPage(page: PageLike): PageLike {
         // A drawn radio covers or hides its input: its own label takes the click instead.
         if ((await page.evaluate(markCoveringLabel, { selector })) === true) {
           await page.locator('[data-applyos-hit="1"]').click();
-          if (await raw().isChecked()) return;
+          // A page may take a moment to show it (or draw the group again). check() on a covered input would only
+          // wait out the field's time: the read-back says whether it took.
+          for (let i = 0; i < 15 && (await raw().count()) > 0 && !(await raw().isChecked()); i += 1) await new Promise((r) => setTimeout(r, 100));
+          if ((await raw().count()) === 0) throw new ActionError("NOT_STUCK");
+          return;
         }
         await raw().check();
       },
@@ -236,6 +261,8 @@ export class GenericActor extends GuardedActor {
   private async openMenu(guarded: PageLike, raw: PageLike, selector: string) {
     const t = await inspect(raw, selector);
     if (!t.opener && !t.combo) throw new ActionError("REFUSED");
+    // A list an earlier field left open may lie over this one.
+    await raw.evaluate(blurCombobox, undefined);
     if (t.opener) await raw.locator(selector).click();
     else await guarded.locator(selector).click();
     return this.stableMenu(guarded, selector);
@@ -253,6 +280,7 @@ export class GenericActor extends GuardedActor {
   private async closeMenu(raw: PageLike, selector: string): Promise<void> {
     const t = await inspect(raw, selector);
     if (t.opener || t.combo) await raw.locator(selector).click();
+    await raw.evaluate(blurCombobox, undefined);
   }
 
   pickFromMenu(selector: string, choose: (texts: string[]) => number | null): Promise<void> {
@@ -319,6 +347,19 @@ export class GenericActor extends GuardedActor {
   }
 
   /** A date box or picker (widgets.ts). */
+  /** Takes a tick the site set by itself out again (the autofill box of a resume upload; never the user's answer). */
+  untick(selector: string): Promise<void> {
+    return this.timed(async (_guarded, raw) => {
+      const t = await inspect(raw, selector);
+      if (unsafe(t) || t.tag !== "input" || t.type !== "checkbox") throw new ActionError("REFUSED");
+      const input = raw.locator(selector);
+      if (!(await input.isChecked())) return;
+      if ((await raw.evaluate(markCoveringLabel, { selector, untick: true })) === true) await raw.locator('[data-applyos-hit="1"]').click();
+      else await input.click();
+      if (await input.isChecked()) throw new ActionError("NOT_STUCK");
+    });
+  }
+
   fillDate(selector: string, value: string): Promise<void> {
     return this.timed((_guarded, raw) => pickDate(raw, selector, value, this.widgetSleep), this.widgetBudget);
   }

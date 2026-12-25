@@ -1,3 +1,4 @@
+import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
 import type { DomWindow } from "./dom";
 
@@ -22,7 +23,7 @@ const fieldSchema = z.object({
   invalid: z.boolean().optional(),
   selector: z.string().max(100),
   kind: genericKindSchema,
-  label: z.string().max(400),
+  label: z.string().max(MAPPING_LABEL_MAX),
   required: z.boolean(),
   filled: z.boolean(),
   options: z.array(z.string().max(400)).max(1000).optional(),
@@ -223,7 +224,18 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   const optionWord = (t: string): boolean => /^(yes|no|true|false|n\/?a)[\s*\u2731]*$/i.test(t);
   const OTHER_FIELDS = `${NATIVE}, [role="combobox"], [role="textbox"], [contenteditable="true"]`;
   const holdsOthers = (box: Element, own: Element[]): boolean =>
-    dom.some(box, (c) => c.matches(OTHER_FIELDS) && !own.some((o) => o === c || dom.contains(o, c) || dom.contains(c, o)));
+    // A dropdown's hidden native twin (kept for small screens) is not another field.
+    dom.some(box, (c) => c.matches(OTHER_FIELDS) && !(c.tagName === "SELECT" && window.getComputedStyle(c).display === "none") && !own.some((o) => o === c || dom.contains(o, c) || dom.contains(c, o)));
+
+  /** A drawn dropdown's outermost box: its question stands beside that, never inside (where the chosen value is). */
+  const comboShell = (el: Element): Element => {
+    let shell = el;
+    for (let box = up(el), i = 0; box && box !== document.body && i < 5; box = up(box), i += 1) {
+      if (holdsOthers(box, [el]) || !/select|combo|control|value|input-?container/i.test(attr(box, "class"))) break;
+      shell = box;
+    }
+    return shell;
+  };
 
   /** Legend, heading or text just before the element; never climbs into a container that holds other fields. */
   const nearbyText = (start: Element, own: Element[]): string => {
@@ -480,8 +492,14 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   const offersUpload = FLAT.some(
     (e) => e.matches('a, button, [role="button"], label') && UPLOAD_METHOD.test(clean(e.textContent)) && shown(e) && !offScreen(e),
   );
+  // "Use my resume" beside "Type it in myself": the page's one unnamed file input is that resume.
+  const resumeChoice =
+    all('input[type="file"]').length === 1 &&
+    FLAT.some((e) => e.matches('button, [role="button"], label') && /^use my (resume|cv)$/i.test(clean(e.textContent)) && shown(e) && !offScreen(e));
+  const choiceResume = (el: Element): boolean => resumeChoice && !/cover/i.test(`${attr(el, "name")} ${el.id}`);
   /** A resume-first page: the file input stays hidden behind "From Device" and the like. */
   const hiddenResume = (el: Element): boolean =>
+    choiceResume(el) ||
     offersUpload && /resume|r\u00e9sum\u00e9|curriculum|(^|[^a-z])cv([^a-z]|$)/i.test(`${attr(el, "name")} ${el.id} ${attr(el, "aria-label")}`) && !/cover/i.test(`${attr(el, "name")} ${el.id}`);
 
   const fields: Record<string, unknown>[] = [];
@@ -490,7 +508,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const aid = aidOf(el);
     const entry = wd ? entryOf(el) : null;
     const suffix = entry ? ` (${entry.section === "experience" ? "Work Experience" : "Education"} ${entry.index})` : "";
-    const label = (clean(String(field.label || "")).slice(0, 400 - suffix.length) + suffix).trim();
+    const label = (clean(String(field.label || "")).slice(0, 2000 - suffix.length) + suffix) /* MAPPING_LABEL_MAX */.trim();
     const placeholder = clean(attr(el, "placeholder")).slice(0, 200);
     const error = errorNear(el);
     const panel = entry || wd ? null : panelOf(el);
@@ -502,6 +520,17 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       .map((t) => clean(t).slice(0, 200)).filter(Boolean).slice(0, 6);
     const kind = String(field.kind);
     fields.push({ ...field, ...(panel ? { panel } : {}), ...((kind === "select" || kind === "combobox" || kind === "unknown") && current.length > 0 ? { current } : {}), ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}) });
+  };
+
+  // With one clear application form on the page, job-alert and search widgets beside it are not part of it.
+  const applications = all("form").filter((f) => dom.first('input[type="file"], input[type="email"]', f) !== null && dom.all("input:not([type=hidden]), select, textarea", f).length >= 3);
+  const applicationForm = applications.length === 1 ? applications[0]! : null;
+  const WIDGET = /(^|[\s_-])(job[-_]?)?(search|alerts?|subscribe|newsletter|filters?)([\s_-]|$)/i;
+  const elsewhere = (el: Element): boolean => {
+    if (!applicationForm || dom.contains(applicationForm, el)) return false;
+    if (closest(el, "form")) return true;
+    for (let box: Element | null = el; box && box !== document.body; box = up(box)) if (WIDGET.test(`${attr(box, "class")} ${box.id}`)) return true;
+    return false;
   };
 
   // Buttons too: a yes/no pair or a pick-only select is one. Every other button is skipped below.
@@ -517,7 +546,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     // Upload components often mark their own hidden file input aria-hidden.
     const concealed = type === "file" && hiddenResume(el);
     const outer = type === "file" ? up(el) : el;
-    if ((outer && !concealed && closest(outer, '[aria-hidden="true"]')) || inCookieBanner(el) || inChrome(el)) continue;
+    if ((outer && !concealed && closest(outer, '[aria-hidden="true"]')) || inCookieBanner(el) || inChrome(el) || elsewhere(el)) continue;
     // The search box of a phone's country list is not a question.
     if (tag === "INPUT" && /^search\b.{0,12}\b(country|countries|region|dial|code)/i.test(`${attr(el, "aria-label") || attr(el, "placeholder")}`)) continue;
     if (wd) {
@@ -684,16 +713,16 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       if (role === "checkbox" && tag === "INPUT") continue;
       // A description is only the question when the field's own label is a machine id.
       const described = machine(clean(labelElements(el).map(textOf).join(" ")) || clean(attr(el, "aria-label"))) ? readable(byIds(attr(el, "aria-describedby"), el)) : "";
-      const zone = type === "file" ? fileZone(el) : null;
+      const zone = type === "file" ? (choiceResume(el) ? { zone: "resume" as const, name: "Resume", required: true } : fileZone(el)) : null;
       const resolved =
-        directLabel(el) || described || (role === "radiogroup" ? readable(textOf(dom.first("legend", el))) : "") || nearbyText(el, [el]) ||
+        directLabel(el) || described || (role === "radiogroup" ? readable(textOf(dom.first("legend", el))) : "") || (isCombo(el) && comboShell(el) !== el ? nearbyText(comboShell(el), [el]) : "") || nearbyText(el, [el]) ||
         wrapperLabel(el) || readable(clean(attr(el, "placeholder")), clean(attr(el, "title"))) || rawLabel(el);
       // Never the name or id attribute, and never an option's own word.
       const found = optionWord(resolved) ? groupQuestion([el]) : resolved;
       // An uploader's own wording ("Upload file") gives way to what its area is for.
       const named = zone && !/resume|résumé|curriculum|\bcv\b|cover ?letter/i.test(found) ? zone.name : found;
       const resumeNamed = type === "file" && !named && /resume/i.test(`${attr(el, "name")} ${el.id}`);
-      const label = concealed && (!named || /^(choose|select|browse|from )/i.test(named)) ? "Resume" : named || (resumeNamed ? "Resume" : placeholderName(el));
+      const label = (type === "file" && choiceResume(el)) || (concealed && (!named || /^(choose|select|browse|from )/i.test(named))) ? "Resume" : named || (resumeNamed ? "Resume" : placeholderName(el));
       const required = isRequired(label, el) || (zone?.zone === "resume" && zone.required) || concealed;
       const value = clean((el as HTMLInputElement).value);
       const limit = Number(attr(el, "maxlength"));
@@ -798,7 +827,13 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     .filter((el) => !done.has(el) && !el.hasAttribute("aria-pressed") && shown(el) && !offScreen(el) && !(el.shadowRoot && dom.first("button, a", el)));
   // Workday's Back / Save and Continue / Submit bar is a footer, but it is the application's own.
   const wdFooter = (el: Element): boolean => wd && /^(pageFooter|bottom-navigation)/.test(attr(el, "data-automation-id"));
-  const regionOf = (el: Element): string => (inCookieBanner(el) ? "cookie" : inChrome(el) && !wdFooter(el) ? "chrome" : "main");
+  // So is an action bar written as a footer inside the page's own content: buttons, no links.
+  const actionBar = (el: Element): boolean => {
+    const footer = closest(el, "footer");
+    const above = footer ? up(footer) : null;
+    return !!footer && !!above && closest(above, 'main, form, [role="main"], [role="dialog"]') !== null && dom.first("a[href]", footer) === null && !closest(above, 'nav, header, footer, [role="search"], [role="navigation"]');
+  };
+  const regionOf = (el: Element): string => (inCookieBanner(el) ? "cookie" : inChrome(el) && !wdFooter(el) && !actionBar(el) ? "chrome" : "main");
   // Page content first, so a long menu never crowds it out.
   const ordered = [...clickables.filter((el) => regionOf(el) !== "chrome"), ...clickables.filter((el) => regionOf(el) === "chrome")];
   for (const el of ordered) {

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { getDemoSettings } from "@/db/demo-mode";
 import { unlinkQuestion } from "@/db/question-bank";
-import { saveBankAnswer, saveSetupAnswer, setPermission } from "@/db/setup-answers";
+import { saveBankAnswer, saveEmployerDetails, saveSetupAnswer, setPermission } from "@/db/setup-answers";
 import { PERMISSION_KEYS } from "@/domain/permissions";
 import { reportKeyring } from "@/lib/report-keyring";
 import { verifySession } from "@/lib/session";
@@ -30,6 +30,18 @@ export async function saveAnswerAction(_prev: SetupFormState, formData: FormData
   if (!id.success || !values.success) return { error: "That is too long." };
   const result = await saveSetupAnswer(db, userId, id.data, formData.has("clear") ? [] : values.data, reportKeyring());
   if (!result.ok) return { error: result.error, typed: values.data[0] ?? "" };
+  revalidatePath("/setup");
+  return { saved: true };
+}
+
+export async function saveEmployerAction(_prev: SetupFormState, formData: FormData): Promise<SetupFormState> {
+  const { userId } = await verifySession();
+  if ((await getDemoSettings(db, userId)).on) return { error: DEMO };
+  const parsed = z.record(z.string(), z.string().max(400)).safeParse(Object.fromEntries([...formData].filter(([k]) => !k.startsWith("$"))));
+  const key = parsed.data?.key;
+  if (!parsed.success || !key) return { error: "That is too long." };
+  const result = await saveEmployerDetails(db, userId, key, parsed.data);
+  if (!result.ok) return { error: result.error };
   revalidatePath("/setup");
   return { saved: true };
 }

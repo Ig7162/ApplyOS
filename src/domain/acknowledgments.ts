@@ -3,6 +3,8 @@
  * confirmed for them. Pure. Only the user's saved toggles ever decide these; the model never does.
  */
 
+import { MAPPING_LABEL_MAX } from "./label-cap";
+
 export type AckCategory =
   | "PRIVACY_NOTICE"
   | "DATA_CONSENT"
@@ -26,7 +28,7 @@ export const ACK_DESCRIPTIONS: Readonly<Record<AckCategory, string>> = {
 };
 
 /** Labels at least this long may have been cut off by the page reader, hiding an arbitration clause. */
-const TRUNCATED_AT = 390;
+const TRUNCATED_AT = MAPPING_LABEL_MAX - 10;
 
 const words = (text: string): string =>
   text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
@@ -41,7 +43,10 @@ const MARKETING_RE =
   /\b(newsletters?|job alerts?|marketing|promotional|talent (community|network|pool)|keep (me|you) (informed|updated|posted)|subscribe)\b|\b(receiv\w*|send\w*|opt\w*|consent\w*|agree\w*)\b.*\b(sms|text messages?)\b|\b(sms|text messages?)\b.*\b(updates|alerts|opt)\b|\b(future|other) (job )?(opportunit\w*|openings?|roles?|positions?)\b.*\b(contact|email|notify|consider)\b|\b(contact|email|notify|consider)\w*\b.*\b(future|other) (job )?(opportunit\w*|openings?|roles?|positions?)\b/;
 const BACKGROUND_RE = /\b(background (check|screen\w*|investigation|verification)s?|drug (test|screen)\w*|consumer report)\b/;
 const ARBITRATION_RE = /\barbitrat\w*\b/;
-const PRIVACY_RE = /\bprivacy (notice|policy|statement)\b|\b(applicant|candidate) privacy\b/;
+const PRIVACY_RE = /\bprivacy (notice|policy|statement)\b|\b(applicant|candidate) privacy\b|\b(important )?privacy information\b/;
+/** "Allow us to process your personal information" and nothing more: no sharing, marketing or other roles. */
+const LIMITED_PROCESSING_RE =
+  /^(required )?(i )?(allow|permit) (us|\w+) to (process|use) (my|your) (personal )?(data|information)( (to|for) (process(ing)?|review(ing)?|evaluat\w+|consider\w*) (this|my|your) (job )?application)?( required)?$/;
 const DATA_RE =
   /\b(processing|retention|collection|storage|use|process|retain|store|collect) (of )?(my|your) (personal )?(data|information)\b|\b(my|your) (personal )?(data|information) (to be |being |will be )?(processed|retained|stored|collected)\b|\bdata (processing|protection|retention|privacy consent)\b|\bgdpr\b/;
 const ACCURACY_RE =
@@ -103,6 +108,7 @@ export function ackCategories(q: AckQuestion): AckCategory[] {
   if (isSignatureLabel(q.label) && !MARKETING_RE.test(own) && !BACKGROUND_RE.test(own) && !BLOCKED_RE.test(own)) {
     return ARBITRATION_RE.test(own) ? ["ARBITRATION", "ESIGNATURE"] : ["ESIGNATURE"];
   }
+  if (LIMITED_PROCESSING_RE.test(own)) return ["DATA_CONSENT"];
   const n = GENERIC_LABEL_RE.test(own) && q.nearbyText ? `${own} ${words(q.nearbyText)}` : own;
   if (MARKETING_RE.test(n)) return ["MARKETING_OPT_IN"];
   if (BACKGROUND_RE.test(n)) return ["BACKGROUND_CHECK_CONSENT"];

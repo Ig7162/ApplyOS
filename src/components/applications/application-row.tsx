@@ -43,6 +43,8 @@ export interface ApplicationRowProps {
   outcome: string | null;
   /** The parked row of a prepared application. */
   parked?: Pick<PreparedItem, "reason" | "needs" | "notes"> | undefined;
+  /** Something the posting asks for that the user said they do not have. */
+  warning?: string | undefined;
 }
 
 function IdForm({ id, action, children, className, confirm }: { id: string; action: (f: FormData) => Promise<void>; children: ReactNode; className: string; confirm?: string }) {
@@ -55,7 +57,7 @@ function IdForm({ id, action, children, className, confirm }: { id: string; acti
 }
 
 /** One application: who, where it stands, at most two tags, one action, and the rest behind a menu. */
-export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked }: ApplicationRowProps) {
+export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning }: ApplicationRowProps) {
   const at = pipelineStage(r);
   const live = `/applications/${r.id}/live` as const;
   const status = statusLine({
@@ -80,6 +82,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
           <p className="text-xs text-muted">{r.role}</p>
         </Link>
         {resumeId ? <p className="text-xs text-faint">Tailored automatically</p> : null}
+        {warning ? <p className="text-xs text-warn-ink">{warning}</p> : null}
       </div>
       <p className={`col-span-2 flex items-center gap-2 text-[0.8125rem] lg:col-span-1 ${TONE[status.tone]}`}>
         {status.tone === "active" ? <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-success-solid" /> : null}

@@ -1,4 +1,6 @@
 import { isHomeAddressLabel } from "./home-address";
+import { isEmployerDetailLabel } from "./employer-details";
+import { isCodingLanguagePreference, isGraduationDateLabel } from "./form-field-mapping";
 import { isExperienceYearsLabel, isHighestEducationLabel } from "./experience-answers";
 import { isEmployeeReferralQuestion } from "./form-field-mapping";
 import { ackCategories } from "./acknowledgments";
@@ -95,6 +97,14 @@ const EEO_OPTION_RE = /^(male|female|non ?binary|man|woman)$|\b(veteran|disabili
 const CURRENT_JOB_RE = /\b(is (this )?(your |a |the )?current (position|job|role|employer)|currently work(ing)? (here|there|in this)|i (currently )?work here)\b/;
 const PROFICIENCY_RE = /^(written|spoken|reading|writing|speaking|verbal|oral)( (level|proficiency|fluency|skills?))*$|\b(proficiency|fluency) level\b|\blanguage (level|proficiency)\b|\blevel of (proficiency|fluency)\b/;
 
+/** Where the user lives: from the profile or the user. */
+const HOME_PLACE_RE = /^(town|city|town city|city town|town or city|city or town)$|\b(your )?(current )?city (state (province )?(region )?)?and country\b/;
+const SCHEDULE_RE = /\b(overtime|weekends?|holidays?|night ?shifts?|on call)\b/;
+const ASKED_OF_YOU_RE = /\b(are you|can you|will you|would you|able|willing|available)\b/;
+const MINIMUM_RE = /\b(meet|satisfy|possess|have)\b.*\b(minimum|basic|required)\b.*\b(qualifications?|requirements?)\b/;
+const SELF_RATING_RE = /\brate (your|yourself)\b|\bself rat\w+|\bon a scale (of|from) \d/;
+const HOUSEHOLD_RE = /\b(immediate family|household)\b/;
+
 /** Why this question must never reach the model; null when it may. */
 export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" | "eeoSection">, facts: KnownFacts): AiBlockReason | null {
   const n = normalizeLabel(q.label);
@@ -103,9 +113,16 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (isComplianceTopic(n)) return "ATTESTATION";
   if (isOneTimeCodeLabel(q.label) || isUnlabelledField(q.label)) return "PERSONAL";
   if (ATTESTATION_RE.test(n) || options.some((o) => ATTESTATION_OPTION_RE.test(o.trim()))) return "ATTESTATION";
+  if (isEmployerDetailLabel(q.label) || HOME_PLACE_RE.test(n)) return "PERSONAL";
+  if (isGraduationDateLabel(q.label)) return "DATE";
+  // Promises about the candidate's time, their standing against the job's minimum, and how good they say they are.
+  if (SCHEDULE_RE.test(n) && ASKED_OF_YOU_RE.test(n)) return "COMMITMENT";
+  if (MINIMUM_RE.test(n) || SELF_RATING_RE.test(n) || (!isTextKind(q.kind) && isCodingLanguagePreference(q.label))) return "NOT_ESTABLISHED";
+  if (HOUSEHOLD_RE.test(n)) return "EMPLOYER";
   // Worked out from the dated history (experience-answers.ts) or left to the user.
   if (isExperienceYearsLabel(q.label) || isHighestEducationLabel(q.label)) return "NOT_ESTABLISHED";
-  if (CURRENT_JOB_RE.test(n) || PROFICIENCY_RE.test(n)) return "NOT_ESTABLISHED";
+  // A repeated panel's suffix ("(Languages 2)") is not part of the question.
+  if (CURRENT_JOB_RE.test(n) || PROFICIENCY_RE.test(n.replace(/ (languages?|work experience|education) \d+$/, ""))) return "NOT_ESTABLISHED";
   // Who at that company mentioned the job is the user's to say.
   if (isEmployeeReferralQuestion(q.label)) return "EMPLOYER";
   // A GPA comes from the profile (by rule) or from the human, never from the model.

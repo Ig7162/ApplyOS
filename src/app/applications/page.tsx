@@ -20,6 +20,8 @@ import { loadForecasts } from "@/db/question-forecast";
 import { reportKeyring } from "@/lib/report-keyring";
 import { listSubmissions } from "@/db/submissions";
 import { listAutoTailored } from "@/db/tailored-resumes";
+import { listClearanceWarnings } from "@/db/posting-warnings";
+import { CLEARANCE_WARNING } from "@/domain/posting-requirements";
 import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
 import { AddApplicationForm } from "@/components/applications/add-application-form";
 import { NudgeCard } from "@/components/applications/nudge-card";
@@ -43,6 +45,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const parked = new Map((await listPrepared(db, userId)).map((p) => [p.id, p]));
   const submitted = await listSubmissions(db, userId, rows.map((r) => r.id));
   const autoTailored = await listAutoTailored(db, userId, rows.map((r) => r.id));
+  const clearance = await listClearanceWarnings(db, userId, rows.map((r) => r.id), reportKeyring());
   const known = await countContactsByCompany(db, userId, rows.map((r) => r.company));
   const counts = countStages(rows);
   const outcomes = await listOutcomes(db, userId, rows.map((r) => r.id));
@@ -71,6 +74,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
         submission={submitted.get(r.id)}
         resumeId={autoTailored.get(r.id)}
         known={known.get(r.company)}
+        warning={clearance.has(r.id) ? CLEARANCE_WARNING : undefined}
         closing={closing.get(r.id)}
         fast={speed ? movesFastTag(speed) : null}
         upcoming={upcoming.has(r.id)}

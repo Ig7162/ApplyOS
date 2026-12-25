@@ -1,3 +1,4 @@
+import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
 import { MAX_AI_OPTIONS, MAX_DRAFT_WORDS, parseModelJson, parseWriteReply, scrubContact, type AiContext, type AiQuestion, type ChatMessage } from "@/domain/ai-answer";
 import type { DraftClaim } from "@/domain/draft-claims";
@@ -44,7 +45,7 @@ export function buildSnapshot(fields: readonly AskableField[], controls: readonl
     const element: Snapshot["elements"][number] = {
       aid: q.id,
       kind: q.kind,
-      label: short(q.label, 400),
+      label: short(q.label, MAPPING_LABEL_MAX),
       required: q.required,
       ...(section ? { section: short(section, 100) } : {}),
       // Option texts stay exact: the answer must equal one of them.

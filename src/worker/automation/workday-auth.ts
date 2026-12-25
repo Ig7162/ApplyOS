@@ -1,3 +1,4 @@
+import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
 import { ackAllowed, ackCategories, type AckSettings } from "@/domain/acknowledgments";
 import { workdayTenantHost } from "@/domain/workday-account";
@@ -24,7 +25,7 @@ const formSchema = z.object({
   /** The form posts to another origin. */
   foreignAction: z.boolean(),
   /** Unticked boxes inside the form. */
-  boxes: z.array(z.object({ id: z.number().int(), label: z.string().max(600), required: z.boolean() })).max(10),
+  boxes: z.array(z.object({ id: z.number().int(), label: z.string().max(MAPPING_LABEL_MAX), required: z.boolean() })).max(10),
   /** What the page says, as flags only: its text never leaves the browser. */
   error: z.boolean(),
   exists: z.boolean(),
@@ -120,9 +121,9 @@ export function inspectAuthForm(): unknown {
         Array.from((el as HTMLInputElement).labels || []).map((l) => clean(l.textContent)).join(" ") ||
         attr(el, "aria-label") || clean(attr(el, "aria-labelledby").split(/\s+/).map((i) => document.getElementById(i)?.textContent || "").join(" ")) ||
         clean(el.parentElement?.parentElement?.textContent);
-      const text600 = clean(text).slice(0, 600);
-      const required = el.hasAttribute("required") || attr(el, "aria-required") === "true" || /\*|terms|agree|consent|privacy|acknowledg|i have read/i.test(text600);
-      return { id, label: text600, required };
+      const whole = clean(text).slice(0, 2000); // MAPPING_LABEL_MAX
+      const required = el.hasAttribute("required") || attr(el, "aria-required") === "true" || /\*|terms|agree|consent|privacy|acknowledg|i have read/i.test(whole);
+      return { id, label: whole, required };
     });
 
   const form = passwords[0]?.closest("form");

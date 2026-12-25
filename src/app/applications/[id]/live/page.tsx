@@ -44,6 +44,8 @@ import { HiringManagerCard } from "@/components/hiring-manager/hiring-manager-ca
 import { verifySession } from "@/lib/session";
 import { isSiteBlockedNotes, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
 import { emptyParkReason } from "@/domain/stop-reason";
+import { listClearanceWarnings } from "@/db/posting-warnings";
+import { CLEARANCE_WARNING } from "@/domain/posting-requirements";
 
 /** Retry for a failed run. After a press of Submit nobody knows about, it needs the "I checked" box. */
 function RetryForm({ id, unknown }: { id: string; unknown: boolean }) {
@@ -101,6 +103,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   }
 
   const subject = await getTailorSubject(db, userId, app.id);
+  const clearanceAsked = (await listClearanceWarnings(db, userId, [app.id], reportKeyring())).has(app.id);
   const needsNow = app.status === "AWAITING_HUMAN" || prepared !== undefined;
   const fix = !demo.on && needsNow ? { applicationId: app.id, prepared: prepared !== undefined } : undefined;
   const panel = (only?: "needs" | "rest") => (
@@ -126,6 +129,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
 
   return (
     <main className={`${pageClass} max-w-[76rem]! max-sm:pb-28`}>
+      {clearanceAsked ? <p role="alert" className="mb-3 rounded-lg bg-warn p-3 text-sm text-warn-ink">{CLEARANCE_WARNING}.</p> : null}
       <RunStepsProvider
         key={app.attemptCount}
         applicationId={app.id}

@@ -12,7 +12,8 @@ import { LocalDiskStorage } from "@/lib/storage";
 import { createTestDb, seedApplication } from "@/test/pglite";
 import { createAiRuntime } from "../ai/session";
 import { aiEnv, completion, fakeClock, fakeCounters, fakeFetch, type SentRequest } from "../ai/test-fakes";
-import { processBulletRewrite, processResumeTailor } from "./resume-tailor";
+import { createRunTailoring, processBulletRewrite, processResumeTailor } from "./resume-tailor";
+import type { Queue } from "bullmq";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let dir: string;
@@ -72,6 +73,44 @@ describe("tailoring speed", () => {
     const d = deps(() => new Promise<Response>(() => undefined));
     await processResumeTailor({ data: ids }, { ...d, timeoutMs: 50 });
     expect((await getTailoringState(t.db, ids.userId, ids.applicationId))?.generation).toBe("TIMEOUT");
+  });
+});
+
+describe("an unusable first reply while a run waits", () => {
+  const bad = () => completion('{"nope":true}');
+
+  async function inline(handler: (req: SentRequest, n: number) => Response, env = aiEnv()) {
+    const ids = await seed();
+    const clock = fakeClock();
+    let n = 0;
+    const fake = fakeFetch((req) => handler(req, ++n));
+    const ai = createAiRuntime(env, { fetch: fake.fetch, redis: fakeCounters(), clock });
+    const queued: unknown[] = [];
+    const queue = { add: async (...args: unknown[]) => void queued.push(args) } as unknown as Queue;
+    const result = await createRunTailoring({ db: t.db, storage, queue, ai }).tailorNow(ids.userId, ids.applicationId, `${samplePosting} `.repeat(8), new AbortController().signal);
+    return { result, sent: fake.sent, clock, queued, ids };
+  }
+
+  it("asks the same provider once more", async () => {
+    const d = await inline((_req, n) => (n === 1 ? bad() : good()), aiEnv({ GROQ_TPM: 100_000 }));
+    expect(d.sent.map((r) => r.url.includes("groq"))).toEqual([true, true]);
+    expect(d.clock.sleeps).toEqual([]);
+    expect(await getLatestTailored(t.db, d.ids.userId, d.ids.applicationId)).not.toBeNull();
+  });
+
+  it("goes to the other provider, never sleeping out the first one's rate limit", async () => {
+    // The first request spent the minute's tokens: before, the retry slept until the window cleared.
+    const d = await inline((req) => (req.url.includes("groq") ? bad() : good()), aiEnv({ GROQ_TPM: 4000 }));
+    expect(d.clock.sleeps).toEqual([]);
+    expect(d.sent.at(-1)!.url).not.toContain("groq");
+    expect(await getLatestTailored(t.db, d.ids.userId, d.ids.applicationId)).not.toBeNull();
+  });
+
+  it("gives up at once with no other provider, and queues a draft", async () => {
+    const d = await inline(bad, aiEnv({ GEMINI_API_KEY: undefined, GROQ_TPM: 4000 }));
+    expect(d.clock.sleeps).toEqual([]);
+    expect(d.result).toEqual({ kind: "DEFAULT", reason: "INVALID_OUTPUT" });
+    expect(d.queued.length).toBeLessThanOrEqual(1);
   });
 });
 

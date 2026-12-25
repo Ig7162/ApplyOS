@@ -6,11 +6,15 @@
 import type { CandidateAnswers } from "./candidate-answers";
 import { yearsOption, yearsText } from "./experience-answers";
 
+type ScheduleFact = "overtime" | "weekends" | "holidays" | "nightShifts";
+
 export type SetupQuestion =
   | { id: "preferredName" }
   | { id: "travelPercent"; percent: number | null; ask: "yesno" | "percent" }
-  | { id: "nightShifts" | "weekends" | "overtime" | "onCall" }
+  | { id: "nightShifts" | "weekends" | "holidays" | "overtime" | "onCall" }
   | { id: "eveningsAndWeekends" }
+  | { id: "schedule"; needs: ScheduleFact[] }
+  | { id: "relativeAtFinancialFirm"; every: boolean }
   | { id: "driversLicense" | "reliableTransport" | "reliableInternet" | "needsRelocationAssistance" }
   | { id: "openToContract" | "openToPartTime" | "openToInternship" }
   | { id: "currentlyEmployed" | "contactCurrentEmployer" | "currentlyEnrolled" | "relativesAtEmployers" }
@@ -42,12 +46,13 @@ const WILLING = "(?:able|willing|available|open|comfortable)(?: and (?:able|will
 const AS_NEEDED = "(?: (?:as|when|if) (?:needed|required|necessary))?";
 const work = (what: string) => new RegExp(`^${YOU}(?:${WILLING}) (?:to )?work(?:ing)? (?:on )?${what}${AS_NEEDED}$`);
 
-const SIMPLE: ReadonlyArray<readonly [Exclude<SetupQuestion["id"], "technologies" | "certifications" | "completedDegree" | "travelPercent" | "clearance">, RegExp]> = [
+const SIMPLE: ReadonlyArray<readonly [Exclude<SetupQuestion["id"], "technologies" | "certifications" | "completedDegree" | "travelPercent" | "clearance" | "schedule" | "relativeAtFinancialFirm">, RegExp]> = [
   ["preferredName", /^(?:what is your )?preferred (?:first )?name$|^nickname$|^what (?:should we|would you like us to) call you$/],
   ["eveningsAndWeekends", work("(?:evenings|nights) (?:and|&) weekends")],
   ["weekends", work("weekends?(?: shifts?)?")],
   ["nightShifts", work("(?:a )?(?:nights?|evenings?|night ?shifts?|overnight(?: shifts?)?)")],
   ["overtime", work("overtime")],
+  ["holidays", work("(?:public )?holidays?(?: shifts?)?")],
   ["overtime", new RegExp(`^${YOU}(?:${WILLING}) to (?:working )?overtime${AS_NEEDED}$`)],
   ["onCall", new RegExp(`^${YOU}(?:${WILLING}) to (?:participate in|be part of|join|take part in) (?:an |the |a )?on[- ]?call (?:rotation|schedule)${AS_NEEDED}$`)],
   ["onCall", work("(?:an )?on[- ]?call(?: (?:rotation|schedule|shifts?))?")],
@@ -65,9 +70,30 @@ const SIMPLE: ReadonlyArray<readonly [Exclude<SetupQuestion["id"], "technologies
   ["workArrangement", /^(?:what is )?(?:your )?preferred work(?:ing)? (?:arrangement|environment|model|location type|setting|style)$|^what (?:is your )?work(?:ing)? (?:arrangement|model) preference$|^do you prefer remote hybrid or (?:on[- ]?site|in[- ]office)(?: work)?$/],
 ];
 
+const SCHEDULE_ITEM = "(?:occasional |some |periodic )?(?:overtime|weekends?|holidays?|evenings?|night ?shifts?|nights?)(?: hours| work| shifts?)?";
+const SCHEDULE_LIST = `${SCHEDULE_ITEM}(?: (?:and/or |and or |and |or )?${SCHEDULE_ITEM})*`;
+const SCHEDULE_RES: readonly RegExp[] = [
+  new RegExp(`^${YOU}(?:${WILLING}) (?:to )?work(?:ing)? (?:on )?(${SCHEDULE_LIST})${AS_NEEDED}$`),
+  new RegExp(
+    `^(?:this|the) (?:position|role|job) (?:(?:may|might|will|can) )?(?:requires?|involves?|includes?) (${SCHEDULE_LIST})${AS_NEEDED}\\.? ` +
+      `(?:are you|can you|will you)(?: (?:able|willing|available)(?: and (?:able|willing|available))? to)? (?:meet|fulfill|fulfil|accommodate|work) (?:this|these) (?:(?:scheduling|schedule) )?(?:requirements?|schedule|hours)$`,
+  ),
+];
+
+/** Every part of the schedule the question names, so that "yes" means yes to all of it. */
+function scheduleNeeds(list: string): ScheduleFact[] {
+  const named: ReadonlyArray<readonly [ScheduleFact, RegExp]> = [["overtime", /overtime/], ["weekends", /weekend/], ["holidays", /holiday/], ["nightShifts", /night|evening/]];
+  return named.flatMap(([fact, re]) => (re.test(list) ? [fact] : []));
+}
+
+const FINANCIAL_FIRM = "(?:(?:a|an) )?(?:proprietary trading firm|hedge fund|brokerage(?: firm)?|broker[- ]?dealer)";
+const FINANCIAL_RELATIVE_RE = new RegExp(
+  `^(?:is|are) (?:any )?(?:member|members) of your (?:household or (?:your )?immediate family|immediate family or household|household|immediate family) (?:currently )?(?:employed (?:by|at)|working (?:at|for)) (${FINANCIAL_FIRM}(?: (?:or |and )?${FINANCIAL_FIRM})*)$`,
+);
+
 const RELATIVES_RE =
   /^(?:do you (?:currently )?have|are any of your) (?:any )?(?:relatives?|family members?)(?: or (?:relatives?|family members?))?(?: (?:who )?(?:are )?(?:currently )?)?(?:work(?:ing|s)?|employed) (?:at|for|by) (.{1,60})$/;
-const NOT_AN_EMPLOYER_RE = /\b(or|and|government\w*|federal|public|agency|competitor\w*|customer\w*|vendor\w*|supplier\w*|official\w*)\b/;
+const NOT_AN_EMPLOYER_RE = /\b(hedge funds?|brokerage|broker[- ]?dealers?|trading firms?|financial institutions?|or|and|government\w*|federal|public|agency|competitor\w*|customer\w*|vendor\w*|supplier\w*|official\w*)\b/;
 
 const TRAVEL_YESNO_RE = new RegExp(`^${YOU}(?:${WILLING}) to travel(?: (?:for (?:work|this (?:role|position|job))))?(?: (?:up to |approximately |about |around )?(\\d{1,3}) ?(?:%|percent)(?: of (?:the )?time)?)?${AS_NEEDED}$`);
 const TRAVEL_PERCENT_RE = /^(?:what (?:percentage|percent|%) of (?:the )?time are you (?:willing|able) to travel|how much (?:are you willing to travel|travel are you willing to do)|maximum travel(?: percentage| availability)?)$/;
@@ -99,6 +125,13 @@ export function classifySetupQuestion(label: string, answers?: Pick<CandidateAns
   const t = setupText(label);
   if (t === "" || t.length > 200 || NEGATED_RE.test(t)) return null;
   for (const [id, re] of SIMPLE) if (re.test(t)) return { id };
+  for (const re of SCHEDULE_RES) {
+    const list = re.exec(t)?.[1];
+    if (list) return { id: "schedule", needs: scheduleNeeds(list) };
+  }
+  const financial = FINANCIAL_RELATIVE_RE.exec(t)?.[1];
+  // "Yes" to the saved three is only certain when all three are asked about; "no" answers any of them.
+  if (financial) return { id: "relativeAtFinancialFirm", every: /trading/.test(financial) && /hedge/.test(financial) && /broker/.test(financial) };
   if (CLEARANCE_HELD_RE.test(t)) return { id: "clearance", ask: "held" };
   if (CLEARANCE_LEVEL_RE.test(t)) return { id: "clearance", ask: "level" };
 
@@ -188,6 +221,7 @@ export function setupAnswer(q: SetupQuestion, a: CandidateAnswers): SetupAnswer 
       return s?.preferredName ? { exact: [s.preferredName] } : undefined;
     case "nightShifts":
     case "weekends":
+    case "holidays":
     case "overtime":
     case "onCall":
     case "driversLicense":
@@ -204,6 +238,13 @@ export function setupAnswer(q: SetupQuestion, a: CandidateAnswers): SetupAnswer 
     case "eveningsAndWeekends":
       // Both, or the user says which: "no" to one half is not "no" to the question.
       return s?.nightShifts && s.weekends ? { yesNo: true } : undefined;
+    case "schedule":
+      // A "no" to one part is the user's to explain: only a full yes is filled.
+      return q.needs.length > 0 && q.needs.every((fact) => s?.[fact] === true) ? { yesNo: true } : undefined;
+    case "relativeAtFinancialFirm": {
+      const has = s?.relativeAtFinancialFirm;
+      return has === false ? { yesNo: false } : has === true && q.every ? { yesNo: true } : undefined;
+    }
     case "relativesAtEmployers":
       // "Yes" could be any employer, so only "no" answers it.
       return s?.relativesAtEmployers === false ? { yesNo: false } : undefined;

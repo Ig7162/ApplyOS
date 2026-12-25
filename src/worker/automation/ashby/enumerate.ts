@@ -1,3 +1,4 @@
+import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
 
 /**
@@ -14,7 +15,7 @@ export const ashbyFieldSchema = z.object({
   id: z.string().min(1).max(420),
   /** CSS selector of the question container ("untagged" for a container first seen by a read-only poll). */
   selector: z.string().min(1).max(300),
-  label: z.string().max(400),
+  label: z.string().max(MAPPING_LABEL_MAX),
   kind: z.enum(["text", "textarea", "email", "tel", "url", "date", "combobox", "yesno", "radio", "checkboxes", "checkbox", "file", "unknown"]),
   required: z.boolean(),
   options: z.array(z.string().max(300)).max(10000).optional(),
@@ -55,7 +56,7 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
       labels.find((l) => choiceIds.indexOf(l.getAttribute("for")) < 0) ??
       labels[0] ??
       null;
-    const label = textOf(heading).slice(0, 400);
+    const label = textOf(heading).slice(0, 2000); // MAPPING_LABEL_MAX
 
     const required =
       /required/i.test(heading?.getAttribute("class") || "") ||

@@ -16,6 +16,7 @@ import { fastLaneAhead } from "@/db/fast-lane";
 import { failsAsClosed } from "@/domain/closing-soon";
 import { FAST_LANE_RECHECK_MS } from "@/domain/fast-lane";
 import { CAN_SUBMIT_KEY } from "@/domain/submit-now";
+import { loadBoardHint } from "./board-hint";
 import { submitForUser } from "./submit-now";
 import { announcePrepared, getParkAfterMinutes, loadPrepared, savePrepared, type PriorPrepared } from "@/db/prepared";
 import { getOvernightSettings, overnightHoldDelay } from "@/db/overnight";
@@ -49,6 +50,8 @@ import { createReportBuffer } from "./report-buffer";
 import { createRunRecorder } from "./run-recorder";
 import { createQuestionRecorder } from "./question-recorder";
 import { loadSetupInput } from "@/db/setup-answers";
+import { recordClearanceAsk } from "@/db/posting-warnings";
+import { asksActiveClearance, requiredEducation } from "@/domain/posting-requirements";
 import { tallyEntries } from "@/domain/run-timeline";
 import { swapResume } from "./resume-swap";
 import { fillFieldForUser } from "./field-fix";
@@ -737,6 +740,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     let capturedPosting = "";
     const onDescription = async (text: string): Promise<void> => {
       capturedPosting = text;
+      answers.requiredEducation = requiredEducation(text, answers.educationField);
+      // A warning only: the run goes on.
+      if (asksActiveClearance(text)) {
+        await recordClearanceAsk(d.db, app.userId, id).catch(() => log.warn("could not note the posting requirement"));
+      }
       const tailoring = d.tailoring;
       if (!tailoring) return;
       if (!autoTailor || tailorTried || profile.resumeReached) {
@@ -796,7 +804,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         })
       : undefined;
 
+    const boardHint = await loadBoardHint(d.db, app.url);
     steps = d.filler.run({
+      ...(boardHint ? { boardHint } : {}),
       page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
       ...(snapshot ? { snapshot } : {}),
       report: (entry) => {

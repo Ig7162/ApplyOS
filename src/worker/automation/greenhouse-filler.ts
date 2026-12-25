@@ -43,7 +43,12 @@ import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } f
 
 const HOSTS = new Set(["job-boards.greenhouse.io", "boards.greenhouse.io", "job-boards.eu.greenhouse.io", "boards.eu.greenhouse.io"]);
 
-function isGreenhouseHost(url: string): boolean {
+/** In-page: brings the embed's box into view. Changes nothing. */
+function revealEmbed(): void {
+  document.querySelector("#grnhse_app")?.scrollIntoView({ block: "center" });
+}
+
+export function isGreenhouseHost(url: string): boolean {
   if (!URL.canParse(url)) return false;
   const u = new URL(url);
   return u.protocol === "https:" && HOSTS.has(u.hostname.toLowerCase());
@@ -179,10 +184,13 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
   const settleLoadMs = opts.settleLoadMs ?? 8_000;
   const settleIdleMs = opts.settleIdleMs ?? 6_000;
   const settlePauseMs = opts.settlePauseMs ?? 1_000;
-  const embedWaitMs = opts.embedWaitMs ?? 10_000;
+  // The page's own embed script can be very late (a slow server, a consent banner).
+  const embedWaitMs = opts.embedWaitMs ?? 25_000;
 
   /** The embed board named by the page: the injected iframe first, else any Greenhouse embed URL in the document. */
   async function findBoard(page: PageLike): Promise<EmbedBoard | null> {
+    // A lazy embed only loads once its box is on screen.
+    await page.evaluate(revealEmbed, undefined).catch(() => undefined);
     const frame = page.locator(EMBED_IFRAME_SELECTOR);
     if ((await frame.count()) > 0) {
       const found = boardFromIframeSrc((await frame.nth(0).getAttribute("src")) ?? "");
@@ -192,11 +200,33 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
   }
 
   /** On a company page: read it, use its own "Apply" control at most once, and return the Greenhouse embed URL. */
-  async function resolveEmbedUrl(page: PageLike, actor: GuardedActor, jobId: string, signal: AbortSignal, log: AutomationLog): Promise<string> {
+  async function resolveEmbedUrl(page: PageLike, actor: GuardedActor, jobId: string, signal: AbortSignal, log: AutomationLog, hint: EmbedBoard | undefined): Promise<string> {
     await boundedWait(() => page.waitForLoadState("load"), settleLoadMs);
     await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
     let found = await findBoard(page);
     let via = "document";
+    if (!found && hint && /^[a-z0-9_-]+$/i.test(hint.board)) {
+      found = hint;
+      via = "posting";
+    }
+    /** Reads until the board shows or the time is up. */
+    const waitForBoard = async (ms: number) => {
+      const polls = Math.max(1, Math.ceil(ms / pollMs));
+      for (let i = 0; i <= polls && !found; i++) {
+        signal.throwIfAborted();
+        try {
+          found = await findBoard(page);
+        } catch (e) {
+          // The page may still be navigating (Stripe opens its separate apply page): read again next poll.
+          signal.throwIfAborted();
+          if (!(e instanceof Error)) throw e;
+          found = null;
+        }
+        if (!found) await sleep(pollMs);
+      }
+    };
+    // A late script gets a few seconds before anything is clicked.
+    if (!found) await waitForBoard(Math.min(5_000, embedWaitMs));
     if (!found) {
       await page.evaluate(installNameShim, undefined);
       if (await page.evaluate(tagApplyControl, undefined)) {
@@ -208,20 +238,8 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           log("greenhouse.apply_control_failed", { code: e instanceof ActionError ? e.code : "UNKNOWN" });
         }
         via = "apply";
-        const polls = Math.max(1, Math.ceil(embedWaitMs / pollMs));
-        for (let i = 0; i <= polls && !found; i++) {
-          signal.throwIfAborted();
-          try {
-            found = await findBoard(page);
-          } catch (e) {
-            // The Apply click may still be navigating (Stripe opens its separate apply page): read again next poll.
-            signal.throwIfAborted();
-            if (!(e instanceof Error)) throw e;
-            found = null;
-          }
-          if (!found) await sleep(pollMs);
-        }
       }
+      await waitForBoard(embedWaitMs);
     }
     if (!found) throw new FormNotFoundError("Couldn't find the Greenhouse form on this company page");
     log("greenhouse.embed_found", { via, eu: found.eu });
@@ -245,7 +263,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot, boardHint }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
       const actor = new GuardedActor(page, actorConfig);
@@ -271,7 +289,8 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       await gotoWithRetry(page, jobUrl, { sleep, signal, log });
       await page.waitForLoadState("domcontentloaded");
       // A company page (directly, or because the hosted board redirected there): find the embedded form's own URL first.
-      const jobId = isGreenhouseHost(page.url()) ? null : ghJobId(page.url());
+      // Sites redirect to their own job path and drop gh_jid on the way: the queued link still has it.
+      const jobId = isGreenhouseHost(page.url()) ? null : (ghJobId(page.url()) ?? ghJobId(jobUrl));
       let posting: string | null = null;
       if (jobId !== null) {
         for (let i = 0; i < maxHandoffs && (await challengeShowing(page)); i++) {
@@ -285,7 +304,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           posting = await readJobDescription(page, { selectors: GREENHOUSE_DESCRIPTION, bodyFallback: true }, { ats: "greenhouse", signal, log });
           if (posting) await onDescription?.(posting);
         }
-        const embedUrl = await resolveEmbedUrl(page, actor, jobId, signal, log);
+        const embedUrl = await resolveEmbedUrl(page, actor, jobId, signal, log, boardHint);
         await gotoWithRetry(page, embedUrl, { sleep, signal, log });
         await page.waitForLoadState("domcontentloaded");
       }

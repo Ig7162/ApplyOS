@@ -10,6 +10,8 @@ import { candidateProfiles, learnedAnswers, questionBank, setupAnswers } from "@
 import {
   applicationPreferencesSchema,
   commonAnswersSchema,
+  employerDetailsSchema,
+  MAX_EMPLOYERS,
   EMPTY_SETUP_FACTS,
   permissionGrantsSchema,
   resumeDataSchema,
@@ -22,6 +24,7 @@ import {
   type SetupPrivate,
 } from "@/db/types";
 import type { SetupInput } from "@/domain/candidate-answers";
+import { employerKey } from "@/domain/employer-details";
 import { exactOptionIndex, learnableValues, learnedValueSchema } from "@/domain/learned-answers";
 import type { PermissionKey } from "@/domain/permissions";
 import { bankAnswerKind } from "@/domain/question-bank";
@@ -181,6 +184,31 @@ export async function saveSetupAnswer(db: Db, userId: string, id: string, posted
     }),
   );
   return saved ? { ok: true } : NO_PROFILE;
+}
+
+const EMPLOYER_INPUTS = ["addressLine1", "city", "state", "zip", "county", "country", "reasonForLeaving"] as const;
+
+/**
+ * Saves where one past employer is, for a job that is on the default profile. All empty (the pre-filled country aside)
+ * removes it. Details of jobs no longer on the profile are dropped here.
+ */
+export async function saveEmployerDetails(db: Db, userId: string, key: string, posted: Readonly<Record<string, string>>): Promise<SaveResult> {
+  const typed = Object.fromEntries(EMPLOYER_INPUTS.flatMap((f) => (posted[f]?.trim() ? [[f, posted[f].trim()]] : [])));
+  const entry = employerDetailsSchema.safeParse({ ...typed, key });
+  if (!entry.success) return { ok: false, error: "That is too long." };
+  const empty = Object.keys(typed).every((f) => f === "country" && typed[f] === "United States");
+  return db.transaction(async (tx): Promise<SaveResult> => {
+    const [profile] = await tx.select({ resumeData: candidateProfiles.resumeData }).from(candidateProfiles).where(defaultProfile(userId)).limit(1);
+    if (!profile) return NO_PROFILE;
+    const jobs = new Set((resumeDataSchema.safeParse(profile.resumeData).data?.work ?? []).map(employerKey));
+    if (!jobs.has(key)) return { ok: false, error: "That job is no longer on your profile." };
+    const row = await lockSetup(tx, userId);
+    const facts = setupFactsSchema.safeParse(row.facts).data ?? EMPTY_SETUP_FACTS;
+    const others = facts.employers.filter((e) => e.key !== key && jobs.has(e.key));
+    const employers = (empty ? others : [...others, entry.data]).slice(0, MAX_EMPLOYERS);
+    await tx.update(setupAnswers).set({ facts: setupFactsSchema.parse({ ...facts, employers }), updatedAt: new Date() }).where(eq(setupAnswers.userId, userId));
+    return { ok: true };
+  });
 }
 
 /**

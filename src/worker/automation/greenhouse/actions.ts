@@ -238,7 +238,8 @@ export function fieldShowsValue(arg: { inputSelector: string }): boolean {
 export function blurCombobox(): void {
   const dom = (window as DomWindow).__applyosDom;
   const el = dom ? dom.active() : document.activeElement;
-  if (el instanceof HTMLInputElement && (el.getAttribute("role") === "combobox" || el.hasAttribute("aria-autocomplete"))) el.blur();
+  // A drawn dropdown that is not an input (react-widgets) closes its list the same way.
+  if (el instanceof HTMLElement && (el.getAttribute("role") === "combobox" || (el instanceof HTMLInputElement && el.hasAttribute("aria-autocomplete")))) el.blur();
 }
 
 const sameTexts = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((t, i) => t === b[i]);

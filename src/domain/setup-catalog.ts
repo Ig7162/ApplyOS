@@ -86,9 +86,9 @@ export const SETUP_GROUPS: readonly SetupGroup[] = [
   {
     id: "applications", title: "About your applications", more: false, entries: [
       { id: "referralSource", store: "common", question: "Where do you usually hear about jobs?", help: "For example LinkedIn, Job board or Company website.", input: "text", example: { label: "How did you hear about us?", kind: "text" } },
+      { id: "referralSecondChoice", store: "facts", question: "If that isn't on the list, what should ApplyOS pick?", help: "For example Company website. Leave unset to choose yourself.", input: "text", example: { label: "How did you hear about us?", kind: "text" } },
       yesno("previouslyEmployedAtEmployer", "common", "Have you worked before at companies you are applying to?", "Have you previously been employed here?", "Leave unset if it differs by company."),
       { id: "noOutsideApplications", store: "common", question: "Do you apply to jobs only through ApplyOS?", help: "Lets ApplyOS answer \"have you applied here before?\" with No when its own history shows none.", input: "onlyYes", example: { label: "Have you previously applied to Initech?", kind: "radio", options: YN } },
-      { id: "salaryMin", store: "preferences", question: "What yearly pay do you want to ask for?", help: "A number, in your profile's currency (USD if unset).", input: "number", example: { label: "Desired salary", kind: "text" } },
     ],
   },
   {
@@ -107,7 +107,8 @@ export const SETUP_GROUPS: readonly SetupGroup[] = [
     ],
   },
   {
-    id: "current-job", title: "Your current job", more: false, entries: [
+    id: "current-job", title: "Your current job and pay", more: false, entries: [
+      { id: "salaryMin", store: "preferences", question: "What yearly pay do you want to ask for?", help: "A number, in your profile's currency (USD if unset).", input: "number", example: { label: "Desired salary", kind: "text" } },
       yesno("currentlyEmployed", "facts", "Are you employed right now?", "Are you currently employed?"),
       { id: "noticePeriodDays", store: "preferences", question: "How much notice do you need to give, in days?", help: "0 if you can start right away.", input: "number", example: { label: "What is your notice period?", kind: "text" } },
       yesno("contactCurrentEmployer", "facts", "May employers contact your current employer?", "May we contact your current employer?"),
@@ -166,6 +167,12 @@ export const SETUP_GROUPS: readonly SetupGroup[] = [
       { ...yesno("relativesAtEmployers", "facts", "Do any relatives work at companies you apply to?", "Do you have any relatives who work at Initech?"), help: "Only \"No\" is filled in. If yes, you answer each one." },
       yesno("governmentOfficial", "common", "Have you been a government official in the past 5 years?", "Are you a government official?"),
       yesno("relativeOfGovernmentOfficial", "common", "Is a close relative a government official?", "Are you a relative of a government official?"),
+    ],
+  },
+  {
+    id: "holidays-family", title: "Holidays and family", more: true, entries: [
+      yesno("holidays", "facts", "Can you work on holidays?", "Are you able to work holidays?"),
+      yesno("relativeAtFinancialFirm", "facts", "Does anyone in your household or immediate family work at a trading firm, hedge fund or brokerage?", "Is any member of your household or immediate family currently employed by a proprietary trading firm, hedge fund or brokerage firm?"),
     ],
   },
   {
@@ -278,7 +285,7 @@ export function parseSetupAnswer(entry: CatalogEntry, posted: readonly string[])
         const region = findRegion(first);
         return region ? good(region.name) : bad("Enter a US state or Canadian province.");
       }
-      const max = entry.id === "addressLine1" || entry.id === "addressLine2" ? 120 : entry.id === "referralSource" ? 80 : entry.id === "preferredName" || entry.id === "county" ? 60 : 40;
+      const max = entry.id === "addressLine1" || entry.id === "addressLine2" ? 120 : entry.id === "referralSource" || entry.id === "referralSecondChoice" ? 80 : entry.id === "preferredName" || entry.id === "county" ? 60 : 40;
       return first.length > max ? bad(`Keep it under ${max} characters.`) : good(first);
     }
     case "url":

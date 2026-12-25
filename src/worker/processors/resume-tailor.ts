@@ -29,7 +29,8 @@ import { prepareAutoUse, removeOwn, saveNewDraft, type AutoUseCandidate } from "
 import { enqueueResumeTailor } from "@/queue/enqueue";
 import { bulletRewritePayload, resumeTailorPayload } from "@/queue/payloads";
 import { untilAborted } from "../abort";
-import type { AiRuntime } from "../ai/session";
+import { INTERACTIVE_MAX_WAIT_MS, type AiRuntime, type AskOptions } from "../ai/session";
+import type { ProviderName } from "../ai/providers";
 import { loadResumeFile } from "../automation/resume-loader";
 import type { FileUpload } from "../automation/types";
 
@@ -86,26 +87,48 @@ function sessionFor(ai: AiRuntime, userId: string, subject: TailorSubject) {
 /** The model call, shared by the queued draft and the inline run: same provider, caps and sent fields. Stores nothing. */
 async function writeTailored(
   d: { ai: AiRuntime; log: Logger },
-  input: { userId: string; applicationId: string; subject: TailorSubject; posting: string; signal: AbortSignal; timing: TailorTiming },
+  input: {
+    userId: string;
+    applicationId: string;
+    subject: TailorSubject;
+    posting: string;
+    signal: AbortSignal;
+    timing: TailorTiming;
+    /** Set for a run that is waiting: a retry never sleeps out a rate limit. */
+    maxPaceWaitMs?: number;
+  },
 ): Promise<Written> {
   const { userId, applicationId, subject, posting, signal, timing } = input;
   const session = sessionFor(d.ai, userId, subject);
   const { task, prompt } = planTailorCall(subject.source, { company: subject.company, title: subject.role, posting }, session.tokenBudget?.("FAST"));
   const started = performance.now();
   try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      // A second try gets more room: the usual cause of unreadable output is a reply cut off at the limit.
+    const other = task === "FAST" ? "WRITE" : "FAST";
+    let first: ProviderName | null = null;
+    // Unusable output: the same provider once more, then the others.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const order = attempt < 2 ? task : other;
+      // A retry gets more room: the usual cause of unreadable output is a reply cut off at the limit.
       const maxTokens = attempt === 0 ? prompt.maxTokens : Math.round(prompt.maxTokens * 1.4);
-      // Unusable output: the second try goes to the other provider first.
-      const order = attempt === 0 ? task : task === "FAST" ? "WRITE" : "FAST";
-      const reply = await session.ask(order, prompt.messages, maxTokens, signal, { interactive: true, timeoutMs: TAILOR_CALL_TIMEOUT_MS });
-      timing.provider = reply.provider;
-      if (!reply.ok) return { ok: false, code: `AI_${reply.code}` };
+      const options: AskOptions = {
+        interactive: true,
+        timeoutMs: TAILOR_CALL_TIMEOUT_MS,
+        ...(attempt === 1 && first ? { only: first } : {}),
+        ...(attempt === 2 && first ? { exclude: first } : {}),
+        ...(attempt > 0 && input.maxPaceWaitMs !== undefined ? { maxPaceWaitMs: input.maxPaceWaitMs } : {}),
+      };
+      const reply = await session.ask(order, prompt.messages, maxTokens, signal, options);
+      if (reply.provider) timing.provider = reply.provider;
+      if (!reply.ok) {
+        if (attempt === 0) return { ok: false, code: `AI_${reply.code}` };
+        continue;
+      }
+      first ??= reply.provider;
       try {
         return { ok: true, content: assembleTailored(subject.source, parseTailorReply(reply.text)) };
       } catch (e) {
         if (!(e instanceof TailorOutputError)) throw e;
-        d.log.warn({ applicationId, reason: e.message }, "resume.tailor_bad_reply");
+        d.log.warn({ applicationId, reason: e.message, provider: reply.provider }, "resume.tailor_bad_reply");
       }
     }
     return { ok: false, code: "INVALID_OUTPUT" };
@@ -282,7 +305,7 @@ export function createRunTailoring(d: {
     const stage = (generation: string | null) => setTailoringState(d.db, userId, applicationId, { generation });
     await stage(stageValue("WRITING", startedMs));
     try {
-      const written = await writeTailored({ ai: d.ai, log }, { userId, applicationId, subject, posting, signal, timing });
+      const written = await writeTailored({ ai: d.ai, log }, { userId, applicationId, subject, posting, signal, timing, maxPaceWaitMs: INTERACTIVE_MAX_WAIT_MS });
       signal.throwIfAborted();
       if (!written.ok) return written.code;
       await stage(stageValue("CHECKING", startedMs));
@@ -343,7 +366,12 @@ export function createRunTailoring(d: {
         const real = await keepPosting(userId, applicationId, posting);
         if (!real || !isUsablePosting(posting)) return await fallback("NO_POSTING");
         const draft = await untilAborted(draftNow(userId, applicationId, posting, stop), stop);
-        if (typeof draft === "string") return await fallback(draft);
+        if (typeof draft === "string") {
+          const result = await fallback(draft);
+          // The model's reply was unusable: a queued draft, which can wait for the rate limit, is still worth writing.
+          if (draft === "INVALID_OUTPUT") await captured(userId, applicationId, raw).catch(() => log.warn({ applicationId }, "resume.auto_queue_failed"));
+          return result;
+        }
         const file = await loadResumeFile(d.storage, draft.fileKey);
         if (!file) return await fallback("FILE_UNREADABLE");
         signal.throwIfAborted();

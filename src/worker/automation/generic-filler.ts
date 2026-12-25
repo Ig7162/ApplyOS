@@ -1,3 +1,4 @@
+import { isOneTimeCodeLabel } from "@/domain/label-safety";
 import { isSiteBlocked, siteBlockedStep } from "./site-blocked";
 import { intentLabels } from "../ai/intent";
 import { isSetupFactQuestion } from "@/domain/setup-questions";
@@ -19,7 +20,7 @@ import { withCoverLetter, type CoverOutcome, type CoverSlot } from "./cover-lett
 import { blockFileChooser, installDom, readShadowText } from "./generic/dom";
 import { refineScan } from "./generic/refine";
 import { findRegion } from "@/domain/regions";
-import { classifyClick, isSubmitControl, addSection, type ClickKind } from "./generic/clicks";
+import { classifyClick, isSubmitControl, addSection, type ClickKind, TYPE_MYSELF_TEXT } from "./generic/clicks";
 import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
 import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
 import { accountSite, isAtsUrl, isForbidden, sameOrigin } from "./generic/urls";
@@ -74,6 +75,8 @@ const MSG = {
   noForm: "Couldn't find an application form. Open it yourself, then press I'm done, resume.",
   external: "The Apply button leads to another site. Open the application form yourself, then press I'm done, resume.",
   login: "Sign in or create the account yourself, then press I'm done, resume.",
+  code: "The site sent you a one-time code. Enter it yourself, then press I'm done, resume.",
+  notReady: "ApplyOS couldn't get to a form ready to send. Finish it yourself, then press I'm done, resume.",
   captcha: " The page has a CAPTCHA: solve it yourself when you submit.",
   stepCap: "This application has too many steps to continue automatically. Finish and submit it yourself.",
   done: "Everything is filled. Review the application and press Submit yourself.",
@@ -127,6 +130,29 @@ const hasForm = (s: PageScan): boolean => {
   const fields = s.fields.filter((f) => !isImageUpload(f));
   return fields.length >= 2 || fields.some((f) => f.kind === "file");
 };
+
+/** Exact wordings (normalized) of a resume upload's own "autofill the form from it" tick. */
+const AUTOFILL_BOX =
+  /^((fill( out| in)?|auto ?fill|populate|pre ?fill|complete) (out )?((the|this|my|your) )?application( form)? (with|from|using) ((my|your|the) )?(resume|cv)|auto ?fill (from|with) ((my|your|the) )?(resume|cv)|use (my|your|the) resume to (fill( out| in)?|auto ?fill|complete) ((the|this) )?application( form)?)$/;
+
+/** "This site needs an account", naming the site. */
+function accountMessage(url: string): string {
+  const host = URL.canParse(url) ? new URL(url).hostname : "";
+  return `This site needs an account${host ? ` (${host})` : ""}. ${MSG.login}`;
+}
+
+/** A control that could send what is on screen. Wider than isSubmitControl: it only decides whether to say "ready". */
+function canSend(c: PageControl): boolean {
+  if (c.region === "cookie") return false;
+  const text = c.text.trim();
+  if (isSubmitControl(c) || /submit|^(apply( now)?|send|done)$/i.test(text)) return true;
+  return c.type === "submit" && c.inForm && !/next|continue|search|sign|log ?in/i.test(text);
+}
+
+/** An emailed or texted code (never a CAPTCHA): the user's to type. */
+const asksForCode = (s: PageScan): boolean =>
+  s.fields.length > 0 && s.fields.length <= 8 &&
+  s.fields.some((f) => !f.filled && f.kind !== "file" && (isOneTimeCodeLabel(f.label) || /^enter (the |your )?code\b/i.test(f.label)) && !/captcha|robot|human/i.test(f.label));
 
 /** Read-only: a confirmation replaced the form. Wording alone is not enough, job pages often say it ahead of time. */
 async function confirmationShown(page: PageLike): Promise<boolean> {
@@ -387,6 +413,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let pastAnswers = ctx.learned?.answers ?? [];
       /** Every question seen on any page, so none is counted as still to come. */
       const seenLabels = new Set<string>();
+      /** We took a site's "autofill from resume" tick out, so its entry panels are ours to add from the saved history. */
+      let autofillOff = false;
       const entries = { education: ai?.context.candidate.education.length ?? 0, experience: ai?.context.candidate.experience.length ?? 0 };
       /** Fields an "Add" click revealed: the rules only know the latest entry, so these are the model's. */
       let addedFields: Set<string> | null = null;
@@ -467,7 +495,16 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           // Workday says how many entry panels it shows, and the profile how many there are, model or no model.
           ...(s.entries ? { existing: s.entries, entries: { experience: history?.work.length ?? 0, education: history?.education.length ?? 0 } } : { entries }),
           // A section with no panel found is taken to have the usual one.
-          ...(!s.entries && s.panels ? { existing: { experience: s.panels.experience || added.experience + 1, education: s.panels.education || added.education + 1 } } : {}),
+          // With no panel found, one is assumed only when the page shows a field such a panel would hold.
+          ...(!s.entries && (s.panels || autofillOff)
+            ? {
+                ...(autofillOff && history ? { entries: { experience: history.work.length, education: history.education.length } } : {}),
+                existing: {
+                  experience: s.panels?.experience || added.experience + (s.fields.some((f) => /\b(company|employer|job title|position)\b/i.test(f.label)) ? 1 : 0),
+                  education: s.panels?.education || added.education + (s.fields.some((f) => /\b(school|degree|university|institution)\b/i.test(f.label)) ? 1 : 0),
+                },
+              }
+            : {}),
           added,
           workday: tenantHere() !== null,
           workdayAccount: accountHere,
@@ -554,16 +591,22 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         };
         const first = await wayOn();
         if (first.found) return;
-        const method = first.now.controls.find(
+        const methods = first.now.controls.filter(
           (c) => classifyClick(c, { hasForm: true, entries: { education: 0, experience: 0 }, added, resumeMethod: true }) === "upload_method",
         );
+        /** Nothing came of the file: the page's own "Type it in myself" is the other way on. */
+        const typeIt = async () => {
+          const choice = (await scan(page, true)).controls.find((c) => c.region === "main" && !c.disabled && TYPE_MYSELF_TEXT.test(c.text.trim()));
+          if (choice && (await press(choice))) await wayOn();
+        };
+        const method = methods.find((c) => !TYPE_MYSELF_TEXT.test(c.text.trim()));
         const input = before.fields.find((f) => isResumeField(f, before.fields));
-        if (!method || !input) return;
+        if (!method || !input) return void (await typeIt());
         await page.evaluate(blockFileChooser, undefined);
         log("agent.upload_method", {});
         if (!(await press(method))) return;
         const again = (await scan(page, true)).fields.find((f) => f.kind === "file" && isResumeField(f, [f]));
-        if (!again) return;
+        if (!again) return void (await typeIt());
         try {
           await actor.uploadFile(again.selector, file);
         } catch (e) {
@@ -571,7 +614,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (!(e instanceof ActionError)) throw e;
           return;
         }
-        await wayOn();
+        if (!(await wayOn()).found) await typeIt();
       };
 
       /** One model call about this page. Null when there is no model, the page's calls are spent, or the reply is unusable. */
@@ -752,6 +795,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           });
           continue;
         }
+        if (asksForCode(s)) {
+          reachHandoff();
+          loginHandedOff = true;
+          step("login_required", 0, "none", "handoff");
+          yield human("LOGIN_REQUIRED", MSG.code, async (p) => !asksForCode(await scan(p, false)));
+          continue;
+        }
         if (foreignTab) {
           const { kind, tab } = foreignTab as { kind: "sign_in" | "foreign"; tab: TabPage };
           foreignTab = null;
@@ -798,7 +848,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           step("login_required", 0, "none", "handoff");
           // Choosing a password at the end of a filled application is not a failed sign-in.
           const choosing = s.newPassword === true && filledAny;
-          yield human("LOGIN_REQUIRED", choosing ? MSG.setPassword : MSG.login, async (p) => !(await scan(p, false)).password);
+          yield human("LOGIN_REQUIRED", choosing ? MSG.setPassword : accountMessage(page.url()), async (p) => !(await scan(p, false)).password);
           if (choosing && (await confirmationShown(page))) {
             slot.done();
             yield { kind: "SUBMITTED" };
@@ -1123,6 +1173,22 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         let current = await scan(page, true);
         const emptyBefore = new Set(current.fields.filter((f) => !f.filled).map(keyOf));
         let uploaded = false;
+        // "Fill out application with my resume": the site's parser would make up entries the user then has to repair.
+        // It is not one of the user's answers, so it comes off, and only before any upload; the saved jobs go in instead.
+        if (profile.resume && !onPage.resumed && current.fields.some((x) => x.kind === "file" && !x.filled && isResumeField(x, current.fields))) {
+          for (const box of current.fields.filter((x) => x.kind === "checkbox" && x.filled && AUTOFILL_BOX.test(normalizeLabel(x.label)))) {
+            try {
+              await actor.untick(box.selector);
+              autofillOff = true;
+              record(box, "SKIPPED", "none");
+              log("agent.autofill_off", {});
+            } catch (e) {
+              signal.throwIfAborted();
+              if (!(e instanceof ActionError)) throw e;
+              log("generic.click_failed", { code: e.code });
+            }
+          }
+        }
         for (const f of current.fields.filter((x) => x.kind === "file")) {
           signal.throwIfAborted();
           if (f.filled) record(f, "ALREADY_FILLED", "page");
@@ -1139,11 +1205,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             try {
               await actor.uploadFile(f.selector, profile.resume);
               let stuck = false;
+              const alone = current.fields.every((x) => x.kind === "file");
               for (let i = 0; i < 10 && !stuck; i++) {
                 signal.throwIfAborted();
-                const now = (await scan(page, false)).fields.find((x) => x.aid === f.aid);
-                // Some uploaders replace the input with the file's name.
-                stuck = now?.filled === true || (await pageText(page)).includes(profile.resume.name);
+                const seen = await scan(page, false);
+                const now = seen.fields.find((x) => x.aid === f.aid);
+                // Some uploaders replace the input with the file's name; a resume-first page moves on to the form.
+                stuck = now?.filled === true || (await pageText(page)).includes(profile.resume.name) || (alone && !now && seen.fields.some((x) => x.kind !== "file"));
                 if (!stuck) await sleep(500);
               }
               if (!stuck) throw new ActionError("NOT_STUCK");
@@ -1156,12 +1224,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             }
           }
         }
+        const choosable = current.fields.length > 0 && current.controls.some((c) => c.region === "main" && TYPE_MYSELF_TEXT.test(c.text.trim()));
         if (uploaded) {
           await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
           await sleep(parsePauseMs);
-          // A resume-first page shows nothing but the file: its way on may take a moment to appear.
-          if (current.fields.every((f) => f.kind === "file") && profile.resume) await resumeFirst(current, profile.resume);
         }
+        // A resume-first page shows nothing but the file: its way on may take a moment to appear.
+        if ((uploaded || choosable) && current.fields.every((f) => f.kind === "file") && profile.resume) await resumeFirst(current, profile.resume);
 
         // ---- rules; a second round picks up fields that answers revealed ----
         const unanswered = new Map<string, GenericField>();
@@ -1634,7 +1703,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (pageState === "login_required" && !loginHandedOff) {
           loginHandedOff = true;
           step(pageState, actions, "none", "handoff");
-          yield human("LOGIN_REQUIRED", MSG.login, async (p) => !movedOn({ url: here, keys: onPage.keys }, await scan(p, false), p.url()));
+          yield human("LOGIN_REQUIRED", accountMessage(page.url()), async (p) => !movedOn({ url: here, keys: onPage.keys }, await scan(p, false), p.url()));
           continue;
         }
 
@@ -1642,7 +1711,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (s.password && passwordAsks < 2) {
           passwordAsks += 1;
           step("login_required", actions, "none", "handoff");
-          yield human("LOGIN_REQUIRED", s.newPassword && filledAny ? MSG.setPassword : MSG.login, async (p) => !(await scan(p, false)).password);
+          yield human("LOGIN_REQUIRED", s.newPassword && filledAny ? MSG.setPassword : accountMessage(page.url()), async (p) => !(await scan(p, false)).password);
           continue;
         }
 
@@ -1658,7 +1727,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
 
         const next = find(s, "next");
         // The page to review (or a password box that will not go away): nothing more is clicked.
-        if (!next || s.reviewPage || s.password || pageState === "final_review") {
+        // The model's "final review" does not stand against a Next with nothing to send beside it.
+        if (!next || s.reviewPage || s.password || (pageState === "final_review" && s.controls.some(isSubmitControl))) {
           step("final_review", actions, "none", "done");
           cappedOut = false;
           atReview = !s.password;
@@ -1823,6 +1893,14 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (i > 0 && (await confirmationShown(page))) {
           yield { kind: "SUBMITTED" };
           return;
+        }
+        // "Ready" needs something filled in this run and a way to send it on screen (or the site's review page).
+        const end = await scan(page, false);
+        if (!end.reviewPage && !(filledAny && end.controls.some(canSend)) && !(i > 0 && end.controls.some(canSend))) {
+          const code = memory.number <= 1 ? ("STUCK_FIRST_PAGE" as const) : ("NO_FORM" as const);
+          log("agent.stuck", { code, fields: end.fields.length, controls: end.controls.length });
+          yield { ...human("UNKNOWN_FIELD", cappedOut || unfinished ? detail : MSG.notReady, async (p) => (await confirmationShown(p)) || (await scan(p, false)).controls.some(canSend)), code };
+          continue;
         }
         yield {
           kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmationShown, detail,

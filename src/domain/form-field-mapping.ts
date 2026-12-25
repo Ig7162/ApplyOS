@@ -9,6 +9,7 @@ import {
 } from "./acknowledgments";
 import type { CandidateAnswers } from "./candidate-answers";
 import { homeAddressPart } from "./home-address";
+import { finalQuestion } from "./preamble";
 import { isAboutAnotherParty, isHistorySection } from "./other-party";
 import { companyKey } from "./company-match";
 import { isOneTimeCodeLabel } from "./label-safety";
@@ -559,6 +560,72 @@ export function mapGraduationConfirmation(
   }
 }
 
+// ---------- graduation date ----------
+
+const DATE_PART_RE = /\s*\(\s*(day|month|year)\s*\)\s*\*?\s*$/i;
+const GRADUATION_ASK_RE: readonly RegExp[] = [
+  /^when (do|will|did) you (expect to |plan to )?graduat(e|ed)( or when did you graduate)?( (please )?(provide |include |enter )?(the )?month and year)?$/,
+  /^(please (provide|indicate|enter|list|select) )?(your |the )?(most recent |latest )?(or )?((expected|anticipated) )?graduation (date|month and year|month year)( (month and year|mm yyyy))?$/,
+  /^(what is )?(your )?(expected |anticipated )?(month and year of graduation|graduation date month and year)$/,
+];
+
+/** "When do you graduate? Month and year": the whole question, not a confirmation or a range. */
+export function isGraduationDateLabel(label: string): boolean {
+  const n = normalizeLabel(label.replace(DATE_PART_RE, ""));
+  if (GRADUATION_ASK_RE.some((re) => re.test(n))) return true;
+  // One part of a day/month/year triple: the base label may carry instructions.
+  return (
+    DATE_PART_RE.test(label) &&
+    /\bgraduat(ion|ed|e)\b/.test(n) &&
+    /\b(date|year|month)\b/.test(n) &&
+    !/\b(high school|start\w*|enrol\w*|confirm\w*|between)\b/.test(n)
+  );
+}
+
+/** A day is only ever the one the label itself says to use when the day is unknown. */
+function instructedDay(label: string): number | null {
+  const m = /\b(?:do not|don['\u2019]?t) know\b.{0,120}?\b(?:use|select|enter|choose|put|pick)\b(?: the)? (1st|first|15th|fifteenth|last)\b/i.exec(label);
+  const word = m?.[1]?.toLowerCase();
+  return word === "1st" || word === "first" ? 1 : word === "15th" || word === "fifteenth" ? 15 : word === "last" ? -1 : null;
+}
+
+function graduationAnswer(f: FieldDescriptor, a: CandidateAnswers): RuleAnswer {
+  const m = /^(\d{4})-(\d{2})/.exec(a.educationEnd ?? "");
+  const year = m?.[1];
+  const number = Number(m?.[2]);
+  const month = MONTHS[number - 1];
+  if (!year || !month) return undefined;
+  const part = DATE_PART_RE.exec(f.label)?.[1]?.toLowerCase();
+  if (part === "year") return { text: year };
+  if (part === "month") return { text: month, alt: [month.slice(0, 3), String(number).padStart(2, "0"), String(number)] };
+  if (part === "day") {
+    const rule = instructedDay(f.label);
+    if (rule === null) return undefined;
+    const day = rule === -1 ? new Date(Date.UTC(Number(year), number, 0)).getUTCDate() : rule;
+    return { text: String(day), alt: [String(day).padStart(2, "0")] };
+  }
+  return { text: `${month} ${year}`, alt: [`${month.slice(0, 3)} ${year}`] };
+}
+
+// ---------- city and country, education requirement ----------
+
+const CITY_COUNTRY_RE =
+  /^(please )?((provide|enter|list|share|include) )?(your )?(current )?city (state( province)?( region)? )?(and )?country( of residence)?( (please )?include (your )?state( province)?( region)? (where|if) applicable)?$/;
+const EDUCATION_REQUIREMENT_RE = /\b(meet|satisfy|possess|have)\b.*\b(minimum|basic|required) (education(al)?|degree) (requirements?|qualifications?)\b/;
+const LEVEL_ORDER = ["high_school", "associate", "bachelor", "master", "doctorate"] as const;
+
+/** The highest level actually finished: saved on /setup, else from dated degrees that have ended. */
+function completedLevel(a: CandidateAnswers, now: Date): number {
+  const saved = a.setup?.highestCompletedEducation;
+  if (saved) return LEVEL_ORDER.indexOf(saved);
+  const levels = (a.history?.education ?? []).map((e) => {
+    if (!e.endDate || !e.degree || !isCompleted(e.endDate, now)) return -1;
+    const hint = degreeHints(e.degree)?.[0] ?? "";
+    return /^Doctor/.test(hint) ? 4 : /^Master/.test(hint) ? 3 : /^Bachelor/.test(hint) ? 2 : /^Associate/.test(hint) ? 1 : -1;
+  });
+  return Math.max(-1, ...levels);
+}
+
 // ---------- rules ----------
 
 type RuleAnswer =
@@ -584,6 +651,16 @@ const NOT_LATEST_GPA_RE = /\b(high school|major|at least|minimum|above|below)\b/
 const NOT_GPA_RE = /\b(high school|major|graduate|masters?|at least|minimum|above|below|higher|scale of your)\b/;
 const CODING_LANGUAGE_RE = /preferred (coding|programming) language|language (do|would) you (prefer|like) to (code|use)|coding language/;
 const NOT_CODING_CHOICE_RE = /\b(speak|spoken|communicat\w*|sign|years?|how many|why|describe|explain)\b/;
+/** A choice field is judged by its first question: instructions after it do not change what is being picked. */
+function isCodingLanguageChoice(n: string, f: { label: string; kind: FieldKind }): boolean {
+  const first = f.kind === "select" || f.kind === "radio" || f.kind === "combobox" ? /^[^?]*\?/.exec(f.label)?.[0] : undefined;
+  const asked = first ? normalizeLabel(first) : n;
+  return CODING_LANGUAGE_RE.test(asked) && !NOT_CODING_CHOICE_RE.test(asked);
+}
+
+/** Any "which programming language do you prefer?" wording: the saved answer or the user, never the model. */
+export const isCodingLanguagePreference = (label: string): boolean => CODING_LANGUAGE_RE.test(normalizeLabel(label));
+
 const PREVIOUSLY_EMPLOYED_RE = /(previously|ever|formerly) (been )?(employed|worked)|worked (here|for|at) (.* )?before|former employee/;
 const US_RE = /\b(united states|u s a|u s|usa|us)\b/;
 
@@ -828,12 +905,12 @@ const PAST_PAY_RE = /\b(history|previous|former|past|last|most recent|prior) |\b
 /** Rules that hand out the candidate's own details: never for a box about somebody else (other-party.ts). */
 const OWN_DETAIL_RULES: ReadonlySet<string> = new Set([
   "firstAndLastName", "firstName", "lastName", "fullName", "email", "phone", "linkedin", "githubOrPortfolio", "github", "portfolio", "website",
-  "currentCompany", "currentTitle", "city", "location", "region", "country", "postalCode", "addressLine1", "addressLine2", "county",
+  "currentCompany", "currentTitle", "cityCountry", "city", "location", "region", "country", "postalCode", "addressLine1", "addressLine2", "county",
   "residenceState", "school", "degree", "discipline", "educationDate",
 ]);
 /** Inside a work-history or school entry these describe the entry, which holds no home or contact details. */
 const HOME_RULES: ReadonlySet<string> = new Set([
-  "firstAndLastName", "firstName", "lastName", "fullName", "email", "phone", "city", "location", "region", "country", "postalCode",
+  "firstAndLastName", "firstName", "lastName", "fullName", "email", "phone", "cityCountry", "city", "location", "region", "country", "postalCode",
   "addressLine1", "addressLine2", "county", "residenceState",
 ]);
 
@@ -841,6 +918,27 @@ const notTheirs = (rule: string, f: { label: string; section?: string }): boolea
   (OWN_DETAIL_RULES.has(rule) && isAboutAnotherParty(f.label)) || (HOME_RULES.has(rule) && isHistorySection(f.section));
 
 const RULES: Rule[] = [
+  {
+    name: "graduationDate",
+    test: (_n, f) => f.kind !== "textarea" && isGraduationDateLabel(f.label),
+    answer: (_n, f, a) => graduationAnswer(f, a),
+  },
+  {
+    // Only ever "Yes", and only when the captured posting states a level the candidate has finished.
+    name: "meetsEducation",
+    test: (n, f) => f.kind !== "textarea" && EDUCATION_REQUIREMENT_RE.test(n),
+    answer: (n, _f, a, now) =>
+      a.requiredEducation && !/\bnot\b/.test(n) && completedLevel(a, now) >= LEVEL_ORDER.indexOf(a.requiredEducation) ? yesNo(true) : undefined,
+  },
+  {
+    name: "cityCountry",
+    test: (n) => CITY_COUNTRY_RE.test(n),
+    answer: (_n, _f, a) => {
+      if (!a.city || !a.country) return undefined;
+      const region = a.region ? (findRegion(a.region)?.name ?? a.region) : undefined;
+      return { text: [a.city, region, countryCandidates(a.country)[0]].filter(Boolean).join(", ") };
+    },
+  },
   {
     name: "experienceYears",
     test: (_n, f) => isExperienceYearsLabel(f.label),
@@ -905,7 +1003,7 @@ const RULES: Rule[] = [
   },
   {
     name: "codingLanguage",
-    test: (n, f) => f.kind !== "textarea" && CODING_LANGUAGE_RE.test(n) && !NOT_CODING_CHOICE_RE.test(n),
+    test: (n, f) => f.kind !== "textarea" && isCodingLanguageChoice(n, f),
     answer: (_n, _f, a) => (a.preferredCodingLanguage ? { text: a.preferredCodingLanguage, choose: "codingLanguage" } : undefined),
   },
   {
@@ -984,7 +1082,8 @@ const RULES: Rule[] = [
   },
   {
     name: "city",
-    test: (n) => /\blocation\b.*\bcity\b|\bcity\b.*\blocation\b/.test(n) || (/\bcity\b/.test(n) && n.split(" ").length <= 4),
+    test: (n) =>
+      /\blocation\b.*\bcity\b|\bcity\b.*\blocation\b/.test(n) || (/\bcity\b/.test(n) && n.split(" ").length <= 4) || /^(town|town city|city town|town or city|city or town)$/.test(n),
     answer: (n, f, a) => {
       if (!a.city) return undefined;
       // "Location (City)" on Greenhouse is a text input with suggestions: type "City, Region", then click the city's suggestion.
@@ -1050,7 +1149,7 @@ const RULES: Rule[] = [
   {
     // Must come before "sponsorship": "in the future" / "at any point" / "maintain authorization" questions.
     name: "sponsorshipFuture",
-    test: (n) => /\bsponsorship\b/.test(n) && /\b(future|at any point|maintain)\b/.test(n),
+    test: (n) => /\bsponsor(s|ship|ing)?\b|\bvisa\b/.test(n) && /\b(future|at any point|maintain)\b/.test(n),
     answer: (n, _f, a) => {
       if (/\b(without|not|unable|no need)\b|\bauthori[sz]ed\b/.test(n)) return undefined;
       if (/\bnow\b/.test(n)) return yesNo(combinedSponsorship(a.requiresSponsorship, a.requiresSponsorshipFuture));
@@ -1128,7 +1227,8 @@ const RULES: Rule[] = [
     test: (n) => /\bhow did you (first )?(hear|find|learn)\b|\bwhere did you (first )?(hear|find|learn)\b|\bhow you heard\b/.test(n),
     answer: (_n, f, a) => {
       // A saved answer wins; with comboboxes the actor tries each candidate in order.
-      if (a.referralSource) return withAlt(referralCandidates(a.referralSource), "contains");
+      // The second choice is for menus that do not offer the first; a text box takes the source itself.
+      if (a.referralSource) return withAlt(referralCandidates(a.referralSource, a.setup?.referralSecondChoice ?? undefined), "contains");
       // Else only where ApplyOS really found the job, and only if the form offers it.
       const origin = a.jobOrigin;
       if (!origin || (f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox")) return undefined;
@@ -1360,8 +1460,21 @@ export function mapAcknowledgment(
   }
 }
 
-/** `eeo` is only passed once the user has consented and the answers could be read; null/undefined leaves EEO fields blank. */
+/**
+ * `eeo` is only passed once the user has consented and the answers could be read; null/undefined leaves EEO fields blank.
+ * A label with a legal preamble that no rule answers is tried once more on its final question (preamble.ts).
+ */
 export function mapField(field: FieldDescriptor, answers: CandidateAnswers, eeo?: EeoAnswers | null, now?: Date): MappingResult {
+  const whole = mapWholeLabel(field, answers, eeo, now);
+  if (whole.kind !== "NEEDS_HUMAN" && whole.kind !== "SKIP") return whole;
+  const question = field.eeoSection || field.kind === "file" || field.kind === "checkbox" || answers.unlinked?.has(normalizeLabel(field.label)) ? null : finalQuestion(field.label);
+  if (!question) return whole;
+  const alone = mapWholeLabel({ ...field, label: question }, answers, undefined, now);
+  // Only a plain answer: nothing is agreed to on the strength of part of a label.
+  return alone.kind === "VALUE" && !alone.ack ? alone : whole;
+}
+
+function mapWholeLabel(field: FieldDescriptor, answers: CandidateAnswers, eeo?: EeoAnswers | null, now?: Date): MappingResult {
   const n = normalizeLabel(field.label);
 
   if (field.kind === "file") {

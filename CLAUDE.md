@@ -287,6 +287,11 @@ Rules:
 - Entry panels also come from indexed ids (`workHistory.x.0`), a "Delete/Remove this ..." button and `div` headings, even a single one. "Current position" is answered by rule from the saved job; language levels and current position are never the model's.
 - Div comboboxes (react-widgets) are pick-only menus; a covered radio is clicked by its own label; a masked date box is typed digit by digit; tag inputs (need Enter) are skipped when optional; one resume upload per page.
 - Block pages (`domain/block-page.ts`): never reloaded, retried or worked around. Handoff `SITE_BLOCKED`, parked at once, "Blocked by the site", main action opens the posting in the user's own browser.
+- "Ready" (agent loop): `FINAL_REVIEW` needs something filled in this run and a control that could send it (or the site's review page), else `STUCK_FIRST_PAGE` / `NO_FORM`. A model's "final review" never stands against a Next with nothing to send.
+- Chrome permission prompts (location, notifications, camera, microphone) are denied over CDP on every connect (`automation/permissions.ts`; the session must stay attached).
+- A resume upload's own "fill out the application with my resume" tick is taken out before the upload (`GenericActor.untick`, exact wordings only) and the saved jobs are added instead.
+- Field questions are read whole up to `MAPPING_LABEL_MAX` (2000, `domain/label-cap.ts`; in-page scans repeat the number); logs and stored report labels stay short. A label within 10 characters of the cap is treated as possibly cut by `ackAllowed`.
+- Greenhouse company pages: `gh_jid` comes from the queued link too (redirects drop it), the embed is awaited ~25 s, and `FillerContext.boardHint` (`processors/board-hint.ts`, shared job lists) stands in for a page that shows no board.
 
 ## Workday account vault
 
@@ -402,6 +407,15 @@ Paste a job link, get "Ready: tap to review" on the phone, submit with one tap.
 - `/applications/<id>/ready` (owner-scoped, `db/ready.ts`): fit ring, report summary with AI answers, tailored-resume verification badge, Submit / Open live view / Not now; "Open & finish" when prepared.
 - Submit: offered only while AWAITING_HUMAN at FINAL_REVIEW, with a submit target on the handoff (event metadata `submitNow`), no earlier press and nothing required left. The action sends `SUBMIT_NOW`; the worker (`processors/submit-now.ts`, `userSubmit` in `auto-submit.ts`) checks owner and attempt, refuses while live-view input is recent, re-reads the form (required fields, CAPTCHA, sign-in, validation errors), then claim, screenshot, ONE click, 30 s confirmation. Confirmed = SUBMITTED with actor USER. Unconfirmed = stays waiting, never clicked again, ends `SUBMIT_UNKNOWN`. A refusal is an AWAITING_HUMAN -> AWAITING_HUMAN event note (labels and reasons only) the page shows.
 - `submissions` is unique per application (any source), and every guard reads both kinds of row.
+
+## Live-test wordings (second round)
+
+- Legal preamble (`domain/preamble.ts`): when no rule answers a whole label and it ends in its only question, `mapField` retries the rules on that question, unless the preamble could alter it (instructions, conditions, agreements, private subjects, another country). Rules only; labels, learned answers, reports and `aiBlockReason` keep the whole label. Page readers must not cut labels short before mapping.
+- Referral second choice (`setup_answers.facts.referralSecondChoice`): after the saved source's synonyms, before "Other"; the equivalence picker may never pick a site the user did not use.
+- Past employers (`/setup`, `facts.employers` keyed by `employerKey` = company + start date; `domain/employer-details.ts`, used by `mapWorkdayField`): address and reason for leaving per job, only as typed; addresses are `***` in reports, none of it reaches a model.
+- Rules added: Town, city-and-country, graduation month/year (a day only if the label says which to use), schedule (Yes only when every named part is saved yes), household at a financial firm, minimum education (only "Yes", from a finished degree against `requiredEducation` of the captured posting). `aiBlockReason` also keeps these, self-ratings and coding-language choices from the model; `findPrepared` drops AI answers to anything now blocked.
+- Clearance warning (`db/posting-warnings.ts`): the run notes that the posting asks for an active clearance; shown only when the user saved "none". Never blocks.
+- Tailoring retries an unusable reply on the same provider once, then the others; a waiting run never sleeps out a rate limit (`AskOptions.maxPaceWaitMs`).
 
 ## Run reports (review screen)
 

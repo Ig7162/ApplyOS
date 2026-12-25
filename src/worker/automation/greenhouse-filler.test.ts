@@ -1005,6 +1005,27 @@ describe("company page embedding Greenhouse (gh_jid)", () => {
     expect(fake.actions.filter((a) => a.selector === '[data-applyos-apply="1"]')).toHaveLength(1);
   });
 
+  it("keeps the queued link's gh_jid when the site redirects to its own job path", async () => {
+    const { fake, ctx, visited } = company();
+    const goto = fake.page.goto.bind(fake.page);
+    fake.page.goto = async (u) => {
+      const result = await goto(u);
+      if (u === COMPANY) fake.setUrl("https://careers.example.com/jobs/8072244");
+      return result;
+    };
+    fake.state.html = '<script src="https://boards.greenhouse.io/embed/job_board/js?for=acme"></script>';
+    await drive(createGreenhouseFiller(fast).run(ctx), finish(fake));
+    expect(visited).toEqual([COMPANY, EMBED]);
+  });
+
+  it("uses the board already known for the posting when the page shows none, without clicking", async () => {
+    const { fake, ctx, visited } = company();
+    fake.state.applyControl = true;
+    await drive(createGreenhouseFiller(fast).run({ ...ctx, boardHint: { board: "acme", eu: false } }), finish(fake));
+    expect(visited).toEqual([COMPANY, EMBED]);
+    expect(fake.actions.filter((a) => a.selector === '[data-applyos-apply="1"]')).toHaveLength(0);
+  });
+
   it("fails with a clear message when there is no Greenhouse form to find", async () => {
     const { fake, ctx, visited } = company();
     await expect(drive(createGreenhouseFiller({ ...fast, embedWaitMs: 10 }).run(ctx))).rejects.toThrow("Couldn't find the Greenhouse form on this company page");
@@ -1167,5 +1188,25 @@ describe("How did you hear about this opportunity?*", () => {
     const actor = new GuardedActor(fake.page, { fieldTimeoutMs: 3000, optionWaitMs: 1500, sleep: async () => undefined });
     await actor.pickComboboxOption("#heard", answer.value, [], { alt: answer.alt, match: answer.match });
     expect(fake.actions.filter((a) => a.type === "click").map((a) => a.detail)).toEqual(["Other"]);
+  });
+});
+
+describe("a long legal preamble before the question", () => {
+  const PREAMBLE =
+    "Selecting 'Yes' to the question will result in your application being automatically screened out for this role. You may opt out of this automated processing or request information about how it was used with respect to you, including the logic, inputs, and outcome of the automated decision, by contacting privacy@pathward.com or (833) 898-0023. Pathward will not retaliate against you for exercising these rights. See our Applicant Privacy Notice for details. ";
+  const LABEL = `${PREAMBLE}Will you now or in the future require Pathward to sponsor you for an employment-based visa (e.g., H-1B, L-1, TN) or to participate as an employer in an employment-based work authorization program (e.g., STEM OPT)?*`;
+
+  it("is read whole, answered by rule, and cut short in logs and the report", async () => {
+    expect(LABEL.length).toBeGreaterThan(600);
+    const { fake, ctx, events } = setup([{ selector: "#question_9", label: LABEL, kind: "combobox", required: true, menu: ["Yes", "No"] }]);
+    const reported: string[] = [];
+    await drive(createGreenhouseFiller(fast).run({ ...ctx, report: (e) => void reported.push(`${e.label}|${e.value}|${e.outcome}`) }), (h) => {
+      if (h.reason === "FINAL_REVIEW") fake.setUrl("/confirmation");
+    });
+    expect(fake.actions).toContainEqual({ type: "click", selector: expect.stringMatching(OPT_CLICK), detail: "No" });
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toContain("|FILLED");
+    expect(reported[0]!.split("|")[0]!.length).toBeLessThanOrEqual(200);
+    expect(events.join("\n")).not.toContain("retaliate");
   });
 });

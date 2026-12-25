@@ -1,4 +1,5 @@
 import type { CandidateAnswers } from "@/domain/candidate-answers";
+import { employerDetailAnswer } from "@/domain/employer-details";
 import { mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
 import { chooseSchoolOption, degreeHints, isEeoLabel, normalizeLabel, normalizeOptionText, schoolCandidates, type MappingResult } from "@/domain/form-field-mapping";
 import { findRegion } from "@/domain/regions";
@@ -19,7 +20,7 @@ export const bareLabel = (label: string): string => normalizeLabel(label.replace
 
 const isNameField = (f: GenericField): boolean => {
   const n = bareLabel(f.label);
-  return f.entry?.section === "experience" ? /^(company(?! phone)|employer(?! (phone|address)))/.test(n) : /^(school|university|institution|name$)/.test(n);
+  return f.entry?.section === "experience" ? /^(company(?! phone)|employer(?! (phone|address)))/.test(n) : /^(school(?! type)|university|institution|name$)/.test(n);
 };
 export const entryNameFields = (fields: readonly GenericField[]): GenericField[] => fields.filter((f) => f.entry !== undefined && isNameField(f));
 
@@ -89,7 +90,10 @@ function entryField(f: GenericField, saved: number | undefined, history: History
     const job = history.work[saved];
     if (!job) return unanswered(f);
     if (/^(job |position )?title|^position$/.test(n)) return value(job.title, f);
-    // Only the name: an employer's phone or address is not in the history, and never the candidate's.
+    // Where the employer is, and why the user left, only as saved on /setup for this job: never the candidate's own.
+    const detail = employerDetailAnswer(n, job.details);
+    if (detail !== null) return detail ? value(detail.value, f, detail.alt.length > 0 ? { alt: detail.alt } : {}) : unanswered(f);
+    // Only the name: an employer's phone is not in the history, and never the candidate's.
     if (/^(company|employer)( name)?$/.test(n)) return value(job.company, f);
     if (/^location/.test(n)) return value(job.location, f);
     if (/currently work|current (position|job|role|employer)|\bwork(ing)? here\b/.test(n)) {
@@ -104,6 +108,11 @@ function entryField(f: GenericField, saved: number | undefined, history: History
   }
   const school = history.education[saved];
   if (!school) return unanswered(f);
+  // What kind of school it was, read off the degree: the school's name is no answer to this.
+  if (/^school type$/.test(n)) {
+    if (/high school|\bged\b/i.test(school.degree ?? "")) return value("High School", f);
+    return value(school.degree && degreeHints(school.degree) ? "College" : undefined, f, { alt: ["University", "College/University", "College or University"] });
+  }
   if (/^(school|university|institution|name$)/.test(n)) {
     const [first, ...rest] = schoolCandidates(school.institution);
     return value(first, f, { alt: rest });

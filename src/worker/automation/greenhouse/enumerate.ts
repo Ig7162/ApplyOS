@@ -1,3 +1,4 @@
+import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
 
 /**
@@ -11,7 +12,7 @@ import { z } from "zod";
 
 export const rawFieldSchema = z.object({
   selector: z.string().min(1).max(300),
-  label: z.string().max(400),
+  label: z.string().max(MAPPING_LABEL_MAX),
   kind: z.enum(["text", "textarea", "email", "tel", "url", "select", "combobox", "checkbox", "checkboxes", "radio", "file", "unknown"]),
   required: z.boolean(),
   options: z.array(z.string().max(300)).max(10000).optional(),
@@ -292,7 +293,7 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
     if (selector === null) continue;
     const field: Record<string, unknown> = {
       selector,
-      label: label.replace(/\s+/g, " ").trim().slice(0, 400),
+      label: label.replace(/\s+/g, " ").trim().slice(0, 2000), // MAPPING_LABEL_MAX
       kind,
       required: required || groupRequired,
       filled,
@@ -326,7 +327,7 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
     const heading = textOf(lb ? document.getElementById(lb) : null);
     out.push({
       selector: gs,
-      label: heading.slice(0, 400),
+      label: heading.slice(0, 2000), // MAPPING_LABEL_MAX
       kind: "file",
       required: g.getAttribute("aria-required") === "true" || /\*/.test(heading),
       filled: true,

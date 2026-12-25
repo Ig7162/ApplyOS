@@ -1,3 +1,4 @@
+import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
 
 /**
@@ -10,7 +11,7 @@ export const leverFieldSchema = z.object({
   selector: z.string().min(1).max(300),
   /** The control's `name` attribute: Lever's names are stable and drive the mapping. */
   name: z.string().max(200),
-  label: z.string().max(400),
+  label: z.string().max(MAPPING_LABEL_MAX),
   kind: z.enum(["text", "textarea", "email", "tel", "url", "select", "radio", "checkbox", "checkboxes", "file", "unknown"]),
   required: z.boolean(),
   /** For `location`: true only once a suggestion was chosen (hidden `selectedLocation`), whatever text is typed. */
@@ -140,7 +141,7 @@ export function enumerateLeverFields(arg: { tag: boolean }): unknown[] {
     }
 
     if (selector === null) continue;
-    label = label.slice(0, 400);
+    label = label.slice(0, 2000); // MAPPING_LABEL_MAX
     const field: Record<string, unknown> = { selector, name: name.slice(0, 200), label, kind, required, filled };
     if (options) field.options = options.slice(0, 10000);
     const limit = Number(el.getAttribute("maxlength"));
