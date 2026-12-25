@@ -244,6 +244,7 @@ export const permissionGrantsSchema = z.object({
   accuracy: grantSchema.optional(),
   esign: grantSchema.optional(),
   talent: grantSchema.optional(),
+  demographics: grantSchema.optional(),
   arbitration: grantSchema.optional(),
 });
 export type PermissionGrants = z.infer<typeof permissionGrantsSchema>;

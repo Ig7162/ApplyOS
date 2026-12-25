@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
+import type { FillReportEntry } from "@/domain/fill-report";
 import { mapField } from "@/domain/form-field-mapping";
 import { z } from "zod";
 import { GuardedActor, MENU_OPTION_SELECTORS, RESUME_FILE_GROUP, RESUME_REMOVE_SELECTOR, ResumeSwapActor, resolveOwnMenu } from "./greenhouse/actions";
@@ -1208,5 +1209,27 @@ describe("a long legal preamble before the question", () => {
     expect(reported[0]).toContain("|FILLED");
     expect(reported[0]!.split("|")[0]!.length).toBeLessThanOrEqual(200);
     expect(events.join("\n")).not.toContain("retaliate");
+  });
+});
+
+describe("demographic-data consent", () => {
+  const label = "By checking this box, I consent to MongoDB collecting, storing, and processing my responses to the demographic data surveys above.*";
+  const consent = (eeoSection: boolean): FakeFieldSpec => ({ selector: "#consent", label, kind: "checkbox", required: true, eeoSection });
+
+  it.each([false, true])("ticks the box with the permission on, leaving the survey alone (in the EEO section: %s)", async (eeoSection) => {
+    const { fake, ctx } = setup([...fields(), consent(eeoSection)], { answers: { ...answers, autoDemographicConsent: true } });
+    const report: FillReportEntry[] = [];
+    await drive(createGreenhouseFiller(fast).run({ ...ctx, report: (e) => void report.push(e) }), () => fake.setUrl("/confirmation"));
+    expect(fake.actions.some((a) => a.selector === "#consent")).toBe(true);
+    expect(fake.actions.some((a) => a.selector === "#question_4")).toBe(false);
+    expect(report.find((e) => e.label === label)).toMatchObject({ outcome: "AUTO_ACK" });
+  });
+
+  it("leaves it to the user with the permission off", async () => {
+    const { fake, ctx } = setup([...fields(), consent(false)], { answers: { ...answers, autoAcknowledge: true } });
+    const report: FillReportEntry[] = [];
+    await drive(createGreenhouseFiller(fast).run({ ...ctx, report: (e) => void report.push(e) }), () => fake.setUrl("/confirmation"));
+    expect(fake.actions.some((a) => a.selector === "#consent")).toBe(false);
+    expect(report.find((e) => e.label === label)).toMatchObject({ outcome: "NEEDS_YOU" });
   });
 });

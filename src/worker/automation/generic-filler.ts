@@ -3,7 +3,7 @@ import { isSiteBlocked, siteBlockedStep } from "./site-blocked";
 import { intentLabels } from "../ai/intent";
 import { isSetupFactQuestion } from "@/domain/setup-questions";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
-import { isBesideSignature } from "@/domain/acknowledgments";
+import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
 import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind, withCorrection } from "@/domain/ai-answer";
 import type { DraftClaim } from "@/domain/draft-claims";
 import { isWorkdayFinishDetail, isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
@@ -194,7 +194,8 @@ function mapGeneric(f: GenericField, ctx: FillerContext, besideSignature: boolea
   const n = normalizeLabel(f.label);
   const unanswered: MappingResult = f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" };
   const eeo = f.eeoSection === true || isEeoLabel(f.label);
-  if (eeo && !ctx.eeo) return unanswered;
+  const consent = ctx.profile.answers.autoDemographicConsent === true && isDemographicConsentLabel(f.label);
+  if (eeo && !ctx.eeo && !consent) return unanswered;
   if (f.kind === "checkboxes") {
     const graduation = eeo ? null : mapGraduationConfirmation({ ...f, kind: "checkboxes" }, ctx.profile.answers.educationEnd);
     if (graduation) return graduation;

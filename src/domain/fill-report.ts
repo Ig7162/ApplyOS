@@ -1,6 +1,6 @@
 import { isExperienceYearsLabel } from "./experience-answers";
 import { z } from "zod";
-import { ACK_DESCRIPTIONS, ackCategories } from "./acknowledgments";
+import { ACK_DESCRIPTIONS, ackCategories, isDemographicConsentLabel } from "./acknowledgments";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
 import { isPrivateScreeningLabel } from "./saved-screening";
 import { isHomeAddressLabel } from "./home-address";
@@ -95,7 +95,9 @@ export function sanitizeReportValue(input: ReportValueInput): string | undefined
 export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined; flag?: "check" | undefined }): FillReportEntry {
   const label = truncate(input.label.replace(/\s+/g, " ").trim(), REPORT_LABEL_MAX);
   // A rule only ever fills an agreement when the user opted in, so say so: the review lists these apart.
-  const acks = input.outcome === "FILLED" && (input.source === "saved_answer" || input.source === "profile") ? ackCategories({ label: input.label }) : [];
+  // The demographic-data consent reads as EEO to the fillers, but what was done is an agreement.
+  const byRule = input.source === "saved_answer" || input.source === "profile" || (input.source === "eeo" && isDemographicConsentLabel(input.label));
+  const acks = input.outcome === "FILLED" && byRule ? ackCategories({ label: input.label }) : [];
   const value = sanitizeReportValue(acks.length > 0 ? { ...input, value: `Acknowledged automatically: ${acks.map((c) => ACK_DESCRIPTIONS[c]).join(", ")}` } : input);
   // Worked out from the job dates rather than saved by the user: theirs to glance at.
   const derived = input.outcome === "FILLED" && (input.source === "profile" || input.source === "saved_answer") && isExperienceYearsLabel(input.label);

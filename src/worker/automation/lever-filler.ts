@@ -1,5 +1,5 @@
 import { FormNotFoundError } from "./form-not-found";
-import { isBesideSignature, type AckCategory } from "@/domain/acknowledgments";
+import { isBesideSignature, isDemographicConsentLabel, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
 import { classifySetupQuestion } from "@/domain/setup-questions";
 import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, matchOption, pronounCandidates, ruleChoice, type FieldKind } from "@/domain/form-field-mapping";
@@ -148,7 +148,8 @@ function planAcknowledgment(f: LeverField, answers: FillerContext["profile"]["an
 export function planLeverField(f: LeverField, profile: FillerContext["profile"], eeo: EeoAnswers | null, besideSignature = false): Plan {
   const { answers } = profile;
   const leave: Plan = f.required ? { kind: "HUMAN" } : { kind: "SKIP" };
-  if (isEeoName(f.name)) return planEeoField(f, eeo);
+  // The survey's data-consent box sits among the EEO fields but is an agreement, under its own permission.
+  if (isEeoName(f.name) && !(answers.autoDemographicConsent && isDemographicConsentLabel(f.label))) return planEeoField(f, eeo);
   if (f.name === "location") return answers.city ? { kind: "LOCATION", place: { city: answers.city, region: answers.region } } : leave;
   const acknowledgment = planAcknowledgment(f, answers, besideSignature);
   if (acknowledgment) return acknowledgment;

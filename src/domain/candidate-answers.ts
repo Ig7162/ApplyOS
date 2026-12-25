@@ -79,6 +79,8 @@ export interface CandidateAnswers {
   autoAcknowledge?: boolean;
   autoAcceptArbitration?: boolean;
   autoESign?: boolean;
+  /** The /setup `demographics` permission. */
+  autoDemographicConsent?: boolean;
   eSignatureName?: string;
   /** ISO date (YYYY-MM-DD). */
   earliestStartDate?: string;
@@ -200,6 +202,7 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     noticePeriodDays: prefs.noticePeriodDays,
     remotePreference: prefs.remotePreference,
     ...(setup?.grants.accuracy ? { autoCertify: setup.grants.accuracy.on } : {}),
+    ...(setup?.grants.demographics?.on ? { autoDemographicConsent: true } : {}),
     ...(setup?.unlinked && setup.unlinked.size > 0 ? { unlinked: setup.unlinked } : {}),
     firstName: clean(firstName),
     lastName: clean(lastName),

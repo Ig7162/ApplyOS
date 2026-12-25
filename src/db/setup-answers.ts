@@ -234,7 +234,7 @@ export async function setPermission(
     if (key === "esign" && on && !name) return { ok: false, error: "Type your name as you sign it first." };
 
     const next: PermissionGrants = { ...grants, [key]: { on, at } };
-    let change: Partial<CommonAnswers>;
+    let change: Partial<CommonAnswers> | null = null;
     if (key === "terms" || key === "accuracy") {
       const other = key === "terms" ? "accuracy" : "terms";
       const otherOn = grants[other]?.on ?? common.autoAcknowledge;
@@ -244,11 +244,12 @@ export async function setPermission(
       change = { autoESign: on, eSignatureName: name?.slice(0, 120) ?? null };
     } else if (key === "arbitration") {
       change = { autoAcceptArbitration: on };
-    } else {
+    } else if (key === "talent") {
       // Off means unasked, not "No": a saved "No" from the profile stays.
       change = { futureOpportunities: on ? true : common.futureOpportunities === false ? false : null };
     }
-    await mergeProfile(tx, userId, ({ common: current }) => ({ common: { ...current, ...change } }));
+    // `demographics` lives in the grants alone.
+    if (change) await mergeProfile(tx, userId, ({ common: current }) => ({ common: { ...current, ...change } }));
     await tx.update(setupAnswers).set({ grants: permissionGrantsSchema.parse(next), updatedAt: new Date() }).where(eq(setupAnswers.userId, userId));
     return { ok: true };
   });

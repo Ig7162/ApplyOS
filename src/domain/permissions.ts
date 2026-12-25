@@ -5,7 +5,7 @@
  */
 import type { CommonAnswers, PermissionGrants } from "@/db/types";
 
-export const PERMISSION_KEYS = ["terms", "accuracy", "esign", "talent", "arbitration"] as const;
+export const PERMISSION_KEYS = ["terms", "accuracy", "esign", "talent", "demographics", "arbitration"] as const;
 export type PermissionKey = (typeof PERMISSION_KEYS)[number];
 
 export interface Permission {
@@ -41,6 +41,11 @@ export const PERMISSIONS: readonly Permission[] = [
     does: "Says yes when a company asks to contact you about future openings. Never marketing or text messages.",
   },
   {
+    key: "demographics",
+    title: "Let companies process my demographic answers",
+    does: "Ticks the box that lets a company collect and store your answers to its voluntary demographic survey. It never changes the answers themselves: those come only from your profile, and stay declined if you haven't given any.",
+  },
+  {
     key: "arbitration",
     title: "Accept arbitration agreements",
     does: "Ticks or signs agreements to settle disputes in private arbitration.",
@@ -61,6 +66,7 @@ export function permissionState(key: PermissionKey, common: CommonAnswers | null
     accuracy: grants.accuracy?.on ?? common?.autoAcknowledge ?? false,
     esign: (common?.autoESign ?? false) && Boolean(common?.eSignatureName),
     talent: common?.futureOpportunities === true,
+    demographics: grants.demographics?.on ?? false,
     arbitration: common?.autoAcceptArbitration ?? false,
   };
   const grant = grants[key];

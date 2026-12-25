@@ -174,6 +174,8 @@ const marked = (name: string): string => `[data-applyos-auth="${name}"]`;
 /** Terms boxes the user's opt-ins cover. Anything that names something riskier stays theirs. */
 export function mayAcceptTerms(label: string, settings: AckSettings): boolean {
   const categories = ackCategories({ label });
+  // A demographic-survey consent is for application forms only, never for an account.
+  if (categories.includes("DEMOGRAPHIC_CONSENT")) return false;
   if (categories.length > 0) return ackAllowed(label, categories, settings);
   // "Terms and conditions" alone is no category of its own: it goes with the general acknowledgment switch.
   return (

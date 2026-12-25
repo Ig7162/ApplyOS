@@ -212,8 +212,9 @@ export function gateReasons(input: GateInput): string[] {
   const drafts = entries.filter((e) => e.outcome === "AI_DRAFT").map((e) => e.label);
   if (!settings.allowAiEssays && drafts.length > 0) reasons.push(`AI-written answers need your review: ${names(drafts)}`);
 
+  // An agreement ticked by the user's own opt-in is not a self-ID answer, whatever words it uses.
   const selfId = entries.filter(
-    (e) => (e.source === "eeo" || isEeoLabel(e.label)) && FILLED.has(e.outcome) && (!input.eeoConsented || e.outcome !== "FILLED"),
+    (e) => (e.source === "eeo" || isEeoLabel(e.label)) && !(e.outcome === "AUTO_ACK" && e.source === "saved_answer") && FILLED.has(e.outcome) && (!input.eeoConsented || e.outcome !== "FILLED"),
   );
   if (selfId.length > 0) reasons.push(`Self-ID answers you haven't consented to: ${names(selfId.map((e) => e.label))}`);
 

@@ -1,6 +1,6 @@
 import { FormNotFoundError } from "./form-not-found";
 import { gotoWithRetry } from "./navigation";
-import { isBesideSignature } from "@/domain/acknowledgments";
+import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
 import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, matchLanguageOptions, ruleChoice, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
 import type { EeoPick } from "@/domain/eeo-mapping";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
@@ -347,7 +347,9 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
 
       // ---- discovery ----
       // Voluntary self-ID sections are only touched with consented, readable EEO answers; otherwise they stay blank.
-      const fields = (await readFormFields(page, true)).filter((f) => !f.eeoSection || (eeo !== undefined && eeo !== null));
+      // The one exception: the survey's data-consent box, under its own permission.
+      const consent = (f: RawField) => profile.answers.autoDemographicConsent === true && isDemographicConsentLabel(f.label);
+      const fields = (await readFormFields(page, true)).filter((f) => !f.eeoSection || (eeo !== undefined && eeo !== null) || consent(f));
       log("greenhouse.fields_found", { count: fields.length });
       if (fields.length === 0) throw new FormNotFoundError("Greenhouse form has no recognizable fields");
       yield { kind: "CONTINUE" };

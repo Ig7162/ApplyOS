@@ -334,6 +334,12 @@ describe("acknowledgments", () => {
   const box = { selector: "#c", name: "cards[c][field0]", label: "I acknowledge the Job Applicant Privacy Notice", kind: "checkbox" as const, required: true, filled: false };
   const profile = { fullName: "Zelda Quimby", email: "zelda.q@example.test", resume: null, answers };
 
+  it("ticks the demographic-data consent among the EEO fields only under its own switch", () => {
+    const consent = { name: "surveysResponses[x][consent]", selector: "#d", label: "I consent to Acme processing my demographic survey responses", kind: "checkbox" as const, required: true, filled: false };
+    expect(planLeverField(consent, { ...profile, answers: { ...answers, autoAcknowledge: true } }, null)).toEqual({ kind: "HUMAN" });
+    expect(planLeverField(consent, { ...profile, answers: { ...answers, autoDemographicConsent: true } }, null)).toEqual({ kind: "CHECK", selectors: ["#d"], ack: ["DEMOGRAPHIC_CONSENT"] });
+  });
+
   it("ticks a checkbox only when switched on", () => {
     expect(planLeverField(box, profile, null)).toEqual({ kind: "HUMAN" });
     expect(planLeverField(box, { ...profile, answers: { ...answers, autoAcknowledge: true } }, null)).toEqual({ kind: "CHECK", selectors: ["#c"], ack: ["PRIVACY_NOTICE"] });

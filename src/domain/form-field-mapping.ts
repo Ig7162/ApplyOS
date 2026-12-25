@@ -1,5 +1,6 @@
 import {
   ackAllowed,
+  isDemographicConsentLabel,
   ackCategories,
   chooseAffirmativeOption,
   formatSignatureDate,
@@ -1424,9 +1425,11 @@ export function mapAcknowledgment(
   answers: CandidateAnswers,
   now: Date = new Date(),
 ): MappingResult | null {
-  if (f.eeoSection || isEeoLabel(f.label)) return null;
+  // Consent to process survey answers reads as EEO and may sit in that section. It is an agreement, never an answer.
+  const demographicConsent = isDemographicConsentLabel(f.label);
+  if (demographicConsent ? !answers.autoDemographicConsent : f.eeoSection || isEeoLabel(f.label)) return null;
   // Every filler asks here first, so the saved screening answers beat any opt-in agreement toggle.
-  const screening = mapSavedScreening(f, answers);
+  const screening = demographicConsent ? null : mapSavedScreening(f, answers);
   if (screening) return screening;
   const human: MappingResult = f.required ? { kind: "NEEDS_HUMAN", reason: "UNSUPPORTED_FIELD" } : { kind: "SKIP" };
   const typed = TEXT_KINDS.has(f.kind as FieldKind);
@@ -1454,7 +1457,7 @@ export function mapAcknowledgment(
     case "radio":
       return option === undefined ? human : { kind: "VALUE", value: option, ack: categories };
     case "combobox":
-      return { kind: "VALUE", value: categories.includes("AI_NOTICE") ? "I consent" : "I acknowledge", choose: "acknowledge", ack: categories };
+      return { kind: "VALUE", value: categories.includes("AI_NOTICE") || demographicConsent ? "I consent" : "I acknowledge", choose: "acknowledge", ack: categories };
     default:
       return human;
   }

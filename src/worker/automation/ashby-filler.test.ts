@@ -379,6 +379,12 @@ describe("acknowledgments", () => {
   const on = { ...answers, autoAcknowledge: true, autoESign: true, eSignatureName: "Zelda Quimby" };
   const base = { id: "a#1", selector: "#a", required: true, filled: false, eeoSection: false };
 
+  it("ticks the demographic-data consent in the EEO section only under its own switch", () => {
+    const consent = { ...base, label: "I consent to Acme processing my demographic survey responses", kind: "checkbox" as const, eeoSection: true };
+    expect(planAshbyField(consent, on, null)).toEqual({ do: "human" });
+    expect(planAshbyField(consent, { ...answers, autoDemographicConsent: true }, null)).toEqual({ do: "check", indexes: [0], ack: ["DEMOGRAPHIC_CONSENT"] });
+  });
+
   it("answers checkbox, yes/no and date fields only when switched on", () => {
     const box = { ...base, label: "I acknowledge the privacy notice", kind: "checkbox" as const };
     const yesno = { ...base, label: "Do you consent to the processing of your personal data? I consent to the processing of my data", kind: "yesno" as const, options: ["Yes", "No"] };

@@ -142,6 +142,26 @@ describe("permissions", () => {
     expect(await ticks(user.id, ARBITRATION)).toBe(false);
   });
 
+  it("keeps the demographic consent its own switch", async () => {
+    const { user } = await seedApplication(db);
+    const field = { label: "By checking this box, I consent to MongoDB collecting, storing, and processing my responses to the demographic data surveys above.*", kind: "checkbox" as const, required: true };
+    await setPermission(db, user.id, "terms", true);
+    await setPermission(db, user.id, "accuracy", true);
+    expect(await ticks(user.id, field)).toBe(false);
+
+    const before = await common(user.id);
+    const now = new Date("2026-12-25T12:00:00Z");
+    expect(await setPermission(db, user.id, "demographics", true, { now })).toEqual({ ok: true });
+    expect(await ticks(user.id, field)).toBe(true);
+    expect(await common(user.id)).toEqual(before);
+    const { grants } = await getSetupRecord(db, user.id, keyring);
+    expect(grants.demographics).toEqual({ on: true, at: now.toISOString() });
+    expect(permissionState("demographics", before, grants)).toEqual({ on: true, since: now.toISOString() });
+
+    await setPermission(db, user.id, "demographics", false);
+    expect(await ticks(user.id, field)).toBe(false);
+  });
+
   it("needs a name to sign, and never ticks a blocked consent with everything on", async () => {
     const { user } = await seedApplication(db);
     expect(await setPermission(db, user.id, "esign", true)).toMatchObject({ ok: false });

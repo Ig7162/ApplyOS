@@ -555,3 +555,15 @@ describe("generic filler: no-form diagnostics", () => {
     expect(found.join("")).not.toMatch(/SECRETQUERY|\?|#/);
   });
 });
+
+describe("demographic-data consent", () => {
+  const label = "I consent to Acme processing my demographic survey responses";
+  const form = () => createFakeSite({ [FORM]: { fields: [...basics, { id: "d1", kind: "checkbox", label, required: true, eeoSection: true }], buttons: [{ aid: "s", text: "Submit application", type: "submit" }] } });
+
+  it("is ticked in the EEO section only under its own switch", async () => {
+    const off = await run(form(), FORM, { answers: { ...answers, autoAcknowledge: true } });
+    expect(off.report.find((e) => e.label === label)).toMatchObject({ outcome: "NEEDS_YOU" });
+    const ticked = await run(form(), FORM, { answers: { ...answers, autoDemographicConsent: true } });
+    expect(ticked.report.find((e) => e.label === label)).toMatchObject({ outcome: "AUTO_ACK" });
+  });
+});
