@@ -18,11 +18,17 @@ export interface Tabs {
   /** Tabs opened since the last call. */
   opened(): TabPage[];
   switchTo(tab: TabPage): void;
+  /** Opens an address in a tab of its own, looks, and closes it; the current tab is untouched. Absent = one tab only. */
+  openAside?<T>(url: string, look: (tab: TabPage, response: unknown) => Promise<T>): Promise<T>;
   /** Closes every tab but the current one. */
   closeOthers(): Promise<void>;
 }
 
-export function createTabs(first: TabPage, onNewPage: (listener: (page: TabPage) => void) => void): Tabs {
+export function createTabs(
+  first: TabPage,
+  onNewPage: (listener: (page: TabPage) => void) => void,
+  newPage?: () => Promise<TabPage>,
+): Tabs {
   let current = first;
   const known = new Set<TabPage>([first]);
   const fresh: TabPage[] = [];
@@ -50,6 +56,22 @@ export function createTabs(first: TabPage, onNewPage: (listener: (page: TabPage)
     switchTo: (tab) => {
       current = tab;
     },
+    ...(newPage
+      ? {
+          openAside: async <T>(url: string, look: (tab: TabPage, response: unknown) => Promise<T>): Promise<T> => {
+            const tab = await newPage();
+            // Ours, not a popup of the page's: never offered to the loop.
+            known.add(tab);
+            const at = fresh.indexOf(tab);
+            if (at >= 0) fresh.splice(at, 1);
+            try {
+              return await look(tab, await tab.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 }));
+            } finally {
+              await tab.close().catch(() => {});
+            }
+          },
+        }
+      : {}),
     closeOthers: async () => {
       await Promise.all([...known].filter((p) => p !== current && !p.isClosed()).map((p) => p.close().catch(() => {})));
     },

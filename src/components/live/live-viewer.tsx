@@ -399,7 +399,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   const controlling = awaiting && conn === "connected" && scope === "CONTROL";
   const sendKey = (keysym: number) => rfb.current?.sendKey(keysym, null);
   const reason = status.humanActionReason;
-  const lead = leadAction({ reason, controlling, requiredLeft: status.requiredLeft ?? null, inline });
+  const lead = leadAction({ reason, controlling, requiredLeft: status.requiredLeft ?? null, inline, submitBlocked: !!status.submitBlocked });
   const leadClass = buttonClass(lead.primary ? "primary" : "secondary", "whitespace-nowrap max-sm:flex-1");
   const takeControlOff = busy || conn === "connecting";
 
@@ -456,7 +456,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
           <div>
             <h2 id="task-title" className="text-base font-semibold text-warn-ink">{PAUSED[reason ?? ""] ?? "Waiting for you"}</h2>
             <p className="mt-1 break-words text-sm text-muted">
-              {handoffLine({ reason, detail: status.humanActionDetail, fallback: REASONS[reason ?? ""] ?? "Waiting for you.", requiredLeft: status.requiredLeft ?? null })}
+              {(reason === "FINAL_REVIEW" ? status.submitBlocked : null) ??
+                handoffLine({ reason, detail: status.humanActionDetail, fallback: REASONS[reason ?? ""] ?? "Waiting for you.", requiredLeft: status.requiredLeft ?? null })}
             </p>
           </div>
           {task}

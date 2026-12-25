@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { applicationEvents, applications } from "@/db/schema";
 
@@ -39,7 +39,8 @@ export async function getOwnedLiveSummary(db: Db, userId: string, applicationId:
     .where(and(
       eq(applicationEvents.applicationId, row.id),
       eq(applicationEvents.toStatus, "AWAITING_HUMAN"),
-      or(isNull(applicationEvents.fromStatus), ne(applicationEvents.fromStatus, "AWAITING_HUMAN")),
+      // One note does replace it: the verification inbox saying it found nothing.
+      or(isNull(applicationEvents.fromStatus), ne(applicationEvents.fromStatus, "AWAITING_HUMAN"), sql`${applicationEvents.metadata}->>'mailLookup' is not null`),
     ))
     .orderBy(desc(applicationEvents.createdAt))
     .limit(1);

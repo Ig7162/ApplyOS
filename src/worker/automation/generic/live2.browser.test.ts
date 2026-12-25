@@ -13,7 +13,7 @@ import { installDom } from "./dom";
 import { refineScan } from "./refine";
 import { pageScanSchema, scanPage, type GenericField } from "./scan";
 import { mapWorkdayField } from "../workday/rules";
-import { DEAD_END, deadEnd, GRADUATION, ORACLE, oracle, PINPOINT_APPLY, pinpoint, UKG, ukg, WIDGETS_URL, widgets, AUTOFILL_URL, autofill, DATE_URL, calendarOnly, EMPLOYER_URL, employerEntry } from "./live2-fixtures";
+import { DEAD_END, deadEnd, GRADUATION, ORACLE, oracle, PINPOINT_APPLY, pinpoint, UKG, ukg, WIDGETS_URL, widgets, AUTOFILL_URL, autofill, BOXES, boxes, DATE_URL, calendarOnly, EMPLOYER_URL, employerEntry } from "./live2-fixtures";
 
 /** Forms from the second round of real runs, on a real Chrome DOM, no network. Skipped without Chrome. */
 const executablePath = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => p !== undefined && existsSync(p));
@@ -134,6 +134,48 @@ describe.skipIf(!executablePath)("second round of real forms", () => {
     expect(await page.locator("h1").textContent()).toBe("Confirm your identity");
     expect(asked[0]).toMatchObject({ reason: "LOGIN_REQUIRED", detail: expect.stringContaining("one-time code") });
     expect(await page.locator('input[name="code"]').inputValue()).toBe("");
+  }, 120_000);
+
+  /** A run with the verification inbox on: each code ask is answered with the next of `codes`. */
+  async function runWithCode(url: string, body: string, codes: string[]) {
+    const page = await serve(url, body);
+    const events: Array<Record<string, unknown>> = [];
+    const notes: string[] = [];
+    const ctx: FillerContext = {
+      page: page satisfies PageLike, jobUrl: url, signal: new AbortController().signal, mailbox: true, note: (n) => void notes.push(n),
+      profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers: buildCandidateAnswers(resume, {}, settings), resume: { name: "zelda.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4") } },
+      log: (event, data) => void events.push({ event, ...data }),
+    };
+    const asked: Array<Extract<StepResult, { kind: "NEEDS_HUMAN" }>> = [];
+    for await (const result of createGenericFiller(fast).run(ctx)) {
+      if (result.kind !== "NEEDS_HUMAN") continue;
+      asked.push(result);
+      const code = result.mail ? codes.shift() : undefined;
+      if (!code) break;
+      result.mail!.give({ kind: "CODE", value: code });
+    }
+    return { page, asked, notes, log: JSON.stringify(events) };
+  }
+
+  it("types an emailed code into Oracle's one box and presses Verify", async () => {
+    const { page, asked, log } = await runWithCode(ORACLE, oracle, ["482913"]);
+    expect(await page.locator("h1").textContent()).toBe("Verified");
+    expect(asked[0]?.mail).toMatchObject({ want: "CODE" });
+    expect(log).toContain('"mail.use"');
+    expect(log).not.toContain("482913");
+  }, 120_000);
+
+  it("spreads a code over single-character boxes", async () => {
+    const { page, notes } = await runWithCode(BOXES, boxes, ["482913"]);
+    expect(await page.locator("h1").textContent()).toBe("Thanks");
+    expect(notes).toContain("Confirmed your email automatically");
+  }, 120_000);
+
+  it("leaves a rejected code to the user, with the boxes emptied", async () => {
+    const { page, asked } = await runWithCode(BOXES, boxes, ["000000", "482913"]);
+    expect(asked.at(-1)).toMatchObject({ reason: "LOGIN_REQUIRED", detail: expect.stringContaining("didn't take the emailed code") });
+    expect(asked.at(-1)?.mail).toBeUndefined();
+    expect(await page.locator('input[name="d1"]').inputValue()).toBe("");
   }, 120_000);
 
   it("never says ready with nothing filled", async () => {

@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/application-transitions";
 import { applicationEvents, applications, preparedApplications, userSettings, workdayAccounts } from "@/db/schema";
@@ -163,7 +163,12 @@ export async function getWorkdayPrompt(db: Db, userId: string, applicationId: st
   const [event] = await db
     .select({ id: applicationEvents.id, metadata: applicationEvents.metadata, message: applicationEvents.message })
     .from(applicationEvents)
-    .where(and(eq(applicationEvents.applicationId, applicationId), eq(applicationEvents.toStatus, "AWAITING_HUMAN")))
+    .where(and(
+      eq(applicationEvents.applicationId, applicationId),
+      eq(applicationEvents.toStatus, "AWAITING_HUMAN"),
+      // The handoff itself, not a note written during the wait.
+      or(isNull(applicationEvents.fromStatus), ne(applicationEvents.fromStatus, "AWAITING_HUMAN")),
+    ))
     .orderBy(desc(applicationEvents.createdAt))
     .limit(1);
   const tenantHost = event?.metadata?.workdayTenant;

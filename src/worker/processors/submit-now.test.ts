@@ -52,6 +52,11 @@ const env = loadWorkerEnv({
   HUMAN_WAIT_TIMEOUT_MS: "3000", RUN_TIMEOUT_MS: "60000", MAX_ACTIVE_RUNS: "1000", MAX_RUNNERS: "1000",
 } as never);
 
+const SUBMIT_SCAN = {
+  hasApp: true,
+  buttons: [{ selector: '[data-applyos-submit="s1"]', text: "Submit application", aria: "", full: "", submits: true, visible: true, disabled: false, scope: "app", after: true, form: 1, excluded: false }],
+};
+
 const docker: DockerClient = {
   createAndStart: async () => "cid-1",
   waitHealthy: async () => {},
@@ -75,21 +80,19 @@ function fakeRun(form: Form) {
   const page = {
     url: () => `https://job-boards.greenhouse.io/acme/jobs/1${done() ? "/confirmation" : ""}`,
     content: async () => "<form></form>",
-    evaluate: async (fn: { name: string }) => (fn.name === "hasValidationErrors" ? false : fn.name === "visibleChallenge" ? true : undefined),
+    evaluate: async (fn: { name: string }) => (fn.name === "hasValidationErrors" ? false : fn.name === "visibleChallenge" ? true : fn.name === "scanSubmitButtons" ? SUBMIT_SCAN : undefined),
     screenshot: async () => Buffer.from("jpeg"),
     locator: (selector: string) => {
       const captcha = form.captcha === true && /captcha|challenges/.test(selector);
-      const submit = selector.includes('button[type="submit"]');
+      const submit = selector.includes("data-applyos-submit");
       return {
-        count: async () => (submit || captcha ? 1 : 0),
-        nth: () => ({
-          allTextContents: async () => ["Submit application"],
-          getAttribute: async () => null,
-          click: async () => {
-            state.claimsAtClick = (await db.select().from(submissions)).length;
-            state.clicks += 1;
-          },
-        }),
+        count: async () => (captcha ? 1 : 0),
+        nth: () => ({ allTextContents: async () => [], getAttribute: async () => null }),
+        click: async () => {
+          if (!submit) return;
+          state.claimsAtClick = (await db.select().from(submissions)).length;
+          state.clicks += 1;
+        },
       } as unknown as LocatorLike;
     },
   } as unknown as PageLike;

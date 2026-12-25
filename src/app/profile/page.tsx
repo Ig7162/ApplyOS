@@ -11,6 +11,8 @@ import { AnswerGroup, AnswerLayout, type GroupSummary } from "@/components/profi
 import { OvernightForm } from "@/components/profile/overnight-form";
 import { ParkAfterForm } from "@/components/profile/park-after-form";
 import { PhoneApp } from "@/components/profile/phone-app";
+import { VerificationInbox } from "@/components/profile/verification-inbox";
+import { getMailConnection } from "@/db/mail-connections";
 import { ProfileForm } from "@/components/profile/profile-form";
 import { PROFILE_TABS } from "@/components/profile/profile-tabs";
 import { ResumeUpload } from "@/components/profile/resume-upload";
@@ -125,6 +127,7 @@ async function ProfileContent() {
   const firstHour = await getFirstHourSettings(db, session.userId);
   const workdayAccounts = await listWorkdayAccounts(db, session.userId);
   const workdayAlias = await getWorkdayAliasEmail(db, session.userId);
+  const mail = await getMailConnection(db, session.userId);
   const held = await countHeld(db, session.userId);
   const lastNight = await getLastSummary(db, session.userId);
   const demoSettings = await getDemoSettings(db, session.userId);
@@ -236,6 +239,11 @@ async function ProfileContent() {
                 profileEmail={demo.mask(profile?.resumeData.basics.email ?? session.email)}
                 demo={demo.on}
                 vaultReady={usableVaultKeyring() !== null}
+              />
+              <VerificationInbox
+                connection={mail ? { address: demo.mask(mail.address), enabled: mail.enabled, status: mail.status } : null}
+                ready={usableVaultKeyring() !== null}
+                demo={demo.on}
               />
             </SettingsGroup>
           </TabSection>

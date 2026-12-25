@@ -20,6 +20,8 @@ import { withCoverLetter, type CoverOutcome, type CoverSlot } from "./cover-lett
 import { blockFileChooser, installDom, readShadowText } from "./generic/dom";
 import { refineScan } from "./generic/refine";
 import { findRegion } from "@/domain/regions";
+import { emailedCodePage, MAIL_WORDS, type MailSecret } from "@/domain/verification-mail";
+import { codeBoxes, codeEntry, enterCode, isCodeField, openVerificationLink, visibleText, type CodeOutcome } from "./mail-code";
 import { classifyClick, isSubmitControl, addSection, type ClickKind, TYPE_MYSELF_TEXT } from "./generic/clicks";
 import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
 import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
@@ -338,7 +340,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
     recheck: async (page, jobUrl) => {
       const adapter = adapterFor(page.url());
       if (adapter?.recheck) return adapter.recheck(page, jobUrl);
-      return withValues(page, (await scan(page, false)).fields);
+      const { fields } = await scan(page, false);
+      // A one-time code is never read back: selector "" reads nothing.
+      return withValues(page, fields.map((f) => (isCodeField(f) || f.maxLength === 1 ? { ...f, selector: "" } : f)));
     },
 
     run: (ctx) => {
@@ -552,12 +556,18 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         }
       };
 
+      /** When the site was last asked for something: an emailed code or link is newer than that. */
+      let lastPressAt: number | undefined;
+      /** A code did not go in: any further one is the user's. */
+      let codeFailed: CodeOutcome | null = null;
+
       /** Clicks an allowed control and follows what it tried to open in a new tab. False when the click failed. */
       const press = async (c: PageControl): Promise<boolean> => {
         const here = page.url();
         // With tabs the popup really opens (keeping what the site puts in it); without, its address is followed here.
         if (ctx.tabs) ctx.tabs.opened();
         else await page.evaluate(captureWindowOpen, undefined);
+        lastPressAt = Date.now();
         try {
           await actor.clickControl(c.selector);
         } catch (e) {
@@ -640,20 +650,45 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         return human(reason, detail, wallGone);
       };
       /** The account card. `choice.value` is what the user tapped; it stays null if they just resumed. */
-      const askAccount = (tenantHost: string, detail: string, isResolved: (p: PageLike) => Promise<boolean>) => {
+      const askAccount = (tenantHost: string, detail: string, isResolved: (p: PageLike) => Promise<boolean>, mail?: Extract<StepResult, { kind: "NEEDS_HUMAN" }>["mail"]) => {
         reachHandoff();
         step("login_required", 0, "none", "handoff");
         const choice: { value: WorkdayChoice | null } = { value: null };
         const handoff: StepResult = {
           kind: "NEEDS_HUMAN", reason: "WORKDAY_ACCOUNT", detail, isResolved,
           workday: { tenantHost, choose: (c) => { choice.value = c; } },
+          ...(mail ? { mail } : {}),
         };
         return { handoff, choice };
       };
+      const typeCode = (code: string) =>
+        enterCode({ page, code, actor, scan: () => scan(page, true), settle, sleep, signal, waitMs: Math.min(formWaitMs, 5000), pollMs });
+      /** A link or code from the verification inbox. False when it did not go through. */
+      const applySecret = async (secret: MailSecret): Promise<boolean> => {
+        const ok =
+          secret.kind === "LINK"
+            ? await openVerificationLink({ page, tabs: ctx.tabs, url: secret.value, signal, loadMs: settleIdleMs })
+            : (await typeCode(secret.value)) === "ACCEPTED";
+        log("mail.use", { outcome: ok ? "OK" : "FAILED", kind: secret.kind });
+        if (ok) ctx.note?.(MAIL_WORDS.confirmed);
+        else if (secret.kind === "CODE") codeFailed = "REJECTED";
+        return ok;
+      };
+
       /** The account was made (or is the user's to finish): wait for them to verify it, then walk back to the wall. */
       async function* verification(tenantHost: string, detail: string): AsyncGenerator<StepResult> {
-        // Never resolves by itself: only the user knows the email is verified.
-        yield askAccount(tenantHost, detail, async () => false).handoff;
+        // Never resolves by itself: only the user knows the email is verified (or the verification inbox finds it).
+        const found: { secret?: MailSecret } = {};
+        const mail =
+          ctx.mailbox && detail === WORKDAY_MESSAGES.verify && workdayTenantHost(page.url()) === tenantHost
+            ? { want: "LINK_OR_CODE" as const, pageUrl: page.url(), requestedAt: lastPressAt, give: (secret: MailSecret) => { found.secret = secret; } }
+            : undefined;
+        yield askAccount(tenantHost, detail, async () => false, mail).handoff;
+        if (found.secret) {
+          // It did not go through: the user's after all, asked as it always was.
+          if (!(await applySecret(found.secret))) yield askAccount(tenantHost, detail, async () => false).handoff;
+          handoffs -= 1;
+        }
         // Resumed with the create form still there: there is no account to sign in to yet.
         const finish = isWorkdayFinishDetail(detail) ? detail : WORKDAY_MESSAGES.finishTerms(ctx.workday?.company);
         for (let asks = 0; await isCreateAccountFormShowing(page); asks++) {
@@ -729,6 +764,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (ask.choice.value !== "CREATE_ACCOUNT" || account) return;
         }
 
+        lastPressAt = Date.now();
         const result = await createWorkdayAccountOnPage(wall, () => vault.create(tenantHost), profile.answers);
         log("workday.create", { outcome: result });
         if (result === "UNAVAILABLE") {
@@ -796,11 +832,37 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           });
           continue;
         }
-        if (asksForCode(s)) {
+        // Single-character boxes are only made out as a code page when the inbox could fill them.
+        const boxed = ctx.mailbox === true && codeBoxes(s) !== null && emailedCodePage(await visibleText(page));
+        if (asksForCode(s) || boxed) {
           reachHandoff();
           loginHandedOff = true;
           step("login_required", 0, "none", "handoff");
-          yield human("LOGIN_REQUIRED", MSG.code, async (p) => !asksForCode(await scan(p, false)));
+          const found: { secret?: MailSecret } = {};
+          // Never on Greenhouse, whose emailed code is its check that a person is applying.
+          const look = ctx.mailbox === true && codeFailed === null && !/(^|\.)greenhouse\.io$/.test(new URL(here).hostname) && codeEntry(s) !== null && emailedCodePage(await visibleText(page));
+          yield {
+            ...human("LOGIN_REQUIRED", codeFailed === "REJECTED" ? MAIL_WORDS.rejected : MSG.code, async (p) => {
+              const now = await scan(p, false);
+              return !asksForCode(now) && !(boxed && codeBoxes(now) !== null);
+            }),
+            ...(look ? { mail: { want: "CODE" as const, pageUrl: here, requestedAt: lastPressAt, give: (secret: MailSecret) => { found.secret = secret; } } } : {}),
+          };
+          if (found.secret?.kind === "CODE") {
+            handoffs -= 1;
+            lastPressAt = Date.now();
+            const outcome = await typeCode(found.secret.value);
+            log("mail.use", { outcome, kind: "CODE" });
+            if (outcome === "ACCEPTED") ctx.note?.(MAIL_WORDS.confirmed);
+            else codeFailed = outcome;
+            if (outcome === "PRESS_IT") {
+              reachHandoff();
+              yield human("LOGIN_REQUIRED", MAIL_WORDS.pressIt, async (p) => {
+                const now = await scan(p, false);
+                return codeBoxes(now) === null && !now.fields.some(isCodeField);
+              });
+            }
+          }
           continue;
         }
         if (foreignTab) {

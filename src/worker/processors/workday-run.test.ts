@@ -23,6 +23,9 @@ import type { PageLike } from "../automation/types";
 import type { DockerClient } from "../docker/client";
 import { loadWorkerEnv } from "../env";
 import { processApplicationRun, type RunDeps } from "./application-run";
+import { saveMailConnection } from "@/db/mail-connections";
+import type { MailConnect } from "../mail/lookup";
+import { createRunMail } from "./mail-verification";
 
 /**
  * The whole Workday flow: real processor, real generic filler, real Chrome, against an imitation of Workday's markup.
@@ -82,8 +85,8 @@ const FORM = `<!doctype html><title>Apply</title>${header}<main><h1>My Informati
   <button type="button">Submit</button></form></main>`;
 
 /** The imitation employer. */
-function employer(opts: { signInFails?: boolean } = {}) {
-  const state = { account: null as { email: string; password: string } | null, signedIn: false, creates: 0, signIns: 0 };
+function employer(opts: { signInFails?: boolean; mustVerify?: boolean } = {}) {
+  const state = { account: null as { email: string; password: string } | null, signedIn: false, creates: 0, signIns: 0, verified: false };
   const serve = async (context: Awaited<ReturnType<Browser["newContext"]>>) => {
     await context.route("**/*", async (route) => {
       const url = new URL(route.request().url());
@@ -100,9 +103,13 @@ function employer(opts: { signInFails?: boolean } = {}) {
       if (url.pathname === "/__signin") {
         const b = route.request().postDataJSON() as { email: string; password: string };
         state.signIns += 1;
-        if (opts.signInFails || b.email !== state.account?.email || b.password !== state.account.password) return json({ error: "Wrong email or password" });
+        if (opts.signInFails || (opts.mustVerify && !state.verified) || b.email !== state.account?.email || b.password !== state.account.password) return json({ error: "Wrong email or password" });
         state.signedIn = true;
         return json({});
+      }
+      if (url.pathname.includes("/activate/")) {
+        state.verified = true;
+        return html("<!doctype html><title>Done</title><main><p>Your email is verified.</p></main>");
       }
       if (url.pathname.endsWith("/applyManually")) return html(state.signedIn ? FORM : WALL);
       if (url.pathname.endsWith("/apply")) return html(`<!doctype html>${header}<main><h2>Start Your Application</h2><a href="${JOB}/apply/applyManually">Apply Manually</a></main>`);
@@ -139,9 +146,10 @@ const docker: DockerClient = {
   listManaged: async () => [],
 };
 
-async function start(site: ReturnType<typeof employer>, opts: { autoAcknowledge?: boolean; waitMs?: number } = {}) {
+async function start(site: ReturnType<typeof employer>, opts: { autoAcknowledge?: boolean; waitMs?: number; inbox?: { connect: MailConnect; appPassword: string } } = {}) {
   const seeded = await seedApplication(db, { jobUrl: JOB });
   await db.update(candidateProfiles).set({ commonAnswers: { autoAcknowledge: opts.autoAcknowledge ?? true } as never }).where(eq(candidateProfiles.id, seeded.profile.id));
+  if (opts.inbox) await saveMailConnection(db, seeded.user.id, { address: seeded.user.email, appPassword: opts.inbox.appPassword }, keyring);
   const context = await browser.newContext();
   await site.serve(context);
   let page = await context.newPage();
@@ -159,6 +167,7 @@ async function start(site: ReturnType<typeof employer>, opts: { autoAcknowledge?
     log: pino({ level: "trace" }, new Writable({ write: (chunk, _e, done) => { lines.push(String(chunk)); done(); } })),
     vaultKeyring: () => keyring, eeoKeyring: () => eeoKey, preflight: async () => ({ ok: true }),
   };
+  if (opts.inbox) deps.mail = createRunMail({ db, connect: opts.inbox.connect, log: deps.log, keyring: () => keyring, timeoutMs: 20_000, pollMs: 100 });
   let attempt = 0;
   const run = () => processApplicationRun({ data: { applicationId: seeded.app.id, attempt } } as never, undefined, deps);
   let done = run();
@@ -201,6 +210,50 @@ async function dumpDatabase(): Promise<string> {
 }
 
 describe.skipIf(!executablePath)("a Workday run", () => {
+  it("opens the emailed verification link by itself and carries on; the link and app password appear nowhere", async () => {
+    const appPassword = "qzjxkvwpqzjxkvwp";
+    const token = "tok-7f3a9c1e55";
+    const subject = "Verify your candidate account 7731";
+    const link = `https://${HOST}/en-US/careers/activate/${token}`;
+    let bodies = 0;
+    const connect: MailConnect = async (credentials) => {
+      expect(credentials.password).toBe(appPassword);
+      return {
+        search: async () => [1],
+        heads: async () => [{
+          uid: 1, date: new Date(), fromName: "Acme", fromAddress: "acme@myworkday.com", fromCount: 1, subject,
+          authResults: "mx.google.com; dkim=pass header.i=@myworkday.com; dmarc=pass header.from=myworkday.com",
+        }],
+        body: async () => {
+          bodies += 1;
+          return { text: "", html: `<p>Acme candidate account.</p><a href="${link}">Verify email</a>` };
+        },
+        close: async () => {},
+      };
+    };
+    const site = employer({ mustVerify: true });
+    const r = await start(site, { inbox: { connect, appPassword } });
+    await r.waitFor("WORKDAY_ACCOUNT", 1);
+    await approveWorkdayChoice(db, redis, { userId: r.user.id, applicationId: r.app.id, choice: "CREATE_ACCOUNT", keyring });
+    await r.waitFor("FINAL_REVIEW", 3);
+    expect(site.state).toMatchObject({ verified: true, creates: 1, signIns: 1 });
+    expect(bodies).toBe(1);
+    await r.finish();
+
+    const report = await getRunReport(db, r.user.id, r.app.id, { current: parseEeoKey("c".repeat(64)), previous: [] });
+    const timeline = JSON.stringify(await getRunTimeline(db, r.user.id, r.app.id));
+    expect(timeline).toContain("Confirmed your email automatically");
+    const logs = r.lines.join("");
+    expect(logs).toContain('"msg":"mail.lookup"');
+    const diagnostics = buildDiagnosticsBundle({
+      applicationId: r.app.id, generatedAt: new Date(), build: "t", status: "FAILED", attempt: 0, failureCode: null, failureReason: null,
+      createdAt: new Date(), updatedAt: new Date(), events: [], counts: null, fields: [], logLines: filterLogLines(logs, r.app.id),
+    });
+    for (const [where, text] of Object.entries({ database: await dumpDatabase(), report: JSON.stringify(report), timeline, logs, diagnostics })) {
+      for (const secret of [appPassword, token, subject, "myworkday.com"]) expect(text.includes(secret), `${where}: ${secret}`).toBe(false);
+    }
+  }, 90_000);
+
   it("creates nothing until asked, then creates, waits for verification, signs in and fills; the password appears nowhere", async () => {
     const site = employer();
     const r = await start(site);

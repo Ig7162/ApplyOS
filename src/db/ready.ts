@@ -9,7 +9,8 @@ import { applicationEvents, applications, jobPostings, type ApplicationStatus } 
 import { requiredLeft } from "@/domain/fill-report";
 import { scoreFit, type FitResult } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
-import { CAN_SUBMIT_KEY, SUBMIT_NOTE_KEY, submitNoteSchema, type SubmitNote } from "@/domain/submit-now";
+import { NO_BUTTON_REASONS, noButtonWhy, type NoButtonWhy } from "@/domain/submit-button";
+import { CAN_SUBMIT_KEY, SUBMIT_BUTTON_KEY, SUBMIT_NOTE_KEY, submitNoteSchema, type SubmitNote } from "@/domain/submit-now";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { draftView } from "@/lib/tailor-view";
 
@@ -26,6 +27,8 @@ export interface SubmitState {
   pressed: boolean;
   /** How the last tap of this handoff ended, when it did not submit. */
   note: SubmitNote | null;
+  /** Why ApplyOS has no single Submit button to press, as last seen in this handoff. */
+  noButton?: NoButtonWhy | null;
 }
 
 export async function getSubmitState(db: Db, userId: string, applicationId: string): Promise<SubmitState | null> {
@@ -40,6 +43,8 @@ export async function getSubmitState(db: Db, userId: string, applicationId: stri
   if (!app) return null;
   let canSubmit = false;
   let note: SubmitNote | null = null;
+  /** The newest word on the button wins: undefined = nothing said. */
+  let button: NoButtonWhy | null | undefined;
   if (app.status === "AWAITING_HUMAN") {
     // Reached only through the owner-scoped row above. Newest first, back to the current handoff.
     const events = await db
@@ -50,6 +55,10 @@ export async function getSubmitState(db: Db, userId: string, applicationId: stri
       .limit(30);
     for (const e of events) {
       const meta = (e.metadata ?? {}) as Record<string, unknown>;
+      const said = meta[SUBMIT_BUTTON_KEY];
+      const tapped = submitNoteSchema.safeParse(meta[SUBMIT_NOTE_KEY]).data;
+      if (button === undefined && typeof said === "string") button = said in NO_BUTTON_REASONS ? (said as NoButtonWhy) : null;
+      if (button === undefined) button = tapped?.reasons.map(noButtonWhy).find((why) => why !== null);
       if (e.to === "AWAITING_HUMAN" && e.from !== "AWAITING_HUMAN") {
         canSubmit = meta[CAN_SUBMIT_KEY] === true;
         break;
@@ -58,7 +67,7 @@ export async function getSubmitState(db: Db, userId: string, applicationId: stri
     }
   }
   const pressed = (await getAutoSubmitAttempt(db, applicationId)) !== null;
-  return { ...app, canSubmit, pressed, note };
+  return { ...app, canSubmit, pressed, note, noButton: button ?? null };
 }
 
 export interface ReadyView extends SubmitState {
@@ -117,10 +126,12 @@ export async function getReadyView(db: Db, userId: string, applicationId: string
   return { ...state, fit: fit?.score ?? null, fitReasons: fit?.reasons ?? [], report, tailored };
 }
 
+export const noButtonMessage = (why: NoButtonWhy): string => `${NO_BUTTON_REASONS[why]}. Open the live view and press it yourself.`;
+
 export type SubmitOffer = { offer: true } | { offer: false; why: string };
 
 /** Whether "Submit" may be offered. The worker reads the form again before it presses anything. */
-export function submitOffer(s: Pick<SubmitState, "status" | "humanActionReason" | "canSubmit" | "pressed">, report: RunReport | null): SubmitOffer {
+export function submitOffer(s: Pick<SubmitState, "status" | "humanActionReason" | "canSubmit" | "pressed" | "noButton">, report: RunReport | null): SubmitOffer {
   const no = (why: string): SubmitOffer => ({ offer: false, why });
   if (s.status !== "AWAITING_HUMAN" || s.humanActionReason !== "FINAL_REVIEW") return no("This application isn't waiting at the final review.");
   if (s.pressed) return no("Submit was already pressed once. Check your email before pressing it again.");
@@ -128,5 +139,6 @@ export function submitOffer(s: Pick<SubmitState, "status" | "humanActionReason" 
   if (!report?.readable) return no("The filled answers can't be read, so check the form in the live view.");
   const left = requiredLeft(report.view);
   if (left > 0) return no(`${left} required ${left === 1 ? "field is" : "fields are"} still empty.`);
+  if (s.noButton) return no(noButtonMessage(s.noButton));
   return { offer: true };
 }

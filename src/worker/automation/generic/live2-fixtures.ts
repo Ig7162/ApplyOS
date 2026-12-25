@@ -87,7 +87,20 @@ export const oracle = `<!doctype html><title>Apply</title><main id="m"><h1>Apply
 <label><input type="checkbox" required> I have read the Important Privacy Information</label></form>
 <footer class="apply-flow-footer"><button type="button">CANCEL</button><button type="button" id="next">NEXT</button></footer></main>
 <script>document.querySelector('#next').addEventListener('click', () => {
-  document.querySelector('#m').innerHTML = '<h1>Confirm your identity</h1><p>We sent a code to your email.</p><form onsubmit="return false"><label>Verification code <input name="code" required></label></form><footer><button type="button">VERIFY</button></footer>';
+  document.querySelector('#m').innerHTML = '<h1>Confirm your identity</h1><p>We sent a code to your email.</p><form onsubmit="return false"><label>Verification code <input name="code" required></label></form><footer><button type="button" id="verify">VERIFY</button></footer>';
+  document.querySelector('#verify').addEventListener('click', () => {
+    if (document.querySelector('input[name="code"]').value === '482913') document.querySelector('#m').innerHTML = '<h1>Verified</h1><form><label>Favourite colour <input name="colour" required></label></form>';
+  });
+});</script>`;
+
+/** Six one-character boxes; the right code shows the next step, a Submit button is never needed. */
+export const BOXES = "https://icfcjb.fa.ocs.oraclecloud.example.test/hcmUI/CandidateExperience/en/sites/CX/job/2/apply/email";
+export const boxes = `<!doctype html><title>Apply</title><main id="m"><h1>Confirm your identity</h1><p>We sent a code to your email.</p>
+<form onsubmit="return false">${[1, 2, 3, 4, 5, 6].map((n) => `<input aria-label="Digit ${n}" name="d${n}" maxlength="1" inputmode="numeric">`).join("")}
+<button type="button" id="verify">Verify</button></form></main>
+<script>document.querySelector('#verify').addEventListener('click', () => {
+  const code = [...document.querySelectorAll('input')].map((i) => i.value).join('');
+  document.querySelector('#m').innerHTML = code === '482913' ? '<h1>Thanks</h1><form><label>Favourite colour <input name="colour" required></label></form>' : '<p role="alert">Wrong code</p>' + document.querySelector('#m').innerHTML;
 });</script>`;
 
 /** One page, nothing the code can fill, nothing to send with. */

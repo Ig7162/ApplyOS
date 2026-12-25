@@ -2,7 +2,7 @@ import { z } from "zod";
 import { chooseComboboxOption, isOtherSchoolOption, mayBeSchool, normalizeOptionText, searchQueries } from "@/domain/form-field-mapping";
 import { locationQueries, matchLocations, parsePlace } from "@/domain/location-suggestions";
 import { usStateCode } from "@/domain/regions";
-import { abortablePage, ActionError, ActionQueue, type ActorConfig, locateSubmitControl, type SubmitControl } from "../greenhouse/actions";
+import { abortablePage, ActionError, ActionQueue, type ActorConfig } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { resolveLocationOptions } from "./enumerate";
 
@@ -201,14 +201,5 @@ export class AshbyActor {
       this.cfg.fieldTimeoutMs + queries.reduce((ms, q) => ms + this.cfg.optionWaitMs + TYPE_DELAY_MS * q.length, 0) + POLL_MS * 15,
     );
     return picked;
-  }
-}
-
-/** "Submit Application" only, never the resume's "Upload File" submit button. Construct it only in auto-submit.ts. */
-export class AshbySubmitActor {
-  constructor(private readonly page: PageLike) {}
-
-  locate(): Promise<SubmitControl> {
-    return locateSubmitControl(this.page, 'button[type="submit"]', /^submit application$/i);
   }
 }

@@ -3,7 +3,7 @@ import { DelayedError, type Job } from "bullmq";
 import { and, eq } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
-import { applications, candidateProfiles } from "@/db/schema";
+import { applicationEvents, applications, candidateProfiles } from "@/db/schema";
 import { saveFailureSnapshot } from "@/db/failure-snapshots";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
 import { createFailureCapture } from "../automation/failure-snapshot";
@@ -15,7 +15,7 @@ import { estimateByUrl, failAsClosed, NO_HISTORY } from "@/db/closing-soon";
 import { fastLaneAhead } from "@/db/fast-lane";
 import { failsAsClosed } from "@/domain/closing-soon";
 import { FAST_LANE_RECHECK_MS } from "@/domain/fast-lane";
-import { CAN_SUBMIT_KEY } from "@/domain/submit-now";
+import { CAN_SUBMIT_KEY, SUBMIT_BUTTON_KEY } from "@/domain/submit-now";
 import { loadBoardHint } from "./board-hint";
 import { submitForUser } from "./submit-now";
 import { announcePrepared, getParkAfterMinutes, loadPrepared, savePrepared, type PriorPrepared } from "@/db/prepared";
@@ -32,7 +32,7 @@ import { createPreparedCapture, findPrepared, neededLabels, PREPARED_ID_PREFIX, 
 import { reportLabelKey, type RecheckField } from "@/domain/fill-recheck";
 import type { HumanReason } from "@/domain/application-transition";
 import type { ObjectStorage } from "@/lib/storage";
-import { autoSubmit, userSubmit } from "../automation/auto-submit";
+import { autoSubmit, checkSubmitButton, userSubmit } from "../automation/auto-submit";
 import { TransitionConflictError, transitionApplication, updateLiveRunnerFields, type Db } from "@/db/application-transitions";
 import { FAILURE_CODES, PREPARED_MESSAGE, type FailureCode } from "@/domain/application-transition";
 import { isLive } from "@/domain/application-status";
@@ -58,13 +58,15 @@ import { fillFieldForUser } from "./field-fix";
 import { setCoverLetterForUser } from "./cover-letter-set";
 import type { RunCoverLetters } from "./cover-letter";
 import { createWorkdayVault } from "./workday-vault";
+import { watchInbox, type InboxWatch, type RunMail } from "./mail-verification";
+import { MAIL_WORDS } from "@/domain/verification-mail";
 import { isWorkdayFinishDetail } from "@/domain/workday-account";
 import { takePendingChoice } from "@/lib/workday-pending-choice";
 import { capacityRecheckMs, claimIfFree, hasFreeSlot } from "./run-capacity";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { applicationRunPayload } from "@/queue/payloads";
 import { classifyRunFailure, networkFailureMessage } from "@/domain/run-failure";
-import { APP_STATUS_CHANNEL, cancelRequestKey, heartbeatKey, signalsStreamKey } from "@/lib/redis";
+import { APP_STATUS_CHANNEL, cancelRequestKey, controlInputRecent, heartbeatKey, signalsStreamKey } from "@/lib/redis";
 import { untilAborted, withTimeout } from "../abort";
 import { deriveRunnerSecret, runnerHostName, RUNNER_WEBSOCKIFY_PORT } from "@/lib/runner-secret";
 import type { WorkerEnv } from "../env";
@@ -104,6 +106,8 @@ export interface RunDeps {
   tailoring?: RunTailoring;
   /** Cover letters. Absent = cover letter fields are treated like any other. */
   coverLetters?: RunCoverLetters;
+  /** The verification inbox (mail-verification.ts). Absent, off or not connected = codes and links are the user's. */
+  mail?: RunMail;
   /** Checks the egress proxy can tunnel to `host` before a runner is created. Defaults to a real TCP/CONNECT probe. */
   preflight?: (host: string) => Promise<PreflightResult>;
   /** The EEO key ring (default: EEO_ENCRYPTION_KEY from the environment). Tests inject their own. */
@@ -492,6 +496,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   let submittedShot: string | null = null;
   let pageRef: PageLike | undefined;
   let everAwaited = false;
+  // A wait the user ended (or may have), as against one the verification inbox ended.
+  let userAwaited = false;
+  let mailUsed = false;
+  let inboxWatch: InboxWatch | null = null;
   // Automatic submission: tried at most once per run.
   let autoTried = false;
   let pressedSubmit = false;
@@ -796,6 +804,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         return null;
       });
 
+    const inbox = d.mail ? await d.mail.open(app.userId, app.company).catch(() => (log.warn("verification inbox unavailable"), null)) : null;
+
     const snapshot = d.env.FAILURE_SNAPSHOTS
       ? createFailureCapture({
           page, ats: app.atsProvider ?? "unknown", log: autoLog,
@@ -829,6 +839,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       ...(autoSubmitOn ? { autoSubmit: true } : {}),
       ...(workday ? { workday } : {}),
       ...(coverLetter ? { coverLetter } : {}),
+      ...(inbox ? { mailbox: true } : {}),
       onDescription,
       note: (label) => timeline.step("PAGE", { label }),
       ...(browser.tabs ? { tabs: browser.tabs } : {}),
@@ -906,9 +917,16 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         }
       }
 
-      // Overnight nobody is there: park the form now and let the next one run (domain/overnight.ts).
-      const attended = everAwaited || app.fastLane || (prior !== null && !app.overnightHold);
-      if (parksAtHandoff(await getOvernightSettings(d.db, app.userId), d.now?.() ?? new Date(), attended)) {
+      // An emailed code or link the inbox may find: looked for while we wait.
+      const mailAsk = inbox && step.mail && !d.drain?.draining() && inbox.covers(step.mail) ? step.mail : null;
+      const ownDetail = detail;
+      if (mailAsk) detail = [mailAsk.want === "CODE" ? MAIL_WORDS.checkingCode : MAIL_WORDS.checkingLink, ownDetail].filter(Boolean).join(" ");
+
+      // Overnight nobody is there: park the form now and let the next one run (domain/overnight.ts). With something to
+      // look for in the inbox, only once that has found nothing.
+      const attended = userAwaited || app.fastLane || (prior !== null && !app.overnightHold);
+      const parksNow = async () => parksAtHandoff(await getOvernightSettings(d.db, app.userId), d.now?.() ?? new Date(), attended);
+      if (!mailAsk && (await parksNow())) {
         await report.flush();
         if (await untilAborted(park(page, step.reason, everAwaited), ac.signal)) {
           outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
@@ -926,24 +944,31 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       await report.flush();
       // Only of a form: a login or CAPTCHA page has nothing worth keeping.
       const handoffShot = step.reason === "FINAL_REVIEW" || step.reason === "UNKNOWN_FIELD" ? await untilAborted(timeline.snapshot(page), ac.signal) : null;
+      // Looked for now (read-only) so the ready page does not offer a Submit that cannot be pressed.
+      const submitAts = step.reason === "FINAL_REVIEW" && d.storage ? step.submit?.ats : undefined;
+      const noButton = submitAts ? await untilAborted(checkSubmitButton({ page, ats: submitAts, signal: ac.signal, log: autoLog }), ac.signal) : null;
       await transitionApplication(d.db, {
         id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: step.reason, expectedAttempt: attempt, onCommitted: publish,
         ...(detail ? { message: detail } : {}),
         ...(step.code ? { metadata: { reasonCode: step.code } } : {}),
         ...(step.workday ? { metadata: { workdayTenant: step.workday.tenantHost } } : {}),
         // The ready page offers "Submit" only when this run can press it and photograph the form first.
-        ...(step.reason === "FINAL_REVIEW" && step.submit && d.storage ? { metadata: { [CAN_SUBMIT_KEY]: true } } : {}),
+        ...(step.reason === "FINAL_REVIEW" && step.submit && d.storage
+          ? { metadata: { [CAN_SUBMIT_KEY]: true, ...(noButton ? { [SUBMIT_BUTTON_KEY]: noButton } : {}) } }
+          : {}),
       });
       current = "AWAITING_HUMAN";
       formChanged = false;
       userActed = false;
       timeline.step("WAITING_FOR_YOU", { label: step.reason, counts: tallyEntries(report.entries()), snapshotKey: handoffShot });
       everAwaited = true;
-      notify(
+      const tellUser = () => notify(
         step.reason === "FINAL_REVIEW" ? readyMessage(pushRef, app.fastLane)
         : isWorkdayFinishDetail(step.detail) ? finishWorkdayMessage(pushRef)
         : needsYouMessage(pushRef),
       );
+      // With the inbox looking, the phone is only told if it finds nothing.
+      if (!mailAsk) tellUser();
       if (d.push) {
         void pushHandoffGroup({ db: d.db, redis: d.redis, push: d.push, keyring: readKeyring(), userId: app.userId, applicationId: id })
           .catch(() => log.warn("handoff group push failed"));
@@ -985,6 +1010,14 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           ac.signal,
         );
         if (result === "FILLED") formChanged = true;
+        // An answer can switch a greyed-out button on: look again.
+        if (result === "FILLED" && noButton && submitAts) {
+          const now = await untilAborted(checkSubmitButton({ page, ats: submitAts, signal: ac.signal, log: autoLog }), ac.signal);
+          await d.db
+            .insert(applicationEvents)
+            .values({ applicationId: id, fromStatus: "AWAITING_HUMAN", toStatus: "AWAITING_HUMAN", actor: "WORKER", metadata: { [SUBMIT_BUTTON_KEY]: now ?? "ok" } })
+            .catch(() => log.warn("could not record the submit button state"));
+        }
         if (result === "FILLED" || result === "FAILED") {
           timeline.step(result === "FILLED" ? "FIELD_FILLED" : "WAITING_FOR_YOU", { label: request.label, counts: tallyEntries(report.entries()), acted: true });
         }
@@ -1033,6 +1066,29 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       activeAt = Date.now();
       formSeen = undefined;
       const rechecks = startRechecks(page);
+      const controlUsed = () => controlInputRecent(d.redis, id).catch(() => true);
+      let parkAfterLook = false;
+      inboxWatch = mailAsk && inbox
+        ? watchInbox({
+            inbox, request: mailAsk, signal: ac.signal,
+            userBusy: async () => formChanged || (await controlUsed()),
+            gaveUp: async () => {
+              // AWAITING_HUMAN -> AWAITING_HUMAN: the same handoff, with new words.
+              await d.db
+                .insert(applicationEvents)
+                .values({
+                  applicationId: id, fromStatus: "AWAITING_HUMAN", toStatus: "AWAITING_HUMAN", actor: "WORKER",
+                  message: [MAIL_WORDS.notFound, ownDetail].filter(Boolean).join(" "),
+                  metadata: { mailLookup: "NOT_FOUND", ...(step.workday ? { workdayTenant: step.workday.tenantHost } : {}) },
+                })
+                .catch(() => log.warn("could not record that the inbox found nothing"));
+              activeAt = Date.now();
+              parkAfterLook = await parksNow();
+              if (!parkAfterLook) tellUser();
+            },
+          })
+        : null;
+      const watch = inboxWatch;
       const release = slotReleaser({
         deps: d, applicationId: id, afterMinutes: await getFreeSlotAfterMinutes(d.db, app.userId),
         formActiveAt: () => activeAt, submitPressed: () => pressedSubmit,
@@ -1058,15 +1114,22 @@ export async function processApplicationRun(job: Job, token: string | undefined,
                 },
               }
             : {}),
-          idle: { ms: parkAfterMs, lastActivityAt: () => activeAt },
+          idle: { ms: parkAfterMs, lastActivityAt: () => (watch?.searching() ? Date.now() : activeAt) },
+          ...(watch ? { mail: () => watch.found() } : {}),
           release: async () => {
             if (d.drain?.draining() && drainAction("AWAITING_HUMAN") === "PARK") return parkForRestart(page, step.reason, true);
+            // The look is bounded; a slot is not freed in the middle of it.
+            if (watch?.searching()) return false;
+            if (parkAfterLook) return park(page, step.reason, userAwaited || mailUsed);
             return release ? release() : false;
           },
           isResolved: step.isResolved, page, attempt, timeoutMs: d.env.HUMAN_WAIT_TIMEOUT_MS, signal: ac.signal, startId,
         }),
         ac.signal,
-      ).finally(rechecks.stop);
+      ).finally(() => {
+        rechecks.stop();
+        watch?.stop();
+      });
       if (res === "CANCEL") abortWith("CANCELLED", "Cancelled by user");
       ac.signal.throwIfAborted();
       if (res === "SUBMITTED") {
@@ -1088,9 +1151,15 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       if (res === "ABORTED") ac.signal.throwIfAborted();
       // "I'm done, resume" (or the page resolving) gets one fresh look before automation carries on.
       await untilAborted(rechecks.now(), ac.signal);
-      await report.learn();
-      userActed = true;
-      timeline.step("RESUMED", { counts: tallyEntries(report.entries()), acted: true });
+      const byMail = res === "MAIL";
+      if (byMail) {
+        mailUsed = true;
+      } else {
+        userAwaited = true;
+        await report.learn();
+        userActed = true;
+      }
+      timeline.step("RESUMED", { counts: tallyEntries(report.entries()), acted: !byMail });
 
       await transitionApplication(d.db, {
         id, from: "AWAITING_HUMAN", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
@@ -1106,6 +1175,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     log.warn({ code: (outcome as { code?: string }).code }, "run failed");
   } finally {
     stopWatcher();
+    inboxWatch?.stop();
     clock.pause();
     // A confirmed submission stands, whatever was thrown after it.
     if (autoConfirmed || userConfirmed) outcome = { to: "SUBMITTED" };

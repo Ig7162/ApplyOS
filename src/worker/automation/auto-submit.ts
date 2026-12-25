@@ -4,14 +4,14 @@ import { claimSubmit, countAutoSubmitsToday, getAutoSubmitAttempt, getAutoSubmit
 import { evaluateAutoSubmit, formReasons, gateReasons, isForbiddenSubmitSite, onlyTheUserCanFix, type GateInput, type GatePage, type Verification } from "@/domain/auto-submit-gate";
 import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
+import { NO_BUTTON_REASONS, type NoButtonWhy } from "@/domain/submit-button";
 import { newSubmissionKey, type ObjectStorage } from "@/lib/storage";
 import type { AiSession } from "../ai/session";
 import { withTimeout } from "../abort";
-import { AshbySubmitActor } from "./ashby/actions";
-import { GenericSubmitActor } from "./generic/actions";
-import { GreenhouseSubmitActor, type SubmitControl } from "./greenhouse/actions";
 import { challengeShowing, installNameShim, loginWall } from "./greenhouse-filler";
-import { LeverSubmitActor } from "./lever/actions";
+import {
+  AshbySubmitActor, GenericSubmitActor, GreenhouseSubmitActor, LeverSubmitActor, NoSubmitButtonError, type LocateOptions, type SubmitControl,
+} from "./submit-actors";
 import type { AutomationLog, PageLike, SubmitTarget } from "./types";
 import { verifyForm } from "./verify-form";
 
@@ -26,6 +26,8 @@ const CONFIRM_TIMEOUT_MS = 30_000;
 const CONFIRM_POLL_MS = 500;
 const READ_TIMEOUT_MS = 10_000;
 const MESSAGE_MAX = 1500;
+/** How long a Submit button that is missing or greyed out is waited for. */
+const BUTTON_WAIT_MS = 5_000;
 
 export interface AutoSubmitDeps {
   db: Db;
@@ -126,18 +128,40 @@ export async function captureScreenshot(page: PageLike): Promise<Buffer | null> 
   return null;
 }
 
-const locate = (ats: SubmitTarget["ats"], page: PageLike): Promise<SubmitControl> => {
+const locate = (ats: SubmitTarget["ats"], page: PageLike, options: LocateOptions): Promise<SubmitControl> => {
   switch (ats) {
     case "greenhouse":
-      return new GreenhouseSubmitActor(page).locate();
+      return new GreenhouseSubmitActor(page).locate(options);
     case "ashby":
-      return new AshbySubmitActor(page).locate();
+      return new AshbySubmitActor(page).locate(options);
     case "lever":
-      return new LeverSubmitActor(page).locate();
+      return new LeverSubmitActor(page).locate(options);
     case "generic":
-      return new GenericSubmitActor(page).locate();
+      return new GenericSubmitActor(page).locate(options);
   }
 };
+
+const logNoButton = (log: AutomationLog, ats: SubmitTarget["ats"], e: NoSubmitButtonError) =>
+  log("auto_submit.no_button", { ats, code: e.why, matches: e.matches, disabled: e.disabled, texts: e.texts.join(" | ") });
+
+/**
+ * Read-only, for the handoff: why there is no single button to press; null when there is one, or the page could not be
+ * read (the press looks again and refuses then). Never fails the run.
+ */
+export async function checkSubmitButton(d: {
+  page: PageLike; ats: SubmitTarget["ats"]; signal: AbortSignal; log: AutomationLog; sleep?: (ms: number) => Promise<void>;
+}): Promise<NoButtonWhy | null> {
+  try {
+    const options = { waitMs: BUTTON_WAIT_MS, signal: d.signal, tag: false, ...(d.sleep ? { sleep: d.sleep } : {}) };
+    await withTimeout(locate(d.ats, d.page, options), BUTTON_WAIT_MS + READ_TIMEOUT_MS, "submit button check");
+    return null;
+  } catch (e) {
+    d.signal.throwIfAborted();
+    if (!(e instanceof NoSubmitButtonError)) return null;
+    logNoButton(d.log, d.ats, e);
+    return e.why;
+  }
+}
 
 const notSubmitted = (reasons: readonly string[], fromGate = false): AutoSubmitResult => ({
   kind: "HANDOFF",
@@ -240,11 +264,15 @@ async function pressSubmitOnce(d: PressDeps, labels: string[], source?: "USER"):
   if (await withTimeout(d.isConfirmed(d.page), READ_TIMEOUT_MS, "confirmation read")) return blocked("The page already reads like a confirmation");
   let control: SubmitControl;
   try {
-    control = await locate(d.target.ats, d.page);
+    control = await locate(d.target.ats, d.page, { waitMs: BUTTON_WAIT_MS, signal: d.signal, ...(d.sleep ? { sleep: d.sleep } : {}) });
   } catch (e) {
     d.signal.throwIfAborted();
-    d.log("auto_submit.no_button", { errName: errName(e) });
-    return blocked("Couldn't find exactly one Submit button");
+    if (e instanceof NoSubmitButtonError) {
+      logNoButton(d.log, d.target.ats, e);
+      return blocked(NO_BUTTON_REASONS[e.why]);
+    }
+    d.log("auto_submit.no_button", { ats: d.target.ats, errName: errName(e) });
+    return blocked(NO_BUTTON_REASONS.none);
   }
 
   const before = await captureScreenshot(d.page);

@@ -50,11 +50,13 @@ export function leadAction(input: {
   requiredLeft: number | null;
   /** The task card has answer boxes. */
   inline: boolean;
+  /** At the final review: ApplyOS has no Submit button to press. */
+  submitBlocked?: boolean;
 }): { action: LeadAction; primary: boolean } {
   if (input.controlling) return { action: "resume", primary: true };
   // The Workday card brings its own two buttons.
   if (input.reason === "WORKDAY_ACCOUNT") return { action: "none", primary: false };
-  if (input.reason === "FINAL_REVIEW") return { action: "submit", primary: true };
+  if (input.reason === "FINAL_REVIEW") return { action: input.submitBlocked ? "control" : "submit", primary: true };
   if (input.reason === "UNKNOWN_FIELD") {
     if (input.requiredLeft === 0) return { action: "resume", primary: true };
     // Answering here is the main action; the browser is the fallback.

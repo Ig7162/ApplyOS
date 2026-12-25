@@ -1,12 +1,10 @@
 import { z } from "zod";
-import { abortablePage, ActionError, blurCombobox, fieldShowsValue, GuardedActor, type ActorConfig, singleUse, type SubmitControl } from "../greenhouse/actions";
-import { installNameShim } from "../greenhouse-filler";
+import { abortablePage, ActionError, blurCombobox, fieldShowsValue, GuardedActor, type ActorConfig } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { FORBIDDEN_TEXT } from "./clicks";
 import { installDom, type DomWindow } from "./dom";
-import { MAX_CONTROLS, MAX_FIELDS, pageScanSchema, scanPage } from "./scan";
 import { clickStar, pickDate, setRange } from "./widgets";
-import { isForbidden } from "./urls";
+import { buttonWords, CODE_BUTTON_RE } from "@/domain/verification-mail";
 
 /**
  * The ONLY code that touches controls on an unknown page. It is GuardedActor (the same fill / select / check / upload /
@@ -128,6 +126,18 @@ export function markComboControl(arg: { selector: string }): boolean {
   if (!box || !/[_-]control($|[\s_-])/i.test(box.getAttribute("class") || "") || box.querySelectorAll("input:not([type=hidden])").length !== 1 || box.querySelector('button, a, select, [class*="multi-value"]')) return false;
   box.setAttribute("data-applyos-hit", "1");
   return true;
+}
+
+/** In-page: the button is in the code box's form, or in none (an action bar below it). */
+export function sameCodeForm(arg: { field: string; button: string }): boolean {
+  const dom = (window as DomWindow).__applyosDom;
+  const find = (selector: string) => (dom ? dom.first(selector) : document.querySelector<HTMLElement>(selector));
+  const formOf = (el: Element) => (el as HTMLButtonElement).form ?? (dom ? dom.closest(el, "form") : el.closest("form"));
+  const field = find(arg.field);
+  const button = find(arg.button);
+  if (!field || !button) return false;
+  const theirs = formOf(button);
+  return theirs === null || theirs === formOf(field);
 }
 
 const TEXT_TYPES: ReadonlySet<string> = new Set(["text", "email", "tel", "url", "number"]);
@@ -376,6 +386,29 @@ export class GenericActor extends GuardedActor {
     return this.uploadResume(selector, file);
   }
 
+  /** Empties a code box again after a code that was not taken. */
+  clearCode(selector: string): Promise<void> {
+    return this.timed(async (guarded) => {
+      await guarded.locator(selector).fill("");
+    });
+  }
+
+  /**
+   * After an emailed code is typed: the code form's own Next / Verify / Continue / Confirm, never anything else, and
+   * never a button of another form than the code box's.
+   */
+  pressCodeButton(fieldSelector: string, buttonSelector: string): Promise<void> {
+    return this.timed(async (_guarded, raw) => {
+      const t = await inspect(raw, buttonSelector);
+      const button = t.tag === "button" || (t.tag === "input" && (t.type === "button" || t.type === "submit"));
+      if (!t.found || t.inLink || t.type === "image" || t.type === "reset" || !(button || t.tag === "div" || t.tag === "span") || !CODE_BUTTON_RE.test(buttonWords(t.text))) {
+        throw new ActionError("REFUSED");
+      }
+      if ((await raw.evaluate(sameCodeForm, { field: fieldSelector, button: buttonSelector })) !== true) throw new ActionError("REFUSED");
+      await raw.locator(buttonSelector).click();
+    });
+  }
+
   /**
    * The one way a button, link or tab is clicked. The caller has classified it with classifyClick (clicks.ts); this looks
    * at the element once more right before the click, on the unguarded (still abortable) page.
@@ -386,40 +419,5 @@ export class GenericActor extends GuardedActor {
       if (!t.found || t.type === "image" || t.type === "reset" || FORBIDDEN_TEXT.test(t.text)) throw new ActionError("REFUSED");
       await raw.locator(selector).click();
     });
-  }
-}
-
-const FINAL_SUBMIT_TEXT = /^(submit|submit application|apply|send application)$/i;
-
-/**
- * The single visible submit control of an unknown page that the agent loop ended on as the page to review. Never on
- * LinkedIn or Indeed. Construct it only in auto-submit.ts.
- */
-export class GenericSubmitActor {
-  constructor(private readonly page: PageLike) {}
-
-  async locate(): Promise<SubmitControl> {
-    const selector = await this.find();
-    return singleUse(async () => {
-      // Looked at again right before the click: the page may have changed since.
-      if ((await this.find()) !== selector) throw new ActionError("REFUSED");
-      const t = await inspect(this.page, selector);
-      if (!t.found || t.inLink || t.type === "reset" || t.type === "image") throw new ActionError("REFUSED");
-      await this.page.locator(selector).click();
-    });
-  }
-
-  private async find(): Promise<string> {
-    if (isForbidden(this.page.url())) throw new ActionError("REFUSED");
-    await this.page.evaluate(installNameShim, undefined);
-    await this.page.evaluate(installDom, undefined);
-    const scan = pageScanSchema.safeParse(await this.page.evaluate(scanPage, { tag: true, max: MAX_FIELDS, maxControls: MAX_CONTROLS }));
-    if (!scan.success) throw new ActionError("FAILED");
-    const hits = scan.data.controls.filter(
-      (c) => c.region === "main" && c.role === "button" && c.href === null && !c.disabled && FINAL_SUBMIT_TEXT.test(c.text.replace(/\s+/g, " ").trim()),
-    );
-    const [only] = hits;
-    if (hits.length !== 1 || !only) throw new ActionError("REFUSED");
-    return only.selector;
   }
 }

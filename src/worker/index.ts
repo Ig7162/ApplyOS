@@ -58,6 +58,11 @@ import { abortAllRuns, processApplicationRun, type BrowserHandle } from "./proce
 import { closeWithin } from "./shutdown";
 import { createDrain } from "./drain";
 import { createDrainWatch } from "./drain-watch";
+import { usableVaultKeyring } from "@/lib/workday-crypto";
+import { MAIL_TEST_JOB } from "@/queue/names";
+import { connectGmail } from "./mail/imap";
+import { processMailTest } from "./processors/mail-test";
+import { createRunMail } from "./processors/mail-verification";
 import { recordOpsEvent } from "@/db/ops-events";
 import { pausedForUpdateMessage } from "@/domain/push-messages";
 import { createSmtpMailer } from "./mail/mailer";
@@ -108,11 +113,18 @@ async function main() {
         };
         bound(page);
         // `satisfies` is the compile-time proof that Playwright's Page fits our structural subset.
-        handle.tabs ??= createTabs(page satisfies TabPage, (listener) =>
-          ctx.on("page", (opened) => {
+        handle.tabs ??= createTabs(
+          page satisfies TabPage,
+          (listener) =>
+            ctx.on("page", (opened) => {
+              bound(opened);
+              listener(opened);
+            }),
+          async () => {
+            const opened = await ctx.newPage();
             bound(opened);
-            listener(opened);
-          }),
+            return opened;
+          },
         );
         return handle.tabs.page;
       },
@@ -145,7 +157,9 @@ async function main() {
   const tailorWorker = new Worker(
     QUEUE_RESUME_TAILOR,
     (job) =>
-      job.name === HIRING_FIND_JOB || job.name === HIRING_NOTE_JOB
+      job.name === MAIL_TEST_JOB
+        ? processMailTest(job, { db, connect: connectGmail, keyring: usableVaultKeyring(), log: logger })
+        : job.name === HIRING_FIND_JOB || job.name === HIRING_NOTE_JOB
         ? (job.name === HIRING_FIND_JOB ? processHiringFind : processHiringNote)(job, {
             db, redis, ai: tailorAi, log: logger, signal: stopSignal.signal,
             fetcher: env.JOB_POSTING_FETCH ? createJinaFetcher({ apiKey: env.JINA_API_KEY, timeoutMs: 12_000 }) : null,
@@ -195,13 +209,16 @@ async function main() {
     onError: (step, e) => logger.warn({ step, errName: e instanceof Error ? e.name : "unknown" }, "worker.drain_step_failed"),
   });
 
+  // The verification inbox: connected to only while a run waits for an emailed code or link.
+  const mail = createRunMail({ db, connect: connectGmail, log: logger });
+
   const runWorker = new Worker(
     QUEUE_APPLICATION_RUN,
     (job, token) =>
       drain.track(
         processApplicationRun(job, token, {
           db, redis, createBlockingRedis: () => createRedis(env.REDIS_URL, { blocking: true }), docker, env, seccompProfileJson,
-          filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, coverLetters, storage, push, drain,
+          filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, coverLetters, storage, push, drain, mail,
         }),
       ),
     { connection: bullConn, concurrency: env.MAX_RUNNERS, lockDuration: 60_000, maxStalledCount: 0 },

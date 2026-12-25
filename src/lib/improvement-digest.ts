@@ -25,6 +25,7 @@ export const DIGEST_EVENTS = [
   "agent.no_form",
   "agent.stuck",
   "agent.site_blocked",
+  "auto_submit.no_button",
 ] as const;
 const EVENT_SET: ReadonlySet<string> = new Set(DIGEST_EVENTS);
 
@@ -110,6 +111,13 @@ export function parseWorkerLog(text: string): LogRecord[] {
       const v = code(e[from]);
       if (v) record[to] = v;
     }
+    // The button texts are page text: they take the label's path through the scrubbing.
+    if (event === "auto_submit.no_button") {
+      const ats = code(e.ats);
+      const texts = str(e.texts);
+      if (ats) record.kind = ats;
+      if (texts) record.label = texts.slice(0, 400);
+    }
     if (Array.isArray(e.optionsSample)) record.optionsSample = e.optionsSample.filter((v): v is string => typeof v === "string");
     out.push(record);
   }
@@ -164,7 +172,7 @@ function clean(value: string, max: number, privateRe: RegExp | null): string {
 const HOST_RE = /^[a-z0-9.-]{1,120}$/i;
 const safeHost = (host: string) => (HOST_RE.test(host) ? host.toLowerCase() : "unknown-host");
 
-type IssueType = "NO_OPTION" | "NOT_STUCK" | "FORM_NOT_FOUND" | "APPLY_TIMEOUT" | "LOGIN_REQUIRED" | "AI_ERROR" | "FIELD_FAILED" | "RECURRING_HANDOFF" | "SITE_BLOCKED";
+type IssueType = "NO_OPTION" | "NOT_STUCK" | "FORM_NOT_FOUND" | "APPLY_TIMEOUT" | "LOGIN_REQUIRED" | "AI_ERROR" | "FIELD_FAILED" | "RECURRING_HANDOFF" | "SITE_BLOCKED" | "NO_SUBMIT_BUTTON";
 
 interface Group {
   site: string;
@@ -180,6 +188,7 @@ interface Group {
 /** The issue types of one log record; a record can be both a failed field and a handoff. */
 function classify(r: LogRecord): IssueType[] {
   if (r.event === "agent.site_blocked") return ["SITE_BLOCKED"];
+  if (r.event === "auto_submit.no_button") return ["NO_SUBMIT_BUTTON"];
   if (r.event === "agent.fallback" || r.event === "agent.no_form" || r.event === "agent.stuck") return ["FORM_NOT_FOUND"];
   if (r.event === "agent.step") return r.pageState === "login_required" ? ["LOGIN_REQUIRED"] : [];
   const outcome = r.outcome ?? "";

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { chooseComboboxOption, searchQueries, type ComboboxMatch, normalizeOptionText } from "@/domain/form-field-mapping";
 import type { DomWindow } from "../generic/dom";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
-import { APPLICATION_FORM_SELECTOR, APPLY_SELECTOR } from "./enumerate";
+import { APPLY_SELECTOR } from "./enumerate";
 
 /**
  * The ONLY code that touches the page's controls. Everything the Greenhouse adapter is allowed to do is a method here:
@@ -732,37 +732,13 @@ export class ResumeSwapActor {
   }
 }
 
-/**
- * Finding the form's own final submit control, for the SubmitActor of each adapter. Those are constructed ONLY in
- * auto-submit.ts, after the gate passed: nothing else in the automation can press Submit.
- */
-
+/** The one Submit press of a form. Finding it is in submit-actors.ts. */
 export interface SubmitControl {
-  /** The one Submit press. Single use: a second call is refused. */
+  /** Single use: a second call is refused. */
   press(): Promise<void>;
 }
 
 const SUBMIT_CLICK_TIMEOUT_MS = 15_000;
-const normalizeSpace = (text: string): string => text.replace(/\s+/g, " ").trim();
-
-async function matching(page: PageLike, selector: string, text: RegExp): Promise<LocatorLike[]> {
-  const all = page.locator(selector);
-  const count = await all.count();
-  const hits: LocatorLike[] = [];
-  for (let i = 0; i < count; i++) {
-    const el = all.nth(i);
-    if (text.test(normalizeSpace((await el.allTextContents()).join(" ")))) hits.push(el);
-  }
-  return hits;
-}
-
-async function theOne(page: PageLike, selector: string, text: RegExp): Promise<LocatorLike> {
-  const hits = await matching(page, selector, text);
-  const [only] = hits;
-  if (hits.length !== 1 || !only) throw new ActionError("REFUSED");
-  if ((await only.getAttribute("disabled")) !== null || (await only.getAttribute("aria-disabled")) === "true") throw new ActionError("REFUSED");
-  return only;
-}
 
 export function singleUse(press: () => Promise<void>): SubmitControl {
   let used = false;
@@ -773,23 +749,4 @@ export function singleUse(press: () => Promise<void>): SubmitControl {
       await runTimed(press, SUBMIT_CLICK_TIMEOUT_MS);
     },
   };
-}
-
-/** Exactly one enabled element of `selector` whose text matches, or REFUSED. Looked up again right before the click. */
-export async function locateSubmitControl(page: PageLike, selector: string, text: RegExp): Promise<SubmitControl> {
-  await theOne(page, selector, text);
-  return singleUse(async () => (await theOne(page, selector, text)).click());
-}
-
-const SUBMIT_BUTTON_SELECTOR = APPLICATION_FORM_SELECTOR.split(", ")
-  .map((form) => `${form} button[type="submit"]`)
-  .join(", ");
-
-/** The application form's own Submit button. Deliberately not part of GuardedActor: construct it only in auto-submit.ts. */
-export class GreenhouseSubmitActor {
-  constructor(private readonly page: PageLike) {}
-
-  locate(): Promise<SubmitControl> {
-    return locateSubmitControl(this.page, SUBMIT_BUTTON_SELECTOR, /^submit( application)?$/i);
-  }
 }

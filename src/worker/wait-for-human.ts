@@ -1,7 +1,7 @@
 import { runSignal, type RunSignal } from "@/queue/signals";
 import type { PageLike } from "./automation/types";
 
-export type HumanOutcome = "RESOLVED" | "RESUME" | "CANCEL" | "TIMEOUT" | "ABORTED" | "RELEASED" | "SUBMITTED";
+export type HumanOutcome = "RESOLVED" | "RESUME" | "CANCEL" | "TIMEOUT" | "ABORTED" | "RELEASED" | "SUBMITTED" | "MAIL";
 
 export interface WaitDeps {
   /** Blocking read of new signals after `lastId`; returns parsed signals and the new cursor. */
@@ -14,6 +14,8 @@ export interface WaitDeps {
   idle?: { ms: number; lastActivityAt(): number };
   /** Asked on every poll. True = the run was parked to free its runner; ends the wait with RELEASED. */
   release?(): Promise<boolean>;
+  /** Asked on every poll. True = the emailed code or link was found and handed to the filler. */
+  mail?(): Promise<boolean>;
   signal: AbortSignal;
   startId: string;
   pollMs?: number;
@@ -61,6 +63,8 @@ export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
       if (s.kind === "SUBMIT_NOW" && (await d.onSubmitNow?.(s))) return "SUBMITTED";
       if ((s.kind === "CREATE_ACCOUNT" || s.kind === "USE_SAVED_ACCOUNT") && d.onAccountChoice?.(s)) return "RESUME";
     }
+    // After the signals: a Resume or Cancel of the user's own comes first.
+    if (await d.mail?.()) return "MAIL";
     try {
       if (await d.isResolved(d.page)) return "RESOLVED";
     } catch {

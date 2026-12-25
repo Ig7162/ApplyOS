@@ -3,102 +3,82 @@ import type { AiContext } from "@/domain/ai-answer";
 import type { FillReportEntry } from "@/domain/fill-report";
 import { buildVerifyFields, parseVerdict } from "@/domain/verify-form";
 import type { AiSession, AskResult } from "../ai/session";
-import { AshbySubmitActor } from "./ashby/actions";
 import { captureScreenshot, MAX_SCREENSHOT_BYTES } from "./auto-submit";
-import { GenericSubmitActor } from "./generic/actions";
-import { GreenhouseSubmitActor } from "./greenhouse/actions";
-import { LeverSubmitActor } from "./lever/actions";
+import { AshbySubmitActor, GenericSubmitActor, GreenhouseSubmitActor, LeverSubmitActor } from "./submit-actors";
 import type { LocatorLike, PageLike } from "./types";
 import { verifyForm } from "./verify-form";
 
-/** Buttons of one selector: text, and whether disabled. Records clicks. */
-function buttonPage(buttons: Array<{ text: string; disabled?: boolean }>) {
-  const clicks: string[] = [];
-  const one = (i: number) =>
-    ({
-      allTextContents: async () => [buttons[i]?.text ?? ""],
-      getAttribute: async (name: string) => (name === "disabled" && buttons[i]?.disabled ? "" : null),
-      click: async () => void clicks.push(buttons[i]?.text ?? ""),
-    }) as unknown as LocatorLike;
+/** The in-page scan is tested on a real DOM in submit-actors.browser.test.ts; here it is stubbed. */
+function scanned(scan: () => Array<Record<string, unknown>>, url = "https://careers.example.com/apply") {
+  const click = vi.fn(async () => {});
   const selectors: string[] = [];
   const page = {
+    url: () => url,
+    evaluate: async (fn: { name: string }) =>
+      fn.name === "scanSubmitButtons"
+        ? {
+            hasApp: true,
+            buttons: scan().map((b, i) => ({
+              selector: `[data-applyos-submit="s${i}"]`, text: "Submit application", aria: "", full: "", submits: true,
+              visible: true, disabled: false, scope: "app", after: true, form: 1, excluded: false, ...b,
+            })),
+          }
+        : undefined,
     locator: (selector: string) => {
       selectors.push(selector);
-      return { count: async () => buttons.length, nth: one } as unknown as LocatorLike;
+      return { click } as unknown as LocatorLike;
     },
   } as unknown as PageLike;
-  return { page, clicks, selectors };
+  return { page, click, selectors };
 }
 
 describe.each([
-  ["greenhouse", GreenhouseSubmitActor, "Submit application"],
-  ["ashby", AshbySubmitActor, "Submit Application"],
-  ["lever", LeverSubmitActor, "Submit application"],
-] as const)("%s SubmitActor", (_name, Actor, text) => {
-  it("clicks the one matching control, once", async () => {
-    const f = buttonPage([{ text: "Upload File" }, { text: `  ${text} ` }, { text: "Accept" }]);
+  ["greenhouse", GreenhouseSubmitActor],
+  ["ashby", AshbySubmitActor],
+  ["lever", LeverSubmitActor],
+  ["generic", GenericSubmitActor],
+] as const)("%s SubmitActor", (_name, Actor) => {
+  it("clicks the one matching button, once", async () => {
+    const f = scanned(() => [{ text: "Upload File" }, {}]);
     const control = await new Actor(f.page).locate();
-    expect(f.clicks).toEqual([]);
+    expect(f.click).not.toHaveBeenCalled();
     await control.press();
     await expect(control.press()).rejects.toMatchObject({ code: "REFUSED" });
-    expect(f.clicks).toHaveLength(1);
+    expect(f.click).toHaveBeenCalledTimes(1);
+    expect(f.selectors).toEqual(['[data-applyos-submit="s1"]']);
   });
 
   it.each([
     ["none", [{ text: "Upload File" }]],
-    ["two", [{ text }, { text }]],
-    ["disabled", [{ text, disabled: true }]],
-  ])("refuses %s", async (_case, buttons) => {
-    const f = buttonPage(buttons);
-    await expect(new Actor(f.page).locate()).rejects.toMatchObject({ code: "REFUSED" });
-    expect(f.clicks).toEqual([]);
-  });
-});
-
-it("greenhouse only looks inside the application form", async () => {
-  const f = buttonPage([{ text: "Submit" }]);
-  await new GreenhouseSubmitActor(f.page).locate();
-  expect(f.selectors[0]?.split(", ").every((s) => /application.form button\[type="submit"\]$/.test(s))).toBe(true);
-});
-
-describe("generic SubmitActor", () => {
-  const control = (over: Record<string, unknown>) => ({
-    aid: "g1", selector: '[data-applyos-aid="g1"]', role: "button", text: "Submit application", type: "submit",
-    href: null, region: "main", section: "", inForm: true, disabled: false, ...over,
-  });
-  function scanned(controls: unknown[], url = "https://careers.example.com/apply") {
-    const click = vi.fn(async () => {});
-    const page = {
-      url: () => url,
-      evaluate: async (fn: { name: string }) => {
-        if (fn.name === "scanPage") return { fields: [], controls, errors: [], cookieBanner: false, reviewPage: true, iframes: [], password: false, captcha: false };
-        if (fn.name === "inspectTarget") {
-          return { found: true, tag: "button", type: "submit", text: "Submit application", inLink: false, buttonType: "", combo: false, option: false, toggle: false, editable: false, pressed: false, value: "" };
-        }
-        return undefined;
-      },
-      locator: () => ({ click }) as unknown as LocatorLike,
-    } as unknown as PageLike;
-    return { page, click };
-  }
-
-  it("clicks the single visible submit control", async () => {
-    const f = scanned([control({}), control({ aid: "g2", text: "Back", type: "button" })]);
-    await (await new GenericSubmitActor(f.page).locate()).press();
-    expect(f.click).toHaveBeenCalledTimes(1);
+    ["many", [{}, { form: 2 }]],
+    ["disabled", [{ disabled: true }]],
+  ])("refuses with why=%s", async (why, buttons) => {
+    const f = scanned(() => buttons);
+    await expect(new Actor(f.page).locate()).rejects.toMatchObject({ code: "REFUSED", why });
+    expect(f.click).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["none", [control({ text: "Sign up" })]],
-    ["two", [control({}), control({ aid: "g2", text: "Apply" })]],
-    ["only in the header", [control({ region: "chrome" })]],
-    ["a link", [control({ role: "link", href: "https://x.example.com" })]],
-  ])("refuses %s", async (_case, controls) => {
-    await expect(new GenericSubmitActor(scanned(controls).page).locate()).rejects.toMatchObject({ code: "REFUSED" });
+  it("looks again right before the click", async () => {
+    let gone = false;
+    const f = scanned(() => (gone ? [] : [{}]));
+    const control = await new Actor(f.page).locate();
+    gone = true;
+    await expect(control.press()).rejects.toMatchObject({ code: "REFUSED" });
+    expect(f.click).not.toHaveBeenCalled();
+  });
+
+  it("waits a bounded time for a button that is not there yet", async () => {
+    let reads = 0;
+    const late = scanned(() => (++reads < 3 ? [] : [{}]));
+    await expect(new Actor(late.page).locate({ waitMs: 1000, sleep: async () => {} })).resolves.toBeDefined();
+    let tries = 0;
+    const never = scanned(() => ((tries += 1), []));
+    await expect(new Actor(never.page).locate({ waitMs: 1000, sleep: async () => {} })).rejects.toMatchObject({ why: "none" });
+    expect(tries).toBe(5);
   });
 
   it.each(["https://www.linkedin.com/jobs/1", "https://www.indeed.com/viewjob"])("never on %s", async (url) => {
-    await expect(new GenericSubmitActor(scanned([control({})], url).page).locate()).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(new Actor(scanned(() => [{}], url).page).locate()).rejects.toMatchObject({ code: "REFUSED" });
   });
 });
 

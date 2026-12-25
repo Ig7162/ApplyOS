@@ -3,6 +3,7 @@ import type { EeoAnswers } from "@/domain/eeo-mapping";
 import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
 import type { LearnedAnswer, LearnedHit, LearnedQuestion } from "@/domain/learned-answers";
+import type { MailSecret, MailWant } from "@/domain/verification-mail";
 import type { WorkdayAccountStatus, WorkdayChoice } from "@/domain/workday-account";
 import type { AiSession } from "../ai/session";
 
@@ -68,6 +69,11 @@ export type StepResult =
       submit?: SubmitTarget;
       /** WORKDAY_ACCOUNT only: the tenant the card is about, and where the user's answer goes. */
       workday?: { tenantHost: string; choose(choice: WorkdayChoice): void };
+      /**
+       * The site emailed a code or link: with the verification inbox the worker looks for it while it waits, and hands
+       * it over with `give` before resuming. Memory only: never log it.
+       */
+      mail?: { want: MailWant; pageUrl: string; requestedAt?: number | undefined; give(secret: MailSecret): void };
     };
 
 /**
@@ -206,6 +212,8 @@ export interface FillerContext {
   autoSubmit?: boolean;
   /** A line for the run timeline (a page name or what the agent did; never a value). */
   note?: (label: string) => void;
+  /** The user's verification inbox is connected and on (processors/mail-verification.ts). */
+  mailbox?: boolean;
   /** Absent = no vault key: Workday sign-in walls are the user's. */
   workday?: WorkdayVault;
 }

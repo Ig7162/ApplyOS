@@ -3,7 +3,7 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resumeDataSchema } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
-import { GenericSubmitActor } from "../generic/actions";
+import { GenericSubmitActor } from "../submit-actors";
 import { createGenericFiller } from "../generic-filler";
 import type { FillerContext, PageLike, StepResult } from "../types";
 import { WorkdayActor } from "./actor";

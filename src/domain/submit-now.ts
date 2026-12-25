@@ -5,6 +5,8 @@ import { z } from "zod";
 export const CAN_SUBMIT_KEY = "submitNow";
 /** Set on the note the worker writes after a tap that did not end in a confirmed submission. */
 export const SUBMIT_NOTE_KEY = "userSubmit";
+/** Set on the handoff event (or a later note) when there is no single button to press: a NoButtonWhy, or "ok" again. */
+export const SUBMIT_BUTTON_KEY = "submitButton";
 
 export const submitNoteSchema = z.object({
   /** The signal's `at`, so the page knows which tap this answers. */

@@ -1367,3 +1367,30 @@ export const failureSnapshots = pgTable(
   },
   (t) => [index("failure_snapshots_created_idx").on(t.createdAt)],
 );
+
+/**
+ * Verification inbox (domain/verification-mail.ts): the user's own Gmail, one per user. No message, sender, subject,
+ * code or link is ever stored.
+ */
+export const mailConnections = pgTable(
+  "mail_connections",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    address: text("address").notNull(),
+    /** AES-256-GCM under VAULT_ENCRYPTION_KEY, bound to the user (lib/mail-crypto.ts). Never the app password itself. */
+    password: jsonb("password_envelope").$type<VaultEnvelope>().notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    status: text("status").$type<"UNTESTED" | "OK" | "AUTH_FAILED" | "ERROR">().notNull().default("UNTESTED"),
+    lastCheckedAt: tstz("last_checked_at"),
+    lastUsedAt: tstz("last_used_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("mail_connections_user_uq").on(t.userId),
+    check("mail_connections_status_valid", sql`${t.status} in ('UNTESTED','OK','AUTH_FAILED','ERROR')`),
+  ],
+);
