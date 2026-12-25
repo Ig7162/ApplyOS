@@ -1174,6 +1174,8 @@ const RULES: Rule[] = [
       // specific country: the user applies to US roles (job criteria), so the US answer applies.
       const genericCountry = /\b(the|this) country\b/.test(n) && !/\b(canada|uk|united kingdom|india|germany|ireland|france|japan|australia|mexico|brazil|singapore)\b/.test(n);
       if (namesCountry && !US_RE.test(n) && !genericCountry) return undefined;
+      // "Eligible to begin immediately": someone who needs sponsorship, or has not said, answers it themselves.
+      if (/\bimmediately\b/.test(n) && a.authorizedToWorkInUS === true && a.requiresSponsorship !== false) return undefined;
       return yesNo(a.authorizedToWorkInUS);
     },
   },
@@ -1348,6 +1350,8 @@ function screeningAnswer(q: ScreeningQuestion, label: string, a: CandidateAnswer
       if (q.residency && (!a.country || countriesNamed(a.country).concat(findCountry(a.country) ?? []).every((c) => q.countries.includes(c)))) return undefined;
       return YES_NO(false);
     }
+    case "laterResidency":
+      return a.residencyAfterCitizenship === undefined ? undefined : YES_NO(a.residencyAfterCitizenship);
     case "heldH1B":
       return a.heldH1B === undefined || (q.current && a.heldH1B) ? undefined : YES_NO(a.heldH1B);
     case "nonCompete":
@@ -1359,7 +1363,9 @@ function screeningAnswer(q: ScreeningQuestion, label: string, a: CandidateAnswer
       const wanted = companyKey(q.company);
       const compact = normalizeLabel(label).replace(/ /g, "");
       // A blank key is a company we cannot name: it may be this one.
-      const maybe = [...a.appliedCompanyKeys].some((k) => k === "" || k.startsWith(wanted) || wanted.startsWith(k) || (k.length > 3 && compact.includes(k)));
+      // Another company named (a parent, say): an earlier application to the employer itself may count as well.
+      const names = [wanted, a.employerName ? companyKey(a.employerName) : ""].filter(Boolean);
+      const maybe = [...a.appliedCompanyKeys].some((k) => k === "" || names.some((w) => k.startsWith(w) || w.startsWith(k)) || (k.length > 3 && compact.includes(k)));
       return wanted === "" || maybe ? undefined : YES_NO(false);
     }
     default:
@@ -1384,7 +1390,9 @@ function mapSavedScreening(
     if (f.kind === "checkbox") return a.futureOpportunities ? { kind: "VALUE", value: true } : left;
   }
   const options = f.options ?? [];
-  if (q.topic === "citizenshipCountry") {
+  if (q.topic === "citizenshipCountry" || q.topic === "latestStatusCountry") {
+    // "Whichever was obtained last" is the citizenship only when no residency followed it.
+    if (q.topic === "latestStatusCountry" && (a.residencyAfterCitizenship !== false || a.citizenshipCountries?.length !== 1)) return left;
     const mine = a.citizenshipCountries ?? [];
     if (mine.length === 0) return left;
     if (f.kind === "checkboxes" || f.multi) {

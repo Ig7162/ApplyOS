@@ -8,9 +8,13 @@ import { getRunTimeline } from "@/db/run-timeline";
 import { runStepEventSchema, runStepsChannel } from "@/domain/run-timeline";
 import { getLatestTailored, getTailoringState, insertDraft, updateTailored } from "@/db/tailored-resumes";
 import { reportEntry } from "@/domain/fill-report";
-import { applicationEvents, applications, candidateProfiles } from "@/db/schema";
+import { applicationEvents, applications, candidateProfiles, submissions } from "@/db/schema";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { getOwnedLiveSummary } from "@/db/application-queries";
+import { retryApplication } from "@/db/applications";
+import { loadPrepared } from "@/db/prepared";
+import { listLearnedAnswers } from "@/db/learned-answers";
+import { HandoffCapError } from "../automation/form-not-found";
 import { sendRunSignal } from "@/queue/enqueue";
 import { transitionApplication } from "@/db/application-transitions";
 import { encryptEeo, parseEeoKey } from "@/lib/eeo-crypto";
@@ -457,7 +461,7 @@ describe("AI step wiring", () => {
       matches: () => true,
       run: async function* (c: FillerContext) {
         gotAi = c.ai === session;
-        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", detail: "AI drafted 1 answer: Why us?", isResolved: neverResolved };
+        yield { kind: "NEEDS_HUMAN", reason: "CAPTCHA", detail: "AI drafted 1 answer: Why us?", isResolved: neverResolved };
         yield { kind: "SUBMITTED" };
       },
     };
@@ -488,7 +492,7 @@ describe("run report", () => {
       matches: () => true,
       run: async function* (c: FillerContext) {
         c.report?.(entry("first"));
-        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: neverResolved };
+        yield { kind: "NEEDS_HUMAN", reason: "CAPTCHA", isResolved: neverResolved };
         c.report?.(entry("second"));
         yield { kind: "SUBMITTED" };
       },
@@ -698,7 +702,7 @@ describe("resume swap during a human wait", () => {
     await updateTailored(db, { userId: user.id, applicationId: app.id, id: row.id, content, lint, fileKey, status: "APPROVED" });
     const replaceResume = vi.fn(async () => ({ status: "REPLACED" as const, label: "Resume" }));
     const filler = scripted([
-      { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: neverResolved, replaceResume },
+      { kind: "NEEDS_HUMAN", reason: "CAPTCHA", isResolved: neverResolved, replaceResume },
       { kind: "SUBMITTED" },
     ]);
     const deps = { ...makeDeps(filler, makeDocker().docker), loadResume: async () => ({ name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("x") }) };
@@ -781,7 +785,7 @@ describe("run timeline", () => {
       c.log?.("greenhouse.fields_found", { count: 2 });
       c.report?.(reportEntry({ label: "First name", kind: "text", required: true, outcome: "FILLED", source: "profile", value: "Zanzibar" }));
       c.report?.(reportEntry({ label: "Resume", kind: "file", required: true, outcome: "FILLED", source: "profile", value: "zanzibar.pdf" }));
-      yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: neverResolved };
+      yield { kind: "NEEDS_HUMAN", reason: "UNKNOWN_FIELD", isResolved: neverResolved };
       yield { kind: "SUBMITTED" };
     },
   });
@@ -827,5 +831,122 @@ describe("run timeline", () => {
     expect(put).toHaveBeenCalledTimes(1);
     const steps = (await getRunTimeline(db, app.userId, app.id))!.steps;
     expect(steps.find((s) => s.kind === "WAITING_FOR_YOU")?.snapshotKey).toBe(`runs/${app.userId}/${app.id}/0-1.jpg`);
+  });
+});
+
+describe("a finished form is never lost", () => {
+  const keyring = { current: parseEeoKey("b".repeat(64)), previous: [] };
+  const resume = (id: string, userId: string, attempt = 0) =>
+    sendRunSignal(redis, id, { kind: "RESUME", attempt, actor: "USER", userId, at: new Date().toISOString() });
+  const events = (id: string) => db.select().from(applicationEvents).where(eq(applicationEvents.applicationId, id)).orderBy(applicationEvents.createdAt);
+
+  it("ten 'done' taps at the final review with no confirmation: the same wait, one note, nothing fails", async () => {
+    const { app, user } = await seedApplication(db);
+    let shown = false;
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run() {
+        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: async () => shown };
+        yield { kind: "SUBMITTED" };
+      },
+      recheck: async () => [{ label: "Why us", kind: "textarea", required: true, filled: false, eeo: false }],
+    };
+    const running = processApplicationRun(job(app.id), "t", { ...makeDeps(filler, makeDocker().docker), recheckIntervalMs: 60_000 });
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    for (let i = 0; i < 10; i++) await resume(app.id, user.id);
+    await vi.waitFor(async () => expect((await getOwnedLiveSummary(db, user.id, app.id))?.humanActionDetail).toMatch(/^Not submitted yet\..*Why us/), { timeout: 8000 });
+    await new Promise((r) => setTimeout(r, 2500));
+    expect((await finalState(app.id)).status).toBe("AWAITING_HUMAN");
+    expect((await events(app.id)).map((e) => `${e.fromStatus}>${e.toStatus}`)).toEqual(["QUEUED>RUNNING", "RUNNING>AWAITING_HUMAN", "AWAITING_HUMAN>AWAITING_HUMAN"]);
+    shown = true;
+    await running;
+    expect((await finalState(app.id)).status).toBe("SUBMITTED");
+  });
+
+  /** Waits at a question, lets the user type, then ends however `after` says. */
+  async function typedThen(after: "throws" | "cancelled") {
+    const { app, user } = await seedApplication(db);
+    let typed = false;
+    let looks = 0;
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run(c: FillerContext) {
+        c.report?.(reportEntry({ label: "Favorite color", kind: "text", required: true, outcome: "NEEDS_YOU", source: "none" }));
+        yield { kind: "NEEDS_HUMAN", reason: "UNKNOWN_FIELD", isResolved: neverResolved };
+        throw new Error("boom");
+      },
+      recheck: async () => {
+        looks++;
+        return [{ label: "Favorite color", kind: "text", required: true, filled: typed, eeo: false, ...(typed ? { value: "Teal" } : {}) }];
+      },
+    };
+    const deps = { ...makeDeps(filler, makeDocker().docker), eeoKeyring: () => keyring, recheckIntervalMs: 50 };
+    const running = processApplicationRun(job(app.id), "t", deps);
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    // The empty form is read once before the user types into it.
+    await vi.waitFor(() => expect(looks).toBeGreaterThan(1), { timeout: 8000 });
+    typed = true;
+    await vi.waitFor(async () => expect((await loadPrepared(db, user.id, app.id, keyring))?.answers).toHaveLength(1), { timeout: 8000 });
+    if (after === "throws") await resume(app.id, user.id);
+    else await sendRunSignal(redis, app.id, { kind: "CANCEL", attempt: 0, actor: "USER", userId: user.id, at: new Date().toISOString() });
+    await running;
+    return { app, user };
+  }
+
+  it("an error after the user worked on the form parks it with their answers", async () => {
+    const { app, user } = await typedThen("throws");
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED" });
+    expect((await loadPrepared(db, user.id, app.id, keyring))?.answers).toMatchObject([{ labelKey: "favorite color", values: ["Teal"] }]);
+    expect((await listLearnedAnswers(db, user.id)).map((a) => a.values)).toEqual([["Teal"]]);
+  });
+
+  it("with Submit on record an error is still SUBMIT_UNKNOWN, never prepared", async () => {
+    const { app, user } = await seedApplication(db);
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run(c: FillerContext) {
+        c.report?.(reportEntry({ label: "Name", kind: "text", required: true, outcome: "FILLED", source: "profile", value: "Z" }));
+        await db.insert(submissions).values({ userId: user.id, applicationId: app.id, attempt: 0, auto: false, beforeKey: "k", gateSnapshot: { reasons: [], labels: [] } });
+        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: neverResolved };
+        throw new Error("boom");
+      },
+    };
+    const running = processApplicationRun(job(app.id), "t", { ...makeDeps(filler, makeDocker().docker), eeoKeyring: () => keyring });
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    await sendRunSignal(redis, app.id, { kind: "CANCEL", attempt: 0, actor: "USER", userId: user.id, at: new Date().toISOString() });
+    await running;
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "SUBMIT_UNKNOWN" });
+    expect(await loadPrepared(db, user.id, app.id, keyring)).toBeNull();
+  });
+
+  it("a filler that gives up on a filled form leaves it prepared", async () => {
+    const { app, user } = await seedApplication(db);
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run(c: FillerContext) {
+        c.report?.(reportEntry({ label: "Favorite color", kind: "text", required: true, outcome: "FILLED", source: "profile", value: "Teal" }));
+        yield* [] as StepResult[];
+        throw new HandoffCapError("too many handoffs");
+      },
+    };
+    await processApplicationRun(job(app.id), "t", { ...makeDeps(filler, makeDocker().docker), eeoKeyring: () => keyring });
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED" });
+    expect((await loadPrepared(db, user.id, app.id, keyring))?.answers).toMatchObject([{ values: ["Teal"] }]);
+  });
+
+  it("a retry after a failed or cancelled attempt is given the answers again", async () => {
+    const { app, user } = await typedThen("cancelled");
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "CANCELLED" });
+    const next = await retryApplication(db, user.id, app.id);
+    let replayed: unknown;
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run(c: FillerContext) {
+        replayed = c.prepared?.({ label: "Favorite color", kind: "text" })?.value;
+        yield { kind: "SUBMITTED" };
+      },
+    };
+    await processApplicationRun(job(app.id, next!.attemptCount), "t", { ...makeDeps(filler, makeDocker().docker), eeoKeyring: () => keyring });
+    expect(replayed).toBe("Teal");
   });
 });

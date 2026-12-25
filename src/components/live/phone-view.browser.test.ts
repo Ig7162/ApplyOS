@@ -24,6 +24,7 @@ const STUBS: Record<string, string> = {
     export const getLiveStatusAction = async () => status();
     export const issueViewerTokenAction = async (id, scope) => { window.__tokens.push(scope); return { ok: true, url: "wss://gateway.example.test/live/a", token: "t", scope }; };
     export const sendRunSignalAction = async (id, kind) => { window.__signals.push(kind); return { ok: true }; };`,
+  "@/app/applications/[id]/ready/actions": `export const submitNowAction = async () => ({ ok: true, at: "t" }); export const submitProgressAction = async () => null;`,
   "@/app/applications/[id]/live/focus-actions": `
     export const focusFieldAction = async (id, label) => { window.__focused.push(label); return { ok: true, at: label }; };
     export const getFocusResultAction = async (id, at) => at === "Graduation date"

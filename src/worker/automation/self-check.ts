@@ -7,6 +7,7 @@ import { sameValue } from "@/domain/field-format";
 import { normalizeOptionText } from "@/domain/form-field-mapping";
 import { ActionError } from "./greenhouse/actions";
 import { withValues, type LocatedField } from "./recheck";
+import type { Eyes, Looked } from "./eyes/eyes";
 import type { AutomationLog, PageLike } from "./types";
 
 export interface Written {
@@ -61,20 +62,27 @@ export async function selfCheck(
     /** Read-only. A key that is missing has left the page, which is not a lost answer. */
     read(): Promise<ReadonlyMap<string, Shown>>;
     refill(key: string): Promise<void>;
+    /** How those the DOM says are fine look (eyes/eyes.ts). Only `hard` can take a field back. */
+    look?(items: readonly Written[], again: boolean): Promise<Looked>;
+    /** Keys that stay filled but do not look right: flagged for the user to check. */
+    doubt?(keys: readonly string[]): void;
   },
   signal: AbortSignal,
 ): Promise<SelfCheckResult> {
   if (written.length === 0) return { checked: 0, refilled: 0, lost: [] };
-  const wrong = async (items: readonly Written[]) => {
+  const inspect = async (items: readonly Written[], again: boolean) => {
     signal.throwIfAborted();
     const now = await page.read();
-    return items.filter((w) => {
+    const failed = (w: Written) => {
       const shown = now.get(w.key);
       return shown !== undefined && !holds(w, shown);
-    });
+    };
+    const seen = page.look ? await page.look(items.filter((w) => now.has(w.key) && !failed(w)), again) : null;
+    return { failed: items.filter((w) => failed(w) || seen?.hard.has(w.key)), seen };
   };
-  const first = await wrong(written);
-  for (const w of first) {
+  const first = await inspect(written, false);
+  const retry = written.filter((w) => first.failed.includes(w) || first.seen?.refill.has(w.key));
+  for (const w of retry) {
     signal.throwIfAborted();
     try {
       await page.refill(w.key);
@@ -83,8 +91,12 @@ export async function selfCheck(
       if (!(e instanceof ActionError)) throw e;
     }
   }
-  const lost = first.length > 0 ? (await wrong(first)).map((w) => w.key) : [];
-  return { checked: written.length, refilled: first.length - lost.length, lost };
+  const second = retry.length > 0 ? await inspect(retry, true) : null;
+  const lost = second ? second.failed.map((w) => w.key) : [];
+  // Odd-looking but holding its answer: what was not written again keeps the first verdict.
+  const doubtful = [...[...(first.seen?.soft ?? [])].filter((k) => !retry.some((w) => w.key === k)), ...(second?.seen?.soft ?? [])].filter((k) => !lost.includes(k));
+  if (doubtful.length > 0) page.doubt?.(doubtful);
+  return { checked: written.length, refilled: retry.length - lost.length, lost };
 }
 
 /** One write of an adapter's run: what to look for afterwards, and how to write it once more. */
@@ -99,7 +111,7 @@ export interface Redo {
  */
 export async function finalCheck(
   redo: ReadonlyMap<string, Redo>,
-  opts: { page: PageLike; read(): Promise<ReadonlyArray<LocatedField & { key: string }>>; signal: AbortSignal; log: AutomationLog },
+  opts: { page: PageLike; read(): Promise<ReadonlyArray<LocatedField & { key: string }>>; signal: AbortSignal; log: AutomationLog; eyes?: Eyes | undefined },
 ): Promise<string[]> {
   if (redo.size === 0) return [];
   let fields: ReadonlyArray<LocatedField & { key: string }> = [];
@@ -118,7 +130,20 @@ export async function finalCheck(
   let used = false;
   const result = await selfCheck(
     written,
-    { read: async () => (used ? read() : ((used = true), first)), refill: async (key) => redo.get(key)?.write() },
+    {
+      read: async () => (used ? read() : ((used = true), first)),
+      refill: async (key) => redo.get(key)?.write(),
+      ...(opts.eyes
+        ? {
+            look: (items: readonly Written[], again: boolean) =>
+              opts.eyes!.check(items.flatMap((w) => {
+                const field = fields.find((f) => f.key === w.key);
+                return field ? [{ ...w, selector: field.selector, label: field.label }] : [];
+              }), again),
+            doubt: (keys: readonly string[]) => opts.eyes!.doubt(fields.flatMap((f) => (keys.includes(f.key) ? [f.label] : []))),
+          }
+        : {}),
+    },
     opts.signal,
   );
   opts.log("agent.selfcheck", { checked: result.checked, refilled: result.refilled, reformatted: 0 });

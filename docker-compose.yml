@@ -185,6 +185,7 @@ services:
       # AI step (optional). No key and no OLLAMA_MODEL = off. Empty values fall back to the defaults in src/worker/env.ts.
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      VISION_HELP: ${VISION_HELP:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-}

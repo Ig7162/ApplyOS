@@ -84,6 +84,13 @@ export function hasValidationErrors(): boolean {
   });
 }
 
+/** For the "not submitted yet" note: true only when the page positively shows an error. */
+export async function showsErrors(page: PageLike): Promise<boolean> {
+  await page.evaluate(installNameShim, undefined);
+  await page.evaluate(installDom, undefined);
+  return (await page.evaluate(hasValidationErrors, undefined)) === true;
+}
+
 async function validationErrors(page: PageLike): Promise<boolean> {
   await page.evaluate(installNameShim, undefined);
   await page.evaluate(installDom, undefined);

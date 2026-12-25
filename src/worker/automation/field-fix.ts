@@ -37,6 +37,7 @@ export async function* withFieldFix(
 }
 
 const holds = (request: FieldFixRequest, field: RecheckField): boolean => {
+  if (request.consent !== undefined) return field.filled;
   if (!field.filled || field.value === undefined) return false;
   const got = typeof field.value === "string" ? [field.value] : [...field.value];
   const [held = "", wanted = ""] = [got[0], request.values[0]].map((v) => v?.replace(/\r\n/g, "\n").trim());
@@ -58,6 +59,8 @@ export async function fixField(
     const matches = (await page.targets()).filter((t) => reportLabelKey(t.label) === request.label);
     const [target] = matches;
     if (matches.length !== 1 || !target || target.eeo || target.kind !== request.kind) return false;
+    // A lone box is only ever ticked as the user's consent, and only when the whole wording is still the same.
+    if (request.kind === "checkbox" && (request.consent === undefined || target.label.replace(/\s+/g, " ").trim() !== request.consent)) return false;
     // Nothing is ever unticked or removed, so an answer in a many-valued field cannot be replaced.
     if (request.replace && (target.multi || target.kind === "checkboxes")) return false;
     await target.write(request.values);
@@ -104,6 +107,9 @@ export function actorWrite(actor: GuardedActor, f: ActorField): (values: string[
       }
       case "radio":
         return actor.checkRadio(boxFor(first));
+      case "checkbox":
+        // Only reached for a consent the user tapped (checked in fixField).
+        return actor.checkBox(f.selector);
       case "checkboxes": {
         // Every box is found before the first is ticked.
         for (const selector of values.map(boxFor)) await actor.checkBox(selector);

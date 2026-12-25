@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
+import { PhoneAsk } from "@/components/ask/phone-ask";
 import { notFound } from "next/navigation";
 import { XrayQueuedNote } from "@/components/xray/notices";
 import { z } from "zod";
@@ -133,6 +134,10 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
 
   return (
     <main className={`${pageClass} max-w-[76rem]! max-sm:pb-28`}>
+      <PhoneAsk applicationId={app.id} needsUser={needsNow} />
+      {needsNow ? (
+        <Link href={`/applications/${app.id}/ask`} className="tap mb-2 inline-flex min-h-11 items-center text-sm text-link underline">Answer one question at a time</Link>
+      ) : null}
       {app.status === "QUEUED" ? <XrayQueuedNote userId={userId} applicationId={app.id} /> : null}
       {clearanceAsked ? <p role="alert" className="mb-3 rounded-lg bg-warn p-3 text-sm text-warn-ink">{CLEARANCE_WARNING}.</p> : null}
       <RunStepsProvider

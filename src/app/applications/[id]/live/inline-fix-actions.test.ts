@@ -9,7 +9,7 @@ import { reportEntry } from "@/domain/fill-report";
 import { findPrepared } from "@/domain/prepared";
 import { parseEeoKey } from "@/lib/eeo-crypto";
 import { createTestDb, seedApplication } from "@/test/pglite";
-import { submitInlineFixAction } from "./inline-fix-actions";
+import { submitInlineFixAction, tickConsentAction } from "./inline-fix-actions";
 
 const keyring = { current: parseEeoKey("c".repeat(64)), previous: [] };
 const state = vi.hoisted(() => ({ userId: "", db: undefined as unknown, inputAt: null as string | null, sent: [] as unknown[] }));
@@ -108,5 +108,36 @@ describe("submitInlineFixAction", () => {
       }
     }
     expect(state.sent).toHaveLength(1);
+  });
+});
+
+describe("tickConsentAction", () => {
+  const WORDING = "I have read the Privacy Notice and agree to it.";
+  const ARBITRATION = "I agree to the arbitration agreement";
+
+  async function seedBox(status: "AWAITING_HUMAN" | "PREPARED") {
+    const s = await seed(status);
+    const box = (label: string) => reportEntry({ label, kind: "checkbox", required: true, outcome: "NEEDS_YOU", source: "none" });
+    await saveRunReport(t.db, { ...s, entries: [box(WORDING), box(ARBITRATION)] }, keyring);
+    return s;
+  }
+
+  it("signals one tick for the exact wording shown, and nothing is learned", async () => {
+    const s = await seedBox("AWAITING_HUMAN");
+    expect(await tickConsentAction(s.applicationId, WORDING, WORDING)).toMatchObject({ ok: true, saved: false });
+    expect(state.sent).toMatchObject([{ kind: "FILL_FIELD", label: WORDING, fieldKind: "checkbox", values: ["I agree"], userId: s.userId }]);
+    expect(await listLearnedAnswers(t.db, s.userId)).toEqual([]);
+  });
+
+  it("refuses other wording, arbitration, the inline-fix door, another user and a prepared application", async () => {
+    const s = await seedBox("AWAITING_HUMAN");
+    expect((await tickConsentAction(s.applicationId, WORDING, `${WORDING} And marketing.`)).ok).toBe(false);
+    expect((await tickConsentAction(s.applicationId, ARBITRATION, ARBITRATION)).ok).toBe(false);
+    expect((await submitInlineFixAction(s.applicationId, WORDING, ["I agree"])).ok).toBe(false);
+    const prepared = await seedBox("PREPARED");
+    expect((await tickConsentAction(prepared.applicationId, WORDING, WORDING)).ok).toBe(false);
+    state.userId = (await seed("AWAITING_HUMAN")).userId;
+    expect((await tickConsentAction(s.applicationId, WORDING, WORDING)).ok).toBe(false);
+    expect(state.sent).toEqual([]);
   });
 });

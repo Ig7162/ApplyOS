@@ -13,6 +13,8 @@ import {
   sendRunSignalAction,
   type LiveStatus,
 } from "@/app/applications/[id]/live/actions";
+import { submitNowAction, submitProgressAction } from "@/app/applications/[id]/ready/actions";
+import { FIELD_KEY } from "@/components/ask/field-key";
 import { LiveScreen } from "@/components/live/live-screen";
 import { PasteText } from "@/components/live/paste-text";
 import { dockButton, PhoneDock, type DockAction } from "@/components/live/phone-dock";
@@ -28,7 +30,7 @@ import { buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { menuItemClass, RowMenu } from "@/components/ui/row-menu";
 import { TabSection, Tabs } from "@/components/ui/tabs";
-import { canDisconnect, cancelButton, dropConnection, handoffLine, leadAction } from "@/lib/live-controls";
+import { canDisconnect, cancelButton, dropConnection, handoffLine, leadAction, NOT_SUBMITTED } from "@/lib/live-controls";
 import { isLiveStatus, reconnectDelayMs, shouldAutoConnect, type LiveConn } from "@/lib/live-reconnect";
 import { connectionPill, INITIAL_VIEW, viewReducer, zoomSettings } from "@/lib/live-view-state";
 
@@ -68,6 +70,12 @@ function FieldProgress() {
   if (!counts || counts.total === 0) return null;
   return <span>{Math.min(counts.total, counts.filled + counts.ai + (counts.you ?? 0))}/{counts.total} fields</span>;
 }
+
+const CHECKING = "Checking for the confirmation\u2026";
+const PRESS_THERE = "Press Submit on the page. ApplyOS checks for the confirmation by itself.";
+/** How long a confirmation is looked for before saying there is none yet, and before giving up on a Submit tap. */
+const CHECK_MS = 8000;
+const SUBMIT_GIVE_UP_MS = 90_000;
 
 const EXHAUSTED = "Could not reach the live view. Click Reconnect to try again.";
 const UNEXPECTED_CLOSE = "Connection closed by the server (the run may have changed state).";
@@ -111,6 +119,9 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   const [busy, setBusy] = useState(false);
   const [autoPending, setAutoPending] = useState(false);
   const [cancelSent, setCancelSent] = useState(false);
+  /** A Submit tap made here, until the worker answers. `since` is null while it is being sent. */
+  const [submitting, setSubmitting] = useState<{ since: string | null } | null>(null);
+  const [submitResult, setSubmitResult] = useState<string | null>(null);
   const [view, dispatch] = useReducer(viewReducer, INITIAL_VIEW);
   const [wasConnected, setWasConnected] = useState(false);
   const touch = useTouchScreen();
@@ -122,6 +133,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   const typingInput = useRef<HTMLInputElement>(null);
   /** Opened by a tap while the run waits: go to the first field once the picture is there. */
   const wantFocus = useRef(false);
+  /** The field asked for on the question screen (components/ask). */
+  const askedField = useRef<string | null>(null);
   const [goal, setGoal] = useState<StageGoal | null>(null);
   const goalSeq = useRef(0);
 
@@ -388,8 +401,60 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
     const r = await sendRunSignalAction(applicationId, "RESUME");
     if (!mounted.current) return;
     setBusy(false);
-    setMessage(r.ok ? "Resume sent." : (r.error ?? "Failed."));
+    const final = status.humanActionReason === "FINAL_REVIEW";
+    setMessage(r.ok ? (final ? CHECKING : "Resume sent.") : (r.error ?? "Failed."));
+    if (r.ok && final) {
+      setTimeout(() => {
+        if (mounted.current && statusRef.current === "AWAITING_HUMAN") {
+          setMessage((m) => (m === CHECKING ? `${NOT_SUBMITTED} Press the site's own Submit button, or tap Submit here.` : m));
+        }
+      }, CHECK_MS);
+    }
   }
+
+  /** Lets go of the browser first, so the worker never presses while the user drives. */
+  async function submitNow() {
+    setSubmitting({ since: null });
+    setSubmitResult(null);
+    dispatch({ type: "exit" });
+    userConnect("VIEW");
+    const r = await submitNowAction(applicationId).catch(() => ({ ok: false as const, error: "Couldn't reach ApplyOS. Try again." }));
+    if (!mounted.current) return;
+    if (r.ok) setSubmitting({ since: r.at });
+    else {
+      setSubmitting(null);
+      setSubmitResult(r.error);
+    }
+  }
+
+  const since = submitting?.since ?? null;
+  useEffect(() => {
+    if (!since) return;
+    const started = Date.now();
+    let done = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      const p = await submitProgressAction(applicationId, since).catch(() => null);
+      if (done) return;
+      if (p?.result || (p && p.status !== "AWAITING_HUMAN") || Date.now() - started > SUBMIT_GIVE_UP_MS) {
+        setSubmitting(null);
+        if (p?.result) {
+          const why = p.reasons?.join("; ") ?? "";
+          setSubmitResult(p.result === "BLOCKED" ? `Not submitted: ${why}` : "Submit was pressed but not confirmed. Check your email first.");
+        } else if (!p || p.status === "AWAITING_HUMAN") {
+          setSubmitResult("No answer yet. Look at the page to see what happened.");
+        }
+        router.refresh();
+      } else {
+        timer = setTimeout(() => void poll(), 2000);
+      }
+    };
+    timer = setTimeout(() => void poll(), 2000);
+    return () => {
+      done = true;
+      clearTimeout(timer);
+    };
+  }, [since, applicationId, router]);
 
   // Deliberately independent of `busy`: cancelling must not wait for, or be blocked by, a connect in progress.
   async function cancelRun() {
@@ -419,7 +484,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   const sendKey = (keysym: number, down?: boolean) => rfb.current?.sendKey(keysym, null, down);
   const sendPointer = (x: number, y: number, mask: number) => rfb.current?._sendMouse(x, y, mask);
   const reason = status.humanActionReason;
-  const lead = leadAction({ reason, controlling, requiredLeft: status.requiredLeft ?? null, inline, submitBlocked: !!status.submitBlocked });
+  const lead = leadAction({ reason, controlling, requiredLeft: status.requiredLeft ?? null, inline, submitBlocked: !!status.submitBlocked, canSubmit: status.canSubmit === true });
   const leadClass = buttonClass(lead.primary ? "primary" : "secondary", "whitespace-nowrap max-sm:flex-1");
   const takeControlOff = busy || conn === "connecting";
 
@@ -453,11 +518,34 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   useEffect(() => {
     if (phoneFull && wantFocus.current && conn === "connected" && needs.length > 0) {
       wantFocus.current = false;
-      steps.first();
+      const field = askedField.current;
+      askedField.current = null;
+      if (field) steps.to(field);
+      else steps.first();
     }
     // `steps` is new on every render; the tap that asked for this is remembered in wantFocus.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phoneFull, conn, needs.length]);
+
+  // "Open live view" on the question screen: on a phone, go full screen at that field.
+  useEffect(() => {
+    if (!touch || !awaiting || demo) return;
+    const t = setTimeout(() => {
+      let field: string | null = null;
+      try {
+        field = window.sessionStorage.getItem(FIELD_KEY);
+        window.sessionStorage.removeItem(FIELD_KEY);
+      } catch {
+        // Storage off: nothing to do.
+      }
+      if (!field) return;
+      askedField.current = field;
+      openFull();
+    }, 0);
+    return () => clearTimeout(t);
+    // Once, when the screen turns out to be a touch one; `openFull` is new on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [touch]);
 
   useEffect(() => {
     if (steps.found) aim(steps.found.rect);
@@ -474,6 +562,12 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   const resumeButton = (className: string) => (
     <button type="button" className={className} disabled={busy} onClick={resume}>I&apos;m done, resume</button>
   );
+  const submitButton = (className: string) => (
+    <button type="button" className={className} disabled={busy || submitting !== null} onClick={() => void submitNow()}>
+      {submitting ? "Finishing up\u2026" : "Submit"}
+    </button>
+  );
+  const submitLine = submitting ? "Finishing up\u2026" : submitResult;
   const others = [
     { id: "control", show: awaiting && !controlling && lead.action !== "control", node: takeControl },
     { id: "resume", show: awaiting && lead.action !== "resume", node: resumeButton },
@@ -494,7 +588,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   ) : (
     <Badge variant={badgeVariantFor(status.status as BadgeStatus)}>{STATUS_LABEL[status.status] ?? status.status}</Badge>
   );
-  const note = message ? <p role="status" className="text-sm text-muted">{message}</p> : null;
+  const said = submitLine ?? message;
+  const note = said ? <p role="status" className="text-sm text-muted">{said}</p> : null;
 
   const stepper = needs.length > 0 && conn === "connected";
   const stepLine = stepper ? (
@@ -514,6 +609,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
     { label: "Fit width", run: () => aim("width") },
     { label: "Whole screen", run: () => aim("screen") },
     ...(steps.found && awaiting ? [{ label: "Go to the field again", run: steps.current }] : []),
+    ...(controlling && reason === "FINAL_REVIEW" ? [{ label: "I'm done, resume", run: () => void resume() }] : []),
     ...(canDisconnect(conn, autoPending) ? [{ label: "Disconnect", run: userDisconnect }] : [{ label: "Watch", run: () => userConnect("VIEW") }]),
   ];
   const dock =
@@ -525,7 +621,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
     ) : (
       <>
         {stepLine}
-        {message ? <p role="status" className="text-xs text-muted">{message}</p> : null}
+        {said ? <p role="status" className="text-xs text-muted">{said}</p> : controlling && lead.action === "press" ? <p className="text-xs text-muted">{PRESS_THERE}</p> : null}
         <PhoneDock more={moreActions} extra={controlling ? <div className="flex flex-wrap gap-2 p-1.5"><PasteText send={sendKey} /></div> : null}>
           {stepper ? (
             <>
@@ -536,7 +632,11 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
           {controlling ? (
             <>
               <button type="button" className={dockButton()} onClick={openTyping}>Keyboard</button>
-              <button type="button" className={dockButton(true)} disabled={busy} onClick={() => { dispatch({ type: "exit" }); void resume(); }}>I&apos;m done</button>
+              {lead.action === "submit-now" ? (
+                submitButton(dockButton(true))
+              ) : lead.action === "press" ? null : (
+                <button type="button" className={dockButton(true)} disabled={busy} onClick={() => { dispatch({ type: "exit" }); void resume(); }}>I&apos;m done</button>
+              )}
             </>
           ) : awaiting ? (
             <button type="button" className={dockButton(true)} disabled={takeControlOff} onClick={() => userConnect("CONTROL")}>Take control</button>
@@ -580,6 +680,10 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
           <div role="group" aria-label="Run actions" className={BAR}>
             {lead.action === "submit" ? (
               <Link href={`/applications/${applicationId}/ready`} className={leadClass}>Review &amp; submit</Link>
+            ) : lead.action === "submit-now" ? (
+              submitButton(leadClass)
+            ) : lead.action === "press" ? (
+              <p className="min-w-0 flex-1 text-sm">{PRESS_THERE}</p>
             ) : lead.action === "resume" ? (
               resumeButton(leadClass)
             ) : lead.action === "control" ? (

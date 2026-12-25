@@ -124,3 +124,54 @@ describe("fields that should not need the user", () => {
     expect(got(f("Major GPA", { kind: "text" }))).toBe("NEEDS_HUMAN");
   });
 });
+
+describe("Twitch form wordings", () => {
+  const LATER = "Since obtaining your most recent citizenship, did you afterwards become a permanent resident in any other country/region?*";
+  const EXPORT = "For the sole purpose of determining export licensing requirements, please provide your country of citizenship or legal permanent residence, whichever was obtained last.*";
+  const FUTURE = "Would you like to be considered for future opportunities at Twitch when you apply?*";
+  const APPLIED = "Have you previously applied to Twitch or any Twitch subsidiary?*";
+  const ELIGIBLE = "If offered employment, would you be legally eligible to begin employment immediately?*";
+  const countries = ["Canada", "Iceland"];
+
+  it("answers later residency only once it is saved", () => {
+    expect(got(f(LATER), { ...answers, residencyAfterCitizenship: false })).toBe("No");
+    expect(got(f(LATER), { ...answers, residencyAfterCitizenship: true })).toBe("Yes");
+    expect(got(f(LATER))).toBe("NEEDS_HUMAN");
+  });
+
+  it("gives the citizenship country for export licensing only when no residency followed", () => {
+    const field = f(EXPORT, { options: countries });
+    expect(got(field, { ...answers, residencyAfterCitizenship: false })).toBe("Iceland");
+    expect(got(field, { ...answers, residencyAfterCitizenship: true })).toBe("NEEDS_HUMAN");
+    expect(got(field)).toBe("NEEDS_HUMAN");
+    expect(got(field, { ...answers, residencyAfterCitizenship: false, citizenshipCountries: ["Iceland", "Canada"] })).toBe("NEEDS_HUMAN");
+  });
+
+  it("answers future opportunities as a list or a combobox from the opt-in", () => {
+    expect(got(f(FUTURE))).toBe("Yes");
+    expect(got(f(FUTURE, { kind: "combobox", options: undefined }))).toBe("Yes");
+    expect(got(f(FUTURE), unset)).toBe("NEEDS_HUMAN");
+  });
+
+  it("checks this user's own applications to the named company and the employer", () => {
+    expect(got(f(APPLIED))).toBe("No");
+    expect(got(f(APPLIED), { ...answers, appliedCompanyKeys: new Set(["twitch"]) })).toBe("NEEDS_HUMAN");
+    expect(got(f("Have you previously applied to Amazon or any Amazon subsidiary?"), { ...answers, employerName: "Twitch", appliedCompanyKeys: new Set(["twitch"]) })).toBe("NEEDS_HUMAN");
+    expect(got(f(APPLIED), unset)).toBe("NEEDS_HUMAN");
+  });
+
+  it("says eligible to begin immediately only with work authorization and no sponsorship", () => {
+    const a = (needs: boolean | undefined) => ({ ...answers, authorizedToWorkInUS: true, requiresSponsorship: needs });
+    expect(got(f(ELIGIBLE), a(false))).toBe("Yes");
+    expect(got(f(ELIGIBLE), a(true))).toBe("NEEDS_HUMAN");
+    expect(got(f(ELIGIBLE), a(undefined))).toBe("NEEDS_HUMAN");
+  });
+
+  it.each([
+    [["Yes, I am open to relocating to the area", "No"], 0],
+    [["I am not open to relocating", "I don't live there but I am willing to relocate"], 1],
+    [["Yes", "No", "I already live in the area"], 0],
+  ])("picks the willing relocation option of %j", (options, want) => {
+    expect(got(f("Are you open to relocation?*", { options }))).toBe(options[want]);
+  });
+});

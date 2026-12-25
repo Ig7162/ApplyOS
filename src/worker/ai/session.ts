@@ -2,7 +2,7 @@ import type { AiContext, ChatMessage, KnownFacts } from "@/domain/ai-answer";
 import { estimateTokens } from "@/domain/ai-pacing";
 import { consumeDailyAiCall } from "@/lib/ai-quota";
 import type { CounterRedis } from "@/lib/generation-quota";
-import { chatCompletion, type ChatErrorCode, type FetchLike } from "./client";
+import { chatCompletion, type ChatErrorCode, type FetchLike, type VisionMessage } from "./client";
 import { Pacer, type Clock } from "./pacer";
 import { providersFor, type AiTask, type ProviderEnv, type ProviderName } from "./providers";
 
@@ -43,6 +43,11 @@ export interface AiSession {
   /** Wordings already linked to a rule's question (the question bank). The same guards apply as to a fresh answer. */
   intents?: IntentMemory;
   ask(task: AiTask, messages: ChatMessage[], maxTokens: number, signal: AbortSignal, options?: AskOptions): Promise<AskResult>;
+  /**
+   * One question about a picture, to a provider that takes images; counted in the same caps. Absent = none configured.
+   * The caller must have masked the image (eyes/eyes.ts).
+   */
+  see?(prompt: string, png: Buffer, maxTokens: number, signal: AbortSignal): Promise<AskResult>;
   /** Tokens per minute of the provider tried first for `task`; undefined = no token budget. Batches are cut to fit it. */
   tokenBudget?(task: AiTask): number | undefined;
   usage(): { calls: number; byProvider: Partial<Record<ProviderName, number>> };
@@ -74,11 +79,47 @@ export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: Cou
       const byProvider: Partial<Record<ProviderName, number>> = {};
 
       const { get, set } = deps.redis;
+      const before = (name: ProviderName, tokens: number, signal: AbortSignal) => async () => {
+        if (calls >= env.AI_MAX_CALLS_PER_RUN) return false;
+        await pacers[name]?.acquire(tokens, signal);
+        let allowed: boolean;
+        try {
+          allowed = await consumeDailyAiCall(deps.redis, userId, name, env.AI_DAILY_CALL_CAP, deps.clock.now());
+        } catch {
+          return false; // fail closed: without the counter the cap cannot be enforced
+        }
+        if (!allowed) return false;
+        calls += 1;
+        byProvider[name] = (byProvider[name] ?? 0) + 1;
+        return true;
+      };
+      // Only Gemini's configured model is known to take images.
+      const eyes = providersFor(env, "WRITE").find((p) => p.name === "gemini");
       return {
         context,
         facts,
         ...(get && set ? { cache: { get: get.bind(deps.redis), set: set.bind(deps.redis) } } : {}),
         usage: () => ({ calls, byProvider: { ...byProvider } }),
+        ...(eyes
+          ? {
+              async see(prompt: string, png: Buffer, maxTokens: number, signal: AbortSignal): Promise<AskResult> {
+                const message: VisionMessage = {
+                  role: "user",
+                  content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:image/png;base64,${png.toString("base64")}` } }],
+                };
+                // About what a small image costs.
+                const tokens = estimateTokens(prompt.length + 4000, maxTokens);
+                const result = await chatCompletion(eyes, { messages: [message], maxTokens }, signal, {
+                  fetch: deps.fetch,
+                  clock: deps.clock,
+                  timeoutMs: deps.timeoutMs ?? 20_000,
+                  maxRetries: 0,
+                  beforeRequest: before(eyes.name, tokens, signal),
+                });
+                return result.ok ? { ok: true, text: result.text, provider: eyes.name } : { ok: false, code: result.code, provider: eyes.name };
+              },
+            }
+          : {}),
         tokenBudget: (task) => (providersFor(env, task)[0]?.name === "groq" ? env.GROQ_TPM : undefined),
         async ask(task, messages, maxTokens, signal, options) {
           const tokens = estimateTokens(messages.reduce((sum, m) => sum + m.content.length, 0), maxTokens);
@@ -107,20 +148,7 @@ export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: Cou
               clock: deps.clock,
               ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
               ...(options?.interactive ? { timeoutMs: options.timeoutMs, maxRetries: isLast ? 1 : 0, maxRetryAfterMs: INTERACTIVE_MAX_WAIT_MS } : {}),
-              beforeRequest: async () => {
-                if (calls >= env.AI_MAX_CALLS_PER_RUN) return false;
-                await pacers[provider.name]?.acquire(tokens, signal);
-                let allowed: boolean;
-                try {
-                  allowed = await consumeDailyAiCall(deps.redis, userId, provider.name, env.AI_DAILY_CALL_CAP, deps.clock.now());
-                } catch {
-                  return false; // fail closed: without the counter the cap cannot be enforced
-                }
-                if (!allowed) return false;
-                calls += 1;
-                byProvider[provider.name] = (byProvider[provider.name] ?? 0) + 1;
-                return true;
-              },
+              beforeRequest: before(provider.name, tokens, signal),
             });
             if (result.ok) return { ok: true, text: result.text, provider: provider.name };
             last = { ok: false, code: result.code, provider: provider.name };

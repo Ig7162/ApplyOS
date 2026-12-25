@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { canDisconnect, cancelButton, dropConnection, handoffLine, type DisconnectRefs, leadAction } from "./live-controls";
+import { canDisconnect, cancelButton, dropConnection, handoffLine, type DisconnectRefs, leadAction, NOT_SUBMITTED } from "./live-controls";
 import { shouldAutoConnect } from "./live-reconnect";
 
 describe("disconnect", () => {
@@ -67,5 +67,23 @@ describe("the lead action of a waiting run", () => {
     expect(leadAction({ ...base, reason: "WORKDAY_ACCOUNT" })).toEqual({ action: "none", primary: false });
     expect(leadAction({ ...base, reason: "UNKNOWN_FIELD", requiredLeft: 2, inline: true })).toEqual({ action: "control", primary: false });
     expect(leadAction({ ...base, reason: "UNKNOWN_FIELD", requiredLeft: 0, inline: true })).toEqual({ action: "resume", primary: true });
+  });
+});
+
+describe("the lead action at the final review while the user holds the browser", () => {
+  const base = { reason: "FINAL_REVIEW", controlling: true, requiredLeft: 0, inline: false };
+
+  it.each([
+    [{ canSubmit: true }, { action: "submit-now", primary: true }],
+    [{ canSubmit: false }, { action: "press", primary: false }],
+    [{}, { action: "press", primary: false }],
+    [{ submitBlocked: true }, { action: "press", primary: false }],
+  ])("never leads with 'done' (%j)", (over, want) => {
+    expect(leadAction({ ...base, ...over })).toEqual(want);
+  });
+
+  it("shows the worker's note of what is missing as it is", () => {
+    const detail = `${NOT_SUBMITTED} Press the site's own Submit button. Still empty: Why us.`;
+    expect(handoffLine({ reason: "FINAL_REVIEW", detail, fallback: "x", requiredLeft: 1 })).toBe(detail);
   });
 });

@@ -1,5 +1,5 @@
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -24,7 +24,16 @@ const SUBMISSION_KEY_RE = /^submissions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-(
 
 const RUN_SNAPSHOT_KEY_RE = /^runs\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-\d\.jpg$/;
 
-export const isValidStorageKey = (key: string): boolean => isValidResumeKey(key) || SUBMISSION_KEY_RE.test(key) || RUN_SNAPSHOT_KEY_RE.test(key);
+/** A picture of one field left to the user (domain/question-crops.ts). */
+const CROP_KEY_RE = /^crops\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-[0-9a-f]{16}\.jpg$/;
+
+export const isValidStorageKey = (key: string): boolean =>
+  isValidResumeKey(key) || SUBMISSION_KEY_RE.test(key) || RUN_SNAPSHOT_KEY_RE.test(key) || CROP_KEY_RE.test(key);
+
+/** Derived from the report label, so the page finds a field's picture without a table. */
+export function newCropKey(userId: string, applicationId: string, attempt: number, label: string): string {
+  return `crops/${userId}/${applicationId}/${attempt}-${createHash("sha256").update(label).digest("hex").slice(0, 16)}.jpg`;
+}
 
 export function newRunSnapshotKey(userId: string, applicationId: string, attempt: number, n: number): string {
   return `runs/${userId}/${applicationId}/${attempt}-${n}.jpg`;
@@ -69,6 +78,23 @@ export class LocalDiskStorage implements ObjectStorage {
 
   async delete(key: string): Promise<void> {
     await rm(this.resolve(key), { force: true });
+  }
+
+  /** Every stored field picture with when it was written: the retention sweep has no table to go by. */
+  async listCrops(): Promise<{ key: string; modifiedAt: Date }[]> {
+    const under = (dir: string) => readdir(path.resolve(this.root, dir)).catch(() => []);
+    const found: { key: string; modifiedAt: Date }[] = [];
+    for (const user of await under("crops")) {
+      for (const app of await under(`crops/${user}`)) {
+        for (const file of await under(`crops/${user}/${app}`)) {
+          const key = `crops/${user}/${app}/${file}`;
+          if (!CROP_KEY_RE.test(key)) continue;
+          const info = await stat(this.resolve(key)).catch(() => null);
+          if (info) found.push({ key, modifiedAt: info.mtime });
+        }
+      }
+    }
+    return found;
   }
 }
 

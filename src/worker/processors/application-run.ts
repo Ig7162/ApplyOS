@@ -36,7 +36,9 @@ import { createPreparedCapture, findPrepared, neededLabels, PREPARED_ID_PREFIX, 
 import { reportLabelKey, type RecheckField } from "@/domain/fill-recheck";
 import type { HumanReason } from "@/domain/application-transition";
 import type { ObjectStorage } from "@/lib/storage";
-import { autoSubmit, checkSubmitButton, userSubmit } from "../automation/auto-submit";
+import { autoSubmit, checkSubmitButton, showsErrors, userSubmit } from "../automation/auto-submit";
+import { HandoffCapError } from "../automation/form-not-found";
+import { NOT_SUBMITTED } from "@/lib/live-controls";
 import { TransitionConflictError, transitionApplication, updateLiveRunnerFields, type Db } from "@/db/application-transitions";
 import { FAILURE_CODES, PREPARED_MESSAGE, type FailureCode } from "@/domain/application-transition";
 import { isLive } from "@/domain/application-status";
@@ -59,6 +61,8 @@ import { asksActiveClearance, requiredEducation } from "@/domain/posting-require
 import { tallyEntries } from "@/domain/run-timeline";
 import { swapResume } from "./resume-swap";
 import { fillFieldForUser } from "./field-fix";
+import { captureQuestionCrops } from "./question-crops";
+import { answerableHere } from "@/domain/ask-flow";
 import { focusFieldForUser } from "./field-focus";
 import { setCoverLetterForUser } from "./cover-letter-set";
 import type { RunCoverLetters } from "./cover-letter";
@@ -138,6 +142,8 @@ export interface RunDeps {
   drain?: DrainController;
   /** Forms are read ahead (worker/xray): a new run waits briefly for the answers. Absent = no waiting. */
   xray?: { keyring: EeoKeyring | null; enqueueLook(applicationId: string): Promise<void> };
+  /** How long a "Submit" tap waits for the user's own input to settle (tests shorten it). */
+  quietWaitMs?: number;
   /** Similar runs go back to back, and the first of a group is a test (domain/batch-runs.ts). */
   batch?: boolean;
 }
@@ -394,7 +400,12 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   /** Whether the user touched the form during the current (or last) wait. */
   let formChanged = false;
   let userActed = false;
+  /** An earlier wait of this run in which the user changed the form. */
+  let changedBefore = false;
+  /** The latest look at the form, for naming what is still empty. */
+  let lastFields: readonly RecheckField[] = [];
   const seeForm = (fields: readonly RecheckField[]) => {
+    lastFields = fields;
     capture.observe(fields);
     const now = JSON.stringify(fields.map((f) => [f.label, f.filled, f.value ?? null]));
     if (formSeen !== undefined && now !== formSeen) {
@@ -408,10 +419,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
    * Saves the filled state so the attempt can end as PREPARED. False (the attempt ends as before) when Submit may have
    * been pressed or nothing could be written.
    */
-  const park = async (page: PageLike, reason: HumanReason, humanTouched: boolean): Promise<boolean> => {
+  const park = async (page: PageLike | undefined, reason: HumanReason, humanTouched: boolean): Promise<boolean> => {
     try {
       if (pressedSubmit || (await getAutoSubmitAttempt(d.db, id)) !== null) return false;
-      if (d.filler.recheck) {
+      // No page: it is gone or in an unknown state, so what was already read is what is kept.
+      if (page && d.filler.recheck) {
         await withTimeout(d.filler.recheck(page, app.jobUrl), RECHECK_TIMEOUT_MS, "form recheck")
           .then(seeForm)
           .catch((e: unknown) => log.debug({ errName: e instanceof Error ? e.name : "unknown" }, "form recheck skipped"));
@@ -430,6 +442,29 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       // Never the error itself: a database error can quote the query parameters.
       log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not park the application");
       return false;
+    }
+  };
+  /**
+   * The user's answers are written as they are read, without parking: a run that then fails, or a worker that dies,
+   * still leaves them for the retry. Never fails the run.
+   */
+  let keptAnswers = "";
+  const keepAnswers = async (reason: HumanReason): Promise<void> => {
+    try {
+      const keyring = readKeyring();
+      if (!keyring) return;
+      const entries = report.entries();
+      const answers = capture.answers(entries);
+      const now = JSON.stringify(answers);
+      if (answers.length === 0 || now === keptAnswers) return;
+      await savePrepared(
+        d.db,
+        { userId: app.userId, applicationId: id, attempt, reason, humanTouched: true, tailoredResumeId: tailoredOnForm, answers, needs: neededLabels(entries), notes: gateNotes },
+        keyring,
+      );
+      keptAnswers = now;
+    } catch (e) {
+      log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not keep the answers");
     }
   };
   const ac = new AbortController();
@@ -500,6 +535,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           if (ac.signal.aborted) return;
           seeForm(fields);
           if (report.recheck(fields)) await report.flush();
+          if (formChanged && waitingFor) await keepAnswers(waitingFor);
         })
         .catch((e: unknown) => log.debug({ errName: e instanceof Error ? e.name : "unknown" }, "form recheck skipped"));
       return last;
@@ -556,6 +592,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   let submittedShot: string | null = null;
   let pageRef: PageLike | undefined;
   let everAwaited = false;
+  /** The latest handoff's reason. */
+  let waitingFor: HumanReason | undefined;
+  /** The run ended by something thrown, not by a result. */
+  let thrown: unknown;
   // A wait the user ended (or may have), as against one the verification inbox ended.
   let userAwaited = false;
   let mailUsed = false;
@@ -572,6 +612,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   let runnerHost = runnerHostName(id);
   let steps: ReturnType<FormFiller["run"]> | undefined;
   let handoffTenant: string | undefined;
+  /** Fields already pictured for the "Just the question" screen. */
+  const croppedLabels = new Set<string>();
   let outcome: { to: "SUBMITTED" } | { to: "FAILED"; code: FailureCode; reason: string } = {
     to: "FAILED", code: "AUTOMATION_ERROR", reason: "Automation ended without a result",
   };
@@ -923,6 +965,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       if (step.code || step.reason === "UNKNOWN_FIELD" || step.reason === "FINAL_REVIEW") {
         await judge(canaryResultAtHandoff({ code: step.code, failedFields: report.entries().filter((e) => e.outcome === "FAILED").length }));
       }
+      waitingFor = step.reason;
       // NEEDS_HUMAN: stop all input, only observe.
       clock.pause();
 
@@ -960,6 +1003,17 @@ export async function processApplicationRun(job: Job, token: string | undefined,
             }
           }
         }
+      }
+
+      // A small picture of each field left to the user, before anything can park or close the page (question-crops.ts).
+      if (d.storage && step.focusField && (step.reason === "UNKNOWN_FIELD" || step.reason === "FINAL_REVIEW")) {
+        await untilAborted(
+          captureQuestionCrops({
+            page, focus: step.focusField, entries: report.entries(), storage: d.storage, userId: app.userId, applicationId: id,
+            attempt, taken: croppedLabels, signal: ac.signal, log,
+          }),
+          ac.signal,
+        );
       }
 
       // The site refuses this browser: nothing here can change that, so it is set aside at once for the user's own.
@@ -1022,6 +1076,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           : {}),
       });
       current = "AWAITING_HUMAN";
+      changedBefore ||= formChanged;
       formChanged = false;
       userActed = false;
       timeline.step("WAITING_FOR_YOU", { label: step.reason, counts: tallyEntries(report.entries()), snapshotKey: handoffShot });
@@ -1029,7 +1084,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       const tellUser = () => notify(
         step.reason === "FINAL_REVIEW" ? readyMessage(pushRef, app.fastLane)
         : isWorkdayFinishDetail(step.detail) ? finishWorkdayMessage(pushRef)
-        : needsYouMessage(pushRef),
+        : needsYouMessage(pushRef, step.reason === "UNKNOWN_FIELD" && answerableHere(report.entries())),
       );
       // With the inbox looking, the phone is only told if it finds nothing.
       if (!mailAsk) tellUser();
@@ -1037,6 +1092,38 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         void pushHandoffGroup({ db: d.db, redis: d.redis, push: d.push, keyring: readKeyring(), userId: app.userId, applicationId: id })
           .catch(() => log.warn("handoff group push failed"));
       }
+
+      // "I'm done" on the page to review with no confirmation there: nothing is handed back. The same wait goes on,
+      // with one note of what is missing (written again only when that changes).
+      let lastNote = "";
+      const onResume = async (): Promise<boolean> => {
+        await untilAborted(rechecks.now(), ac.signal);
+        if (await untilAborted(step.isResolved(page).catch(() => false), ac.signal)) return true;
+        activeAt = Date.now();
+        userAwaited = true;
+        userActed = true;
+        await report.learn();
+        await keepAnswers(step.reason);
+        const empty = d.filler.recheck && lastFields.length > 0
+          ? [...new Set(lastFields.filter((f) => f.required && !f.filled).map((f) => reportLabelKey(f.label)))]
+          : neededLabels(report.entries());
+        const errors = await untilAborted(withTimeout(showsErrors(page), RECHECK_TIMEOUT_MS, "error read"), ac.signal)
+          .catch(() => (ac.signal.throwIfAborted(), false));
+        const message = [
+          NOT_SUBMITTED,
+          step.submit && storage && !noButton ? "Press the site's own Submit button, or tap Submit here." : "Press the site's own Submit button.",
+          empty.length > 0 ? `Still empty: ${empty.slice(0, 10).join("; ")}.` : "",
+          errors ? "The page is showing an error." : "",
+        ].filter(Boolean).join(" ").slice(0, 1500);
+        if (message !== lastNote) {
+          lastNote = message;
+          await d.db
+            .insert(applicationEvents)
+            .values({ applicationId: id, fromStatus: "AWAITING_HUMAN", toStatus: "AWAITING_HUMAN", actor: "WORKER", message, metadata: { notSubmitted: true } })
+            .catch(() => log.warn("could not record the not-submitted note"));
+        }
+        return false;
+      };
 
       const onSwapResume = async (tailoredResumeId: string) => {
         activeAt = Date.now();
@@ -1107,6 +1194,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         const result = await untilAborted(
           submitForUser({
             db: d.db, redis: d.redis, userId: app.userId, applicationId: id, attempt, request, log,
+            ...(d.quietWaitMs !== undefined ? { quietWaitMs: d.quietWaitMs } : {}),
             ...(storage && target
               ? {
                   submit: async () => {
@@ -1177,6 +1265,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
             swapCursor = read.lastId;
             return read;
           },
+          ...(step.reason === "FINAL_REVIEW" ? { onResume } : {}),
           onSwapResume,
           onSetCoverLetter,
           onFillField,
@@ -1247,6 +1336,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     }
   } catch (e) {
     const reason = ac.signal.aborted ? ac.signal.reason : e;
+    thrown = reason;
     if (reason instanceof RunAbort) outcome = { to: "FAILED", code: reason.code, reason: reason.message };
     else outcome = { to: "FAILED", code: "AUTOMATION_ERROR", reason: reason instanceof Error ? reason.message : String(reason) };
     log.warn({ code: (outcome as { code?: string }).code }, "run failed");
@@ -1277,6 +1367,29 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     if (outcome.to === "FAILED" && !pressedSubmit) {
       // An earlier attempt's press counts too; unreadable means "do not retry".
       pressedSubmit = await getAutoSubmitAttempt(d.db, id).then((a) => a !== null, () => true);
+    }
+    // An error never costs the user a form they worked on: it is kept as prepared, unless Submit may have been pressed.
+    if (thrown !== undefined && outcome.to === "FAILED" && outcome.code !== "CANCELLED") {
+      await report.learn();
+      const worked = userAwaited || changedBefore || formChanged || prior?.humanTouched === true;
+      if (worked && waitingFor) await keepAnswers(waitingFor);
+      const filled = report.entries().some((e) => e.outcome === "FILLED" || e.outcome === "AI_FILLED" || e.outcome === "AI_DRAFT");
+      // A network blip before anyone was involved is still just tried again.
+      const retried = classifyRunFailure(outcome.code, outcome.reason).transient && !everAwaited && autoRetries < MAX_AUTO_RETRIES && !ac.signal.aborted;
+      if (
+        !pressedSubmit && !retried && !drainRequeue && outcome.code !== "PREPARED" && outcome.code !== "HUMAN_TIMEOUT" &&
+        ((worked && (filled || prior !== null)) || (thrown instanceof HandoffCapError && filled))
+      ) {
+        const notes = gateNotes;
+        gateNotes = ["ApplyOS hit a problem, so your form was saved"];
+        // Already prepared on an earlier park, and never on a page this time: that row still holds the answers.
+        if (await park(undefined, waitingFor ?? "UNKNOWN_FIELD", worked)) {
+          log.warn({ code: outcome.code }, "run failed; kept as prepared");
+          outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
+        } else {
+          gateNotes = notes;
+        }
+      }
     }
     if (outcome.to === "FAILED") {
       const cls = classifyRunFailure(outcome.code, outcome.reason);

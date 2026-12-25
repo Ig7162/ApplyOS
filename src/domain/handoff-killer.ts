@@ -2,6 +2,7 @@
  * "Handoff killer": the questions that stop runs most often, across every site, so they can be answered once. Pure.
  * Works on labels, kinds, outcomes and option texts of past run reports, never on values.
  */
+import { classifyScreeningQuestion } from "./saved-screening";
 import { homeAddressPart } from "./home-address";
 import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
 import { aiBlockReason, type AiBlockReason, type AiQuestionKind } from "./ai-answer";
@@ -63,7 +64,16 @@ const re = (pattern: RegExp) => (n: string) => pattern.test(n);
 const hint = (field: string, href: string, test: Hint["test"], missing: Hint["missing"]): Hint => ({ field, href, test, missing });
 
 /** First match wins. A hint is only shown while its field is empty. */
+const screening = (topic: string) => (_n: string, label: string) => classifyScreeningQuestion(label)?.topic === topic;
+const ELIGIBILITY = "/setup?g=citizenship";
+
 const HINTS: readonly Hint[] = [
+  hint("Keep me in mind for other roles (a permission)", "/setup/permissions", screening("futureOpportunities"), (a) => a.futureOpportunities === undefined),
+  hint("Applying only through ApplyOS", "/setup?g=applications", screening("previouslyApplied"), (a) => !a.noOutsideApplications),
+  hint("Permanent residency since your citizenship", "/setup?g=residency", screening("laterResidency"), (a) => a.residencyAfterCitizenship === undefined),
+  hint("Countries of citizenship", ELIGIBILITY, screening("latestStatusCountry"), (a) => !a.citizenshipCountries),
+  hint("Permanent residency since your citizenship", "/setup?g=residency", screening("latestStatusCountry"), (a) => a.residencyAfterCitizenship === undefined),
+  hint("Sponsorship", COMMON, re(/\beligible\b.*\bimmediately\b/), (a) => a.authorizedToWorkInUS === true && a.requiresSponsorship === undefined),
   hint("Future sponsorship", COMMON, re(/\bsponsorship\b.*\b(future|at any point|maintain)\b|\bfuture\b.*\bsponsorship\b/), (a) => a.requiresSponsorshipFuture === undefined),
   hint("Sponsorship", COMMON, re(/\bsponsor(ship)?\b|\bvisa\b/), (a) => a.requiresSponsorship === undefined),
   hint("Work authorization", COMMON, re(/\bauthori[sz]ed to work\b|\blegally (eligible|entitled|authori[sz]ed)\b|\beligible to work\b|\bright to work\b/), (a) => a.authorizedToWorkInUS === undefined),
@@ -105,6 +115,7 @@ const PROBE: CandidateAnswers = {
   residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "they/them", previouslyEmployedAtEmployer: false,
   languages: ["English"], willingToRelocate: true, offerDeadline: { hasDeadline: false }, locationPreferences: ["Raleigh"],
   inOfficeOk: "onsite_ok", earliestStartDate: "2027-01-04", salaryMin: 1,
+  futureOpportunities: true, noOutsideApplications: true, appliedCompanyKeys: new Set<string>(), citizenshipCountries: ["United States"], residencyAfterCitizenship: false,
 };
 
 const BLOCK_REASONS: Partial<Record<AiBlockReason, string>> = {

@@ -31,3 +31,8 @@ export function withAgentFallback(adapter: FormFiller, agent: FormFiller): FormF
     },
   };
 }
+
+/** The same kind of handoff came round too often. With something already filled, the run is parked, not failed. */
+export class HandoffCapError extends Error {
+  override name = "HandoffCapError";
+}

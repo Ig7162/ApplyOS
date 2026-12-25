@@ -182,6 +182,7 @@ export function parseProfileForm(fd: FormData): ProfileParseResult {
     autoESign: fd.get("autoESign") === "on",
     usCitizen: triOrNull(str(fd, "usCitizen")),
     citizenshipCountries: parseCountries(fd),
+    residencyAfterCitizenship: triOrNull(str(fd, "residencyAfterCitizenship")),
     heldH1B: triOrNull(str(fd, "heldH1B")),
     nonCompete: triOrNull(str(fd, "nonCompete")),
     futureOpportunities: triOrNull(str(fd, "futureOpportunities")),

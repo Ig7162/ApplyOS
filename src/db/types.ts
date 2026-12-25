@@ -154,6 +154,8 @@ export const commonAnswersSchema = z.object({
   // One-time screening answers, used by rules only (domain/saved-screening.ts): never sent to the AI or logged.
   usCitizen: z.boolean().nullable().default(null),
   citizenshipCountries: z.array(z.string().refine((c) => COUNTRIES.includes(c), "Choose a country from the list")).max(3).default([]),
+  /** Became a permanent resident of another country after the most recent citizenship. */
+  residencyAfterCitizenship: z.boolean().nullable().default(null),
   /** Ever held H-1B status or had a petition approved. */
   heldH1B: z.boolean().nullable().default(null),
   /** Bound by a non-compete or similar agreement. */

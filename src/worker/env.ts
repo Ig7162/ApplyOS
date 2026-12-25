@@ -40,6 +40,8 @@ const schema = z.object({
   RUN_SNAPSHOTS: bool,
   /** Keep the structure (never values) of fields that could not be filled, for test fixtures. */
   FAILURE_SNAPSHOTS: blankAsUnset(boolDefaultTrue),
+  /** Eyes: ask a vision model (Gemini only, so it needs that key) which element is a control the filler cannot make out. */
+  VISION_HELP: blankAsUnset(boolDefaultTrue),
   /** Proxy that every runner browser must use. Required in production; the runner network has no other way out. */
   RUNNER_EGRESS_PROXY: z.string().url().optional(),
   /** Hosts Chromium may reach directly, `;` separated (dev: the fixture site). Must stay empty in production. */

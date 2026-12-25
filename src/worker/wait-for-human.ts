@@ -20,6 +20,11 @@ export interface WaitDeps {
   startId: string;
   pollMs?: number;
   now?: () => number;
+  /**
+   * A RESUME signal. False = there is nothing to hand back yet (the page to review without a confirmation): the same wait
+   * goes on. Absent = every RESUME ends the wait.
+   */
+  onResume?(): Promise<boolean>;
   /** A SWAP_RESUME signal. Awaited, so two swaps never overlap. */
   onSwapResume?(tailoredResumeId: string): Promise<void>;
   /** A SET_COVER_LETTER signal. Awaited, like a swap. */
@@ -58,7 +63,7 @@ export async function waitForHuman(d: WaitDeps): Promise<HumanOutcome> {
     for (const s of read.signals) {
       if (s.attempt !== d.attempt) continue;
       if (s.kind === "CANCEL") return "CANCEL";
-      if (s.kind === "RESUME") return "RESUME";
+      if (s.kind === "RESUME" && (d.onResume === undefined || (await d.onResume()))) return "RESUME";
       if (s.kind === "SWAP_RESUME") await d.onSwapResume?.(s.tailoredResumeId);
       if (s.kind === "FILL_FIELD") await d.onFillField?.(s);
       if (s.kind === "FOCUS_FIELD") await d.onFocusField?.(s);

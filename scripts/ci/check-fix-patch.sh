@@ -20,6 +20,8 @@ protected() {
     # What the filler may tick or sign, and the answers and questions /setup keeps.
     src/domain/acknowledgments* | src/domain/permissions* | src/domain/saved-screening* | src/domain/setup-* | src/domain/question-bank*) return 0 ;;
     src/db/setup-answers* | src/db/question-bank* | src/app/setup/* | src/components/setup/*) return 0 ;;
+    # What may be shown to a vision model, and what it may make the filler do.
+    src/worker/automation/eyes/* | src/domain/visual-check*) return 0 ;;
     docs/self-improving.md) return 0 ;;
     *) return 1 ;;
   esac

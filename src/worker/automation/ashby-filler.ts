@@ -1,4 +1,4 @@
-import { FormNotFoundError } from "./form-not-found";
+import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import {
   degreeLevelOption,
   isEeoLabel,
@@ -277,6 +277,8 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         const [first = ""] = values;
         if (values.length !== 1 && f.kind !== "checkboxes") throw new ActionError("REFUSED");
         if (f.kind === "text" || f.kind === "textarea" || f.kind === "url" || f.kind === "email" || f.kind === "tel" || f.kind === "date") return actor.fillText(f.selector, first);
+        // Only a consent the user tapped gets here with one box (field-fix.ts).
+        if (f.kind === "checkbox") return actor.checkChoice(f.selector, 0);
         if (f.kind !== "radio" && f.kind !== "checkboxes") throw new ActionError("REFUSED");
         const indexes = values.map((v) => exactOptionIndex(f.options ?? [], v));
         if (!indexes.every((i): i is number => i !== null)) throw new ActionError("NO_OPTION");
@@ -295,7 +297,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, snapshot }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, snapshot, eyes }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
       const actor = new AshbyActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("ashby.actor_stuck") });
@@ -313,7 +315,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
           }
           return;
         }
-        throw new Error("Ashby page still blocked after repeated human handoffs");
+        throw new HandoffCapError("Ashby page still blocked after repeated human handoffs");
       }
 
       signal.throwIfAborted();
@@ -423,6 +425,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       /** A replayed answer that will not go in gives way to the rule's own. */
       const fallback = new Map<string, Plan>(plans.flatMap(({ field, plan, ruled }) => (ruled && plan !== ruled && ruled.do !== "human" && ruled.do !== "skip" ? [[field.id, ruled] as const] : [])));
       const coverFields: AshbyField[] = [];
+      await eyes?.before(fields.filter((f) => !f.filled && f.kind !== "file").map((f) => f.selector));
       for (const { field: f, plan } of [...plans].sort((a, b) => Number(b.plan.do === "resume") - Number(a.plan.do === "resume"))) {
         signal.throwIfAborted();
         if (f.filled) {
@@ -623,10 +626,19 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
           plan.do === "text" ? [plan.value] : plan.do === "yesno" ? [plan.yes ? "Yes" : "No"] : plan.do === "check" ? plan.indexes.map((i) => field.options?.[i] ?? "") : undefined;
         redo.set(field.id, { expected, write: () => apply(field, plan) });
       }
-      const unstuck = await finalCheck(redo, { page, signal, log, read: async () => [...(await readNow()).values()].map((r) => ({ ...r, key: r.id })) });
+      const unstuck = await finalCheck(redo, { page, signal, log, eyes, read: async () => [...(await readNow()).values()].map((r) => ({ ...r, key: r.id })) });
       for (const id of unstuck) {
         const field = fields.find((f) => f.id === id);
         if (field) degrade(field, new ActionError("NOT_STUCK"));
+      }
+      // ---- vision help for a required field that would not go in; the answer is still the rules' ----
+      for (const { field, plan } of plans) {
+        if (field.eeoSection || isEeoLabel(field.label) || !("value" in plan) || typeof plan.value !== "string") continue;
+        if (!/^DEGRADED:(NO_OPTION|NOT_STUCK|TIMEOUT|APPLY_TIMEOUT)$/.test(outcomes.get(field.id)?.outcome ?? "")) continue;
+        if (!(await eyes?.rescue({ label: field.label, selector: field.selector, kind: field.kind, required: field.required, values: [plan.value] }))) continue;
+        outcomes.set(field.id, { outcome: "FILLED" });
+        done.push({ field, plan });
+        needHuman.delete(field.id);
       }
 
       // ---- per-field diagnostics (labels and outcomes only) ----
@@ -706,7 +718,8 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       }
 
       // ---- final review: a human presses Submit. We only watch for the success state. ----
-      for (let i = 0; i < maxHandoffs; i++) {
+      // No cap here: each turn takes a tap of the user's, and the wait clocks bound it. A finished form is never failed.
+      for (;;) {
         signal.throwIfAborted();
         if (await ashbyConfirmationShown(page)) {
           yield { kind: "SUBMITTED" };
@@ -717,7 +730,6 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
           submit: { ats: "ashby", recheck: async (p) => withValues(p, await readAshbyFields(p, false)) },
         };
       }
-      throw new Error("Ashby application was not submitted after repeated final-review handoffs");
   }
 }
 

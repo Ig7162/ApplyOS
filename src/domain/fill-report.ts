@@ -1,3 +1,4 @@
+import { MAPPING_LABEL_MAX } from "./label-cap";
 import { isExperienceYearsLabel } from "./experience-answers";
 import { z } from "zod";
 import { ACK_DESCRIPTIONS, ackCategories, isDemographicConsentLabel } from "./acknowledgments";
@@ -37,6 +38,8 @@ export const fillReportEntrySchema = z.object({
   value: z.string().max(REPORT_AI_VALUE_MAX).optional(),
   /** How sure the model was of a choice. Held in memory for the auto-submit gate only: `reportEntry` drops it, so it is never stored. */
   confidence: z.enum(["high", "medium", "low"]).optional(),
+  /** The whole question, when \`label\` had to be cut: shown on the "Just the question" screen. */
+  wording: z.string().max(MAPPING_LABEL_MAX).optional(),
   /** Option texts of a choice field (page text, never an answer). */
   options: z.array(z.string().max(REPORT_OPTION_MAX)).max(REPORT_MAX_OPTIONS).optional(),
   fix: fixSchema.optional(),
@@ -93,7 +96,9 @@ export function sanitizeReportValue(input: ReportValueInput): string | undefined
 
 /** A validated, sanitized entry. Every filler builds its entries with this. */
 export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined; flag?: "check" | undefined }): FillReportEntry {
-  const label = truncate(input.label.replace(/\s+/g, " ").trim(), REPORT_LABEL_MAX);
+  const full = input.label.replace(/\s+/g, " ").trim();
+  const label = truncate(full, REPORT_LABEL_MAX);
+  const open = input.required && (input.outcome === "NEEDS_YOU" || input.outcome === "FAILED" || input.source === "you");
   // A rule only ever fills an agreement when the user opted in, so say so: the review lists these apart.
   // The demographic-data consent reads as EEO to the fillers, but what was done is an agreement.
   const byRule = input.source === "saved_answer" || input.source === "profile" || (input.source === "eeo" && isDemographicConsentLabel(input.label));
@@ -104,6 +109,7 @@ export function reportEntry(input: ReportValueInput & { required: boolean; optio
   const flag = input.flag ?? (derived ? ("check" as const) : undefined);
   return {
     label,
+    ...(open && full !== label && full.length <= MAPPING_LABEL_MAX ? { wording: full } : {}),
     kind: input.kind.slice(0, 40),
     required: input.required,
     outcome: acks.length > 0 ? "AUTO_ACK" : input.outcome,

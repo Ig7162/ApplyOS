@@ -26,6 +26,7 @@ import { loadBoardHint } from "../processors/board-hint";
 import type { BrowserHandle } from "../processors/application-run";
 import { claimIfFree } from "../processors/run-capacity";
 import { buildLookContainerSpec, lookContainerName } from "./container";
+import { failureClass, type LookStage } from "./failure";
 import { lookAtForm, type LookResult } from "./look";
 
 const RECHECK_MS = 15_000;
@@ -159,6 +160,7 @@ async function visit(d: XrayDeps, app: App): Promise<LookResult | "no_slot" | "t
   let creating: Promise<string> | undefined;
   let timer: NodeJS.Timeout | undefined;
   let watch: NodeJS.Timeout | undefined;
+  let stage: LookStage = "start";
   try {
     const claimed = await claimIfFree(d, async () => {
       creating = d.docker.createAndStart(spec);
@@ -174,20 +176,24 @@ async function visit(d: XrayDeps, app: App): Promise<LookResult | "no_slot" | "t
     }, d.watchMs ?? WATCH_MS);
     const cid = containerId!;
     const work = async (): Promise<LookResult> => {
+      stage = "health";
       const host = (await d.docker.runnerAddress(cid, d.env.RUNNER_NETWORK)) ?? lookContainerName(app.id);
       await d.docker.waitHealthy(runnerHealthUrl(host), d.lookTimeoutMs ?? XRAY_LOOK_TIMEOUT_MS, ac.signal, async () => true);
+      stage = "connect";
       const connected = d.connectBrowser(runnerCdpUrl(host), secret);
       void connected.then((b) => (ac.signal.aborted ? b.close().catch(() => {}) : undefined), () => {});
       browser = await connected;
       const page = await browser.page();
-      return (d.look ?? lookAtForm)(page, app.url, { signal: ac.signal, boardHint: await loadBoardHint(d.db, app.url) });
+      stage = "open";
+      return (d.look ?? lookAtForm)(page, app.url, { signal: ac.signal, boardHint: await loadBoardHint(d.db, app.url), tabs: browser.tabs, onStage: (s) => (stage = s) });
     };
     const read = work();
     read.catch(() => {});
     return await Promise.race([read, aborted(ac.signal)]);
   } catch (e) {
     if (ac.signal.aborted) return ac.signal.reason === "yield" ? "yield" : "timeout";
-    d.log.warn({ applicationId: app.id, errName: e instanceof Error ? e.name : "unknown" }, "xray.visit_failed");
+    // A stage and a class only: never the message or the address.
+    d.log.warn({ applicationId: app.id, stage, code: failureClass(e), errName: e instanceof Error ? e.name : "unknown" }, "xray.visit_failed");
     return "error";
   } finally {
     clearTimeout(timer);
@@ -244,7 +250,7 @@ export async function processXrayLook(job: Pick<Job, "data" | "moveToDelayed">, 
     await conclude(d, app, { state: "DONE", code: result.code, coverage: result.coverage, questions: result.questions });
   } catch (e) {
     if (e instanceof DelayedError) throw e;
-    d.log.warn({ applicationId: id, errName: e instanceof Error ? e.name : "unknown" }, "xray.failed");
+    d.log.warn({ applicationId: id, code: failureClass(e), errName: e instanceof Error ? e.name : "unknown" }, "xray.failed");
     // Whatever went wrong, the application must not be left waiting.
     await finishXray(d.db, app.userId, id, { state: "FAILED", code: "ERROR", coverage: "not_readable", aiOn: d.aiOn, questions: [] }).catch(() => {});
     await releaseXray(d.db, app.userId, id).catch(() => {});

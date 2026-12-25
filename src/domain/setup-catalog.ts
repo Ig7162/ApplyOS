@@ -162,6 +162,11 @@ export const SETUP_GROUPS: readonly SetupGroup[] = [
     ],
   },
   {
+    id: "residency", title: "Residency", more: true, entries: [
+      yesno("residencyAfterCitizenship", "common", "Since your most recent citizenship, have you become a permanent resident of another country?", "Since obtaining your most recent citizenship, did you afterwards become a permanent resident in any other country/region?", "With No and one citizenship, ApplyOS also answers which country came last for export licensing."),
+    ],
+  },
+  {
     id: "conflicts", title: "Agreements and relatives", more: true, entries: [
       yesno("nonCompete", "common", "Are you bound by a non-compete agreement?", "Are you subject to a non-compete agreement?"),
       { ...yesno("relativesAtEmployers", "facts", "Do any relatives work at companies you apply to?", "Do you have any relatives who work at Initech?"), help: "Only \"No\" is filled in. If yes, you answer each one." },
@@ -339,7 +344,7 @@ const SETUP_IDS: Record<string, string> = {
 export function catalogIdFor(f: { label: string; kind: string; required: boolean }, known?: { facts: SetupFacts; certificationNames: string[] }): string | null {
   const screening = classifyScreeningQuestion(f.label);
   if (screening) {
-    const id = { usCitizen: "usCitizen", citizenshipCountry: "citizenshipCountries", restrictedCountries: "citizenshipCountries", heldH1B: "heldH1B", nonCompete: "nonCompete", previouslyApplied: "noOutsideApplications", legalStatus: null, futureOpportunities: null }[screening.topic];
+    const id = { usCitizen: "usCitizen", citizenshipCountry: "citizenshipCountries", restrictedCountries: "citizenshipCountries", laterResidency: "residencyAfterCitizenship", latestStatusCountry: "citizenshipCountries", heldH1B: "heldH1B", nonCompete: "nonCompete", previouslyApplied: "noOutsideApplications", legalStatus: null, futureOpportunities: null }[screening.topic];
     return id;
   }
   const setup = classifySetupQuestion(f.label, known ? { setup: known.facts, certificationNames: known.certificationNames } : undefined);

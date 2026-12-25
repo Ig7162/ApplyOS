@@ -7,6 +7,7 @@ import type { LearnedAnswer, LearnedHit, LearnedQuestion } from "@/domain/learne
 import type { MailSecret, MailWant } from "@/domain/verification-mail";
 import type { WorkdayAccountStatus, WorkdayChoice } from "@/domain/workday-account";
 import type { AiSession } from "../ai/session";
+import type { Eyes } from "./eyes/eyes";
 
 /** A file held in memory, handed to the browser as a payload (no path needs to exist inside the runner). */
 export interface FileUpload {
@@ -42,7 +43,7 @@ export interface PageLike {
   locator(selector: string): LocatorLike;
   waitForLoadState(state?: "load" | "domcontentloaded" | "networkidle"): Promise<void>;
   /** Evidence for automatic submission. Optional: without it nothing is submitted automatically. */
-  screenshot?(options: { type: "jpeg"; quality: number; fullPage: boolean }): Promise<Buffer>;
+  screenshot?(options: { type: "jpeg"; quality: number; fullPage: boolean; clip?: { x: number; y: number; width: number; height: number } }): Promise<Buffer>;
   /** Runs `fn(arg)` inside the page. `fn` must be self-contained and `arg`/result plain serializable data. */
   evaluate<A, R>(fn: (arg: A) => R, arg: A): Promise<R>;
 }
@@ -107,6 +108,8 @@ export interface FieldFixRequest {
   values: string[];
   /** The field already holds an answer that must be replaced, not added to. */
   replace?: boolean;
+  /** A lone consent box the user agreed to for this form (ask-flow.ts): the box's whole wording must match. */
+  consent?: string;
 }
 
 /** The adapter whose form is ready, and its own READ-ONLY look at it (required/filled and current values). */
@@ -209,6 +212,8 @@ export interface FillerContext {
   report?: (entry: FillReportEntry) => void;
   /** Keeps the page structure (no values) of a field that could not be filled (failure-snapshot.ts). Never throws. */
   snapshot?: (field: FailedField) => Promise<void>;
+  /** Looks at the page as a picture (eyes/eyes.ts). Absent = the DOM is all there is. */
+  eyes?: Eyes;
   /** The AI step for fields the rules cannot answer. Absent = no AI (no provider configured). */
   ai?: AiSession;
   /** The user switched automatic submission on: the agent loop then also asks the model how sure it is. */

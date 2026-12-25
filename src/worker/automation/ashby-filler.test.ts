@@ -46,7 +46,7 @@ const common = {
   residenceState: null,
   referralSource: "LinkedIn",
   pronouns: "they/them",
-  previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
+  previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], residencyAfterCitizenship: null, heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
 };
 const answers = buildCandidateAnswers(resumeData, { willingToRelocate: true }, common);
 const resume: FileUpload = { name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 test") };
@@ -456,5 +456,17 @@ describe("a reopened (prepared) run", () => {
     const r = await run({ prepared: [saved("text", "Full Name", "Zed")], page: { rejects: (v) => v === "Zed" } });
     expect(r.value("Full Name")).toBe("Zelda Quimby");
     expect(r.outcome("Full Name")).toBe("FILLED");
+  });
+});
+
+describe("done tapped before the form is sent", () => {
+  it("asks for the final review again every time and touches nothing", async () => {
+    const r = await run();
+    const filled = r.fake.actions.length;
+    for (let i = 0; i < 10; i++) {
+      const next = await r.gen.next();
+      expect(next.value).toMatchObject({ kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW" });
+    }
+    expect(r.fake.actions.length).toBe(filled);
   });
 });

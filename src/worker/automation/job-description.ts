@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MAX_POSTING_CHARS } from "@/domain/ai-answer";
+import { MIN_POSTING_CHARS } from "@/domain/job-posting";
 import { boundedWait } from "./greenhouse/settle";
 import { installNameShim } from "./greenhouse-filler";
 import { gotoWithRetry } from "./navigation";
@@ -25,7 +26,7 @@ export const LEVER_DESCRIPTION: readonly string[] = [".section-wrapper.page-full
 export const ASHBY_DESCRIPTION: readonly string[] = ['[class*="_descriptionText"]', '[class*="job-posting-right-pane"]', "#overview"];
 
 /** Runs INSIDE the page, so it is self-contained. Changes nothing. */
-export function extractJobDescription(arg: { selectors: readonly string[]; bodyFallback: boolean; min: number; max: number }): string {
+export function extractJobDescription(arg: { selectors: readonly string[]; bodyFallback: boolean; min: number; usable: number; max: number }): string {
   const visible = (el: Element): string => ((el as HTMLElement).innerText || "").replace(/\s+/g, " ").trim();
   const textOf = (el: Element): string => {
     let text = visible(el);
@@ -35,13 +36,18 @@ export function extractJobDescription(arg: { selectors: readonly string[]; bodyF
     }
     return text.replace(/\s+/g, " ").trim();
   };
+  // A container too short to be a usable posting (a blurb) does not end the search: a fuller one may follow.
+  let short = "";
   for (const selector of arg.selectors) {
     const text = Array.from(document.querySelectorAll(selector)).map(textOf).join(" ").trim();
-    if (text.length >= arg.min) return text.slice(0, arg.max);
+    if (text.length >= arg.usable) return text.slice(0, arg.max);
+    if (text.length >= arg.min && !short) short = text;
   }
-  if (!arg.bodyFallback || !document.body) return "";
-  const body = textOf(document.body);
-  return body.length >= arg.min ? body.slice(0, arg.max) : "";
+  if (arg.bodyFallback && document.body) {
+    const body = textOf(document.body);
+    if (body.length >= (short ? arg.usable : arg.min)) return body.slice(0, arg.max);
+  }
+  return short.slice(0, arg.max);
 }
 
 const descriptionSchema = z.string();
@@ -58,7 +64,7 @@ export async function readJobDescription(page: PageLike, source: DescriptionSour
   opts.signal.throwIfAborted();
   try {
     await page.evaluate(installNameShim, undefined);
-    const raw = await page.evaluate(extractJobDescription, { ...source, min: MIN_CHARS, max: MAX_POSTING_CHARS });
+    const raw = await page.evaluate(extractJobDescription, { ...source, min: MIN_CHARS, usable: MIN_POSTING_CHARS, max: MAX_POSTING_CHARS });
     const parsed = descriptionSchema.safeParse(raw);
     const text = parsed.success ? parsed.data.replace(/\s+/g, " ").trim().slice(0, MAX_POSTING_CHARS) : "";
     opts.log(`${opts.ats}.description`, { found: text !== "" });

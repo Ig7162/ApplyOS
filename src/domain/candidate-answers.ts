@@ -88,6 +88,7 @@ export interface CandidateAnswers {
   // One-time saved screening answers (saved-screening.ts). Rules only: never in the AI context or a log.
   usCitizen?: boolean;
   citizenshipCountries?: string[];
+  residencyAfterCitizenship?: boolean;
   heldH1B?: boolean;
   nonCompete?: boolean;
   futureOpportunities?: boolean;
@@ -254,6 +255,7 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     salaryMin: prefs.salaryExpectation?.min,
     usCitizen: common?.usCitizen ?? undefined,
     citizenshipCountries: common && common.citizenshipCountries.length > 0 ? common.citizenshipCountries : undefined,
+    residencyAfterCitizenship: common?.residencyAfterCitizenship ?? undefined,
     heldH1B: common?.heldH1B ?? undefined,
     nonCompete: common?.nonCompete ?? undefined,
     futureOpportunities: common?.futureOpportunities ?? undefined,

@@ -141,11 +141,21 @@ describe("happy path", () => {
     expect(fake.actions.length).toBe(before);
   });
 
-  it("re-prompts the final review if the human resumes before submitting, but not forever", async () => {
-    const { ctx } = setup();
-    const outcome = await drive(createGreenhouseFiller({ ...fast, maxHandoffs: 3 }).run(ctx)).then(() => null, (e: unknown) => e);
-    expect(outcome).toBeInstanceOf(Error);
-    expect((outcome as Error).message).toMatch(/not submitted/);
+  it("asks for the final review again however often the human resumes before submitting", async () => {
+    const { ctx, fake } = setup();
+    const gen = createGreenhouseFiller({ ...fast, maxHandoffs: 3 }).run(ctx);
+    let reviews = 0;
+    let filled = 0;
+    while (reviews < 11) {
+      const next = await gen.next();
+      if (next.done) break;
+      if (next.value.kind === "NEEDS_HUMAN" && next.value.reason === "FINAL_REVIEW") {
+        reviews += 1;
+        if (reviews === 1) filled = fake.actions.length;
+      }
+    }
+    expect(reviews).toBe(11);
+    expect(fake.actions.length).toBe(filled);
   });
 });
 
@@ -783,7 +793,7 @@ describe("common application answers", () => {
   ];
   const saved = buildCandidateAnswers(resumeData, { workAuthorization: "US citizen" }, {
     authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: false,
-    residenceState: "North Carolina", referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
+    residenceState: "North Carolina", referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], residencyAfterCitizenship: null, heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
   });
 
   it("fills required sponsorship and state comboboxes when saved", async () => {
@@ -838,7 +848,7 @@ describe("real Greenhouse (Affirm) option lists: react-select substring filterin
   };
   const saved = buildCandidateAnswers(resumeEdu, { workAuthorization: "US citizen" }, {
     authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: false,
-    residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
+    residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], residencyAfterCitizenship: null, heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
   });
   const form = (): FakeFieldSpec[] => [
     combo("country", "Country *", COUNTRIES),

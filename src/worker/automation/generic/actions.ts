@@ -140,6 +140,31 @@ export function sameCodeForm(arg: { field: string; button: string }): boolean {
   return theirs === null || theirs === formOf(field);
 }
 
+/** In-page: notes what is on screen, so that what a click opens can be told apart. */
+export function rememberShown(): void {
+  const dom = (window as DomWindow).__applyosDom;
+  for (const e of dom ? dom.all("*") : Array.from(document.querySelectorAll("*"))) {
+    e.removeAttribute("data-applyos-newopt");
+    if (e.getClientRects().length > 0 && window.getComputedStyle(e).visibility !== "hidden") e.setAttribute("data-applyos-seen", "1");
+    else e.removeAttribute("data-applyos-seen");
+  }
+}
+
+/** In-page: the short texts that appeared since rememberShown, each tagged. */
+export function collectNew(): string[] {
+  const dom = (window as DomWindow).__applyosDom;
+  const texts: string[] = [];
+  for (const e of dom ? dom.all("*") : Array.from(document.querySelectorAll("*"))) {
+    if (e.hasAttribute("data-applyos-seen") || e.getClientRects().length === 0 || window.getComputedStyle(e).visibility === "hidden") continue;
+    const text = (e.textContent || "").replace(/\s+/g, " ").trim();
+    const leaf = e.getAttribute("role") === "option" || e.children.length === 0;
+    if (!leaf || !text || text.length > 200 || texts.length >= 300 || e.closest("[data-applyos-newopt]")) continue;
+    e.setAttribute("data-applyos-newopt", String(texts.length));
+    texts.push(text);
+  }
+  return texts;
+}
+
 const TEXT_TYPES: ReadonlySet<string> = new Set(["text", "email", "tel", "url", "number"]);
 const BLOCKED_TYPES: ReadonlySet<string> = new Set(["submit", "image", "reset"]);
 const CLEAR_KEYS: ReadonlySet<string> = new Set(["ControlOrMeta+a", "Backspace"]);
@@ -330,6 +355,36 @@ export class GenericActor extends GuardedActor {
 
   private menuBudget(): number {
     return this.config.fieldTimeoutMs + 3 * this.config.optionWaitMs + 2000;
+  }
+
+  /**
+   * A dropdown the DOM reader could not make out, pointed at by the vision help. The element is inspected first (never
+   * anything that could submit or navigate), only what appears after opening it can be chosen, and it must then show it.
+   */
+  pickFromMarked(selector: string, choose: (texts: string[]) => number | null): Promise<void> {
+    return this.timed(async (_guarded, raw) => {
+      const harmless = (t: Target) => !unsafe(t) && t.type !== "file" && !CONTROL_TEXT.test(t.text) && !FORBIDDEN_TEXT.test(t.text);
+      if (!harmless(await inspect(raw, selector))) throw new ActionError("REFUSED");
+      await raw.evaluate(blurCombobox, undefined);
+      await raw.evaluate(rememberShown, undefined);
+      await raw.locator(selector).click();
+      let texts: string[] = [];
+      for (let i = 0; i < 10 && texts.length === 0; i++) {
+        await this.widgetSleep(200);
+        const found = await raw.evaluate(collectNew, undefined);
+        texts = Array.isArray(found) ? found.filter((v): v is string => typeof v === "string") : [];
+      }
+      const idx = choose(texts);
+      const option = `[data-applyos-newopt="${idx}"]`;
+      if (idx === null || !harmless(await inspect(raw, option))) {
+        await raw.locator(selector).click();
+        throw new ActionError("NO_OPTION");
+      }
+      const picked = texts[idx] ?? "";
+      await raw.locator(option).click();
+      const shows = (await inspect(raw, selector)).text.includes(picked) || (await raw.evaluate(fieldShowsValue, { inputSelector: selector })) === true;
+      if (!shows) throw new ActionError("NOT_STUCK");
+    }, this.menuBudget());
   }
 
   /** Clicks one button of a field's own toggle group and checks it reads pressed. */

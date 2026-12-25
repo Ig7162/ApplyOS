@@ -72,8 +72,10 @@ export function offerDeadlineMessage(days: number, applications: number): PushMe
   return { title: "ApplyOS", body: `Offer deadline ${when} — ${a} you could nudge`, url: "/applications#nudge" };
 }
 
-export function needsYouMessage(app: ApplicationRef): PushMessage {
-  return { title: `${clip(app.company)} needs you`, body: clip(app.role), url: livePath(app.applicationId) };
+/** `answerable`: the question can be answered on its own screen, so the tap lands there. */
+export function needsYouMessage(app: ApplicationRef, answerable = false): PushMessage {
+  const url = answerable ? `/applications/${encodeURIComponent(app.applicationId)}/ask` : livePath(app.applicationId);
+  return { title: `${clip(app.company)} needs you`, body: clip(app.role), url };
 }
 
 /** The account form is filled and its last step (terms box, CAPTCHA) is the user's. */

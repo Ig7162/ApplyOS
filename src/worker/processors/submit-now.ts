@@ -13,6 +13,9 @@ import { controlInputRecent } from "@/lib/redis";
 import type { RunSignal } from "@/queue/signals";
 import type { UserSubmitResult } from "../automation/auto-submit";
 
+/** Covers the 10 s quiet period plus the 5 s the gateway's stored time may lag. */
+const QUIET_WAIT_MS = 20_000;
+
 export async function submitForUser(d: {
   db: Db;
   redis: Pick<Redis, "get">;
@@ -23,6 +26,8 @@ export async function submitForUser(d: {
   /** Re-reads the form, then presses. Absent = this handoff cannot be submitted from outside the live view. */
   submit?: () => Promise<UserSubmitResult>;
   log: Logger;
+  /** How long a tap waits for the user's own last input to settle (tests shorten it). */
+  quietWaitMs?: number;
 }): Promise<UserSubmitResult | null> {
   const { db, userId, applicationId, request } = d;
   const errName = (e: unknown) => (e instanceof Error ? e.name : "unknown");
@@ -37,6 +42,10 @@ export async function submitForUser(d: {
     d.log.warn({ outcome: "REFUSED" }, "submit.now");
     return null;
   }
+  // The tap releases control; input from just before it is waited out (bounded) instead of bouncing the tap.
+  const until = Date.now() + (d.quietWaitMs ?? QUIET_WAIT_MS);
+  while (Date.now() < until && (await controlInputRecent(d.redis, applicationId))) await new Promise((r) => setTimeout(r, 500));
+
   const [app] = await db
     .select({ status: applications.status, attempt: applications.attemptCount, reason: applications.humanActionReason })
     .from(applications)

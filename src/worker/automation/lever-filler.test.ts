@@ -25,7 +25,7 @@ const resumeData: ResumeData = {
 };
 const common: CommonAnswers = {
   authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: false,
-  residenceState: null, referralSource: "LinkedIn", pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
+  residenceState: null, referralSource: "LinkedIn", pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], residencyAfterCitizenship: null, heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
 };
 const answers = buildCandidateAnswers(resumeData, {}, common);
 const resume: FileUpload = { name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 test") };
@@ -343,5 +343,20 @@ describe("acknowledgments", () => {
   it("ticks a checkbox only when switched on", () => {
     expect(planLeverField(box, profile, null)).toEqual({ kind: "HUMAN" });
     expect(planLeverField(box, { ...profile, answers: { ...answers, autoAcknowledge: true } }, null)).toEqual({ kind: "CHECK", selectors: ["#c"], ack: ["PRIVACY_NOTICE"] });
+  });
+});
+
+describe("done tapped before the form is sent", () => {
+  it("asks for the final review again every time and touches nothing", async () => {
+    const { fake, ctx } = setup();
+    const gen = createLeverFiller(fast).run(ctx);
+    let filled = -1;
+    for (let reviews = 0; reviews < 11; ) {
+      const next = await gen.next();
+      expect(next.done).toBeFalsy();
+      if (next.value?.kind !== "NEEDS_HUMAN" || next.value.reason !== "FINAL_REVIEW") continue;
+      if (reviews++ === 0) filled = fake.actions.length;
+    }
+    expect(fake.actions.length).toBe(filled);
   });
 });

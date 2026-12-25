@@ -184,6 +184,7 @@ export function ProfileForm({ defaults, unset: unsetList, stopped }: {
       </div>
     ) },
     { name: "is18OrOlder", group: "eligibility", label: "18 or older?", error: err["common.is18OrOlder"], node: (id) => <YesNo name="is18OrOlder" labelId={id} value={common?.is18OrOlder} /> },
+    { name: "residencyAfterCitizenship", group: "eligibility", label: "Since your most recent citizenship, become a permanent resident elsewhere?", error: err["common.residencyAfterCitizenship"], node: (id) => <YesNo name="residencyAfterCitizenship" labelId={id} value={common?.residencyAfterCitizenship} /> },
     { name: "heldH1B", group: "eligibility", label: "Ever held H-1B status or had a petition approved?", error: err["common.heldH1B"], node: (id) => <YesNo name="heldH1B" labelId={id} value={common?.heldH1B} /> },
     { name: "workAuthorization", group: "eligibility", label: "Work authorization, in your words", error: err["pref.workAuthorization"], node: (id) => <input name="workAuthorization" aria-labelledby={id} defaultValue={prefs?.workAuthorization} className={field} /> },
     { name: "requiresSponsorship", group: "eligibility", label: "Requires sponsorship", hint: "Used to judge how well a job fits.", error: err["pref.requiresSponsorship"], node: (id) => <YesNo name="requiresSponsorship" labelId={id} value={prefs?.requiresSponsorship} /> },

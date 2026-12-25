@@ -6,7 +6,7 @@ describe("answers tab rules", () => {
   it("counts every common question as unset with no profile", () => {
     const unset = unsetAnswers(null);
     expect(unset.size).toBe(Object.keys(COUNTED).length);
-    expect(unsetByGroup(unset).eligibility).toBe(7);
+    expect(unsetByGroup(unset).eligibility).toBe(8);
     expect(unsetOnTabs(null)).toEqual({ basics: 5, experience: 4 });
   });
 

@@ -21,7 +21,7 @@ const COMMON = commonAnswersSchema.parse({
   pronouns: "they/them", languages: ["English"], preferredCodingLanguage: "Python", locationPreferences: ["Raleigh"],
   engineeringInterests: ["Backend"], offerDeadline: { hasDeadline: false }, usCitizen: true, citizenshipCountries: ["United States"],
   heldH1B: false, nonCompete: false, governmentOfficial: false, relativeOfGovernmentOfficial: false, conflictOfInterest: false,
-  referredBySeniorLeader: false, aiToolsUsage: "daily",
+  referredBySeniorLeader: false, aiToolsUsage: "daily", residencyAfterCitizenship: false,
 });
 const PREFS: ApplicationPreferences = { willingToRelocate: true, earliestStartDate: "2027-01-04", salaryExpectation: { min: 90000, currency: "USD" }, noticePeriodDays: 14, remotePreference: "HYBRID" };
 const SETUP: SetupInput = { facts: FACTS, private: { clearanceLevel: "none", addressLine1: "12 Test Street", addressLine2: "Apt 4", county: "Wake" }, grants: {} };

@@ -1,4 +1,4 @@
-import { FormNotFoundError } from "./form-not-found";
+import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { isBesideSignature, isDemographicConsentLabel, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
 import { classifySetupQuestion } from "@/domain/setup-questions";
@@ -264,6 +264,8 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           if (option === undefined) throw new ActionError("NO_OPTION");
           return actor.selectOption(f.selector, option);
         }
+        // Only a consent the user tapped gets here with one box (field-fix.ts).
+        if (f.kind === "checkbox") return actor.check(f.selector);
         if (f.kind !== "radio" && f.kind !== "checkboxes") throw new ActionError("REFUSED");
         const boxes = values.map((v) => f.optionSelectors?.[at(v)]);
         if (!boxes.every((s): s is string => s !== undefined)) throw new ActionError("NO_OPTION");
@@ -282,7 +284,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot: keepStructure }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot: keepStructure, eyes }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
 
@@ -299,7 +301,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           }
           return;
         }
-        throw new Error("Lever page still blocked after repeated human handoffs");
+        throw new HandoffCapError("Lever page still blocked after repeated human handoffs");
       }
 
       signal.throwIfAborted();
@@ -425,6 +427,9 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       );
       const viaIntent = new Set<string>();
       const fallback = new Map<string, Plan>();
+      /** What each field should hold, for the vision help (eyes/) if it will not go in. */
+      const wanted = new Map<string, Plan>();
+      await eyes?.before(fields.filter((f) => !f.filled && f.kind !== "file").map((f) => f.selector));
       for (const f of fields) {
         signal.throwIfAborted();
         if (isResume(f)) continue;
@@ -465,6 +470,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           if (plan.kind === "HUMAN" && !f.filled) needHuman.add(f.selector);
           continue;
         }
+        wanted.set(f.selector, plan);
         try {
           await apply(f, plan);
           outcomes.set(f.selector, { outcome: "FILLED" });
@@ -628,11 +634,22 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         page,
         signal,
         log,
+        eyes,
         read: async () => (await readLeverFields(page, false)).map((r) => ({ ...r, key: r.selector, eeoSection: isEeoName(r.name) })),
       });
       for (const selector of unstuck) {
         const field = fields.find((f) => f.selector === selector);
         if (field) degrade(field, new ActionError("NOT_STUCK"), field.required);
+      }
+      // ---- vision help for a required field that would not go in; the answer is still the rules' ----
+      for (const [selector, plan] of wanted) {
+        const field = fields.find((f) => f.selector === selector);
+        if (!field || isEeoName(field.name) || !("value" in plan) || typeof plan.value !== "string") continue;
+        if (!/^DEGRADED:(NO_OPTION|NOT_STUCK|TIMEOUT|APPLY_TIMEOUT)$/.test(outcomes.get(selector)?.outcome ?? "")) continue;
+        if (!(await eyes?.rescue({ label: field.label, selector, kind: field.kind, required: field.required, values: [plan.value] }))) continue;
+        outcomes.set(selector, { outcome: "FILLED" });
+        filledNow.push({ field, plan });
+        needHuman.delete(selector);
       }
 
       /** What the review screen says about one field. */
@@ -700,7 +717,8 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       }
 
       // ---- final review: a human presses Submit (and solves hCaptcha). We only watch for the thanks page. ----
-      for (let i = 0; i < maxHandoffs; i++) {
+      // No cap here: each turn takes a tap of the user's, and the wait clocks bound it. A finished form is never failed.
+      for (;;) {
         signal.throwIfAborted();
         if (await leverConfirmationShown(page)) {
           yield { kind: "SUBMITTED" };
@@ -715,7 +733,6 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           },
         };
       }
-      throw new Error("Lever application was not submitted after repeated final-review handoffs");
   }
 }
 

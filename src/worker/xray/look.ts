@@ -2,19 +2,22 @@
  * The look-only visit: open the posting, take only the steps allowed before anything is filled, read the first page of
  * the form once, leave. Everything goes through `lookOnly` (look-page.ts), which has no way to write.
  */
+import { isSignInHost } from "@/domain/sign-in-page";
 import { workdayTenantHost } from "@/domain/workday-account";
 import { cleanQuestion, neverRead, type XrayCode, type XrayCoverage, type XrayQuestion } from "@/domain/xray";
 import { ashbyApplicationUrl, isAshbyUrl, readAshbyFields } from "../automation/ashby-filler";
 import { classifyClick, isSubmitControl, type ClickContext, type ClickKind } from "../automation/generic/clicks";
 import { accountSite, isAtsUrl, isForbidden, sameOrigin } from "../automation/generic/urls";
 import type { GenericField, PageControl, PageScan } from "../automation/generic/scan";
-import { hasForm, scan } from "../automation/generic-filler";
+import { hasForm, identifierSignIn, scan } from "../automation/generic-filler";
 import { boardFromHtml, boardFromIframeSrc, embedFormUrl, ghJobId, type EmbedBoard } from "../automation/greenhouse/embed";
 import { challengeShowing, isGreenhouseHost, loginWall, readFormFields } from "../automation/greenhouse-filler";
 import { FIXED_LABELS, isEeoName, isLeverUrl, leverApplyUrl, readLeverFields } from "../automation/lever-filler";
 import { gotoWithRetry } from "../automation/navigation";
 import { isSiteBlocked } from "../automation/site-blocked";
+import { tabDecision, type Tabs } from "../automation/tabs";
 import type { PageLike } from "../automation/types";
+import { isPageMoved, type LookStage } from "./failure";
 import { lookOnly, type LookOnly } from "./look-page";
 
 export interface LookOptions {
@@ -26,6 +29,9 @@ export interface LookOptions {
   /** How long a page may take to show something. */
   formWaitMs?: number;
   settleMs?: number;
+  /** The run browser's tabs, so an Apply that opens a new one is followed there. */
+  tabs?: Tabs | undefined;
+  onStage?: ((stage: LookStage) => void) | undefined;
 }
 
 export interface LookResult {
@@ -35,28 +41,57 @@ export interface LookResult {
 }
 
 const MAX_STEPS = 6;
+/** Reads of one page that may be lost to it being replaced (client redirects) before the look gives up. */
+const MAX_READS = 6;
 const stopped = (code: XrayCode): LookResult => ({ coverage: "not_readable", code, questions: [] });
 
-interface Session extends Required<Omit<LookOptions, "boardHint">> {
+interface Session extends Required<Omit<LookOptions, "boardHint" | "tabs" | "onStage">>, Pick<LookOptions, "tabs" | "onStage"> {
   look: LookOnly;
   page: PageLike;
 }
 
-async function open(s: Session, url: string): Promise<void> {
-  await gotoWithRetry(s.page, url, { sleep: s.sleep, signal: s.signal, attempts: 2 });
-  await s.page.waitForLoadState("domcontentloaded");
+async function settle(s: Session): Promise<void> {
+  await s.page.waitForLoadState("domcontentloaded").catch(() => {});
   await Promise.race([s.page.waitForLoadState("load").catch(() => {}), s.sleep(5_000)]);
+  await Promise.race([s.page.waitForLoadState("networkidle").catch(() => {}), s.sleep(3_000)]);
   await s.sleep(s.settleMs);
   s.signal.throwIfAborted();
 }
 
+/** A read, done again once the page has settled if it was replaced meanwhile. Only ever wraps reads. */
+async function steady<T>(s: Session, read: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await read();
+    } catch (e) {
+      s.signal.throwIfAborted();
+      if (attempt >= MAX_READS || !isPageMoved(e)) throw e;
+      await settle(s);
+    }
+  }
+}
+
+async function open(s: Session, url: string): Promise<void> {
+  try {
+    await gotoWithRetry(s.page, url, { sleep: s.sleep, signal: s.signal, attempts: 2 });
+  } catch (e) {
+    s.signal.throwIfAborted();
+    // A redirect that took over the navigation: the page is on its way somewhere. Nowhere at all is still an error.
+    if (!isPageMoved(e)) throw e;
+    await settle(s);
+    if (s.page.url() === "about:blank") throw e;
+  }
+  s.onStage?.("read");
+  await settle(s);
+}
+
 /** Reads until `ready` or the time is up; returns the last reading. */
 async function until<T>(s: Session, read: () => Promise<T>, ready: (value: T) => boolean): Promise<T> {
-  let value = await read();
+  let value = await steady(s, read);
   for (let i = 0; i < Math.ceil(s.formWaitMs / s.pollMs) && !ready(value); i++) {
     s.signal.throwIfAborted();
     await s.sleep(s.pollMs);
-    value = await read();
+    value = await steady(s, read);
   }
   return value;
 }
@@ -96,14 +131,14 @@ async function adapterForm(s: Session, jobUrl: string, boardHint: EmbedBoard | u
   if (jobId !== null) {
     // A company page: find the board it embeds and go to that form. Nothing is clicked for it here.
     const frame = s.page.locator('iframe[src*="greenhouse.io/embed/job_app"]');
-    const fromFrame = (await frame.count()) > 0 ? boardFromIframeSrc((await frame.nth(0).getAttribute("src")) ?? "") : null;
-    const board = fromFrame ?? boardFromHtml(await s.page.content()) ?? (boardHint && /^[a-z0-9_-]+$/i.test(boardHint.board) ? boardHint : null);
+    const fromFrame = await steady(s, async () => ((await frame.count()) > 0 ? boardFromIframeSrc((await frame.nth(0).getAttribute("src")) ?? "") : null));
+    const board = fromFrame ?? boardFromHtml(await steady(s, () => s.page.content())) ?? (boardHint && /^[a-z0-9_-]+$/i.test(boardHint.board) ? boardHint : null);
     if (!board) return null;
     await open(s, embedFormUrl(board, jobId));
   }
   const fields = await until(s, read, (f) => f.length > 0);
-  if (await challengeShowing(s.page)) return stopped("CAPTCHA");
-  if (await loginWall(s.page)) return stopped("SIGN_IN");
+  if (await steady(s, () => challengeShowing(s.page))) return stopped("CAPTCHA");
+  if (await steady(s, () => loginWall(s.page))) return stopped("SIGN_IN");
   return fields.length > 0 ? { coverage: "complete", code: null, questions: questionsOf(fields) } : null;
 }
 
@@ -131,6 +166,32 @@ function genericQuestion(f: GenericField): Raw | null {
   return { ...now, label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.multi ? { multi: true } : {}), eeo: f.eeoSection === true };
 }
 
+/** Presses a way into the form, following a tab it opens. A code = stop there. */
+async function enter(s: Session, control: PageControl, here: string): Promise<XrayCode | null> {
+  s.tabs?.opened();
+  try {
+    await s.look.press(control, context(here, false));
+  } catch (e) {
+    s.signal.throwIfAborted();
+    // The page left during the click, or the control did: what is there now is read next. A dead browser fails there.
+    if (e instanceof Error && e.name === "LookOnlyError") throw e;
+  }
+  await settle(s);
+  for (const tab of s.tabs?.opened() ?? []) {
+    for (let i = 0; i < Math.ceil(s.formWaitMs / s.pollMs) && /^(about:blank)?$/.test(tab.url()); i++) await s.sleep(s.pollMs);
+    const url = tab.url();
+    if (/^(about:blank)?$/.test(url)) continue;
+    if (neverRead(url)) return "SITE_NOT_READ";
+    const decision = isSignInHost(url) ? "sign_in" : tabDecision(url, here, () => false);
+    if (decision === "sign_in") return "SIGN_IN";
+    if (decision !== "follow") continue;
+    s.tabs?.switchTo(tab);
+    await settle(s);
+    break;
+  }
+  return null;
+}
+
 /** Any other site, and the fallback when an adapter finds no form. */
 async function genericForm(s: Session, jobUrl: string, adapterTried: boolean): Promise<LookResult> {
   if (!adapterTried) await open(s, jobUrl);
@@ -145,12 +206,13 @@ async function genericForm(s: Session, jobUrl: string, adapterTried: boolean): P
     const scanned = await until(
       s,
       () => scan(s.page, true),
-      (x) => !x.busy && (hasForm(x) || x.password || x.captcha || x.iframes.length > 0 || entryControl(x, here, used) !== null || x.controls.some(isSubmitControl)),
+      (x) => !x.busy && (hasForm(x) || identifierSignIn(x, s.page.url()) || x.password || x.captcha || x.iframes.length > 0 || entryControl(x, here, used) !== null || x.controls.some(isSubmitControl)),
     );
     if (scanned.captcha && scanned.fields.length === 0) return stopped("CAPTCHA");
-    if (scanned.password) return stopped("SIGN_IN");
+    // Before any "is this a form": the account name and "remember me" would pass for one.
+    if (scanned.password || identifierSignIn(scanned, s.page.url()) || isSignInHost(s.page.url())) return stopped("SIGN_IN");
     if (hasForm(scanned)) {
-      if (await challengeShowing(s.page)) return stopped("CAPTCHA");
+      if (await steady(s, () => challengeShowing(s.page))) return stopped("CAPTCHA");
       const questions = questionsOf(scanned.fields.flatMap((f) => genericQuestion(f) ?? []));
       const more = scanned.controls.some((c) => classifyClick(c, context(here, true)) === "next");
       return { coverage: more ? "first_page" : "complete", code: null, questions };
@@ -167,16 +229,17 @@ async function genericForm(s: Session, jobUrl: string, adapterTried: boolean): P
       used.add(`${here}:${control.aid}`);
       const href = control.href;
       if (href && kind !== "cookie_reject") {
+        if (isSignInHost(href)) return stopped("SIGN_IN");
         // Another site's link is left alone, as in a real run.
         if ((sameOrigin(href, here) || isAtsUrl(href)) && !neverRead(href)) await open(s, href);
       } else {
-        await s.look.press(control, context(here, false));
-        await s.sleep(s.settleMs);
+        const code = await enter(s, control, here);
+        if (code) return stopped(code);
       }
       continue;
     }
     if (scanned.controls.some((c) => c.region === "main" && SIGN_IN_WALL.test(c.text.trim()))) return stopped("SIGN_IN");
-    if (await isSiteBlocked(s.page, scanned.iframes).catch(() => false)) return stopped("BLOCKED");
+    if (await steady(s, () => isSiteBlocked(s.page, scanned.iframes)).catch(() => false)) return stopped("BLOCKED");
     return stopped("NO_FORM");
   }
   return stopped("NO_FORM");
@@ -193,6 +256,8 @@ export async function lookAtForm(real: PageLike, jobUrl: string, o: LookOptions)
     pollMs: o.pollMs ?? 500,
     formWaitMs: o.formWaitMs ?? 10_000,
     settleMs: o.settleMs ?? 1_000,
+    tabs: o.tabs,
+    onStage: o.onStage,
   };
   const adapter = isAshbyUrl(jobUrl) || isLeverUrl(jobUrl) || isGreenhouseHost(jobUrl) || ghJobId(jobUrl) !== null;
   if (adapter) {

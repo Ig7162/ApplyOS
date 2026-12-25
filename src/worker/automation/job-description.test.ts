@@ -136,7 +136,7 @@ describe("extractJobDescription (fake DOM)", () => {
   function extract(found: Record<string, string[]>, body: ReturnType<typeof node>, bodyFallback: boolean): string {
     const doc = { body, querySelectorAll: (s: string) => (found[s] ?? []).map((t) => node(t)) };
     const rebuilt = new Function("document", `return (${extractJobDescription.toString()})`)(doc) as typeof extractJobDescription;
-    return rebuilt({ selectors: [".a", ".b"], bodyFallback, min: 10, max: 40 });
+    return rebuilt({ selectors: [".a", ".b"], bodyFallback, min: 10, usable: 300, max: 40 });
   }
 
   it("takes the first container with real text, collapsing whitespace and capping", () => {

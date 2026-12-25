@@ -10,6 +10,7 @@ import { deleteOldFailureSnapshots } from "@/db/failure-snapshots";
 import { deleteOldRunSteps } from "@/db/run-timeline";
 import { expirePreparedAnswers } from "@/db/prepared";
 import { deleteOldScreenshots } from "@/db/submissions";
+import { sweepQuestionCrops } from "@/db/question-crops";
 import { realClock } from "./ai/pacer";
 import { createAiRuntime } from "./ai/session";
 import { logger } from "@/lib/logger";
@@ -35,6 +36,7 @@ import { withAgentFallback } from "./automation/form-not-found";
 import { createGenericFiller } from "./automation/generic-filler";
 import { isFixtureUrl } from "./automation/generic/urls";
 import { createSelectFiller } from "./automation/select-filler";
+import { withEyes } from "./automation/eyes/with-eyes";
 import { loadResumeFile } from "./automation/resume-loader";
 import { createJinaFetcher } from "@/lib/job-posting-fetcher";
 import { createRunTailoring, processBulletRewrite, processResumeTailor } from "./processors/resume-tailor";
@@ -99,7 +101,7 @@ async function main() {
   const embedded = { ...withAgentFallback(greenhouseFiller, createGenericFiller()), matches: isGreenhouseHost };
   const adapters = [greenhouseFiller, ashbyFiller, leverFiller].map((a) => withAgentFallback(a, createGenericFiller({ adapters: [embedded] })));
   // The stub only drives the local fixture pages; every other unclaimed URL goes to the generic filler.
-  const filler = createSelectFiller([...adapters, { ...stubFiller, matches: isFixtureUrl }], createGenericFiller({ adapters }));
+  const filler = withEyes(createSelectFiller([...adapters, { ...stubFiller, matches: isFixtureUrl }], createGenericFiller({ adapters })), { vision: env.VISION_HELP });
 
   const connectBrowser = async (cdpUrl: string, secret: string): Promise<BrowserHandle> => {
     const browser = await chromium.connectOverCDP(cdpUrl, { headers: { Authorization: `Bearer ${secret}` }, timeout: 30_000 });
@@ -258,6 +260,7 @@ async function main() {
       await deleteOldQuestions(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "question bank retention failed"));
       await deleteOldFailureSnapshots(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "failure snapshot retention failed"));
       await expirePreparedAnswers(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "prepared answer retention failed"));
+      await sweepQuestionCrops(db, storage).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "question crop retention failed"));
       await deleteOldScreenshots(db, (key) => storage.delete(key)).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "screenshot retention failed"));
       await deleteOldRunSteps(db, (key) => storage.delete(key)).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "run timeline retention failed"));
       await runOutreachReconcile({

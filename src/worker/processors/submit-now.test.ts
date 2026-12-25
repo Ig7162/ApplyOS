@@ -132,7 +132,7 @@ async function start(form: Form = {}, app: Partial<typeof applications.$inferIns
   const push = vi.fn(async () => ({ sent: 1, removed: 0, failed: 0 }));
   const deps: RunDeps = {
     db, redis, createBlockingRedis: () => new Redis(`redis://127.0.0.1:${PORT}`, { maxRetriesPerRequest: null }),
-    docker, env, seccompProfileJson: "{}", filler: f.filler, storage: new LocalDiskStorage(dir), confirmTimeoutMs: 1000,
+    docker, env, seccompProfileJson: "{}", filler: f.filler, storage: new LocalDiskStorage(dir), confirmTimeoutMs: 1000, quietWaitMs: 0,
     loadResume: async () => null, connectBrowser: async () => ({ page: async () => f.page, close: async () => {} }),
     log: pino({ level: "silent" }), active: new Map(), push,
   };
@@ -198,6 +198,17 @@ describe("SUBMIT_NOW", () => {
     expect((await r.state())?.note?.reasons[0]).toMatch(/live view/);
     await r.done;
     expect(await rows()).toEqual([]);
+  });
+
+  it("waits out the input from just before the tap released control, then submits", async () => {
+    const r = await start();
+    r.deps.quietWaitMs = 5000;
+    // Stored 14 s ago: still "recent" for about one more second.
+    await redis.set(controlInputKey(r.app.id), String(Date.now() - 14_000), "PX", 5000);
+    await r.tap();
+    await r.done;
+    expect((await r.load()).status).toBe("SUBMITTED");
+    expect(await rows()).toHaveLength(1);
   });
 
   it("ends as SUBMIT_UNKNOWN after an unconfirmed press, with no second click and no plain retry", async () => {

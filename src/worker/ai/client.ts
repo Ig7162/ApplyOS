@@ -5,6 +5,12 @@ import { extraParams, type ProviderConfig } from "./providers";
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
+/** A message with a picture (eyes/): only for a provider that takes images. */
+export interface VisionMessage {
+  role: "user";
+  content: Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }>;
+}
+
 export type ChatErrorCode = "RATE_LIMITED" | "SERVER_ERROR" | "TIMEOUT" | "NETWORK" | "HTTP_ERROR" | "BAD_RESPONSE" | "CAP";
 export type ChatResult = { ok: true; text: string } | { ok: false; code: ChatErrorCode };
 
@@ -40,7 +46,7 @@ export function retryAfterMs(header: string | null, nowMs: number): number | nul
 /** One provider, OpenAI-compatible Chat Completions. Never throws except on the run's own abort; never logs. */
 export async function chatCompletion(
   provider: ProviderConfig,
-  request: { messages: ChatMessage[]; maxTokens: number },
+  request: { messages: ReadonlyArray<ChatMessage | VisionMessage>; maxTokens: number },
   signal: AbortSignal,
   deps: ChatDeps,
 ): Promise<ChatResult> {

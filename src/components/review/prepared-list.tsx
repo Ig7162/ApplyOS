@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { ReactNode } from "react";
 import { discardPreparedAction, openPreparedAction } from "@/app/review/actions";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -100,6 +101,7 @@ export function PreparedList({ items, now, prompts, defaultOpen }: {
               <span className="text-sm"><span className="font-medium">{item.company}</span> <span className="text-muted">{item.role}</span></span>
               <PreparedDetails item={item} now={now} />
             </div>
+            {item.needs.length > 0 ? <Link href={`/applications/${item.id}/ask`} className={buttonClass("secondary")}>Answer</Link> : null}
             <PreparedActions id={item.id} variant="secondary" postingUrl={isSiteBlockedNotes(item.notes) ? item.jobUrl : undefined} />
             {prompts?.get(item.id) ? <div className="w-full">{prompts.get(item.id)}</div> : null}
           </li>

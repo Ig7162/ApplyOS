@@ -41,7 +41,9 @@ export function createReportBuffer(o: {
       // answer that had gone in turned out not to have stayed (the self-check).
       const stale =
         entry.source === "you" ? openToUser : entry.outcome === "FAILED" ? (e: FillReportEntry) => e.outcome === "FILLED" || e.outcome === "AI_FILLED" || e.outcome === "AI_DRAFT" : null;
-      const at = stale ? entries.findIndex((e) => e.label === entry.label && e.kind === entry.kind && stale(e)) : -1;
+      let at = stale ? entries.findIndex((e) => e.label === entry.label && e.kind === entry.kind && stale(e)) : -1;
+      // The same answer, now with a doubt on it (eyes/): it takes the place of the one without.
+      if (at < 0 && entry.flag === "check") at = entries.findIndex((e) => !e.flag && e.label === entry.label && e.kind === entry.kind && e.outcome === entry.outcome);
       if (at >= 0) entries.splice(at, 1);
       if (entries.length < REPORT_MAX_ENTRIES) entries.push(entry);
     },

@@ -7,8 +7,10 @@ import { getOwnedLiveSummary } from "@/db/application-queries";
 import { savePreparedFix } from "@/db/inline-fix";
 import { saveLearnedAnswers } from "@/db/learned-answers";
 import { getRunReport } from "@/db/run-reports";
+import { CONSENT_VALUE, consentTick } from "@/domain/ask-flow";
 import { normalizeLabel } from "@/domain/form-field-mapping";
 import { answerFix, checkFixValues, INLINE_TEXT_MAX, INLINE_VALUES_MAX } from "@/domain/inline-fix";
+import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { learnedKindSchema } from "@/domain/learned-answers";
 import { getRedis } from "@/lib/queue-server";
 import { controlInputRecent } from "@/lib/redis";
@@ -70,6 +72,33 @@ export async function submitInlineFixAction(applicationId: string, label: string
   const redis = getRedis();
   if (await controlInputRecent(redis, id)) return { ok: false, error: BUSY };
   await sendRunSignal(redis, id, { kind: "FILL_FIELD", label: entry.label, fieldKind: entry.kind, values: checked, attempt: app.attemptCount, actor: "USER", userId, at });
+  return { ok: true, saved: false, at };
+}
+
+/**
+ * "I agree - tick this box", for ONE lone consent box of this waiting run (domain/ask-flow.ts). `wording` is what the
+ * user was shown and must be exactly the report's. Never saved for a prepared application, learned or reused.
+ */
+export async function tickConsentAction(applicationId: string, label: string, wording: string): Promise<InlineFixResult> {
+  const { userId } = await verifySession();
+  const input = z.object({ applicationId: z.string().uuid(), label: z.string().min(1).max(200), wording: z.string().min(1).max(MAPPING_LABEL_MAX) })
+    .safeParse({ applicationId, label, wording });
+  if (!input.success) return { ok: false, error: INVALID };
+  const id = input.data.applicationId;
+  const app = await getOwnedLiveSummary(db, userId, id);
+  if (!app) return { ok: false, error: "Not found." };
+  if (app.status !== "AWAITING_HUMAN") return { ok: false, error: GONE };
+  const report = await getRunReport(db, userId, id, reportKeyring());
+  if (!report?.readable) return { ok: false, error: GONE };
+  const { needsYou, ai, filled, autoAck, skipped } = report.view;
+  const entries = [...needsYou, ...ai, ...filled, ...autoAck, ...skipped];
+  const entry = entries.find((e) => e.label === input.data.label);
+  const consent = entry ? consentTick(entry, entries) : null;
+  if (!entry || !consent || consent.wording !== input.data.wording) return { ok: false, error: GONE };
+  const redis = getRedis();
+  if (await controlInputRecent(redis, id)) return { ok: false, error: BUSY };
+  const at = new Date().toISOString();
+  await sendRunSignal(redis, id, { kind: "FILL_FIELD", label: entry.label, fieldKind: "checkbox", values: [CONSENT_VALUE], attempt: app.attemptCount, actor: "USER", userId, at });
   return { ok: true, saved: false, at };
 }
 

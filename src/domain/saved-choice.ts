@@ -96,12 +96,16 @@ function chooseCodingLanguage(options: readonly string[], value: string): number
 }
 
 const LIVES_THERE_RE = /\b(already|currently (live|located|reside|based)|local|i live)\b/;
+/** "I live there or am willing to move", "No, but I am open to relocating": willing, whatever else it says. */
+const WILLING_ANYWAY_RE = /\b(or|but)( i)?( am| im| would| will)?( be)? (willing|open|able|planning|happy) to (relocat\w*|move)\b/;
 
 /** "Yes, I am open to relocation", "I'm willing to relocate", "No, I'm not open to ...": the one clear option. */
 function chooseRelocation(options: readonly string[], yes: boolean): number | null {
   const words = options.map((o) => o.toLowerCase().replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim());
   const hits = words.flatMap((o, i) => {
-    if (LIVES_THERE_RE.test(o) || /\bno preference\b/.test(o)) return [];
+    if (/\bno preference\b/.test(o)) return [];
+    if (WILLING_ANYWAY_RE.test(o) && !/\b(not|unable|unwilling|cannot|cant|wont) (be )?(willing|open|able|planning)\b/.test(o)) return yes ? [i] : [];
+    if (LIVES_THERE_RE.test(o)) return [];
     const negative = /^no\b|\b(not|unable|unwilling|cannot|cant|dont|wont)\b/.test(o);
     const positive = !negative && /^yes\b|^(?:(?:i (?:am|would|will|can)(?: be)?|im) )?(?:open|willing|able|happy)\b|^i (?:would|will|can) relocate\b/.test(o);
     return (yes ? positive : negative && !/\bbut (i am |im )?(willing|open)\b/.test(o)) ? [i] : [];

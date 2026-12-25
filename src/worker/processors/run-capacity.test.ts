@@ -155,7 +155,7 @@ describe("run limits", () => {
     const [first, second] = [await app(), await app()];
     const limits = { MAX_ACTIVE_RUNS: "1", MAX_RUNNERS: "2" };
     const resume = (id: string) => sendRunSignal(redis, id, { kind: "RESUME", attempt: 0, actor: "USER", at: new Date().toISOString() });
-    const run = processApplicationRun({ data: { applicationId: first, attempt: 0 } } as never, "t", deps([waitingStep, { kind: "SUBMITTED" }], limits));
+    const run = processApplicationRun({ data: { applicationId: first, attempt: 0 } } as never, "t", deps([{ ...waitingStep, reason: "CAPTCHA" } as StepResult, { kind: "SUBMITTED" }], limits));
     await vi.waitFor(async () => expect(await status(first)).toBe("AWAITING_HUMAN"), { timeout: 8000 });
     await start(second); // the only active slot
     await resume(first);

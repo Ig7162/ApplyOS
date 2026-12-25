@@ -19,6 +19,8 @@ import { decideReconcile } from "../processors/reconcile";
 import { xrayHold } from "./gate";
 import type { LookResult } from "./look";
 import { processXrayLook, removeLeftoverLooks, sweepXrays, type XrayDeps } from "./processor";
+import { failureClass } from "./failure";
+import { formatLogLine } from "@/lib/diagnostics-bundle";
 
 const PORT = 6800 + Math.floor(Math.random() * 400);
 let redisProc: ChildProcess;
@@ -310,5 +312,26 @@ describe("a group's test run", () => {
     expect(await recordCanaryResult(db, app, "passed", new Date())).toBe(false);
     expect(await takeCanaryTurn(db, { ...app, applicationId: rest[0]!.id }, new Date())).toBe("go");
     expect(await heldGroups(db, user.id)).toEqual([]);
+  });
+});
+
+describe("why a look failed", () => {
+  it("logs the stage and a class, never the message or address", async () => {
+    const { app } = await queued();
+    const lines: string[] = [];
+    const { d } = deps({
+      log: pino({ level: "trace" }, { write: (line: string) => void lines.push(line) }),
+      look: async (): Promise<LookResult> => {
+        throw new Error("page.evaluate: Execution context was destroyed at https://x.test/?token=sekrit");
+      },
+    });
+    await processXrayLook(job(app.id), "t", d);
+    const failed = JSON.parse(lines.find((l) => l.includes("xray.visit_failed"))!) as Record<string, unknown>;
+    expect(failed).toMatchObject({ applicationId: app.id, stage: "open", code: "CONTEXT_LOST" });
+    expect(lines.join("")).not.toContain("sekrit");
+    expect(formatLogLine(JSON.stringify(failed), app.id)).toContain("code=CONTEXT_LOST stage=open");
+    expect(failureClass(Object.assign(new Error("boom"), { statusCode: 500 }))).toBe("DOCKER_500");
+    expect(failureClass(new Error("page.goto: net::ERR_ABORTED at https://x.test/"))).toBe("NAV_ABORTED");
+    expect(failureClass(new Error("something else"))).toBe("OTHER");
   });
 });

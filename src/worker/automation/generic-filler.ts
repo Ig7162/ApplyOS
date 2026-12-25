@@ -1,4 +1,6 @@
 import { isOneTimeCodeLabel } from "@/domain/label-safety";
+import { isIdentifierSignIn, isSignInHost, signInMessage } from "@/domain/sign-in-page";
+import { HandoffCapError } from "./form-not-found";
 import { isSiteBlocked, siteBlockedStep } from "./site-blocked";
 import { intentLabels } from "../ai/intent";
 import { isSetupFactQuestion } from "@/domain/setup-questions";
@@ -156,6 +158,9 @@ function canSend(c: PageControl): boolean {
 const asksForCode = (s: PageScan): boolean =>
   s.fields.length > 0 && s.fields.length <= 8 &&
   s.fields.some((f) => !f.filled && f.kind !== "file" && (isOneTimeCodeLabel(f.label) || /^enter (the |your )?code\b/i.test(f.label)) && !/captcha|robot|human/i.test(f.label));
+
+/** The account name alone, the password on the next screen: the user's, like any sign-in. */
+export const identifierSignIn = (s: PageScan, url: string): boolean => !s.password && isIdentifierSignIn({ url, title: s.title, headings: s.headings, fields: s.fields, controls: s.controls });
 
 /** Read-only: a confirmation replaced the form. Wording alone is not enough, job pages often say it ahead of time. */
 async function confirmationShown(page: PageLike): Promise<boolean> {
@@ -456,6 +461,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let n = 0;
       let handoffs = 0;
       let loginHandedOff = false;
+      /** The user was just asked to sign in: where they end up may not be the application. */
+      let afterSignIn = false;
       let passwordAsks = 0;
       let filledAny = false;
       let sawCaptcha = false;
@@ -493,7 +500,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const reachHandoff = () => {
         handoffs += 1;
         // Workday is long: an account, an address, the self-identify signature and questions can each need the user.
-        if (handoffs > maxHandoffs + (workdayTenantHost(page.url()) ? 4 : 0)) throw new Error("Generic filler could not reach an application form after repeated human handoffs");
+        if (handoffs > maxHandoffs + (workdayTenantHost(page.url()) ? 4 : 0)) throw new HandoffCapError("Generic filler could not reach an application form after repeated human handoffs");
       };
       // Once something is filled an "Apply" button may well be what sends it, however small the form looks.
       const classify = (s: PageScan, c: PageControl) => {
@@ -897,6 +904,30 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         }
         const tenant = tenantHere();
         accountHere = tenant !== null && (await ctx.workday?.find(tenant)) != null;
+        // Nothing is typed, ticked or pressed on a sign-in page: not the account name, not Continue.
+        if (!tenant && (identifierSignIn(s, page.url()) || isSignInHost(page.url()))) {
+          reachHandoff();
+          loginHandedOff = true;
+          afterSignIn = true;
+          step("login_required", 0, "none", "handoff");
+          yield human("LOGIN_REQUIRED", signInMessage(page.url()), async (p) => {
+            const now = await scan(p, false);
+            // A blank page between redirects, the password screen and a second factor are all still the sign-in.
+            return (now.fields.length > 0 || now.controls.length > 0) && !now.password && !asksForCode(now) && !isSignInHost(p.url()) && !identifierSignIn(now, p.url());
+          });
+          continue;
+        }
+        if (afterSignIn) {
+          afterSignIn = false;
+          // Signed in, but left somewhere else: the job is opened again, within the same cap as Workday's way back.
+          if (!filledAny && s.fields.length === 0 && !walled(s) && !s.reviewPage && !embeds(s) && page.url() !== jobUrl && returns < MAX_RETURN_ATTEMPTS) {
+            returns += 1;
+            used.clear();
+            log("agent.return", { attempt: returns });
+            await open(jobUrl);
+            continue;
+          }
+        }
         if (walled(s) && tenant) {
           const banner = find(s, "cookie_reject");
           if (banner && !used.has(`cookie:${here}`)) {
@@ -1041,6 +1072,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             }
             if (lateFrame) {
               log("agent.late_frame", {});
+              continue;
+            }
+            const seenWay = await ctx.eyes?.wayOn();
+            if (seenWay && !isSubmitControl(seenWay) && ["apply", "next"].includes(classify(s, seenWay) ?? "") && !used.has(`eyes:${here}`)) {
+              used.add(`eyes:${here}`);
+              step("landing", 0, classify(s, seenWay)!, (await press(seenWay)) ? "clicked" : "click_failed");
               continue;
             }
             reachHandoff();
@@ -1301,6 +1338,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         // ---- rules; a second round picks up fields that answers revealed ----
         const unanswered = new Map<string, GenericField>();
         const results = new Map<string, MappingResult>();
+        /** Answers that would not go in the normal ways: what the vision help may still try. */
+        const stuck = new Map<string, MappingResult>();
         for (let round = 0; round < 2; round++) {
           current = await scan(page, true);
           if (addedFields) {
@@ -1310,6 +1349,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           const fresh = current.fields.filter((f) => f.kind !== "file" && !done.has(keyOf(f)));
           const labels = current.fields.map((f) => f.label);
           for (const label of labels) seenLabels.add(normalizeLabel(label));
+          await ctx.eyes?.before(fresh.filter((f) => !f.filled).map((f) => f.selector));
           const history = profile.answers.history;
           if (history && current.fields.some((f) => f.entry)) {
             // Which saved job or school each panel is, by the name already in it.
@@ -1360,7 +1400,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               continue;
             }
             // A kind nothing can write is not attempted: blank when optional, the user's when not.
-            if (f.kind === "unknown" && !f.widget && result.kind === "VALUE") result = f.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
+            if (f.kind === "unknown" && !f.widget && result.kind === "VALUE") {
+              stuck.set(keyOf(f), result);
+              result = f.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
+            }
             // A parked form's own answer beats the rules.
             const saved = eeo || modelOnly.has(keyOf(f)) ? null : (ctx.prepared?.(f) ?? null);
             if (saved) {
@@ -1407,6 +1450,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   }
                 }
                 record(f, `DEGRADED:${e.code}`, source);
+                stuck.set(keyOf(f), result);
                 if (e.code === "NO_OPTION" && !eeo && !f.entry) unanswered.set(keyOf(f), f);
               }
             } else {
@@ -1697,6 +1741,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               const result = results.get(key);
               if (entry && result) await apply(entry.field, result);
             },
+            ...(ctx.eyes
+              ? {
+                  look: (items: readonly Written[], again: boolean) =>
+                    ctx.eyes!.check(items.flatMap((w) => { const entry = done.get(w.key); return entry ? [{ ...w, selector: entry.field.selector, label: entry.field.label }] : []; }), again),
+                  doubt: (keys: readonly string[]) => ctx.eyes!.doubt(keys.flatMap((k) => done.get(k)?.field.label ?? [])),
+                }
+              : {}),
           },
           signal,
         );
@@ -1707,6 +1758,26 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           // The report below says FAILED, which replaces an AI answer reported as it went in.
         }
         if (checked.checked > 0 || reformatted > 0) log("agent.selfcheck", { checked: checked.checked, refilled: checked.refilled, reformatted });
+        // ---- vision help: only what the normal ways could not fill; the answer is still the rules' ----
+        if (ctx.eyes?.canHelp) {
+          const help = async (f: GenericField, result: MappingResult, source: Done["source"]) => {
+            if (result.kind !== "VALUE" || f.eeoSection || f.entry) return;
+            const values = (Array.isArray(result.value) ? result.value : [result.value]).filter((v): v is string => typeof v === "string");
+            if (await ctx.eyes!.rescue({ label: f.label, selector: f.selector, kind: f.kind, required: f.required, values })) record(f, "FILLED", source, result.value === true ? undefined : values);
+          };
+          for (const [key, d] of [...done]) {
+            const failed = /^(DEGRADED:(NO_OPTION|NOT_STUCK|TIMEOUT|APPLY_TIMEOUT)|NEEDS_HUMAN_MAPPER)$/.test(d.outcome);
+            const result = results.get(key) ?? stuck.get(key);
+            if (failed && result) await help(d.field, result, d.source === "none" ? "rules" : d.source);
+          }
+          // Dropdowns the reader never saw: the rules answer by their question, the model only finds the control.
+          for (const [i, orphan] of (await ctx.eyes.orphans()).entries()) {
+            const field: GenericField = { aid: `unread${i}`, selector: orphan.selector, kind: "combobox", label: orphan.label, required: orphan.required, filled: false };
+            if (!orphan.required || isEeoLabel(field.label) || done.has(keyOf(field))) continue;
+            record(field, "NEEDS_HUMAN_MAPPER", "none");
+            await help(field, mapGeneric(field, ctx, false), "rules");
+          }
+        }
         yield { kind: "CONTINUE" };
 
         // ---- diagnostics and review report ----
@@ -1791,7 +1862,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         unfinished = deferred.size > 0;
         logWorkdayPage(s, onPage, needHuman.size + extra);
 
-        const next = find(s, "next");
+        let next = find(s, "next");
+        // A way on the reader did not list: the model may point at it, classifyClick still decides.
+        if (!next && ctx.eyes && !s.reviewPage && !s.password && !s.controls.some(isSubmitControl) && s.fields.length > 0) {
+          const seen = await ctx.eyes.wayOn();
+          if (seen && !isSubmitControl(seen) && classify(s, seen) === "next") next = seen;
+          else if (seen) log("agent.refused", { type: "click" });
+        }
         // The page to review (or a password box that will not go away): nothing more is clicked.
         // The model's "final review" does not stand against a Next with nothing to send beside it.
         if (!next || s.reviewPage || s.password || (pageState === "final_review" && s.controls.some(isSubmitControl))) {
@@ -1953,7 +2030,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         .filter(Boolean)
         .join(" ")
         .slice(0, 1500);
-      for (let i = 0; i < maxHandoffs; i++) {
+      // No cap here: each turn takes a tap of the user's, and the wait clocks bound it. A finished form is never failed.
+      for (let i = 0; ; i++) {
         signal.throwIfAborted();
         // Only after a human had the page can a confirmation mean the application went in.
         if (i > 0 && (await confirmationShown(page))) {
@@ -1973,7 +2051,6 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           ...(atReview && !unfinished && filledAny ? { submit: { ats: "generic" as const, recheck: async (p: PageLike) => withValues(p, (await scan(p, false)).fields) } } : {}),
         };
       }
-      throw new Error("Application was not submitted after repeated final-review handoffs");
   }
 }
 

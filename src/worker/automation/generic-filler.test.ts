@@ -567,3 +567,24 @@ describe("demographic-data consent", () => {
     expect(ticked.report.find((e) => e.label === label)).toMatchObject({ outcome: "AUTO_ACK" });
   });
 });
+
+describe("done tapped before the form is sent", () => {
+  it("asks for the final review again every time and touches nothing", async () => {
+    const site = createFakeSite({ [JOB]: { fields: basics } });
+    const gen = createGenericFiller({ ...fast, adapters: [] }).run({
+      page: site.page,
+      jobUrl: JOB,
+      signal: new AbortController().signal,
+      profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers, resume },
+      log: () => undefined,
+    });
+    let filled = -1;
+    for (let reviews = 0; reviews < 11; ) {
+      const next = await gen.next();
+      expect(next.done).toBeFalsy();
+      if (next.value?.kind !== "NEEDS_HUMAN" || next.value.reason !== "FINAL_REVIEW") continue;
+      if (reviews++ === 0) filled = site.actions.length;
+    }
+    expect(site.actions.length).toBe(filled);
+  });
+});

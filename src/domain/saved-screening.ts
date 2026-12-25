@@ -10,6 +10,10 @@ export type ScreeningQuestion =
   /** `combined`: also accepts permanent residents and the like, so only a "yes" can be given. */
   | { topic: "usCitizen"; combined: boolean }
   | { topic: "citizenshipCountry" }
+  /** "Since your most recent citizenship, did you become a permanent resident elsewhere?" */
+  | { topic: "laterResidency" }
+  /** "Country of citizenship or permanent residence, whichever was obtained last" (export licensing). */
+  | { topic: "latestStatusCountry" }
   | { topic: "restrictedCountries"; countries: string[]; residency: boolean }
   /** About citizenship or export control, but no saved answer settles it. */
   | { topic: "legalStatus" }
@@ -31,6 +35,12 @@ const WIDER_STATUS_RE = /\b(permanent resident|green card|u s person|us person|n
 const REASON_TAIL_RE = /^(?:$|(?:(?:as )?required|for|due to|in order|as (?:this|the)|(?:this|the) (?:role|position|job) requires)\b.*)/;
 const OWN_CLEARANCE_RE = /\b(with|and) (an? )?(active|current|existing)\b|\b(do|have) you\b/;
 
+// Whole wordings only (normalized text): anything added, reversed or negated stays the user's.
+const LATER_RESIDENCY_RE =
+  /^since (?:obtaining|acquiring|receiving|getting) your (?:most recent|latest|current) citizenship (?:did|have) you (?:(?:afterwards?|subsequently|since|then|later) )?(?:become|became) a (?:legal )?permanent resident (?:in|of) (?:any )?(?:other|another) countr(?:y|ies)(?: or region| region)?$/;
+const LATEST_STATUS_COUNTRY_RE =
+  /^(?:for (?:the )?(?:sole )?purposes? of (?:determining )?(?:any )?export (?:control|licensing|license)(?: requirements| purposes| compliance)? )?(?:please )?(?:(?:provide|select|indicate|list|state|enter|specify) )?(?:your )?country(?: or region)? of (?:your )?(?:citizenship|nationality) or (?:legal )?permanent residen(?:ce|cy) whichever (?:was |you )?(?:obtained|acquired|received) (?:last|most recently)$/;
+
 const COUNTRY_QUESTION_RE =
   /\b(which|what) (country|countries)( or region| region| and region)?\b.*\b(citizen\w*|nationality)\b|^(country|countries)( or region| region)? of (your )?(citizenship|nationality)\b|^citizenship( country)?$/;
 const OTHER_CITIZENSHIP_RE = /\b(since|other than|additional|second|dual|previous|former|born|birth|most recent|except|outside)\b/;
@@ -51,13 +61,13 @@ const FUTURE_RE =
 /** Bundled with something else, or a marketing consent: not what the user opted into. */
 const FUTURE_NOT_RE = /\b(privacy|terms|arbitration|sms|text messages?|whatsapp|marketing|promotion\w*|background|why|describe|tell us|interested in)\b/;
 
-const APPLIED_COMPANY = "([A-Z0-9][\\w&.'’-]*(?: [A-Z0-9&][\\w&.'’-]*){0,3}?)";
+const APPLIED_COMPANY = "[A-Z0-9][\\w&.'’-]*(?: [A-Z0-9&][\\w&.'’-]*){0,3}?";
 const APPLIED_GROUP =
-  "(?:,? (?:or|and) (?:any (?:of )?)?(?:its |their )?(?:subsidiar\\w+|affiliate\\w*|parent compan\\w+)(?: (?:or|and) (?:its |their )?(?:subsidiar\\w+|affiliate\\w*))?)?";
+  "(?:,? (?:or|and) (?:any (?:of )?)?(?:its |their |\\k<company>(?:['’]s)? )?(?:subsidiar\\w+|affiliate\\w*|parent compan\\w+)(?: (?:or|and) (?:its |their )?(?:subsidiar\\w+|affiliate\\w*))?)?";
 const APPLIED_RE = new RegExp(
   `^(?:[Hh]ave|[Dd]id) you (?:(?:ever|previously|already) )*(?:applied|apply|submitted an application) ` +
     `(?:before )?(?:(?:for|to) (?:a |an |any )?(?:previous )?(?:job|role|position|opening)s? (?:at|with) |(?:to|at|with|for) )` +
-    `${APPLIED_COMPANY}${APPLIED_GROUP}(?: (?:before|previously|in the past))?(?: ?\\([^)]*\\))? ?\\??(?: ?\\([^)]*\\))? ?[*\u2731]?$`,
+    `(?<company>${APPLIED_COMPANY})${APPLIED_GROUP}(?: (?:before|previously|in the past))?(?: ?\\([^)]*\\))? ?\\??(?: ?\\([^)]*\\))? ?[*\u2731]?$`,
   "u",
 );
 const NOT_A_NAME_RE = /^(this|that|our|the|us|any|an?|one|here)\b|\b(role|position|job|company)$/i;
@@ -80,6 +90,8 @@ function isUsPersonWithCitizens(label: string): boolean {
 
 function classifyCitizenship(label: string): ScreeningQuestion | null {
   if (isUsPersonWithCitizens(label)) return { topic: "usCitizen", combined: true };
+  if (LATER_RESIDENCY_RE.test(norm(label))) return { topic: "laterResidency" };
+  if (LATEST_STATUS_COUNTRY_RE.test(norm(label))) return { topic: "latestStatusCountry" };
   const stripped = norm(label.replace(/\([^)]*\)/g, " "));
   const full = norm(label);
   const named = countriesNamed(label).filter((c) => c !== "United States");
@@ -111,7 +123,7 @@ export function classifyScreeningQuestion(label: string): ScreeningQuestion | nu
   const n = norm(label);
   if (H1B_RE.test(n)) return H1B_HELD_RE.test(n) && !H1B_FUTURE_RE.test(n) ? { topic: "heldH1B", current: /\b(currently|now)\b/.test(n) } : null;
   if (NON_COMPETE_RE.test(n)) return NON_COMPETE_ASK_RE.test(n) && !REVERSED_RE.test(n) ? { topic: "nonCompete" } : null;
-  const applied = APPLIED_RE.exec(label.replace(/\s+/g, " ").trim())?.[1]?.replace(/[.'’]+$/, "");
+  const applied = APPLIED_RE.exec(label.replace(/\s+/g, " ").trim())?.groups?.company?.replace(/[.'’]+$/, "");
   if (applied) return NOT_A_NAME_RE.test(applied) ? null : { topic: "previouslyApplied", company: applied };
   if (FUTURE_RE.test(n) && !FUTURE_NOT_RE.test(n)) return { topic: "futureOpportunities" };
   return classifyCitizenship(label);

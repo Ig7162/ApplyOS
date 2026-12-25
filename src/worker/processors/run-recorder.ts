@@ -103,6 +103,12 @@ export function createRunRecorder(o: {
     step,
     /** One field the filler reported. Only its label, kind, outcome and source are read. */
     field(entry: FillReportEntry): void {
+      // A doubt added to an answer already noted (eyes/) is not another step.
+      const same = entry.flag === "check" ? seen.findIndex((e) => !e.flag && e.label === entry.label && e.kind === entry.kind && e.outcome === entry.outcome) : -1;
+      if (same >= 0) {
+        seen[same] = entry;
+        return;
+      }
       if (seen.length >= MAX_STEPS_PER_ATTEMPT) return;
       seen.push(entry);
       const next = stepForEntry(entry);

@@ -6,6 +6,7 @@ import type { Db } from "@/db/application-transitions";
 import { saveLearnedAnswers } from "@/db/learned-answers";
 import { applications } from "@/db/schema";
 import { reportEntry, type FillReportEntry, type FixMark } from "@/domain/fill-report";
+import { CONSENT_VALUE, consentTick } from "@/domain/ask-flow";
 import { answerFix, checkFixValues, isAnswered } from "@/domain/inline-fix";
 import { learnedKindSchema } from "@/domain/learned-answers";
 import { normalizeLabel } from "@/domain/form-field-mapping";
@@ -44,16 +45,21 @@ export async function fillFieldForUser(d: {
     // Only a field in this attempt's report that is left to the user or holds an answer, of a kind allowed here.
     const entries = report.entries();
     const entry = entries.find((e) => e.label === request.label);
-    const fix = entry && entry.kind === request.fieldKind ? answerFix(entry, entries) : null;
-    const values = fix ? checkFixValues(fix, request.values) : null;
-    if (!entry || !fix || !values) return refuse();
+    // A lone consent box has its own, narrower rule (ask-flow.ts); everything else is an inline fix.
+    const consent = entry && entry.kind === "checkbox" && request.fieldKind === "checkbox" ? consentTick(entry, entries) : null;
+    const fix = entry && entry.kind === request.fieldKind && !consent ? answerFix(entry, entries) : null;
+    const values = consent
+      ? request.values.length === 1 && request.values[0] === CONSENT_VALUE ? [CONSENT_VALUE] : null
+      : fix ? checkFixValues(fix, request.values) : null;
+    if (!entry || (!fix && !consent) || !values) return refuse();
 
     const record = async (next: Parameters<typeof reportEntry>[0]) => {
       report.replace((e: FillReportEntry) => e.label === entry.label, reportEntry(next));
       await report.flush();
     };
     const mark = (state: FixMark["state"]): FixMark => ({ state, at: request.at });
-    const base = { label: entry.label, kind: entry.kind, required: entry.required, options: entry.options };
+    // The whole wording, so a cut label keeps it through the rewrite.
+    const base = { label: entry.wording ?? entry.label, kind: entry.kind, required: entry.required, options: entry.options };
     const change = isAnswered(entry);
 
     if (await controlInputRecent(d.redis, applicationId)) {
@@ -61,7 +67,9 @@ export async function fillFieldForUser(d: {
       d.log.info({ outcome: "BUSY" }, "field.fix");
       return "BUSY";
     }
-    const filled = d.fill ? await d.fill({ label: entry.label, kind: entry.kind, values, ...(change ? { replace: true } : {}) }) : false;
+    const filled = d.fill
+      ? await d.fill({ label: entry.label, kind: entry.kind, values, ...(change ? { replace: true } : {}), ...(consent ? { consent: consent.wording } : {}) })
+      : false;
     // The run ended while we worked: its record stands.
     if (d.signal.aborted) return "FAILED";
     d.log.info({ outcome: filled ? "FILLED" : "FAILED" }, "field.fix");
@@ -71,8 +79,9 @@ export async function fillFieldForUser(d: {
       return "FAILED";
     }
     await record({ ...base, outcome: "FILLED", source: "you", value: values, fix: mark("FILLED") });
+    // A consent is for this one form: never learned.
     const kind = learnedKindSchema.safeParse(entry.kind);
-    if (kind.success) {
+    if (kind.success && !consent) {
       // The learned-answer rules are applied again inside.
       await saveLearnedAnswers(db, userId, applicationId, [
         { label: entry.label, labelKey: normalizeLabel(entry.label), kind: kind.data, values, ...(entry.options ? { optionsSeen: entry.options } : {}) },

@@ -76,6 +76,9 @@ export const pageScanSchema = z.object({
   /** Visible validation messages. Page text, may quote what was typed: never log. */
   errors: z.array(z.string().max(200)).max(10),
   cookieBanner: z.boolean(),
+  /** The document title and the first headings on screen: what says "this is a sign-in" (domain/sign-in-page.ts). */
+  title: z.string().max(200).optional(),
+  headings: z.array(z.string().max(200)).max(12).optional(),
   /** A heading says this is the page to check before sending. */
   reviewPage: z.boolean(),
   iframes: z.array(z.string().max(4000)).max(30),
@@ -870,6 +873,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     .filter((el) => shown(el) && !offScreen(el) && !inCookieBanner(el) && !dom.first("input, select, textarea, button", el))
     .map((el) => textContent(el))
     .filter((t) => t.length > 2 && t.length <= 200);
+  const title = clean(document.title).slice(0, 200);
+  const shownHeadings = headings.filter((h) => shown(h) && !offScreen(h) && !inCookieBanner(h)).slice(0, 12).map((h) => textOf(h).slice(0, 200));
   const reviewPage = headings
     .filter(shown)
     .some((h) => /review (and submit|your (application|information|answers|details))|application review|^review( application)?$/i.test(textOf(h)));
@@ -927,6 +932,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     controls,
     errors: Array.from(new Set(errors)).slice(0, 10),
     cookieBanner: all('[id*="cookie" i], [class*="cookie" i], #onetrust-banner-sdk').some(shown),
+    title,
+    headings: shownHeadings,
     reviewPage,
     iframes: iframes.slice(0, 30),
     // A sign-in box in the site header is not a wall.

@@ -21,6 +21,7 @@ export const COUNTED = {
   usCitizen: "eligibility",
   citizenshipCountries: "eligibility",
   is18OrOlder: "eligibility",
+  residencyAfterCitizenship: "eligibility",
   heldH1B: "eligibility",
   previouslyEmployedAtEmployer: "screening",
   nonCompete: "screening",

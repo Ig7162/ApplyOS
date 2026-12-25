@@ -34,7 +34,7 @@ function NeedsYouRow({ item, detail, now, prompt }: { item: ReviewItem; detail: 
       <p className="font-mono text-xs text-muted">
         {item.waitingSince ? <><span className="lg:sr-only">Waiting </span>{formatWait(item.waitingSince, now)}</> : null}
       </p>
-      <Link href={`/applications/${item.id}/live`} className={buttonClass("secondary", "max-lg:mt-1.5 lg:justify-self-end")}>
+      <Link href={`/applications/${item.id}/${item.reason === "UNKNOWN_FIELD" ? "ask" : "live"}`} className={buttonClass("secondary", "max-lg:mt-1.5 lg:justify-self-end")}>
         {card.action}
         <span className="sr-only">: {item.role} at {item.company}</span>
       </Link>

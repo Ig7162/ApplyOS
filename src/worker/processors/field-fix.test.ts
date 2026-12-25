@@ -137,3 +137,45 @@ describe("changing an answered field", () => {
     expect(write).not.toHaveBeenCalled();
   });
 });
+
+describe("a consent box the user agreed to", () => {
+  const WORDING = "I have read the Privacy Notice and agree to it.";
+
+  function box(label: string) {
+    let ticked = false;
+    const acted: string[] = [];
+    const locator = (selector: string) =>
+      ({ check: async () => { acted.push(`check ${selector}`); ticked = true; }, isChecked: async () => ticked }) as unknown as LocatorLike;
+    const actor = new GuardedActor({ url: () => "https://x.test", locator } as unknown as PageLike, { fieldTimeoutMs: 1000, optionWaitMs: 100, sleep: async () => {} });
+    const fill = (request: Parameters<typeof fixField>[0]) =>
+      fixField(request, {
+        sleep: async () => {},
+        read: async () => [{ label, kind: "checkbox", required: true, eeo: false, filled: ticked }],
+        targets: async () => [{ label, kind: "checkbox", eeo: false, write: actorWrite(actor, { selector: "#agree", kind: "checkbox" }) }],
+      });
+    return { acted, fill };
+  }
+
+  it("is ticked only with the whole wording unchanged, and never without consent", async () => {
+    const page = box(WORDING);
+    const request = { label: WORDING, kind: "checkbox", values: ["I agree"] };
+    expect(await page.fill(request)).toBe(false);
+    expect(await page.fill({ ...request, consent: "Something else" })).toBe(false);
+    expect(page.acted).toEqual([]);
+    expect(await page.fill({ ...request, consent: WORDING })).toBe(true);
+    expect(page.acted).toEqual(["check #agree"]);
+  });
+
+  it("is re-checked by the worker, reported as the user's, and never learned", async () => {
+    const s = await seed();
+    s.report.add(reportEntry({ label: WORDING, kind: "checkbox", required: true, outcome: "NEEDS_YOU", source: "none" }));
+    s.report.add(reportEntry({ label: "I agree to arbitration", kind: "checkbox", required: true, outcome: "NEEDS_YOU", source: "none" }));
+    const page = box(WORDING);
+    const tick = { label: WORDING, fieldKind: "checkbox", values: ["I agree"] };
+    expect(await s.run({ ...tick, label: "I agree to arbitration" }, page.fill)).toBe("REFUSED");
+    expect(await s.run({ ...tick, values: ["yes"] }, page.fill)).toBe("REFUSED");
+    expect(await s.run(tick, page.fill)).toBe("FILLED");
+    expect(s.report.entries().find((e) => e.label === WORDING)).toMatchObject({ outcome: "FILLED", source: "you" });
+    expect(await listLearnedAnswers(t.db, s.userId)).toEqual([]);
+  });
+});

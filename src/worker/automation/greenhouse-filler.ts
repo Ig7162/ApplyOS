@@ -1,4 +1,4 @@
-import { FormNotFoundError } from "./form-not-found";
+import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { gotoWithRetry } from "./navigation";
 import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
 import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, matchLanguageOptions, ruleChoice, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
@@ -266,7 +266,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot, boardHint }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot, boardHint, eyes }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
       const log: AutomationLog = logIn ?? (() => undefined);
       const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
       const actor = new GuardedActor(page, actorConfig);
@@ -285,7 +285,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           }
           return;
         }
-        throw new Error("Greenhouse page still blocked after repeated human handoffs");
+        throw new HandoffCapError("Greenhouse page still blocked after repeated human handoffs");
       }
 
       signal.throwIfAborted();
@@ -510,6 +510,9 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
 
       const labels = fields.map((f) => f.label);
       const replayFallback = new Map<string, MappingResult>();
+      /** What each field should hold, for the vision help (eyes/) if it will not go in. */
+      const wanted = new Map<string, MappingResult>();
+      await eyes?.before(fields.filter((f) => !f.filled && f.kind !== "file").map((f) => f.selector));
       for (const [index, f] of fields.entries()) {
         signal.throwIfAborted();
         if (f.filled) {
@@ -561,6 +564,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           resumeFields.push(f);
           continue;
         }
+        wanted.set(f.selector, result);
         try {
           await applyValue(f, result);
           outcomes.set(f.selector, { outcome: "FILLED" });
@@ -796,6 +800,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         page,
         signal,
         log,
+        eyes,
         read: async () => (await readFormFields(page, false)).map((r) => ({ ...r, key: r.selector })),
       });
       for (const selector of unstuck) {
@@ -803,6 +808,16 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         if (!field) continue;
         outcomes.set(selector, { outcome: "DEGRADED:NOT_STUCK" });
         flagHuman(field);
+      }
+      // ---- vision help for a required field that would not go in; the answer is still the rules' ----
+      for (const [selector, result] of wanted) {
+        const field = fields.find((f) => f.selector === selector);
+        if (!field || result.kind !== "VALUE" || typeof result.value !== "string" || eeoFields.has(selector) || field.eeoSection) continue;
+        if (!/^DEGRADED:(NO_OPTION|NOT_STUCK|TIMEOUT|APPLY_TIMEOUT)$/.test(outcomes.get(selector)?.outcome ?? "")) continue;
+        if (!(await eyes?.rescue({ label: field.label, selector, kind: field.kind, required: field.required, values: [result.value] }))) continue;
+        outcomes.set(selector, { outcome: "FILLED" });
+        filledNow.set(selector, { field, result });
+        needHuman.delete(selector);
       }
 
       /** What the review screen says about one field. */
@@ -869,7 +884,8 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       }
 
       // ---- final review: a human presses Submit. We only watch for the confirmation page. ----
-      for (let i = 0; i < maxHandoffs; i++) {
+      // No cap here: each turn takes a tap of the user's, and the wait clocks bound it. A finished form is never failed.
+      for (;;) {
         signal.throwIfAborted();
         if (await confirmationShown(page)) {
           yield { kind: "SUBMITTED" };
@@ -880,7 +896,6 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           submit: { ats: "greenhouse", recheck: async (p) => withValues(p, await readFormFields(p, false)) },
         };
       }
-      throw new Error("Greenhouse application was not submitted after repeated final-review handoffs");
   }
 }
 

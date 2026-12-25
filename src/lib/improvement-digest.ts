@@ -26,6 +26,8 @@ export const DIGEST_EVENTS = [
   "agent.stuck",
   "agent.site_blocked",
   "auto_submit.no_button",
+  "eyes.help",
+  "eyes.check",
 ] as const;
 const EVENT_SET: ReadonlySet<string> = new Set(DIGEST_EVENTS);
 

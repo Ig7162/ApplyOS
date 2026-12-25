@@ -53,5 +53,5 @@ export function useFieldSteps(applicationId: string, needs: readonly string[]) {
 
   const at = label === null ? -1 : needs.indexOf(label);
   const line = needs.length === 0 ? null : at >= 0 ? `${at + 1} of ${needs.length} · ${label}` : `${needs.length} ${needs.length === 1 ? "field needs" : "fields need"} you`;
-  return { line, note: at >= 0 ? note : null, found, step, first: () => void go(0), current: () => void go(Math.max(at, 0)) };
+  return { line, note: at >= 0 ? note : null, found, step, first: () => void go(0), to: (field: string) => void go(Math.max(needs.indexOf(field), 0)), current: () => void go(Math.max(at, 0)) };
 }
