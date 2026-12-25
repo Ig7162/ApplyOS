@@ -56,6 +56,7 @@ interface RunOptions {
   ai?: AiSession;
   eeo?: typeof eeo;
   answers?: typeof answers;
+  prepared?: FillerContext["prepared"];
   /** What the "human" does at each handoff. */
   onHuman?: (step: Human, n: number) => void;
 }
@@ -72,6 +73,7 @@ async function run(site: ReturnType<typeof createFakeSite>, jobUrl: string, opts
     report: (entry) => void report.push(entry),
     ...(opts.ai ? { ai: opts.ai } : {}),
     ...(opts.eeo ? { eeo: opts.eeo } : {}),
+    ...(opts.prepared ? { prepared: opts.prepared } : {}),
   };
   const handoffs: Human[] = [];
   for await (const step of createGenericFiller({ ...fast, adapters: opts.adapters ?? [] }).run(ctx)) {
@@ -87,6 +89,12 @@ const fieldLog = (events: string[], label: string) =>
   events.map((e) => JSON.parse(e) as Record<string, unknown>).find((e) => e.event === "generic.field" && e.label === label);
 
 describe("generic filler", () => {
+  it("falls back to the rule's answer when a replayed value will not go in", async () => {
+    const site = createFakeSite({ [JOB]: { fields: [{ ...basics[0]!, rejects: "Zed" }, ...basics.slice(1)] } });
+    await run(site, JOB, { prepared: (q) => (/first name/i.test(q.label) ? { id: "a", values: ["Zed"], origin: "you" } as never : null) });
+    expect(site.values.get("g1")).toBe("Zelda");
+  });
+
   it("fills every kind of control, uploads the resume and stops at final review", async () => {
     const site = createFakeSite({
       [JOB]: {

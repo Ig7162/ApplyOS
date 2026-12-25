@@ -4,6 +4,7 @@ import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/confirm-button";
 import { MoreList } from "@/components/ui/more-list";
 import type { PreparedItem } from "@/db/prepared";
+import { isSiteBlockedNotes } from "@/domain/block-page";
 import { emptyParkReason } from "@/domain/stop-reason";
 import { formatWait } from "@/domain/wait-time";
 import { SummaryBox } from "./summary-box";
@@ -32,12 +33,18 @@ export function DiscardPreparedItem({ id, className }: { id: string; className: 
   );
 }
 
-export function PreparedActions({ id, variant = "primary" }: { id: string; variant?: "primary" | "secondary" }) {
+/** For a site that blocks automated browsers: the posting, in the user's own. */
+export function OpenPostingLink({ href, variant = "primary" }: { href: string; variant?: "primary" | "secondary" }) {
+  return <a href={href} target="_blank" rel="noopener noreferrer" className={buttonClass(variant)}>Open the job posting</a>;
+}
+
+export function PreparedActions({ id, variant = "primary", postingUrl }: { id: string; variant?: "primary" | "secondary"; postingUrl?: string | undefined }) {
   return (
     <div className="flex items-center gap-3">
+      {postingUrl ? <OpenPostingLink href={postingUrl} variant={variant} /> : null}
       <form action={openPreparedAction}>
         <input type="hidden" name="id" value={id} />
-        <Button type="submit" variant={variant}>Open &amp; finish</Button>
+        <Button type="submit" variant={postingUrl ? "secondary" : variant}>Open &amp; finish</Button>
       </form>
       <form action={discardPreparedAction}>
         <input type="hidden" name="id" value={id} />
@@ -48,7 +55,7 @@ export function PreparedActions({ id, variant = "primary" }: { id: string; varia
 }
 
 function needsLine(item: PreparedItem): string {
-  const empty = emptyParkReason({ reason: item.reason, filled: item.filled, needs: item.needs.length });
+  const empty = emptyParkReason({ reason: item.reason, filled: item.filled, needs: item.needs.length, notes: item.notes });
   if (empty) return item.needs.length > 0 ? `${empty}. Needs: ${item.needs.join(", ")}` : empty;
   if (item.needs.length > 0) return `Needs: ${item.needs.join(", ")}`;
   if (item.reason === "CAPTCHA") return "Needs: a CAPTCHA solved";
@@ -93,7 +100,7 @@ export function PreparedList({ items, now, prompts, defaultOpen }: {
               <span className="text-sm"><span className="font-medium">{item.company}</span> <span className="text-muted">{item.role}</span></span>
               <PreparedDetails item={item} now={now} />
             </div>
-            <PreparedActions id={item.id} variant="secondary" />
+            <PreparedActions id={item.id} variant="secondary" postingUrl={isSiteBlockedNotes(item.notes) ? item.jobUrl : undefined} />
             {prompts?.get(item.id) ? <div className="w-full">{prompts.get(item.id)}</div> : null}
           </li>
         ))}

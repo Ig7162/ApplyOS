@@ -1,3 +1,4 @@
+import { SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
 import { DelayedError, type Job } from "bullmq";
 import { and, eq } from "drizzle-orm";
 import type { Redis } from "ioredis";
@@ -865,6 +866,16 @@ export async function processApplicationRun(job: Job, token: string | undefined,
               break;
             }
           }
+        }
+      }
+
+      // The site refuses this browser: nothing here can change that, so it is set aside at once for the user's own.
+      if (step.code === "SITE_BLOCKED") {
+        gateNotes = [SITE_BLOCKED_MESSAGE];
+        await report.flush();
+        if (await untilAborted(park(page, step.reason, everAwaited), ac.signal)) {
+          outcome = { to: "FAILED", code: "PREPARED", reason: PREPARED_MESSAGE };
+          break;
         }
       }
 

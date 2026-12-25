@@ -1,3 +1,4 @@
+import { isSiteBlocked, siteBlockedStep } from "./site-blocked";
 import { intentLabels } from "../ai/intent";
 import { isSetupFactQuestion } from "@/domain/setup-questions";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
@@ -217,6 +218,10 @@ interface PageMemory {
   reloaded: boolean;
   fedErrors: boolean;
   rejected: boolean;
+  /** The resume went in here once: a second upload box does not get another copy. */
+  resumed: boolean;
+  /** Path and field names: the same form served again has the same one, whatever its ids are. */
+  shape: string;
   /** Workday entry fields already written over whatever the resume parser put there. */
   written: Set<string>;
   /** Which page of the application this is, counted from 1 (the same page seen again keeps its number). */
@@ -229,7 +234,7 @@ interface PageMemory {
   logged: boolean;
 }
 
-const newPage = (id: number): PageMemory => ({ id, url: "", keys: new Set(), attempted: new Set(), modelCalls: 0, corrected: false, askedHuman: false, reloaded: false, fedErrors: false, rejected: false, written: new Set(), number: 0, wrote: new Map(), reformatted: new Set(), assigned: { experience: new Map(), education: new Map() }, logged: false });
+const newPage = (id: number): PageMemory => ({ id, url: "", shape: "", resumed: false, keys: new Set(), attempted: new Set(), modelCalls: 0, corrected: false, askedHuman: false, reloaded: false, fedErrors: false, rejected: false, written: new Set(), number: 0, wrote: new Map(), reformatted: new Set(), assigned: { experience: new Map(), education: new Map() }, logged: false });
 
 /** Required fields gone past on one page, for the single handoff at the end. */
 interface Deferred {
@@ -243,8 +248,29 @@ interface Deferred {
 const pageList = (entries: ReadonlyArray<readonly [number, Deferred]>): string =>
   entries.flatMap(([page, d]) => (d.labels.length > 0 ? [`Page ${page}: ${d.labels.join("; ")}.`] : [])).join(" ");
 
+const fieldNames = (fields: readonly GenericField[]): string[] => fields.map((f) => `${normalizeLabel(f.label)}|${f.kind}`).sort();
+
+/** A page's signature: its address without the query, and its field names and kinds. Never DOM ids. */
+function shapeOf(url: string, fields: readonly GenericField[]): string {
+  let path = url;
+  try {
+    const u = new URL(url);
+    path = `${u.origin}${u.pathname}${u.hash}`;
+  } catch {
+    /* not a URL: compared as it is */
+  }
+  return `${path}\n${fieldNames(fields).join("\n")}`;
+}
+
+const requiredEmpty = (fields: readonly GenericField[]): string[] => fields.filter((f) => f.required && !f.filled).map((f) => normalizeLabel(f.label));
+
 /** Did pressing Next show another page? A rejected page keeps its fields and says what is wrong. */
-function movedOn(before: { url: string; keys: ReadonlySet<string> }, after: PageScan, url: string): boolean {
+function movedOn(before: { url: string; keys: ReadonlySet<string>; shape?: string; empty?: readonly string[] }, after: PageScan, url: string): boolean {
+  // The same form served again (a server-side refusal), with what was missing still missing, is not another page.
+  if (before.shape !== undefined && before.empty && before.empty.length > 0 && shapeOf(url, after.fields) === before.shape) {
+    const still = new Set(requiredEmpty(after.fields));
+    if (before.empty.every((l) => still.has(l))) return false;
+  }
   if (url !== before.url) return true;
   const now = new Set(after.fields.map(keyOf));
   if (before.keys.size === 0) return now.size > 0;
@@ -348,6 +374,16 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const matchedKeys = new Set<string>();
       /** Fields filled from the user's past answer (field key -> answer id). */
       const fromPast = new Map<string, string>();
+      /** The rule's own answer behind a replayed one, used if the replayed one will not go in. */
+      const behind = new Map<string, MappingResult>();
+      const retreat = (key: string): MappingResult | undefined => {
+        const ruled = behind.get(key);
+        if (ruled) {
+          behind.delete(key);
+          fromPast.delete(key);
+        }
+        return ruled;
+      };
       let pastAnswers = ctx.learned?.answers ?? [];
       /** Every question seen on any page, so none is counted as still to come. */
       const seenLabels = new Set<string>();
@@ -359,6 +395,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const counts: Record<string, number> = {};
       const aiLabels: string[] = [];
       let memory = newPage(0);
+      /** Next presses by page signature, and what was filled at them: never pressed again for nothing new. */
+      const presses = new Map<string, { n: number; filled: Set<string> }>();
       /** Fields the agent went past without an answer, by page number. */
       const deferred = new Map<number, Deferred>();
       const knownPages: Array<{ url: string; labels: Set<string> }> = [];
@@ -428,6 +466,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           hasForm: hasForm(s) || filledAny || s.fields.some((f) => f.filled),
           // Workday says how many entry panels it shows, and the profile how many there are, model or no model.
           ...(s.entries ? { existing: s.entries, entries: { experience: history?.work.length ?? 0, education: history?.education.length ?? 0 } } : { entries }),
+          // A section with no panel found is taken to have the usual one.
+          ...(!s.entries && s.panels ? { existing: { experience: s.panels.experience || added.experience + 1, education: s.panels.education || added.education + 1 } } : {}),
           added,
           workday: tenantHere() !== null,
           workdayAccount: accountHere,
@@ -844,6 +884,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             continue;
           }
           if (s.fields.length === 0) {
+            if (!filledAny && (await isSiteBlocked(page, s.iframes).catch(() => false))) {
+              log("agent.site_blocked", { code: "SITE_BLOCKED" });
+              // Nothing is reloaded or retried: resumed or not, the answer is the same.
+              for (;;) yield siteBlockedStep();
+            }
             if (filledAny) {
               const next = s.reviewPage || s.controls.some(isSubmitControl) ? undefined : find(s, "next");
               if (next && !used.has(`next:${here}:${next.aid}`)) {
@@ -909,7 +954,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
 
         // ---------- fill this page ----------
         const keys = s.fields.map(keyOf);
-        if (memory.url !== here || memory.number === 0 || (memory.keys.size > 0 && !keys.some((k) => memory.keys.has(k)))) {
+        const shape = shapeOf(here, s.fields);
+        const served = memory.number !== 0 && s.fields.length > 0 && shape === memory.shape;
+        if (!served && (memory.url !== here || memory.number === 0 || (memory.keys.size > 0 && !keys.some((k) => memory.keys.has(k))))) {
           memory = newPage(memory.id + 1);
           memory.number = pageNumber(here, s.fields.map((f) => f.label));
         }
@@ -1085,7 +1132,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             slot.use(resumeTarget(f));
             record(f, "RESUME_MISSING", "none");
           }
-          else if (uploaded || onPage.attempted.has(keyOf(f))) record(f, "SKIPPED", "none");
+          else if (uploaded || onPage.resumed || onPage.attempted.has(keyOf(f))) record(f, "SKIPPED", "none");
           else {
             onPage.attempted.add(keyOf(f));
             slot.use(resumeTarget(f));
@@ -1177,10 +1224,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               record(f, "ALREADY_FILLED", "page");
               continue;
             }
+            // A kind nothing can write is not attempted: blank when optional, the user's when not.
+            if (f.kind === "unknown" && !f.widget && result.kind === "VALUE") result = f.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
             // A parked form's own answer beats the rules.
             const saved = eeo || modelOnly.has(keyOf(f)) ? null : (ctx.prepared?.(f) ?? null);
             if (saved) {
               fromPast.set(keyOf(f), saved.id);
+              if (result.kind === "VALUE") behind.set(keyOf(f), result);
               result = { kind: "VALUE", value: saved.value };
             // An entry's "Company" is not a general question: past answers and the model never speak for it.
             } else if ((result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") && !eeo && !f.entry && !modelOnly.has(keyOf(f))) {
@@ -1209,6 +1259,18 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               } catch (e) {
                 signal.throwIfAborted();
                 if (!(e instanceof ActionError)) throw e;
+                const ruled = retreat(keyOf(f));
+                if (ruled?.kind === "VALUE") {
+                  try {
+                    await apply(f, ruled);
+                    results.set(keyOf(f), ruled);
+                    record(f, "FILLED", "rules", typeof ruled.value !== "boolean" ? ruled.value : undefined);
+                    continue;
+                  } catch (again) {
+                    signal.throwIfAborted();
+                    if (!(again instanceof ActionError)) throw again;
+                  }
+                }
                 record(f, `DEGRADED:${e.code}`, source);
                 if (e.code === "NO_OPTION" && !eeo && !f.entry) unanswered.set(keyOf(f), f);
               }
@@ -1268,8 +1330,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             const entry = done.get(key);
             const result = results.get(key);
             if (!entry || !result) continue;
+            const ruled = retreat(key);
+            if (ruled) {
+              results.set(key, ruled);
+              entry.source = "rules";
+            }
             try {
-              await apply(entry.field, result);
+              await apply(entry.field, ruled ?? result);
             } catch (e) {
               signal.throwIfAborted();
               if (!(e instanceof ActionError)) throw e;
@@ -1486,6 +1553,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             },
             refill: async (key) => {
               const entry = done.get(key);
+              const ruled = retreat(key);
+              if (ruled?.kind === "VALUE") {
+                results.set(key, ruled);
+                const check = checks.find((c) => c.key === key);
+                if (check && check.expected) check.expected = expectedOf(ruled.value);
+              }
               const result = results.get(key);
               if (entry && result) await apply(entry.field, result);
             },
@@ -1552,7 +1625,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (section) {
             added[section] += 1;
             // Workday's panels are told apart by the rules; elsewhere the new fields are the model's.
-            if (!s.entries) addedFields = new Set(onPage.keys);
+            if (!s.entries && !s.panels?.[section]) addedFields = new Set(onPage.keys);
           }
           step(pageState, actions, otherKind, (await press(other)) ? "clicked" : "click_failed");
           continue;
@@ -1578,7 +1651,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         const extra = s.entries && history ? Math.max(0, s.entries.experience - history.work.length) + Math.max(0, s.entries.education - history.education.length) : 0;
         const left = [...needHuman.values()].map((f) => labelForLog(f.label));
         const extraNote = extra > 0 ? `Workday read ${extra} more work or education entr${extra === 1 ? "y" : "ies"} from your resume than your profile has: check or delete. ` : "";
-        if (left.length > 0 || extraNote) deferred.set(onPage.number, { labels: left, note: extraNote, heading: s.fields[0]?.section ?? "" });
+        if (left.length > 0 || extraNote) deferred.set(onPage.number, { labels: [...new Set(left)], note: extraNote, heading: s.fields[0]?.section ?? "" });
         else deferred.delete(onPage.number);
         unfinished = deferred.size > 0;
         logWorkdayPage(s, onPage, needHuman.size + extra);
@@ -1591,7 +1664,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           atReview = !s.password;
           break;
         }
-        const before = { url: here, keys: onPage.keys };
+        const signature = shapeOf(here, s.fields);
+        onPage.shape = signature;
+        const before = { url: here, keys: onPage.keys, shape: signature, empty: requiredEmpty(s.fields) };
         /** The one list of what is left, asked where the site will not go on without it. */
         const stopHere = async (): Promise<StepResult> => {
           onPage.askedHuman = true;
@@ -1631,7 +1706,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           cappedOut = false;
           break;
         }
-        const pressed = next.href ? (await open(next.href), true) : await press(next);
+        const filledNames = [...fieldNames(s.fields.filter((f) => f.filled)).map((name, i, all) => `${name}#${all.slice(0, i).filter((x) => x === name).length}`), `rewritten#${onPage.reformatted.size}`, `errors#${onPage.fedErrors}`];
+        const earlierPress = presses.get(signature);
+        // Not pressed, it is treated as a page that stayed: the errors, the one question, then the end.
+        const spent = earlierPress !== undefined && (earlierPress.n >= 2 || filledNames.every((name) => earlierPress.filled.has(name)));
+        if (!spent) presses.set(signature, { n: (earlierPress?.n ?? 0) + 1, filled: new Set([...(earlierPress?.filled ?? []), ...filledNames]) });
+        const pressed = spent ? false : next.href ? (await open(next.href), true) : await press(next);
         let after = await scan(page, false);
         for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && pressed && !movedOn(before, after, page.url()) && after.errors.length === 0; i++) {
           signal.throwIfAborted();

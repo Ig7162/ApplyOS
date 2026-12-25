@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ResumeData } from "@/db/types";
 import { buildCandidateAnswers, type CandidateAnswers } from "@/domain/candidate-answers";
 import { mapCombinedRaceOption, type EeoAnswers } from "@/domain/eeo-mapping";
+import { findPrepared, type PreparedAnswer } from "@/domain/prepared";
 import { degreeLevelOption, visaTypeNoneOption } from "@/domain/form-field-mapping";
 import { AshbyActor } from "./ashby/actions";
 import { ashbyApplicationUrl, ashbyConfirmationShown, createAshbyFiller, planAshbyField, isAshbyUrl, readAshbyFields } from "./ashby-filler";
@@ -112,7 +113,7 @@ const URL_ = "https://jobs.ashbyhq.com/notion/e32799d2-8ef8-4803-8189-c72514afa8
 type Human = Extract<StepResult, { kind: "NEEDS_HUMAN" }>;
 
 async function run(
-  over: { fields?: FakeEl[]; page?: FakeAshbyOptions; answers?: CandidateAnswers; eeo?: EeoAnswers | null; resume?: FileUpload | null } = {},
+  over: { prepared?: PreparedAnswer[]; fields?: FakeEl[]; page?: FakeAshbyOptions; answers?: CandidateAnswers; eeo?: EeoAnswers | null; resume?: FileUpload | null } = {},
 ) {
   const fake = createFakeAshbyPage(over.fields ?? notion(), { suggestions: PLACES, ...over.page });
   const events: Array<Record<string, unknown>> = [];
@@ -123,6 +124,7 @@ async function run(
     profile: { fullName: "Zelda Quimby", email: "zelda.q@example.test", answers: over.answers ?? answers, resume: over.resume === undefined ? resume : over.resume },
     eeo: over.eeo ?? null,
     log: (event, data) => void events.push({ event, ...data }),
+    ...(over.prepared ? { prepared: (q) => findPrepared(q, over.prepared!) } : {}),
   };
   const gen = createAshbyFiller(fast).run(ctx);
   const humans: Human[] = [];
@@ -426,5 +428,27 @@ describe("U.S. person as Yes/No buttons", () => {
     const r = await run({ fields: [yesNoField(PERSON)], answers: { ...answers, usCitizen: false } });
     expect(r.pressed(PERSON)).toEqual([]);
     expect(r.reasons).toEqual(["UNKNOWN_FIELD", "FINAL_REVIEW"]);
+  });
+});
+
+describe("a reopened (prepared) run", () => {
+  const saved = (kind: PreparedAnswer["kind"], label: string, value: string, origin: PreparedAnswer["origin"] = "you"): PreparedAnswer => ({ labelKey: label.toLowerCase(), kind, values: [value], origin });
+
+  it("replays an email and a phone answer into their inputs", async () => {
+    const r = await run({ prepared: [saved("email", "Email", "other@example.test"), saved("tel", "Phone", "910-555-0100")] });
+    expect(r.value("Email")).toBe("other@example.test");
+    expect(r.value("Phone")).toBe("910-555-0100");
+    expect(r.outcome("Email")).toBe("FILLED");
+  });
+
+  it("takes the candidate's own email from the profile over a copy the rules made", async () => {
+    const r = await run({ prepared: [saved("email", "Email", "old@example.test", "rules")] });
+    expect(r.value("Email")).toBe("zelda.q@example.test");
+  });
+
+  it("falls back to the rule's answer when a replayed value does not stick", async () => {
+    const r = await run({ prepared: [saved("text", "Full Name", "Zed")], page: { rejects: (v) => v === "Zed" } });
+    expect(r.value("Full Name")).toBe("Zelda Quimby");
+    expect(r.outcome("Full Name")).toBe("FILLED");
   });
 });

@@ -23,26 +23,48 @@ function cleanLabel(f: GenericField): string {
 /** A panel holds the employer or school itself, or it is not an entry ("How many years of experience?"). */
 const ANCHOR = /^(company|company name|employer|employer name|organization|school|school name|university|institution|job title|position|position title|title|degree)$/;
 
+/** Questions that belong to the panel they sit in, though worded as questions. */
+const ENTRY_QUESTION = /\b(current (position|job|role|employer)|currently (work|employed|attend|study|enrolled)|work here|may we contact|reason for leaving|still (work|attend)|did you graduate)\b/;
+
 export function withEntries(fields: readonly GenericField[]): GenericField[] {
+  // Entries the page numbers itself (ids, "Delete this ..." buttons): counted by those numbers, even a single one.
+  const numbered = (section: "experience" | "education") => [...new Set(fields.flatMap((f) => (f.panel?.section === section && f.panel.at !== undefined ? [f.panel.at] : [])))].sort((a, b) => a - b);
+  const ats = { experience: numbered("experience"), education: numbered("education") };
   const anchored = new Set(fields.flatMap((f) => (f.panel && ANCHOR.test(normalizeLabel(f.label)) ? [f.panel.section] : [])));
-  const at = { experience: { index: 0, heading: -1, seen: new Set<string>() }, education: { index: 0, heading: -1, seen: new Set<string>() } };
+  const at = { experience: { index: 0, heading: -1, last: "", seen: new Set<string>() }, education: { index: 0, heading: -1, last: "", seen: new Set<string>() } };
   return fields.map((field) => {
     const { panel, ...f } = field;
-    if (!panel || f.entry || !anchored.has(panel.section) || f.kind === "file" || /\?\s*\*?$/.test(f.label)) return f;
-    const state = at[panel.section];
     const name = normalizeLabel(f.label);
-    // A new heading over fields already seen, or a label that comes round again, is the next entry.
-    if (state.index === 0 || state.seen.has(name) || (panel.number !== undefined && panel.heading !== state.heading)) {
+    const labelled = (section: "experience" | "education", index: number) => {
+      const suffix = ` (${section === "experience" ? "Work Experience" : "Education"} ${index})`;
+      return { ...f, label: `${f.label.slice(0, 400 - suffix.length)}${suffix}`, entry: { section, index } };
+    };
+    if (panel && !f.entry && panel.at !== undefined) {
+      if (f.kind === "file") return f;
+      const index = ats[panel.section].indexOf(panel.at) + 1;
+      at[panel.section].index = index;
+      at[panel.section].seen.add(name);
+      return labelled(panel.section, index);
+    }
+    if (!panel || f.entry || !anchored.has(panel.section) || f.kind === "file" || (/\?\s*\*?$/.test(f.label) && !ENTRY_QUESTION.test(name))) return f;
+    const state = at[panel.section];
+    // A new heading over fields already seen, or a label that comes round again, is the next entry. The same label twice
+    // in a row is one question in two boxes (a month and a year).
+    const repeated = state.seen.has(name) && state.last !== name;
+    state.last = name;
+    if (state.index === 0 || repeated || (panel.number !== undefined && panel.heading !== state.heading)) {
       state.index += 1;
       state.seen.clear();
     }
     state.heading = panel.heading;
     state.seen.add(name);
-    const suffix = ` (${panel.section === "experience" ? "Work Experience" : "Education"} ${state.index})`;
-    return { ...f, label: `${f.label.slice(0, 400 - suffix.length)}${suffix}`, entry: { section: panel.section, index: state.index } };
+    return labelled(panel.section, state.index);
   });
 }
 
 export function refineScan(scan: PageScan): PageScan {
-  return { ...scan, fields: withEntries(scan.fields.map(({ current, ...f }) => ({ ...f, label: cleanLabel({ ...f, current }) }))) };
+  const fields = withEntries(scan.fields.map(({ current, ...f }) => ({ ...f, label: cleanLabel({ ...f, current }) })));
+  const count = (section: "experience" | "education") => Math.max(0, ...fields.map((f) => (f.entry?.section === section ? f.entry.index : 0)));
+  const panels = { experience: count("experience"), education: count("education") };
+  return { ...scan, fields, ...(!scan.entries && (panels.experience || panels.education) ? { panels } : {}) };
 }

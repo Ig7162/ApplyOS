@@ -136,7 +136,8 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
   const within = (root: Element | null): Element[] => (root ? candidates.filter((c) => c !== root && holds(root, c)) : []);
   const byId = (id: string): Element | null => (dom ? dom.byId(input, id) : document.getElementById(id));
 
-  const controlsId = (input.getAttribute("aria-controls") || input.getAttribute("aria-owns") || "").trim();
+  const owner = closest(input, '[aria-haspopup="listbox"][aria-owns], [aria-haspopup="listbox"][aria-controls]');
+  const controlsId = (input.getAttribute("aria-controls") || input.getAttribute("aria-owns") || owner?.getAttribute("aria-owns") || owner?.getAttribute("aria-controls") || "").trim();
   const activeId = (input.getAttribute("aria-activedescendant") || "").trim();
   const idAttr = input.getAttribute("id") || "";
   const shell = closest(input, ".select-shell");

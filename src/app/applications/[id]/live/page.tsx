@@ -19,7 +19,7 @@ import { pageClass } from "@/components/ui/page";
 import { signStorageKey } from "@/lib/storage";
 import { storageSigningSecret } from "@/lib/storage-server";
 import { OutcomeSection } from "@/components/applications/outcome-section";
-import { DiscardPreparedItem, OpenPreparedForm, PreparedDetails } from "@/components/review/prepared-list";
+import { DiscardPreparedItem, OpenPostingLink, OpenPreparedForm, PreparedDetails } from "@/components/review/prepared-list";
 import { retryApplicationAction } from "@/app/applications/actions";
 import { menuItemClass } from "@/components/ui/row-menu";
 import { getTailorSubject } from "@/db/tailored-resumes";
@@ -42,6 +42,7 @@ import { ReferralPanel } from "@/components/network/referral-panel";
 import { CompanyBriefCard } from "@/components/company-brief/company-brief-card";
 import { HiringManagerCard } from "@/components/hiring-manager/hiring-manager-card";
 import { verifySession } from "@/lib/session";
+import { isSiteBlockedNotes, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
 import { emptyParkReason } from "@/domain/stop-reason";
 
 /** Retry for a failed run. After a press of Submit nobody knows about, it needs the "I checked" box. */
@@ -146,9 +147,15 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
           {...(prepared
             ? {
                 prepared: <PreparedDetails item={prepared} now={new Date()} />,
-                preparedEmpty: emptyParkReason({ reason: prepared.reason, filled: prepared.filled, needs: prepared.needs.length }) ?? undefined,
+                preparedEmpty: emptyParkReason({ reason: prepared.reason, filled: prepared.filled, needs: prepared.needs.length, notes: prepared.notes }) ?? undefined,
+                preparedNote: isSiteBlockedNotes(prepared.notes) ? SITE_BLOCKED_MESSAGE : undefined,
                 // One filled button: beside an account card that offers to create it, that one leads.
-                preparedAction: <OpenPreparedForm id={app.id} variant={workday && usableVaultKeyring() !== null ? "secondary" : "primary"} />,
+                preparedAction: isSiteBlockedNotes(prepared.notes) && subject?.jobUrl ? (
+                  <div className="flex flex-wrap gap-2">
+                    <OpenPostingLink href={subject.jobUrl} />
+                    <OpenPreparedForm id={app.id} variant="secondary" />
+                  </div>
+                ) : <OpenPreparedForm id={app.id} variant={workday && usableVaultKeyring() !== null ? "secondary" : "primary"} />,
                 preparedMenu: <DiscardPreparedItem id={app.id} className={`${menuItemClass} text-danger-ink`} />,
               }
             : {})}

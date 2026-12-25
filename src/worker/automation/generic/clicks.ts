@@ -18,7 +18,7 @@ const NEXT_TEXT = new RegExp(
   "i",
 );
 const TAB_TEXT = /^(application|apply( now)?)$/i;
-const ADD_TEXT = /^(\+\s*)?add( another| more)?( (education|school|degree|experience|work experience|employment|position|job))?$/i;
+const ADD_TEXT = /^(\+\s*)?add( another| more)?( (education|school|degree|experience|work experience|employment|position|job|work history|education history|employment history))?$/i;
 const REJECT_TEXT = /^(reject( all)?( cookies| non.?essential( cookies)?)?|decline( all)?( cookies)?|deny( all)?( cookies)?|(use )?(only )?(strictly )?(necessary|essential)( cookies)?( only)?|continue without accepting|close|dismiss|\u00d7|\u2715|x)$/i;
 
 /** Workday's way back into an application already started. Never a bare "Resume": that is the upload. */

@@ -156,6 +156,8 @@ export interface FakeAshbyOptions {
   /** Suggestions are filtered by the typed text (a curated list); without it they all show for any text. */
   filterSuggestions?: boolean;
   /** A Yes/No button that ignores clicks. */
+  /** Values a box silently drops. */
+  rejects?: (value: string) => boolean;
   deadButtons?: boolean;
   /** The upload replaces the input with the file name (as a re-rendering page would). */
   replaceFileInput?: boolean;
@@ -230,7 +232,7 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
       isChecked: async () => one().checked,
       fill: async (v) => {
         record("fill", one());
-        one().value = v;
+        one().value = opts.rejects?.(v) ? "" : v;
       },
       click: async () => click(one()),
       press: async (key) => {

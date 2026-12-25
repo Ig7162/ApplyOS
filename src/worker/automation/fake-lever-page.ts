@@ -8,6 +8,8 @@ import type { FileUpload, LocatorLike, PageLike } from "./types";
  */
 export interface LeverFieldSpec extends Omit<LeverField, "filled"> {
   initialValue?: string;
+  /** This one value is silently dropped. */
+  rejects?: string;
 }
 
 export interface FakeLeverOptions {
@@ -55,7 +57,7 @@ export function createFakeLeverPage(specs: LeverFieldSpec[], init: FakeLeverOpti
     },
     fill: async (v) => {
       actions.push({ type: "fill", selector });
-      values.set(selector, v);
+      values.set(selector, specOf(selector)?.rejects === v ? "" : v);
       if (late) {
         for (const [k, value] of Object.entries(late)) values.set(k, value);
         late = undefined;

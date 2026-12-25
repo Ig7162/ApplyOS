@@ -91,6 +91,10 @@ const PREVIOUS_EMPLOYER_RE = /\b(previously|ever|formerly) (been )?(employed|wor
 const ATTESTATION_OPTION_RE = /^(i (agree|acknowledge|consent|certify|understand|accept|have read|confirm)\b|(agree|acknowledge|acknowledged|accept|accepted|consent|confirm|confirmed)\b)|\bi (agree|acknowledge|consent|certify)\b/i;
 const EEO_OPTION_RE = /^(male|female|non ?binary|man|woman)$|\b(veteran|disability|hispanic|latino|heterosexual|asian)\b/i;
 
+/** Whether a job is still held is in the dated history; how well a language is known is only the user's to say. */
+const CURRENT_JOB_RE = /\b(is (this )?(your |a |the )?current (position|job|role|employer)|currently work(ing)? (here|there|in this)|i (currently )?work here)\b/;
+const PROFICIENCY_RE = /^(written|spoken|reading|writing|speaking|verbal|oral)( (level|proficiency|fluency|skills?))*$|\b(proficiency|fluency) level\b|\blanguage (level|proficiency)\b|\blevel of (proficiency|fluency)\b/;
+
 /** Why this question must never reach the model; null when it may. */
 export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" | "eeoSection">, facts: KnownFacts): AiBlockReason | null {
   const n = normalizeLabel(q.label);
@@ -101,6 +105,7 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (ATTESTATION_RE.test(n) || options.some((o) => ATTESTATION_OPTION_RE.test(o.trim()))) return "ATTESTATION";
   // Worked out from the dated history (experience-answers.ts) or left to the user.
   if (isExperienceYearsLabel(q.label) || isHighestEducationLabel(q.label)) return "NOT_ESTABLISHED";
+  if (CURRENT_JOB_RE.test(n) || PROFICIENCY_RE.test(n)) return "NOT_ESTABLISHED";
   // Who at that company mentioned the job is the user's to say.
   if (isEmployeeReferralQuestion(q.label)) return "EMPLOYER";
   // A GPA comes from the profile (by rule) or from the human, never from the model.

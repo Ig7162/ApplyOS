@@ -44,7 +44,7 @@ const fieldSchema = z.object({
   /** Text the control shows as its current or empty value: refine.ts takes it out of the label. */
   current: z.array(z.string().max(200)).max(6).optional(),
   /** Under a work or education heading (which one, in page order): refine.ts turns this into `entry`. */
-  panel: z.object({ section: z.enum(["experience", "education"]), heading: z.number().int(), number: z.number().int().positive().optional() }).optional(),
+  panel: z.object({ section: z.enum(["experience", "education"]), heading: z.number().int(), number: z.number().int().positive().optional(), at: z.number().int().nonnegative().optional() }).optional(),
   /** The "Work Experience N" / "Education N" panel the field is in (N counted from 1): the employer's or school's, not the candidate's. */
   entry: z.object({ section: z.enum(["experience", "education"]), index: z.number().int().positive() }).optional(),
 });
@@ -83,6 +83,8 @@ export const pageScanSchema = z.object({
   /** Workday only: which page of the application, how many entry panels it shows, and whether it is still loading. */
   step: z.enum(["my_information", "my_experience", "application_questions", "voluntary_disclosures", "self_identify", "review", "other"]).optional(),
   entries: z.object({ experience: z.number().int(), education: z.number().int() }).optional(),
+  /** Entry panels found on a site that is not Workday (refine.ts). */
+  panels: z.object({ experience: z.number().int(), education: z.number().int() }).optional(),
   busy: z.boolean().optional(),
   /** How many open shadow roots the page holds. */
   shadowHosts: z.number().int().optional(),
@@ -159,8 +161,17 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     return false;
   };
   const inChrome = (el: Element): boolean => closest(el, 'nav, header, footer, [role="search"], [role="navigation"]') !== null;
+  /** A wrapper that says it owns a list, around this one input. */
+  const ownsList = (el: Element): boolean => {
+    const box = closest(el, '[aria-haspopup="listbox"][aria-owns], [aria-haspopup="listbox"][aria-controls]');
+    return box !== null && box !== el && dom.all("input:not([type=hidden]), select, textarea", box).length === 1;
+  };
   const isCombo = (el: Element): boolean =>
-    el.tagName === "INPUT" && (attr(el, "role") === "combobox" || /^(list|both)$/.test(attr(el, "aria-autocomplete")) || attr(el, "aria-haspopup") === "listbox");
+    el.tagName === "INPUT" && (attr(el, "role") === "combobox" || /^(list|both)$/.test(attr(el, "aria-autocomplete")) || attr(el, "aria-haspopup") === "listbox" || ownsList(el));
+  /** A pick-only dropdown drawn without an input: the element itself is the combobox and names its list. */
+  const isBoxCombo = (el: Element): boolean =>
+    !/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(el.tagName) && attr(el, "role") === "combobox" &&
+    ["aria-owns", "aria-controls", "aria-haspopup"].some((n) => attr(el, n) !== "") && !dom.first("input:not([type=hidden]), select, textarea", el);
 
   const labelElements = (el: Element): Element[] => Array.from((el as HTMLInputElement).labels || []);
   /** An input's name or id shown as text ("multiQuestionAnswer2002462") says nothing about the question. */
@@ -314,7 +325,16 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     return asks ? inside : null;
   };
 
-  const headings = all('h1, h2, h3, h4, h5, h6, legend, [role="heading"]');
+  /** The work or education heading a field sits under, with no heading of the same or a higher rank in between. */
+  const ENTRY_HEADING =
+    /^((work|professional|employment|job) (experience|history)|work history|(experience|employment|education)( history| information| details)?|(previous|past|prior) (employers?|employment)|employer|school)\s*(#?\s*\d{1,2})?\s*\*?$/i;
+  // Many sites draw their headings as plain boxes with a heading class.
+  const headings = all('h1, h2, h3, h4, h5, h6, legend, [role="heading"], div[class*="heading" i], div[class*="title" i]').filter((h) => {
+    if (h.tagName !== "DIV" || attr(h, "role") === "heading") return true;
+    const text = textOf(h);
+    if (!text || text.length > 80 || dom.first('input, select, textarea, button, [role="combobox"]', h)) return false;
+    return /heading/i.test(attr(h, "class")) || ENTRY_HEADING.test(text);
+  });
   const headingsBefore = (el: Element): HTMLElement[] => {
     const at = order.get(el) ?? FLAT.length;
     return headings.filter((h) => (order.get(h) ?? FLAT.length) < at && !dom.contains(h, el));
@@ -330,11 +350,35 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const before = headingsBefore(el);
     return re.test(textOf(before[before.length - 1] || null));
   };
-  /** The work or education heading a field sits under, with no heading of the same or a higher rank in between. */
-  const ENTRY_HEADING =
-    /^((work|professional|employment|job) (experience|history)|work history|(experience|employment|education)( history| information| details)?|(previous|past|prior) (employers?|employment)|employer|school)\s*(#?\s*\d{1,2})?\s*\*?$/i;
   const rank = (h: Element): number => (/^H[1-6]$/.test(h.tagName) ? Number(h.tagName[1]) : Number(attr(h, "aria-level")) || (h.tagName === "LEGEND" ? 7 : 3));
-  const panelOf = (el: Element): { section: "experience" | "education"; heading: number; number?: number } | null => {
+  /** "workHistory.companyName.0", "work-history-address-0-country", "education[0].school". */
+  const INDEXED = /(?:(work[-_]?history|work[-_]?experience|employment[-_]?history|education[-_]?history)(?:[.\[\]_-]+[a-z]+)*?|(education|employment|experience))(?:[.\[_-]+)(\d{1,2})(?!\d)/i;
+  const REMOVER = /^(delete|remove)( this)? (work history|work experience|employment( history)?|experience|education( history)?|school)$/i;
+  const removers = all('button, a, [role="button"]').filter((b) => REMOVER.test(clean(b.textContent)));
+  const sectionOfWord = (word: string): "experience" | "education" => (/education|school/i.test(word) ? "education" : "experience");
+  type Panel = { section: "experience" | "education"; heading: number; number?: number; at?: number };
+  const indexedPanel = (el: Element): Panel | null => {
+    for (const n of ["id", "name", "data-for", "aria-owns", "aria-controls"]) {
+      const m = INDEXED.exec(attr(el, n));
+      // "education[0]" and "education.0" are entries; "education-level-2" is not.
+      if (m && (m[1] || /(education|employment|experience)(\[|\.)\d/i.test(m[0]))) return { section: sectionOfWord(m[1] || m[2] || ""), heading: -1, at: Number(m[3]) };
+    }
+    return null;
+  };
+  /** The box that holds this field and exactly one "Delete this ..." button, and no heading about anything else. */
+  const removablePanel = (el: Element): Panel | null => {
+    for (let box = up(el), i = 0; box && i < 8 && !/^(BODY|MAIN|FORM)$/.test(box.tagName); box = up(box), i += 1) {
+      const inside = removers.filter((b) => dom.contains(box!, b));
+      if (inside.length === 0) continue;
+      if (inside.length > 1 || headings.some((h) => dom.contains(box!, h) && !ENTRY_HEADING.test(textOf(h)))) return null;
+      const section = sectionOfWord(clean(inside[0]!.textContent));
+      return { section, heading: -1, at: removers.filter((b) => sectionOfWord(clean(b.textContent)) === section).indexOf(inside[0]!) };
+    }
+    return null;
+  };
+  const panelOf = (el: Element): Panel | null => {
+    const known = indexedPanel(el) || removablePanel(el);
+    if (known) return known;
     const before = headingsBefore(el);
     let highest = 99;
     for (let i = before.length - 1; i >= 0; i -= 1) {
@@ -343,7 +387,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       const hit = ENTRY_HEADING.exec(text);
       if (hit && highest > rank(h)) {
         const n = /(\d{1,2})\s*\*?$/.exec(text);
-        return { section: /education|school/i.test(text) ? "education" : "experience", heading: order.get(h) ?? 0, ...(n && Number(n[1]) > 0 ? { number: Number(n[1]) } : {}) };
+        return { section: sectionOfWord(text), heading: order.get(h) ?? 0, ...(n && Number(n[1]) > 0 ? { number: Number(n[1]) } : {}) };
       }
       highest = Math.min(highest, rank(h));
     }
@@ -523,6 +567,9 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       if (!isCombo(el) && (box.width < 3 || box.height < 3 || transparent(el))) continue;
     }
     if (type !== "file" && attr(el, "tabindex") === "-1" && !directLabel(el)) continue; // honeypot
+    // A tag box only takes a tag on Enter, which is never pressed: blank when optional, the user's when not.
+    const tags = tag === "INPUT" && (closest(el, ".react-tagsinput") !== null || /press enter/i.test(attr(el, "placeholder")));
+    if (tags && !isRequired(directLabel(el) || nearbyText(el, [el]), el)) continue;
     if (!isCombo(el) && (el as HTMLInputElement).readOnly && !isDateBox(el, directLabel(el))) continue;
 
     const role0 = attr(el, "role");
@@ -645,7 +692,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       const found = optionWord(resolved) ? groupQuestion([el]) : resolved;
       // An uploader's own wording ("Upload file") gives way to what its area is for.
       const named = zone && !/resume|résumé|curriculum|\bcv\b|cover ?letter/i.test(found) ? zone.name : found;
-      const label = concealed && (!named || /^(choose|select|browse|from )/i.test(named)) ? "Resume" : named || placeholderName(el);
+      const resumeNamed = type === "file" && !named && /resume/i.test(`${attr(el, "name")} ${el.id}`);
+      const label = concealed && (!named || /^(choose|select|browse|from )/i.test(named)) ? "Resume" : named || (resumeNamed ? "Resume" : placeholderName(el));
       const required = isRequired(label, el) || (zone?.zone === "resume" && zone.required) || concealed;
       const value = clean((el as HTMLInputElement).value);
       const limit = Number(attr(el, "maxlength"));
@@ -658,7 +706,13 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
         if (/autocomplete|typeahead|autosuggest/i.test(h.tagName)) suggests = true;
         if (/-select$/i.test(h.tagName)) menu = true;
       }
-      if (isCombo(el) || opener || (suggests && tag === "INPUT" && /^(text)?$/i.test(type))) {
+      const boxed = isBoxCombo(el);
+      if (tags) {
+        push(el, { ...base, kind: "unknown", filled: false });
+      } else if (boxed) {
+        const shownText = clean(textOf(dom.first(".rw-input", el) || el));
+        push(el, { ...base, widget: "menu", kind: "combobox", filled: shownText !== "" && !/^(-+|\u2014+|(please )?(select|choose)\b.*)$/i.test(shownText) });
+      } else if (isCombo(el) || opener || (suggests && tag === "INPUT" && /^(text)?$/i.test(type))) {
         let single = false;
         for (let box = up(el), i = 0; box && i < 6; box = up(box), i += 1) {
           if (all(NATIVE, box).filter((c) => c !== el && shown(c) && !closest(c, '[aria-hidden="true"]')).length > 0) break;

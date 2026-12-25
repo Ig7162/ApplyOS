@@ -24,6 +24,7 @@ export const DIGEST_EVENTS = [
   "agent.step",
   "agent.no_form",
   "agent.stuck",
+  "agent.site_blocked",
 ] as const;
 const EVENT_SET: ReadonlySet<string> = new Set(DIGEST_EVENTS);
 
@@ -163,7 +164,7 @@ function clean(value: string, max: number, privateRe: RegExp | null): string {
 const HOST_RE = /^[a-z0-9.-]{1,120}$/i;
 const safeHost = (host: string) => (HOST_RE.test(host) ? host.toLowerCase() : "unknown-host");
 
-type IssueType = "NO_OPTION" | "NOT_STUCK" | "FORM_NOT_FOUND" | "APPLY_TIMEOUT" | "LOGIN_REQUIRED" | "AI_ERROR" | "FIELD_FAILED" | "RECURRING_HANDOFF";
+type IssueType = "NO_OPTION" | "NOT_STUCK" | "FORM_NOT_FOUND" | "APPLY_TIMEOUT" | "LOGIN_REQUIRED" | "AI_ERROR" | "FIELD_FAILED" | "RECURRING_HANDOFF" | "SITE_BLOCKED";
 
 interface Group {
   site: string;
@@ -178,6 +179,7 @@ interface Group {
 
 /** The issue types of one log record; a record can be both a failed field and a handoff. */
 function classify(r: LogRecord): IssueType[] {
+  if (r.event === "agent.site_blocked") return ["SITE_BLOCKED"];
   if (r.event === "agent.fallback" || r.event === "agent.no_form" || r.event === "agent.stuck") return ["FORM_NOT_FOUND"];
   if (r.event === "agent.step") return r.pageState === "login_required" ? ["LOGIN_REQUIRED"] : [];
   const outcome = r.outcome ?? "";

@@ -20,7 +20,7 @@ export function BatchCardBody({ card, now }: { card: BatchCard; now: Date }) {
           {card.fit !== null ? ` · fit ${card.fit}` : ""}
           {card.kind === "waiting" ? ` · ready for your review, waiting ${formatWait(card.since, now)}` : " · prepared"}
         </p>
-        <p className="text-sm font-medium">Left to do: {(card.prepared ? emptyParkReason({ reason: card.prepared.reason, filled: card.prepared.filled, needs: card.prepared.needs.length }) : null) ?? whatsLeft(card.prepared ? card.prepared.reason : "FINAL_REVIEW", card.prepared?.needs ?? [])}</p>
+        <p className="text-sm font-medium">Left to do: {(card.prepared ? emptyParkReason({ reason: card.prepared.reason, filled: card.prepared.filled, needs: card.prepared.needs.length, notes: card.prepared.notes }) : null) ?? whatsLeft(card.prepared ? card.prepared.reason : "FINAL_REVIEW", card.prepared?.needs ?? [])}</p>
         {/* The prepared details below say it for parked cards. */}
         {card.postingClosed && !card.prepared?.postingClosed ? <p className="text-sm font-medium text-danger-ink">Posting closed</p> : null}
         <p className={muted}>{card.tailored ? RESUME[card.tailored] : "No tailored resume"}</p>

@@ -485,6 +485,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       const viaIntent = new Set<string>();
 
       const labels = fields.map((f) => f.label);
+      const replayFallback = new Map<string, MappingResult>();
       for (const [index, f] of fields.entries()) {
         signal.throwIfAborted();
         if (f.filled) {
@@ -512,6 +513,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         // What this form held when it was parked beats the rules; the rule answer is the fallback if it will not go in.
         const ruled = result;
         const saved = result.kind === "FILE" || f.eeoSection ? null : (prepared?.(f) ?? null);
+        if (saved && ruled.kind === "VALUE") replayFallback.set(f.selector, ruled);
         if (saved) {
           fromPast.set(f.selector, saved.id);
           result = { kind: "VALUE", value: saved.value };
@@ -542,6 +544,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         } catch (e) {
           signal.throwIfAborted();
           if (!(e instanceof ActionError)) throw e;
+          replayFallback.delete(f.selector);
           if (saved && ruled.kind === "VALUE") {
             fromPast.delete(f.selector);
             try {
@@ -623,8 +626,10 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         const refilled: RawField[] = [];
         for (const { field, result } of lost) {
           signal.throwIfAborted();
+          const fallback = replayFallback.get(field.selector);
+          if (fallback) fromPast.delete(field.selector);
           try {
-            await applyValue(field, result);
+            await applyValue(field, fallback ?? result);
             refilled.push(field);
           } catch (e) {
             signal.throwIfAborted();

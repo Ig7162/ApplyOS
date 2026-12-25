@@ -303,7 +303,8 @@ const NOT_SPOKEN_RE = /\b(programming|coding|scripting|computer|software|markup|
 /** "Which languages do you speak?", "Language Skill(s) (Check all that apply)" and the like. */
 export function isSpokenLanguageLabel(label: string): boolean {
   const n = normalizeLabel(label);
-  return LANGUAGE_RE.test(n) && !NOT_SPOKEN_RE.test(n);
+  // A bare "Language" box in a languages section.
+  return n === "language" || (LANGUAGE_RE.test(n) && !NOT_SPOKEN_RE.test(n));
 }
 
 /** Does this option name the language, as a whole word ("English (ENG)" names "English")? "Not ..." options never do. */

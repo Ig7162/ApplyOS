@@ -6,6 +6,7 @@ import { createFakeLeverPage, HIDDEN, HOSTILE_BUTTONS, LOCATION, type FakeLeverO
 import { createLeverFiller, isLeverUrl, planLeverField, leverApplyUrl, leverConfirmationShown } from "./lever-filler";
 import { LeverActor } from "./lever/actions";
 import { enumerateLeverFields } from "./lever/enumerate";
+import { findPrepared } from "@/domain/prepared";
 import { locationQueries, matchLocations } from "@/domain/location-suggestions";
 import type { FileUpload, FillerContext, StepResult } from "./types";
 
@@ -96,6 +97,25 @@ async function run(ctx: FillerContext, fake: ReturnType<typeof createFakeLeverPa
   }
   return { handoffs, steps, reasons: handoffs.map((h) => h.reason) };
 }
+
+describe("a reopened (prepared) run", () => {
+  const prepared = (values: Record<string, string>): FillerContext["prepared"] => (q) =>
+    findPrepared(q, Object.entries(values).map(([labelKey, value]) => ({ labelKey, kind: q.kind === "email" ? "email" : "text", values: [value], origin: "you" })));
+  const filled = async (values: Record<string, string>, specs = fields()) => {
+    const { fake, ctx } = setup(specs, { suggestions: SUGGESTIONS }, { prepared: prepared(values) });
+    await run(ctx, fake);
+    return fake.values;
+  };
+
+  it("replays an email answer", async () => {
+    expect((await filled({ email: "other@example.test" })).get('input[name="email"]')).toBe("other@example.test");
+  });
+
+  it("falls back to the rule's answer when a replayed value will not go in", async () => {
+    const specs = fields().map((f) => (f.name === "name" ? { ...f, rejects: "Zed" } : f));
+    expect((await filled({ "full name": "Zed" }, specs)).get('input[name="name"]')).toBe("Zelda Quimby");
+  });
+});
 
 describe("urls", () => {
   it.each([

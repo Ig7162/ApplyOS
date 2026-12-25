@@ -1,4 +1,5 @@
 /** Why an application stopped, in the words the lists show. Pure, client safe. */
+import { isSiteBlockedNotes } from "./block-page";
 import type { HumanReason } from "./application-transition";
 import { failureWording } from "./failure-wording";
 import { pipelineStage } from "./pipeline";
@@ -42,8 +43,9 @@ export function stopAction(reason: HumanReason | null): "Review" | "Answer" | "O
  * Why a parked application has nothing filled in; null when something was filled (or it only waits for review), where
  * "ready to finish" is true.
  */
-export function emptyParkReason({ reason, filled, needs }: { reason: HumanReason | null; filled: number; needs: number }): string | null {
+export function emptyParkReason({ reason, filled, needs, notes }: { reason: HumanReason | null; filled: number; needs: number; notes?: readonly string[] | undefined }): string | null {
   if (filled > 0) return null;
+  if (isSiteBlockedNotes(notes)) return "Blocked by the site";
   switch (reason) {
     case "LOGIN_REQUIRED":
       return "Needs you to sign in";
@@ -69,7 +71,7 @@ export interface StatusFacts {
   /** Already formatted, e.g. "Dec 22". */
   submittedOn?: string | null;
   /** A parked application's row and report: why it stopped, how much was filled, what it still asks. */
-  parked?: { reason: HumanReason | null; filled: number; needs: number } | undefined;
+  parked?: { reason: HumanReason | null; filled: number; needs: number; notes?: readonly string[] | undefined } | undefined;
 }
 
 /** The one plain line under an application, and the status colour it takes. */

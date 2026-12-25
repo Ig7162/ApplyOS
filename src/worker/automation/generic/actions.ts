@@ -61,14 +61,20 @@ export function inspectTarget(arg: { selector: string }): unknown {
   const words = (n: Node): string => (n.nodeType === 3 ? n.textContent || "" : dom ? dom.nodes(n).map(words).join(" ") : n.textContent || "");
   const siblings = el.parentElement ? Array.from(el.parentElement.children).filter((c) => c.matches("button[aria-pressed]")).length : 0;
   const editable = el.isContentEditable;
+  const listBox = tag === "input" ? (dom ? dom.closest(el, '[aria-haspopup="listbox"][aria-owns], [aria-haspopup="listbox"][aria-controls]') : el.closest('[aria-haspopup="listbox"][aria-owns], [aria-haspopup="listbox"][aria-controls]')) : null;
+  // A pick-only dropdown with no input of its own; what it shows is its value box, never its open list.
+  const boxCombo =
+    role === "combobox" && !/^(input|select|textarea|button)$/.test(tag) && ["aria-owns", "aria-controls", "aria-haspopup"].some((n) => el.hasAttribute(n)) &&
+    !el.querySelector("input:not([type=hidden]), select, textarea");
   return {
     found: true,
     tag,
     type: declared === "submit" && type === "button" ? "submit" : type,
     text: ((tag === "input" && (type === "button" || type === "submit") ? (el as HTMLInputElement).value : host || el.shadowRoot || (dom && dom.first("slot", el)) ? words(el) : el.textContent) || "").replace(/\s+/g, " ").trim().slice(0, 400),
+    ...(boxCombo ? { text: (el.querySelector(".rw-input")?.textContent ?? el.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 400) } : {}),
     inLink: (dom ? dom.closest(el, "a") : el.closest("a")) !== null,
     buttonType: button ? button.type : "",
-    combo: tag === "input" && (suggests || role === "combobox" || el.hasAttribute("aria-autocomplete") || el.getAttribute("aria-haspopup") === "listbox"),
+    combo: tag === "input" && (suggests || role === "combobox" || el.hasAttribute("aria-autocomplete") || el.getAttribute("aria-haspopup") === "listbox" || listBox !== null),
     option: role === "option" || el.hasAttribute("data-applyos-opt"),
     toggle: tag === "button" && el.hasAttribute("aria-pressed") && siblings >= 2,
     editable,
@@ -82,9 +88,26 @@ export function inspectTarget(arg: { selector: string }): unknown {
       ["aria-checked", "aria-pressed", "aria-selected", "data-selected"].some((n) => el.getAttribute(n) === "true") ||
       /(^|[\s_-])(selected|active|checked)([\s_-]|$)/i.test(el.getAttribute("class") || ""),
     opener:
-      tag === "button" && el.getAttribute("aria-haspopup") === "listbox" && declared !== "submit" &&
-      (el as HTMLButtonElement).getAttribute("type") !== "submit" && (el as HTMLButtonElement).form === null,
+      boxCombo ||
+      (tag === "button" && el.getAttribute("aria-haspopup") === "listbox" && declared !== "submit" &&
+        (el as HTMLButtonElement).getAttribute("type") !== "submit" && (el as HTMLButtonElement).form === null),
   };
+}
+
+/** In-page: tags the label of a radio or checkbox that cannot be clicked itself (no link or button inside it). */
+export function markCoveringLabel(arg: { selector: string }): boolean {
+  const dom = (window as DomWindow).__applyosDom;
+  for (const old of dom ? dom.all("[data-applyos-hit]") : Array.from(document.querySelectorAll("[data-applyos-hit]"))) old.removeAttribute("data-applyos-hit");
+  const el = (dom ? dom.first(arg.selector) : document.querySelector(arg.selector)) as HTMLInputElement | null;
+  const label = el?.labels?.[0];
+  if (!el || !label || el.checked || dom?.host(el) || label.querySelector("a, button")) return false;
+  el.scrollIntoView({ block: "center" });
+  const r = el.getBoundingClientRect();
+  const style = window.getComputedStyle(el);
+  const seen = r.width >= 3 && r.height >= 3 && style.opacity !== "0" && style.visibility !== "hidden";
+  if (seen && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el) return false;
+  label.setAttribute("data-applyos-hit", "1");
+  return true;
 }
 
 const TEXT_TYPES: ReadonlySet<string> = new Set(["text", "email", "tel", "url", "number"]);
@@ -148,6 +171,11 @@ function guardedPage(page: PageLike): PageLike {
       },
       check: async () => {
         await allow((t) => !unsafe(t) && t.tag === "input" && (t.type === "radio" || t.type === "checkbox"));
+        // A drawn radio covers or hides its input: its own label takes the click instead.
+        if ((await page.evaluate(markCoveringLabel, { selector })) === true) {
+          await page.locator('[data-applyos-hit="1"]').click();
+          if (await raw().isChecked()) return;
+        }
         await raw().check();
       },
       setInputFiles: async (f) => {

@@ -214,7 +214,7 @@ function planFromHit(f: LeverField, hit: LearnedHit): { plan: Plan; id: string }
     const [city = "", region] = first.split(",").map((part) => part.trim());
     return city ? { plan: { kind: "LOCATION", place: { city, ...(region ? { region } : {}) } }, id: hit.id } : null;
   }
-  if (f.kind === "text" || f.kind === "textarea" || f.kind === "url") return { plan: { kind: "TEXT", value: first }, id: hit.id };
+  if (f.kind === "text" || f.kind === "textarea" || f.kind === "url" || f.kind === "email" || f.kind === "tel") return { plan: { kind: "TEXT", value: first }, id: hit.id };
   if (f.kind === "select") return { plan: { kind: "SELECT", value: first }, id: hit.id };
   const selectors = values.flatMap((v) => f.optionSelectors?.[(f.options ?? []).indexOf(v)] ?? []);
   return selectors.length === values.length ? { plan: { kind: "CHECK", selectors }, id: hit.id } : null;
@@ -420,6 +420,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         { signal, log },
       );
       const viaIntent = new Set<string>();
+      const fallback = new Map<string, Plan>();
       for (const f of fields) {
         signal.throwIfAborted();
         if (isResume(f)) continue;
@@ -443,6 +444,8 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         // A parked form's own answer beats the rules.
         const hit = f.kind === "file" ? null : (prepared?.({ ...f, label: FIXED_LABELS[f.name] ?? f.label }) ?? null);
         const saved = hit ? planFromHit(f, hit) : null;
+        const ruled = saved && plan.kind !== "HUMAN" && plan.kind !== "SKIP" ? plan : null;
+        if (ruled) fallback.set(f.selector, ruled);
         if (saved) {
           fromPast.set(f.selector, saved.id);
           plan = saved.plan;
@@ -465,6 +468,19 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         } catch (e) {
           signal.throwIfAborted();
           if (!(e instanceof ActionError)) throw e;
+          fallback.delete(f.selector);
+          if (ruled) {
+            fromPast.delete(f.selector);
+            try {
+              await apply(f, ruled);
+              outcomes.set(f.selector, { outcome: "FILLED" });
+              filledNow.push({ field: f, plan: ruled });
+              continue;
+            } catch (again) {
+              signal.throwIfAborted();
+              if (!(again instanceof ActionError)) throw again;
+            }
+          }
           // A location that could not be chosen is always shown to the human: typed text alone is not an answer.
           degrade(f, e, f.required || plan.kind === "LOCATION");
         }
@@ -509,9 +525,12 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         try {
           if (await holds(field, plan, latest)) continue;
           refills += 1;
-          await apply(field, plan);
+          // A replayed answer that did not stay gives way to the rule's own.
+          const ruled = fallback.get(field.selector);
+          if (ruled) fromPast.delete(field.selector);
+          await apply(field, ruled ?? plan);
           latest = await snapshot();
-          if (!(await holds(field, plan, latest))) throw new ActionError("NOT_STUCK");
+          if (!(await holds(field, ruled ?? plan, latest))) throw new ActionError("NOT_STUCK");
         } catch (e) {
           signal.throwIfAborted();
           if (!(e instanceof ActionError)) throw e;

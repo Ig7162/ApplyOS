@@ -8,6 +8,8 @@ export interface FakeFieldSpec extends Omit<RawField, "filled" | "eeoSection"> {
   eeoSection?: boolean;
   /** fill/select/check silently does nothing (a field that refuses input). */
   refuseInput?: boolean;
+  /** This one value is silently dropped. */
+  rejects?: string;
   /** Every action on it never settles (to exercise the per-field timeout). */
   hang?: boolean;
   /** Every action on it throws an error that quotes the value (to prove errors are not forwarded). */
@@ -133,7 +135,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
       actions.push({ type: "fill", selector });
       await guardedField(s, v);
       if (isSearchField(s)) return;
-      if (!s.refuseInput) values.set(s.selector, v);
+      if (!s.refuseInput && s.rejects !== v) values.set(s.selector, v);
     },
     // A real click on a combobox input opens its menu (no-op when already open).
     click: async () => {

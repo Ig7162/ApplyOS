@@ -90,6 +90,7 @@ export async function loadPrepared(db: Db, userId: string, applicationId: string
 }
 
 export interface PreparedItem {
+  jobUrl: string;
   id: string;
   company: string;
   role: string;
@@ -119,6 +120,7 @@ export async function listPrepared(db: Db, userId: string, applicationId?: strin
       id: applications.id,
       company: applications.company,
       role: applications.role,
+      jobUrl: applications.jobUrl,
       failedAt: applications.failedAt,
       needs: preparedApplications.needs,
       notes: preparedApplications.notes,

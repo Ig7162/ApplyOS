@@ -22,6 +22,8 @@ export interface FakeField {
   eeoSection?: boolean;
   multi?: boolean;
   maxLength?: number;
+  /** This one value is silently dropped. */
+  rejects?: string;
   /** The heading above it. */
   section?: string;
   /** Shown only once this field holds something. */
@@ -178,7 +180,7 @@ export function createFakeSite(sites: Record<string, FakeSite>, options: { redir
     const record = (type: FakeAction["type"], detail?: string) => actions.push({ type, target: nameOf(selector), ...(detail !== undefined ? { detail } : {}) });
     const set = (v: string) => {
       const hit = find(selector);
-      if (hit) values.set(hit.field.id, v);
+      if (hit && hit.field.rejects !== v) values.set(hit.field.id, v);
     };
     return {
       count: async () => (find(selector) ? 1 : 0),

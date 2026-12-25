@@ -42,7 +42,7 @@ export interface ApplicationRowProps {
   /** Recorded outcome, already masked for demo mode. */
   outcome: string | null;
   /** The parked row of a prepared application. */
-  parked?: Pick<PreparedItem, "reason" | "needs"> | undefined;
+  parked?: Pick<PreparedItem, "reason" | "needs" | "notes"> | undefined;
 }
 
 function IdForm({ id, action, children, className, confirm }: { id: string; action: (f: FormData) => Promise<void>; children: ReactNode; className: string; confirm?: string }) {
@@ -63,7 +63,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
     reason: r.humanActionReason,
     failureCode: r.failureCode,
     needsYou: report?.needsYou,
-    parked: parked ? { reason: parked.reason, filled: (report?.filled ?? 0) + (report?.ai ?? 0), needs: parked.needs.length } : undefined,
+    parked: parked ? { reason: parked.reason, filled: (report?.filled ?? 0) + (report?.ai ?? 0), needs: parked.needs.length, notes: parked.notes } : undefined,
     tonight: r.overnightHold,
     submittedOn: submission?.submittedAt?.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
   });

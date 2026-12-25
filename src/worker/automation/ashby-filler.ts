@@ -235,12 +235,14 @@ function planFromHit(f: AshbyField, hit: LearnedHit): { plan: Plan; id: string }
   if (f.kind === "combobox" || f.eeoSection) return null;
   const values = Array.isArray(hit.value) ? hit.value : [hit.value];
   const first = values[0] ?? "";
-  if (f.kind === "text" || f.kind === "textarea" || f.kind === "url") return { plan: { do: "text", value: first }, id: hit.id };
+  if (f.kind === "text" || f.kind === "textarea" || f.kind === "url" || f.kind === "email" || f.kind === "tel" || f.kind === "date") return { plan: { do: "text", value: first }, id: hit.id };
   if (f.kind === "yesno") {
     const v = normalizeLabel(first);
     return v === "yes" || v === "no" ? { plan: { do: "yesno", yes: v === "yes" }, id: hit.id } : null;
   }
-  return { plan: { do: "check", indexes: values.map((v) => (f.options ?? []).indexOf(v)) }, id: hit.id };
+  if (f.kind !== "radio" && f.kind !== "checkboxes" && f.kind !== "checkbox") return null;
+  const indexes = values.map((v) => (f.options ?? []).indexOf(v));
+  return indexes.every((i) => i >= 0) ? { plan: { do: "check", indexes }, id: hit.id } : null;
 }
 
 interface Outcome {
@@ -412,8 +414,10 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         const saved = hit ? planFromHit(field, hit) : null;
         const past = saved ?? (plan.do === "human" || plan.do === "skip" ? planFromPast(field, learned?.answers ?? []) : null);
         if (past) fromPast.set(field.id, past.id);
-        return { field, plan: past?.plan ?? plan };
+        return { field, plan: past?.plan ?? plan, ruled: saved ? plan : null };
       });
+      /** A replayed answer that will not go in gives way to the rule's own. */
+      const fallback = new Map<string, Plan>(plans.flatMap(({ field, plan, ruled }) => (ruled && plan !== ruled && ruled.do !== "human" && ruled.do !== "skip" ? [[field.id, ruled] as const] : [])));
       const coverFields: AshbyField[] = [];
       for (const { field: f, plan } of [...plans].sort((a, b) => Number(b.plan.do === "resume") - Number(a.plan.do === "resume"))) {
         signal.throwIfAborted();
@@ -464,6 +468,20 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         } catch (e) {
           signal.throwIfAborted();
           if (!(e instanceof ActionError)) throw e;
+          const ruled = fallback.get(f.id);
+          fallback.delete(f.id);
+          if (ruled) {
+            fromPast.delete(f.id);
+            try {
+              await apply(f, ruled);
+              outcomes.set(f.id, { outcome: "FILLED" });
+              done.push({ field: f, plan: ruled });
+              continue;
+            } catch (again) {
+              signal.throwIfAborted();
+              if (!(again instanceof ActionError)) throw again;
+            }
+          }
           degrade(f, e);
         }
       }
@@ -519,8 +537,10 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       log("ashby.refill", { count: lost.length });
       for (const { field, plan } of lost) {
         signal.throwIfAborted();
+        const ruled = fallback.get(field.id);
+        if (ruled) fromPast.delete(field.id);
         try {
-          await apply(field, plan);
+          await apply(field, ruled ?? plan);
         } catch (e) {
           signal.throwIfAborted();
           if (!(e instanceof ActionError)) throw e;

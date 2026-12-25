@@ -54,7 +54,7 @@ export type StepResult =
   | {
       kind: "NEEDS_HUMAN";
       /** Why automation could not go on at all, for the event's metadata. */
-      code?: "NO_FORM" | "STUCK_FIRST_PAGE";
+      code?: "NO_FORM" | "STUCK_FIRST_PAGE" | "SITE_BLOCKED";
       reason: HumanReason;
       isResolved: (page: PageLike) => Promise<boolean>;
       detail?: string;

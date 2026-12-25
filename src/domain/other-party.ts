@@ -40,6 +40,6 @@ export function isAboutAnotherParty(label: string): boolean {
 }
 
 /** A page section listing past jobs or schools: its boxes describe that entry, not where the candidate lives. */
-const ENTRY_SECTION_RE = /\b(work (history|experience)|employment( history| record)?|(previous|past|prior|current) (employers?|employment)|education( history)?|employer)\b|^experience\b/;
+const ENTRY_SECTION_RE = /\b(work (history|experience)|employment( history| record)?|(previous|past|prior|current) (employers?|employment)|education( history)?|employer)(?=\b|\d)|^experience\b/;
 
 export const isHistorySection = (section: string | undefined): boolean => section !== undefined && ENTRY_SECTION_RE.test(norm(section));

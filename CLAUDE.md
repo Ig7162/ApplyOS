@@ -280,6 +280,14 @@ Rules:
 - Gate, additionally: no automatic submit of a form with a typed signature or arbitration acceptance, or an accuracy certification beside any AI answer.
 - Question bank (`question_bank`, `domain/question-bank.ts`): scrubbed label, kind, options, ATS/host, counts, how it ended. Never values; EEO, secrets, codes, signatures and personal-data labels are skipped. Fire-and-forget, 180 days, 1000 per user. Catalog links can be removed on `/setup` ("This isn't the same question") and are not re-linked; a linked wording still has to pass the intent guards.
 
+### Real-site behaviour
+
+- Replayed (prepared) answers that will not go in give way to the rule's answer in all four fillers; the candidate's email and phone come from the profile, never from a rules-origin replay.
+- Next: a page's signature is address without query plus field names and kinds. The same form served back with the same required fields empty is a rejected Next. It is pressed again only if something new was filled, at most twice per signature.
+- Entry panels also come from indexed ids (`workHistory.x.0`), a "Delete/Remove this ..." button and `div` headings, even a single one. "Current position" is answered by rule from the saved job; language levels and current position are never the model's.
+- Div comboboxes (react-widgets) are pick-only menus; a covered radio is clicked by its own label; a masked date box is typed digit by digit; tag inputs (need Enter) are skipped when optional; one resume upload per page.
+- Block pages (`domain/block-page.ts`): never reloaded, retried or worked around. Handoff `SITE_BLOCKED`, parked at once, "Blocked by the site", main action opens the posting in the user's own browser.
+
 ## Workday account vault
 
 Workday (`*.myworkdayjobs.com`) needs a candidate account per company. The user approves each one; after that ApplyOS signs in itself. Off without `VAULT_ENCRYPTION_KEY` (web app AND worker), and then Workday behaves as before.
@@ -351,7 +359,7 @@ A filled form waiting for an absent user is parked instead of lost. It never exp
 - **Free the slot**: `user_settings.free_slot_after_minutes` (default 2, 0/null = off, max 30). A wait with no form change and no CONTROL input (gateway writes `controlInputKey`) for that long is parked the same way, if no runner is free and another user's or the user's own QUEUED application is claimable (`domain/free-slot.ts`, `processors/free-slot.ts`). Never with a `submissions` row; if parking fails the wait carries on.
 - Table `prepared_applications` (migration 0013), one row per application: field labels still needed, gate reasons, `human_touched`, `auto_eligible`, the tailored resume on the form, and `answers`: AES-256-GCM with the report key ring, bound to user + application. Without `EEO_ENCRYPTION_KEY` no answers are stored and reopening fills from the profile.
 - Capture (`domain/prepared.ts`): the read-only rechecks during the wait, one more read when parking, plus report entries for earlier pages (never a masked or cut value). Never kept: EEO, age, passwords, files, lone checkboxes, consents, attestations, signatures.
-- Replay: "Open & finish" (`resumePrepared`: FAILED -> QUEUED as USER, normal capacity limits, the daily run cap is not charged again). Fillers get `ctx.prepared(question)` and use it BEFORE the rules (choices must match a current option), falling back to the rule answer if it will not go in. It ends at FINAL_REVIEW. New fillers must call it. Replayed answers are reported as whoever wrote them (you, AI, rule).
+- Replay: "Open & finish" (`resumePrepared`: FAILED -> QUEUED as USER, normal capacity limits, the daily run cap is not charged again). Fillers get `ctx.prepared(question)` and use it BEFORE the rules (choices must match a current option), falling back to the rule answer if it will not go in. It ends at FINAL_REVIEW. New fillers must call it. Replayed answers are reported as whoever wrote them (you, AI, rule). A box about another person (`isAboutAnotherParty`) keeps and replays only the user's own answer, never a parked rules or AI value.
 - Auto-submit on a reopened run: only if `auto_eligible` (no human ever had the form, every answer rule-made, no AI or double-check reason; once false it stays false), and then the whole gate still applies.
 - UI: "Prepared (N)" on `/review`, buttons on `/applications` and the live page; "Posting closed" when the job feed closed every posting with that URL. One unread `notifications` row (`kind = 'prepared'`, no posting) carries the count; it is not emailed.
 - Retention: the row is deleted on submit and on discard (discard = `CANCELLED`); answers are dropped after 30 days (maintenance job) and the application stays prepared.

@@ -19,7 +19,7 @@ export const bareLabel = (label: string): string => normalizeLabel(label.replace
 
 const isNameField = (f: GenericField): boolean => {
   const n = bareLabel(f.label);
-  return f.entry?.section === "experience" ? /^(company(?! phone)|employer(?! (phone|address)))/.test(n) : /^(school|university|institution)/.test(n);
+  return f.entry?.section === "experience" ? /^(company(?! phone)|employer(?! (phone|address)))/.test(n) : /^(school|university|institution|name$)/.test(n);
 };
 export const entryNameFields = (fields: readonly GenericField[]): GenericField[] => fields.filter((f) => f.entry !== undefined && isNameField(f));
 
@@ -60,6 +60,26 @@ const value = (v: string | undefined, f: GenericField, more: Partial<Extract<Map
   v ? { kind: "VALUE", value: v, ...more } : unanswered(f);
 const unanswered = (f: GenericField): MappingResult => (f.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" });
 
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/** A saved "YYYY-MM[-DD]" in the shape the box asks for: a month or year list, or MM/YYYY. A day is never made up. */
+function dateValue(raw: string | null | undefined, f: GenericField): MappingResult {
+  const m = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/.exec(raw ?? "");
+  if (!raw || !m) return value(raw ?? undefined, f);
+  const [, year = "", month, day] = m;
+  const options = (f.options ?? []).map(normalizeOptionText);
+  if (options.length > 0) {
+    if (options.filter((o) => /^(19|20)\d\d$/.test(o)).length > options.length / 2) return value(year, f);
+    const names = month ? [MONTHS[Number(month) - 1] ?? "", (MONTHS[Number(month) - 1] ?? "").slice(0, 3), month, String(Number(month))] : [];
+    const i = options.findIndex((o) => names.includes(o));
+    return value(i >= 0 ? f.options?.[i] : undefined, f);
+  }
+  const shape = f.placeholder?.trim().toLowerCase().replace(/\s+/g, "") ?? "";
+  if (/^mm[/.-]yyyy$/.test(shape)) return value(month ? `${month}${shape[2]}${year}` : undefined, f);
+  if (shape.includes("dd") && !day) return unanswered(f);
+  return value(raw, f);
+}
+
 function entryField(f: GenericField, saved: number | undefined, history: History): WorkdayResult {
   const entry = f.entry!;
   const n = bareLabel(f.label);
@@ -72,16 +92,19 @@ function entryField(f: GenericField, saved: number | undefined, history: History
     // Only the name: an employer's phone or address is not in the history, and never the candidate's.
     if (/^(company|employer)( name)?$/.test(n)) return value(job.company, f);
     if (/^location/.test(n)) return value(job.location, f);
-    if (/currently work/.test(n)) return job.endDate === null ? { kind: "VALUE", value: true } : "IGNORE";
-    if (/^(from|start date)/.test(n)) return value(job.startDate, f);
+    if (/currently work|current (position|job|role|employer)|\bwork(ing)? here\b/.test(n)) {
+      if (f.kind === "checkbox") return job.endDate ? "IGNORE" : { kind: "VALUE", value: true };
+      return { kind: "VALUE", value: job.endDate ? "No" : "Yes" };
+    }
+    if (/^(from|start date|start (month|year))/.test(n)) return dateValue(job.startDate, f);
     // A current job has no end; ticking the box takes the field away.
-    if (/^(to\b|end date)/.test(n)) return job.endDate === null ? "IGNORE" : value(job.endDate, f);
-    if (/description/.test(n)) return value(job.highlights.join("\n"), f);
+    if (/^(to\b|end date|end (month|year))/.test(n)) return job.endDate ? dateValue(job.endDate, f) : "IGNORE";
+    if (/description|responsibilit|\bduties\b/.test(n)) return value(job.highlights.join("\n"), f);
     return unanswered(f);
   }
   const school = history.education[saved];
   if (!school) return unanswered(f);
-  if (/^(school|university|institution)/.test(n)) {
+  if (/^(school|university|institution|name$)/.test(n)) {
     const [first, ...rest] = schoolCandidates(school.institution);
     return value(first, f, { alt: rest });
   }
@@ -89,10 +112,10 @@ function entryField(f: GenericField, saved: number | undefined, history: History
     const hints = school.degree ? [...(degreeHints(school.degree) ?? []), school.degree] : [];
     return value(hints[0], f, { alt: hints.slice(1), match: "contains" });
   }
-  if (/field of study|^major|^discipline/.test(n)) return value(school.field?.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim(), f, { match: "contains" });
+  if (/field of study|area of study|^major|^discipline/.test(n)) return value(school.field?.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim(), f, { match: "contains" });
   if (/gpa|overall result/.test(n)) return value(school.gpa, f);
-  if (/^(first year|from|start)/.test(n)) return value(school.startDate, f);
-  if (/^(last year|to\b|end|graduation)/.test(n)) return value(school.endDate, f);
+  if (/^(first year|from|start)/.test(n)) return dateValue(school.startDate, f);
+  if (/^(last year|to\b|end|graduation)/.test(n)) return dateValue(school.endDate, f);
   return unanswered(f);
 }
 

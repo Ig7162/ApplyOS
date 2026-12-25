@@ -16,8 +16,8 @@ const specs: FakeFieldSpec[] = [
 ];
 const fast = { formWaitMs: 20, pollMs: 5, sleep: async () => undefined, fieldTimeoutMs: 60, optionWaitMs: 10, stuckGraceMs: 20 };
 
-async function run(prepared: PreparedAnswer[]) {
-  const fake = createFakeGreenhousePage(specs);
+async function run(prepared: PreparedAnswer[], fields: FakeFieldSpec[] = specs) {
+  const fake = createFakeGreenhousePage(fields);
   const entries: FillReportEntry[] = [];
   const reasons: string[] = [];
   const ctx: FillerContext = {
@@ -44,6 +44,12 @@ describe("a parked form's answers with the Greenhouse filler", () => {
     const r = await run(saved("Growth"));
     expect(r.fake.values.get("#first_name")).toBe("Zed");
     expect(r.fake.values.get("#q")).toBe("Growth");
+    expect(r.reasons).toEqual(["FINAL_REVIEW"]);
+  });
+
+  it("give way to the rule's answer when one will not go in", async () => {
+    const r = await run(saved("Growth"), specs.map((f) => (f.selector === "#first_name" ? { ...f, rejects: "Zed" } : f)));
+    expect(r.fake.values.get("#first_name")).toBe("Zelda");
     expect(r.reasons).toEqual(["FINAL_REVIEW"]);
   });
 

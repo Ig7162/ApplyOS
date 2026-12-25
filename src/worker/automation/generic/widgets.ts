@@ -147,6 +147,12 @@ export async function pickDate(page: PageLike, selector: string, value: string, 
   if (written && !t.readonly) {
     await input.fill(written);
     if (sameValue(written, await input.inputValue())) return;
+    // A masked box takes its digits one at a time.
+    if (input.pressSequentially) {
+      await input.fill("");
+      await input.pressSequentially(written);
+      if (sameValue(written, await input.inputValue())) return;
+    }
   }
   const { year, month, day } = parts;
   if (!month || !day) throw new ActionError("REFUSED");

@@ -10,6 +10,7 @@ import { reportLabelKey, type RecheckField } from "./fill-recheck";
 import { DEMOGRAPHIC_RE, SECRET_RE, type FillReportEntry, type FillSource } from "./fill-report";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
 import { compatible, resolveStored, type LearnedHit, type LearnedQuestion } from "./learned-answers";
+import { isAboutAnotherParty } from "./other-party";
 
 export const DEFAULT_PARK_AFTER_MINUTES = 10;
 export const MIN_PARK_AFTER_MINUTES = 2;
@@ -54,6 +55,9 @@ function mayKeep(label: string, kind: string, options?: readonly string[]): kind
 const originOf = (e: FillReportEntry): PreparedOrigin =>
   e.outcome === "AI_DRAFT" ? "draft" : e.outcome === "AI_FILLED" ? "ai" : e.source === "you" ? "you" : "rules";
 
+/** Another person's detail is only ever the user's to give: an older rules or AI value may be the candidate's own. */
+const notOurs = (label: string, origin: PreparedOrigin): boolean => origin !== "you" && isAboutAnotherParty(label);
+
 /**
  * Collects what the form holds. `observe` takes each read-only look at the page (the latest wins, an emptied field is
  * dropped); `answers` adds what only the report knows (earlier pages of a multi-step form).
@@ -86,10 +90,16 @@ export function createPreparedCapture(previous: readonly PreparedAnswer[] = []) 
 
     answers(entries: readonly FillReportEntry[]): PreparedAnswer[] {
       const out = new Map(kept);
+      // The page read marks every value "you", so the report's word on who wrote it decides.
+      const madeForUs = new Set<string>();
       for (const e of entries) {
         if (e.source === "eeo" || e.source === "none" || !mayKeep(e.label, e.kind)) continue;
         if (e.outcome !== "FILLED" && e.outcome !== "AI_FILLED" && e.outcome !== "AI_DRAFT") continue;
         const labelKey = normalizeLabel(e.label);
+        if (notOurs(e.label, originOf(e))) {
+          madeForUs.add(labelKey);
+          continue;
+        }
         const key = `${labelKey}|${e.kind}`;
         const seen = out.get(key);
         // The page's value is exact; the report's says who wrote it.
@@ -104,7 +114,7 @@ export function createPreparedCapture(previous: readonly PreparedAnswer[] = []) 
         const parsed = preparedAnswerSchema.safeParse({ labelKey, kind: e.kind, values: [value], origin: originOf(e) });
         if (parsed.success) out.set(key, parsed.data);
       }
-      return [...out.values()].slice(0, MAX_ANSWERS);
+      return [...out.values()].filter((a) => !madeForUs.has(a.labelKey) && !notOurs(a.labelKey, a.origin)).slice(0, MAX_ANSWERS);
     },
   };
 }
@@ -123,7 +133,8 @@ export function findPrepared(
   if (answers.length === 0 || q.eeoSection || !mayKeep(q.label, q.kind, q.options)) return null;
   const key = normalizeLabel(q.label);
   const candidates = answers
-    .filter((a) => a.labelKey === key && compatible(a.kind, q.kind))
+    // The candidate's own email and phone come from the profile as it is now, not from a copy a rule made earlier.
+    .filter((a) => a.labelKey === key && compatible(a.kind, q.kind) && !notOurs(q.label, a.origin) && !(a.origin === "rules" && (q.kind === "email" || q.kind === "tel")))
     .sort((a, b) => Number(b.kind === q.kind) - Number(a.kind === q.kind))
     .map((a) => ({ id: `${PREPARED_ID_PREFIX}${a.labelKey}|${a.kind}`, values: a.values, origin: a.origin }));
   const limit = TYPED.has(q.kind) ? Math.min(MAX_VALUE, q.maxLength ?? MAX_VALUE) : null;
