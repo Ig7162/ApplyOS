@@ -53,7 +53,7 @@ export function isComplianceTopic(n: string): boolean {
 const words = (text: string): string =>
   text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 
-const UNSURE_RE = /\b(prefer not|not sure|unsure|don t know|do not know|decline|no preference)\b/;
+const UNSURE_RE = /\b(prefer not|choose not|not sure|unsure|don t know|do not know|decline|no preference)\b/;
 const NEGATIVE_RE = /^(no|none|never|neither)\b|^i (am|m|have|was|do|did) (not|never|no)\b|^i (don t|haven t|wasn t|didn t)\b|^i never\b/;
 const AFFIRMATIVE_RE = /^(yes|i am|i m|i have|i was|i do|i did|i currently|i hold)\b/;
 

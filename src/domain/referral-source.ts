@@ -63,5 +63,6 @@ export function originCandidates(origin: JobOrigin): string[] {
 export function fitsOrigin(option: string, origin: JobOrigin): boolean {
   const n = norm(option);
   if (/\bother\b/.test(n)) return false;
-  return origin === "job_board" ? !/\b(company|career\w*|corporate)\b/.test(n) : !/\b(job (board|posting)|university|college|fair)\b/.test(n);
+  if (/\b(referr\w*|fair)\b/.test(n)) return false;
+  return origin === "job_board" ? !/\b(company|career\w*|corporate|university|college)\b/.test(n) : !/\b(job (board|posting)|university|college|fair)\b/.test(n);
 }

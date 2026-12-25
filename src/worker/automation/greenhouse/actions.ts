@@ -383,6 +383,14 @@ export interface ActorConfig {
   onStuck?: () => void;
 }
 
+export interface ComboboxExtra {
+  alt?: string[];
+  match?: ComboboxMatch;
+  keepSelected?: boolean;
+  /** Told which candidate matched, and the option's own text. */
+  picked?: (target: string, option: string) => void;
+}
+
 export class GuardedActor {
   private readonly queue: ActionQueue;
 
@@ -568,7 +576,7 @@ export class GuardedActor {
    * in turn and the menu's options are scored against `wanted` (then the alternates), never against the query. A
    * "No options" menu that has settled moves on; a settled list that matches nothing is read once more first.
    */
-  pickComboboxOption(selector: string, wanted: string, hints: string[], extra: { alt?: string[]; match?: ComboboxMatch; keepSelected?: boolean } = {}): Promise<void> {
+  pickComboboxOption(selector: string, wanted: string, hints: string[], extra: ComboboxExtra = {}): Promise<void> {
     const targets = [wanted, ...(extra.alt ?? [])];
     const queries = searchQueries(wanted, extra.alt ?? []);
     const at: Progress = { step: "open" };
@@ -580,7 +588,10 @@ export class GuardedActor {
       for (const target of targets) {
         const found = chooseComboboxOption(distinct, target, hints, extra.match ?? "exact");
         const idx = found === null ? undefined : firsts[found];
-        if (idx !== undefined && !SUBMIT_LIKE.test(texts[idx] ?? "")) return idx;
+        if (idx !== undefined && !SUBMIT_LIKE.test(texts[idx] ?? "")) {
+          extra.picked?.(target, texts[idx] ?? "");
+          return idx;
+        }
       }
       return null;
     };
@@ -607,6 +618,7 @@ export class GuardedActor {
         }
       }
       await this.clearSearch(input, extra.keepSelected); // leave the search box empty so nothing half-typed remains
+      await page.evaluate(blurCombobox, undefined); // and its list closed, so it covers nothing below
       throw this.noOption(last ?? (await this.probe(page, selector)));
     }, this.comboboxBudget(queries.length) + STALE_RECHECK_MS * queries.length, at);
   }

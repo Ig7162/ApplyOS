@@ -18,6 +18,11 @@ export interface FixtureOptions {
   socialFirst?: boolean;
   /** My Information and Self Identify let an empty required box through (a tenant that only checks at Submit). */
   lenient?: boolean;
+  /**
+   * The date boxes as real Workday draws them: the shown "MM" / "YYYY" is a display div over the input ("covered"), or
+   * the input is 1px and see-through and keeps nothing itself, only the display does ("tiny").
+   */
+  dates?: "covered" | "tiny";
 }
 
 const script = `
@@ -39,6 +44,30 @@ const prompt = (id, label, required, options, pill, multi) => field(id, label, r
 function pillHtml(t) { return '<li role="option" data-automation-id="selectedItem"><div data-automation-id="DELETE_charm" role="button">x</div><p data-automation-id="promptOption">' + t + '</p></li>'; }
 const date = (id, label, required, parts, values) => field(id, label, required,
   '<div data-automation-id="dateInputWrapper">' + parts.map((p) => '<input type="text" role="spinbutton" inputmode="numeric" aria-label="' + p + '" data-automation-id="dateSection' + p + '-input" size="' + (p === 'Year' ? 4 : 2) + '" value="' + ((values || {})[p] || '') + '" placeholder="' + p + '">').join('/') + '</div>', true);
+if (OPTIONS.dates) {
+  const style = document.createElement('style');
+  style.textContent = '.date-section{position:relative;display:inline-block;width:60px;height:24px}.date-section input{position:absolute;left:0;top:0;width:60px;height:24px;border:0;padding:0}' +
+    '.date-display{position:absolute;left:0;top:0;width:60px;height:24px;background:#fff;z-index:2}' + (OPTIONS.dates === 'tiny' ? '.date-section input{width:1px;height:1px;opacity:0;left:30px;top:12px}' : '');
+  document.head.appendChild(style);
+  new MutationObserver(() => {
+    for (const input of root.querySelectorAll('input[role="spinbutton"]:not([data-drawn])')) {
+      input.dataset.drawn = '1';
+      const part = input.getAttribute('aria-label');
+      const section = el('<div class="date-section" data-automation-id="dateSection' + part + '"></div>');
+      input.replaceWith(section);
+      const shown = el('<div class="date-display" data-automation-id="dateSection' + part + '-display">' + (input.value || (part === 'Year' ? 'YYYY' : part === 'Day' ? 'DD' : 'MM')) + '</div>');
+      section.append(input, shown);
+      let typed = '';
+      input.addEventListener('input', () => {
+        if (OPTIONS.dates === 'covered') { shown.textContent = input.value; return; }
+        typed = input.value === '' ? '' : (typed + input.value).slice(part === 'Year' ? -4 : -2);
+        input.value = '';
+        shown.textContent = typed;
+        if (typed) input.setAttribute('aria-valuenow', String(Number(typed))); else input.removeAttribute('aria-valuenow');
+      });
+    }
+  }).observe(root, { childList: true, subtree: true });
+}
 const check = (id, label, required, checked) => field(id, label, required, '<input type="checkbox" id="' + id + '"' + (checked ? ' checked' : '') + (required ? ' aria-required="true"' : '') + '>');
 
 const closeLists = () => document.querySelectorAll('[data-popup]').forEach((n) => n.remove());
@@ -112,7 +141,7 @@ function save(name) {
     const button = f.querySelector('button[aria-haspopup]');
     const boxes = f.querySelectorAll('input[type="checkbox"]');
     const radios = f.querySelectorAll('input[type="radio"]');
-    values[id] = dates.length ? [...dates].map((d) => d.value).join('/')
+    values[id] = dates.length ? [...dates].map((d) => OPTIONS.dates === 'tiny' ? d.nextElementSibling.textContent : d.value).join('/')
       : pills ? [...pills.querySelectorAll('p')].map((p) => p.textContent).join(', ')
       : button ? button.textContent
       : boxes.length ? [...boxes].filter((b) => b.checked).map((b) => b.labels[0] && b.closest('fieldset') ? b.labels[0].textContent.trim() : 'on').join(', ')

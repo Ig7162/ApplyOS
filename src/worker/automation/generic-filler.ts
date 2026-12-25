@@ -13,6 +13,8 @@ import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSo
 import { chooseComboboxOption, isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
+import { chooseEeoOption } from "@/domain/eeo-mapping";
+import { homeAddressPart } from "@/domain/home-address";
 import { chooseSavedOption } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
@@ -1137,10 +1139,18 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         /** The one path every rule fill, model fill and refill takes: GenericActor only. */
         const apply = async (f: GenericField, result: MappingResult): Promise<void> => {
           if (result.kind === "EEO_PICKS") {
+            /** A pick-only select has no box to type in: its list is opened and read with the decline wordings known. */
+            const pickEeo = async (pick: typeof result.picks[number], keepSelected: boolean | undefined) => {
+              if (f.widget !== "menu") return actor.pickComboboxOption(f.selector, pick.candidates[0] ?? "", [], { alt: pick.candidates.slice(1), match: "exact", keepSelected });
+              await actor.pickFromMenu(f.selector, (texts) => {
+                const option = chooseEeoOption(texts, pick);
+                return option === null ? null : texts.indexOf(option);
+              });
+            };
             let chosen = 0;
             for (const p of result.picks) {
               try {
-                await actor.pickComboboxOption(f.selector, p.candidates[0] ?? "", [], { alt: p.candidates.slice(1), match: "exact", keepSelected: f.multi });
+                await pickEeo(p, f.multi);
                 chosen += 1;
                 if (!f.multi) break;
               } catch (e) {
@@ -1149,7 +1159,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               }
             }
             if (chosen === 0 && result.declineIfNone) {
-              await actor.pickComboboxOption(f.selector, result.declineIfNone.candidates[0] ?? "", [], { alt: result.declineIfNone.candidates.slice(1), match: "exact" });
+              await pickEeo(result.declineIfNone, undefined);
               chosen += 1;
             }
             if (chosen === 0) throw new ActionError("NO_OPTION");
@@ -1250,7 +1260,27 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   };
                   await actor.pickComboboxBy(f.selector, value, choosePick, f.multi, false);
                 } else if (choose) await actor.pickComboboxBy(f.selector, value, (texts) => chooseSavedOption(choose, texts, value), f.multi);
-                else await actor.pickComboboxOption(f.selector, value, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi });
+                else {
+                  const picked = (target: string, option: string) => {
+                    if (!result.checkIf?.includes(target)) return;
+                    result.flag = "check";
+                    // The review shows what was actually picked.
+                    result.value = option;
+                  };
+                  try {
+                    await actor.pickComboboxOption(f.selector, value, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi, picked });
+                  } catch (e) {
+                    signal.throwIfAborted();
+                    // The user's own street in a free-text box may stay when no suggestion is it, unless the site objects.
+                    const street = !f.entry && value === profile.answers.addressLine1 && homeAddressPart(f.label) === "addressLine1";
+                    if (!(e instanceof ActionError) || e.code !== "NO_OPTION" || !street) throw e;
+                    await actor.keepTypedText(f.selector, value);
+                    const now = (await scan(page, false)).fields.find((x) => keyOf(x) === keyOf(f));
+                    if (now && !now.invalid && !now.error) return;
+                    await actor.keepTypedText(f.selector, "");
+                    throw e;
+                  }
+                }
                 break;
               }
               default:
@@ -1348,7 +1378,19 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         const results = new Map<string, MappingResult>();
         /** Answers that would not go in the normal ways: what the vision help may still try. */
         const stuck = new Map<string, MappingResult>();
-        for (let round = 0; round < 2; round++) {
+        /** Not on the page any more, also on a second look a moment later (not just hidden while it redraws). */
+        const goneNow = async (keys: readonly string[]): Promise<Set<string>> => {
+          const missing = async (from: readonly string[]) => {
+            const there = new Set((await scan(page, true)).fields.map(keyOf));
+            return from.filter((k) => !there.has(k));
+          };
+          const first = await missing(keys);
+          if (first.length === 0) return new Set();
+          await sleep(pollMs);
+          return new Set(await missing(first));
+        };
+        // Up to two more rounds when the page swapped fields out from under the answers.
+        for (let round = 0; round < 4; round++) {
           current = await scan(page, true);
           if (addedFields) {
             for (const f of current.fields) if (!addedFields.has(keyOf(f))) modelOnly.add(keyOf(f));
@@ -1380,7 +1422,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               .map((f) => ({ key: keyOf(f), label: f.label, kind: f.kind, required: f.required, options: f.options })),
             { signal, log },
           );
-          for (const f of fresh) {
+          // Country first: choosing it can redraw the whole address block.
+          const isCountry = (f: GenericField) => /^(country|country region|country of residence)$/.test(normalizeLabel(f.label));
+          for (const f of [...fresh].sort((a, b) => Number(isCountry(b)) - Number(isCountry(a)))) {
             signal.throwIfAborted();
             const eeo = f.eeoSection === true || isEeoLabel(f.label);
             if (cover.on && !eeo && !f.filled && !f.entry && isCoverLetterField(f)) {
@@ -1466,6 +1510,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               if (!eeo && !f.entry) unanswered.set(keyOf(f), f);
             }
           }
+          // A field that left the page is not the user's to fill: forget it, the next round reads what replaced it.
+          const open = [...done].filter(([, d]) => !FILLED_OUTCOMES.has(d.outcome) && d.field.kind !== "file").map(([key]) => key);
+          const gone = await goneNow(open);
+          for (const key of gone) for (const map of [done, needHuman, unanswered, stuck, results]) map.delete(key);
           // ---- the saved answer is worded unlike every option ----
           const equivalents = fresh.flatMap((f): EquivalenceItem[] => {
             const key = keyOf(f);
@@ -1500,7 +1548,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             if (via.has(key)) viaIntent.add(key);
             unanswered.delete(key);
           }
-          if (fresh.length === 0) break;
+          if (fresh.length === 0 || (round >= 1 && gone.size === 0)) break;
         }
 
         // ---- verify and refill once ----
@@ -1813,6 +1861,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (report && d.outcome !== "AI_ANSWERED" && !d.outcome.startsWith("COVER_")) {
             report(reportEntry({
               label: d.field.label, kind: d.field.kind, required: d.field.required, ...reviewOf(d),
+              ...(d.outcome === "FILLED" && flagOf(results.get(key)) ? { flag: flagOf(results.get(key)) } : {}),
               intent: d.outcome === "FILLED" && viaIntent.has(key) && !fromPast.has(key),
               matched: d.outcome === "FILLED" && matchedKeys.has(key) ? "equivalence" : undefined,
             }));
@@ -2071,6 +2120,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       }
   }
 }
+
+const flagOf = (result: MappingResult | undefined) => (result?.kind === "VALUE" ? result.flag : undefined);
 
 /** What the review screen says about one field. */
 function reviewOf(d: Done): { outcome: FillOutcome; source: FillSource; value?: string | readonly string[] } {

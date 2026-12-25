@@ -97,8 +97,8 @@ export async function leverConfirmationShown(page: PageLike): Promise<boolean> {
 
 type Plan =
   | { kind: "TEXT"; value: string; ack?: AckCategory[] }
-  | { kind: "SELECT"; value: string; ack?: AckCategory[] }
-  | { kind: "CHECK"; selectors: string[]; ack?: AckCategory[] }
+  | { kind: "SELECT"; value: string; ack?: AckCategory[]; flag?: "check" }
+  | { kind: "CHECK"; selectors: string[]; ack?: AckCategory[]; flag?: "check" }
   | { kind: "LOCATION"; place: Place }
   | { kind: "HUMAN" }
   | { kind: "SKIP" };
@@ -197,10 +197,11 @@ export function planLeverField(f: LeverField, profile: FillerContext["profile"],
   );
   if (result.kind === "NEEDS_HUMAN") return { kind: "HUMAN" };
   if (result.kind !== "VALUE" || typeof result.value !== "string") return leave;
-  if (f.kind === "select") return { kind: "SELECT", value: result.value };
+  const flag = result.flag ? { flag: result.flag } : {};
+  if (f.kind === "select") return { kind: "SELECT", value: result.value, ...flag };
   if (f.kind === "radio") {
     const selector = f.optionSelectors?.[(f.options ?? []).indexOf(result.value)];
-    return selector ? { kind: "CHECK", selectors: [selector] } : leave;
+    return selector ? { kind: "CHECK", selectors: [selector], ...flag } : leave;
   }
   return { kind: "TEXT", value: result.value };
 }
@@ -573,6 +574,15 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       }
       cover.done();
       latest = await snapshot();
+      // What we answered may have made the disability signature boxes needed (or not): they are never filled.
+      for (const f of fields.filter((x) => /^eeo\[disabilitySignature(Date)?\]$/.test(x.name))) {
+        const now = latest.get(f.selector);
+        if (!now || now.required === f.required || now.filled) continue;
+        f.required = now.required;
+        outcomes.set(f.selector, { outcome: now.required ? "NEEDS_HUMAN_MAPPER" : "SKIPPED" });
+        if (now.required) needHuman.add(f.selector);
+        else needHuman.delete(f.selector);
+      }
 
       const aiRedo = new Map<string, Redo>();
       // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
@@ -700,6 +710,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
             label: FIXED_LABELS[f.name] ?? f.label, kind: f.kind, required: f.required, outcome, source: isEeoName(f.name) ? "eeo" : source, value,
             intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
             matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
+            flag: o.outcome === "FILLED" && done && (done.kind === "SELECT" || done.kind === "CHECK") ? done.flag : undefined,
           }));
         }
         if (!isEeoName(f.name)) await keepStructure?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });

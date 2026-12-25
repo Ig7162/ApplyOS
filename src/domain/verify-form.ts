@@ -21,7 +21,7 @@ export interface VerifyField {
 }
 
 const SECRET_RE = /\b(password|passcode|ssn|social security)\b/;
-const PRIVATE_RE = /\b(e ?mail|phone|telephone|mobile|salary|compensation|pay|address|street|county|zip|postal|postcode|passport|birth)\b/;
+const PRIVATE_RE = /\b(e ?mail|phone|telephone|mobile|salary|compensation|pay|address|street|county|zip|zipcode|postal|postcode|passport|birth)\b/;
 const EMAIL_OR_PHONE_RE = /@|\*\*\*|(\+?\d[\s().-]*){10,}/;
 const FILLED: ReadonlySet<FillReportEntry["outcome"]> = new Set(["FILLED", "AI_FILLED", "AI_DRAFT", "AUTO_ACK"]);
 

@@ -10,7 +10,17 @@ export function inspectWidget(arg: { selector: string }): unknown {
   if (!el) return { widget: null };
   if (el.tagName === "BUTTON" && el.getAttribute("aria-haspopup") === "listbox" && (el as HTMLButtonElement).type !== "submit") return { widget: "dropdown" };
   if (/^dateSection(Month|Day|Year)-input$/.test(el.getAttribute("data-automation-id") || "")) {
-    const wrapper = el.closest('[data-automation-id="dateInputWrapper"]') || el.parentElement?.parentElement || el;
+    // Without the usual wrapper: the widest box that holds this date's parts and no second month, day or year.
+    let wrapper = el.closest('[data-automation-id="dateInputWrapper"]');
+    if (!wrapper) {
+      wrapper = el;
+      for (let box = el.parentElement; box && box !== document.documentElement; box = box.parentElement) {
+        const names = Array.from(box.querySelectorAll('input[data-automation-id^="dateSection"][data-automation-id$="-input"]'), (i) => i.getAttribute("data-automation-id"));
+        if (new Set(names).size !== names.length) break;
+        wrapper = box;
+        if (/^formField/.test(box.getAttribute("data-automation-id") || "")) break;
+      }
+    }
     const part = (name: string): string | null => {
       const input = wrapper.querySelector(`input[data-automation-id="dateSection${name}-input"]`);
       if (!input) return null;
@@ -22,6 +32,39 @@ export function inspectWidget(arg: { selector: string }): unknown {
   }
   if (el.tagName === "INPUT" && el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id="multiselectInputContainer"]')) return { widget: "prompt" };
   return { widget: null };
+}
+
+/** What one date part holds: the input's own value, what it announces, and the number drawn beside it. */
+export function readDatePart(arg: { selector: string }): unknown {
+  const el = document.querySelector<HTMLInputElement>(arg.selector);
+  if (!el) return { value: "", valuenow: "", valuetext: "", display: "" };
+  const id = (el.getAttribute("data-automation-id") || "").replace(/-input$/, "-display");
+  let display: Element | null = null;
+  // The nearest box that has this part's display: never another date's.
+  for (let box = el.parentElement, i = 0; box && !display && i < 3; box = box.parentElement, i += 1) display = box.querySelector(`[data-automation-id="${id}"]`);
+  return {
+    value: el.value.slice(0, 20),
+    valuenow: (el.getAttribute("aria-valuenow") || "").slice(0, 20),
+    valuetext: (el.getAttribute("aria-valuetext") || "").slice(0, 20),
+    display: (display?.textContent || "").slice(0, 20),
+  };
+}
+
+/** Tags what shows where a date part is (the input, or what is drawn over it in its own box); null if something else does. */
+export function tagDateSpot(arg: { selector: string }): unknown {
+  const el = document.querySelector(arg.selector);
+  if (!el) return null;
+  for (const old of Array.from(document.querySelectorAll("[data-applyos-wd-hit]"))) old.removeAttribute("data-applyos-wd-hit");
+  const id = el.getAttribute("data-automation-id") || "";
+  const section = el.parentElement;
+  if (!section) return null;
+  const drawn = section.querySelector(`[data-automation-id="${id.replace(/-input$/, "-display")}"]`) || el;
+  drawn.scrollIntoView({ block: "center" });
+  const r = drawn.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  if (!hit || !section.contains(hit) || hit.closest('a, button, [role="button"]')) return null;
+  hit.setAttribute("data-applyos-wd-hit", "1");
+  return '[data-applyos-wd-hit="1"]';
 }
 
 /** The open list's options, tagged data-applyos-opt. Chosen pills are never options. */

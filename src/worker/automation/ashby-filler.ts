@@ -112,7 +112,7 @@ type Plan =
   | { do: "location"; value: string }
   | { do: "school"; value: string; alt: string[] }
   | { do: "yesno"; yes: boolean; ack?: AckCategory[] }
-  | { do: "check"; indexes: number[]; ack?: AckCategory[] }
+  | { do: "check"; indexes: number[]; ack?: AckCategory[]; flag?: "check" }
   | { do: "resume" }
   | { do: "skip" }
   | { do: "human" };
@@ -182,13 +182,16 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
     const saved = answers.referralSource;
     const origin = answers.jobOrigin;
     if (!HEARD_RE.test(n) || (!saved && !origin)) return unanswered;
-    const offered = saved ? options : options.filter((o) => origin !== undefined && fitsOrigin(o, origin));
-    for (const candidate of saved ? referralCandidates(saved) : originCandidates(origin ?? "company_site")) {
+    for (const candidate of saved ? referralCandidates(saved) : []) {
       if (candidate === "Other" && normalizeLabel(saved ?? "") !== "other") continue;
-      const hit = matchOption(offered, [candidate]);
+      const hit = matchOption(options, [candidate]);
       if (hit) return choose(hit);
     }
-    return unanswered;
+    // Else where ApplyOS really found the job; marked to check when a saved source said something else.
+    if (!origin) return unanswered;
+    const hit = matchOption(options.filter((o) => fitsOrigin(o, origin)), originCandidates(origin));
+    const plan = choose(hit);
+    return saved && plan.do === "check" ? { ...plan, flag: "check" } : plan;
   }
 
   if (f.kind === "date") {
@@ -224,7 +227,10 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
     const v = normalizeLabel(value);
     return v === "yes" || v === "no" ? { do: "yesno", yes: v === "yes" } : unanswered;
   }
-  if (f.kind === "radio") return choose(value);
+  if (f.kind === "radio") {
+    const plan = choose(value);
+    return result.flag && plan.do === "check" ? { ...plan, flag: result.flag } : plan;
+  }
   if (f.kind === "combobox" && result.school) return { do: "school", value, alt: result.alt ?? [] };
   return f.kind === "combobox" ? { do: "location", value } : { do: "text", value };
 }
@@ -692,6 +698,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             label: f.label, kind: f.kind, required: f.required, outcome, source: f.eeoSection || isEeoLabel(f.label) ? "eeo" : source, value,
             intent: o.outcome === "FILLED" && (viaIntent.has(f.id) || (matched.has(f.id) && via.has(f.id))) && !fromPast.has(f.id),
             matched: o.outcome === "FILLED" && matched.has(f.id) ? "equivalence" : undefined,
+            flag: o.outcome === "FILLED" && filledPlan?.do === "check" ? filledPlan.flag : undefined,
           }));
         }
         if (!f.eeoSection && !isEeoLabel(f.label)) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });

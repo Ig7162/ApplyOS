@@ -93,7 +93,7 @@ export interface AskQuestion {
   crop?: string | undefined;
 }
 
-const NUMERIC_RE = /\b(gpa|grade point|how many|years of|salary|zip|postal)\b/;
+const NUMERIC_RE = /\b(gpa|grade point|how many|years of|salary|zip|zipcode|postal)\b/;
 
 function controlFor(fix: InlineFix, label: string): AskControl {
   if (fix.input === "select") return { type: "buttons", options: fix.options };

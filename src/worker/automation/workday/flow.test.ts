@@ -101,6 +101,18 @@ describe.skipIf(!executablePath)("Workday on a real browser DOM", () => {
     await saveAndContinue(p);
   };
 
+  for (const dates of ["covered", "tiny"] as const) {
+    it(`fills From and To where the date input is ${dates}`, async () => {
+      const page = await open({ start: "experience", dates });
+      const { wd, events } = await run(page, person);
+      const log = events.filter((e) => e.event === "generic.field").map((e) => `${String(e.label)} | ${String(e.outcome)}`).join("\n");
+      expect(wd.saved.experience, log).toMatchObject({ from1: "06/2026", from2: "01/2024", to2: "05/2025", first1: "2022", last1: "2026" });
+      expect(log).not.toContain("DEGRADED");
+      expect(wd.submitted).toBe(0);
+      await page.close();
+    }, 90_000);
+  }
+
   it("goes from the posting to the review page without pressing Submit", async () => {
     const page = await open({});
     const { wd, handoffs, final, events } = await run(page, person);

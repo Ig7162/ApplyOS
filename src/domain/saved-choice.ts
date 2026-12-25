@@ -78,6 +78,22 @@ function languageWords(text: string): string {
 
 const dropVersion = (words: string): string => words.replace(/( \d+)+$/, "");
 
+/** Version parts of "python 3 12", compared number by number. */
+const versionOf = (words: string): number[] => words.slice(dropVersion(words).length).trim().split(" ").map(Number);
+const newer = (a: number[], b: number[]): boolean => {
+  const i = Array.from({ length: Math.max(a.length, b.length) }, (_, n) => n).find((n) => (a[n] ?? 0) !== (b[n] ?? 0));
+  return i !== undefined && (a[i] ?? 0) > (b[i] ?? 0);
+};
+
+/** The one highest of several versions of one language; null when they are not that. */
+function latestVersion(hits: readonly number[], words: readonly string[]): number | null {
+  if (new Set(hits.map((i) => dropVersion(words[i] ?? ""))).size !== 1) return null;
+  const sorted = [...hits].sort((a, b) => (newer(versionOf(words[a] ?? ""), versionOf(words[b] ?? "")) ? -1 : 1));
+  const [first, second] = sorted;
+  if (first === undefined || second === undefined) return first ?? null;
+  return newer(versionOf(words[first] ?? ""), versionOf(words[second] ?? "")) ? first : null;
+}
+
 /** Exact name first; else the only option holding the name as whole words ("Python" and "Python 3", either way). */
 function chooseCodingLanguage(options: readonly string[], value: string): number | null {
   const wanted = languageWords(value);
@@ -90,7 +106,9 @@ function chooseCodingLanguage(options: readonly string[], value: string): number
   ];
   for (const test of tests) {
     const hits = words.flatMap((o, i) => (test(o) ? [i] : []));
-    if (hits.length > 0) return hits.length === 1 ? (hits[0] ?? null) : null;
+    if (hits.length === 1) return hits[0] ?? null;
+    // Several: only versions of one language, for a saved name that names none.
+    if (hits.length > 0) return wanted === dropVersion(wanted) ? latestVersion(hits, words) : null;
   }
   return null;
 }

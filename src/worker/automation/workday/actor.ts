@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { workdayTenantHost } from "@/domain/workday-account";
-import { chooseComboboxOption, normalizeOptionText, searchQueries, type ComboboxMatch } from "@/domain/form-field-mapping";
+import { chooseComboboxOption, normalizeOptionText, searchQueries } from "@/domain/form-field-mapping";
 import { GenericActor } from "../generic/actions";
-import { ActionError, type ActorConfig } from "../greenhouse/actions";
+import { ActionError, type ActorConfig, type ComboboxExtra } from "../greenhouse/actions";
 import type { PageLike } from "../types";
 import { parseDateValue } from "./date";
-import { blurActive, enterRunsSearchOnly, inspectWidget, listWidgetOptions, widgetState } from "./probe";
+import { blurActive, enterRunsSearchOnly, inspectWidget, listWidgetOptions, readDatePart, tagDateSpot, widgetState } from "./probe";
 
 /**
  * GenericActor plus Workday's widgets. On a Workday tenant the combobox and text methods recognise a dropdown button, a
@@ -23,6 +23,8 @@ const widgetSchema = z.object({
 type Widget = z.infer<typeof widgetSchema>;
 const listSchema = z.object({ texts: z.array(z.string().max(400)).max(1000), noItems: z.boolean() });
 const stateSchema = z.object({ text: z.string(), pills: z.array(z.string()).max(100), query: z.string() });
+
+const partSchema = z.object({ value: z.string(), valuenow: z.string(), valuetext: z.string(), display: z.string() });
 
 const POLL_MS = 150;
 const STABLE_POLLS = 3;
@@ -52,7 +54,7 @@ export class WorkdayActor extends GenericActor {
     return this.fillSpinDate(w, value);
   }
 
-  override async pickComboboxOption(selector: string, wanted: string, hints: string[], extra: { alt?: string[]; match?: ComboboxMatch; keepSelected?: boolean } = {}): Promise<void> {
+  override async pickComboboxOption(selector: string, wanted: string, hints: string[], extra: ComboboxExtra = {}): Promise<void> {
     const w = await this.widget(selector);
     if (w?.widget !== "dropdown" && w?.widget !== "prompt") return super.pickComboboxOption(selector, wanted, hints, extra);
     const targets = [wanted, ...(extra.alt ?? [])];
@@ -60,7 +62,10 @@ export class WorkdayActor extends GenericActor {
     const choose: Choose = (texts, upTo = targets.length) => {
       for (const target of targets.slice(0, upTo)) {
         const found = chooseComboboxOption(texts, target, hints, extra.match ?? "exact");
-        if (found !== null) return found;
+        if (found !== null) {
+          extra.picked?.(target, texts[found] ?? "");
+          return found;
+        }
       }
       return null;
     };
@@ -216,12 +221,28 @@ export class WorkdayActor extends GenericActor {
       }
       // Every part the widget asks for, or nothing at all: a day is never guessed.
       if (!wanted || parts.length === 0 || parts.some(([, v]) => v === undefined)) throw new ActionError("REFUSED");
-      for (const [selector, v] of parts) {
+      for (const [selector, v = ""] of parts) {
         const input = page.locator(selector);
-        await input.click();
-        await input.press("ControlOrMeta+a");
-        await input.pressSequentially(v ?? "", { delay: 25 });
-        if (Number(await input.inputValue()) !== Number(v)) throw new ActionError("NOT_STUCK");
+        const type = async () => {
+          await input.press("ControlOrMeta+a");
+          await input.pressSequentially(v, { delay: 25 });
+        };
+        const holds = async () => {
+          const read = partSchema.safeParse(await page.evaluate(readDatePart, { selector }));
+          if (!read.success) return false;
+          const same = (text: string) => /^\s*\d+\s*$/.test(text) && Number(text) === Number(v);
+          const { value, valuenow, valuetext, display } = read.data;
+          return value !== "" ? same(value) : [valuenow, valuetext, display].some(same);
+        };
+        // Workday draws the shown "MM" over (or instead of) the input, so it is never clicked first: keys focus it.
+        await type();
+        if (await holds()) continue;
+        // One other way: click whatever shows at that box, as a person would, then type again.
+        const spot = await page.evaluate(tagDateSpot, { selector });
+        if (typeof spot !== "string") throw new ActionError("NOT_STUCK");
+        await page.locator(spot).click();
+        await type();
+        if (!(await holds())) throw new ActionError("NOT_STUCK");
       }
     });
   }

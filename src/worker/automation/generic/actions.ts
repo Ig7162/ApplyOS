@@ -93,20 +93,40 @@ export function inspectTarget(arg: { selector: string }): unknown {
   };
 }
 
-/** In-page: tags the label of a radio or checkbox that cannot be clicked itself (no link or button inside it). */
+/**
+ * In-page: for a radio or checkbox that does not take a click itself, tags what does: its label, or, where the label
+ * holds a link or button, a drawn part of it that holds no link, button, field or text and does not lie under one.
+ */
 export function markCoveringLabel(arg: { selector: string; untick?: boolean }): boolean {
   const dom = (window as DomWindow).__applyosDom;
   for (const old of dom ? dom.all("[data-applyos-hit]") : Array.from(document.querySelectorAll("[data-applyos-hit]"))) old.removeAttribute("data-applyos-hit");
   const el = (dom ? dom.first(arg.selector) : document.querySelector(arg.selector)) as HTMLInputElement | null;
   const label = el?.labels?.[0];
-  if (!el || !label || el.checked !== (arg.untick === true) || dom?.host(el) || label.querySelector("a, button")) return false;
+  if (!el || !label || el.checked !== (arg.untick === true) || dom?.host(el)) return false;
   el.scrollIntoView({ block: "center" });
   const r = el.getBoundingClientRect();
   const style = window.getComputedStyle(el);
-  const seen = r.width >= 3 && r.height >= 3 && style.opacity !== "0" && style.visibility !== "hidden";
-  if (seen && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el) return false;
-  label.setAttribute("data-applyos-hit", "1");
-  return true;
+  // The input takes its own click, also when it is see-through and lies on top of its label: a plain check().
+  const takes = r.width >= 3 && r.height >= 3 && style.visibility !== "hidden";
+  if (takes && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el) return false;
+  const links = Array.from(label.querySelectorAll('a, button, [role="link"], [role="button"]'));
+  if (links.length === 0) {
+    label.setAttribute("data-applyos-hit", "1");
+    return true;
+  }
+  const busy = 'a, button, input, select, textarea, [role="link"], [role="button"]';
+  const spot = Array.from(label.querySelectorAll("*")).find((part) => {
+    if (part.closest('a, button, [role="link"], [role="button"]') || part.matches(busy) || part.querySelector(busy) || (part.textContent || "").trim()) return false;
+    const box = part.getBoundingClientRect();
+    if (box.width < 3 || box.height < 3) return false;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    if (links.some((a) => Array.from(a.getClientRects()).some((c) => x >= c.left && x <= c.right && y >= c.top && y <= c.bottom))) return false;
+    const hit = document.elementFromPoint(x, y);
+    return hit !== null && label.contains(hit) && !hit.closest('a, button, [role="link"], [role="button"]');
+  });
+  spot?.setAttribute("data-applyos-hit", "1");
+  return spot !== undefined;
 }
 
 /**
@@ -352,6 +372,26 @@ export class GenericActor extends GuardedActor {
       if (!last) throw new ActionError("NO_OPTION");
       throw this.noOption(last);
     }, this.menuBudget() * queries.length);
+  }
+
+  /**
+   * A free-text box with suggestions, none of which is the user's: their own text is typed, the list is closed by
+   * leaving the box, and the box must still hold exactly that text. Otherwise it is emptied again. "" empties it.
+   */
+  keepTypedText(selector: string, value: string): Promise<void> {
+    return this.timed(async (guarded, raw) => {
+      const t = await inspect(raw, selector);
+      if (t.tag !== "input" || t.opener) throw new ActionError("REFUSED");
+      const input = guarded.locator(selector);
+      await input.fill(value);
+      await raw.evaluate(blurCombobox, undefined);
+      // A box that only takes its own suggestions clears or replaces the text a moment after it is left.
+      await this.widgetSleep(400);
+      if ((await input.inputValue()) === value) return;
+      await input.fill("");
+      await raw.evaluate(blurCombobox, undefined);
+      throw new ActionError("NOT_STUCK");
+    });
   }
 
   private menuBudget(): number {

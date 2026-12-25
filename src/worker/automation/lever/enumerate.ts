@@ -140,6 +140,13 @@ export function enumerateLeverFields(arg: { tag: boolean }): unknown[] {
       if (hidden) filled = hidden.value.trim() !== "";
     }
 
+    // The disability form's own name and date are only needed once that question is answered, unless the box demands it.
+    if (/^eeo\[disabilitySignature(Date)?\]$/.test(name) && !(el as HTMLInputElement).required && el.getAttribute("aria-required") !== "true") {
+      const choice = root.querySelector('select[name="eeo[disability]"]') as HTMLSelectElement | null;
+      const chosen = choice ? textOf(choice.options[choice.selectedIndex] || null) : "";
+      if (choice && (choice.value === "" || /do ?n.?t (wish|want)|do not (wish|want)|decline|prefer not|choose not/i.test(chosen))) required = false;
+    }
+
     if (selector === null) continue;
     label = label.slice(0, 2000); // MAPPING_LABEL_MAX
     const field: Record<string, unknown> = { selector, name: name.slice(0, 200), label, kind, required, filled };

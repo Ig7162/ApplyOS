@@ -95,6 +95,10 @@ export type MappingResult =
       school?: boolean;
       /** An agreement made for the user because they opted in. */
       ack?: AckCategory[];
+      /** Goes in, and is marked for the user to check. */
+      flag?: "check";
+      /** Combobox candidates (of `alt`) that are marked for checking if one of them is what matches. */
+      checkIf?: string[];
     }
   /** Combobox EEO answer: try each pick in turn (several only for a multi-select); `declineIfNone` when no pick matched. */
   | { kind: "EEO_PICKS"; picks: EeoPick[]; declineIfNone: EeoPick | null }
@@ -630,7 +634,7 @@ function completedLevel(a: CandidateAnswers, now: Date): number {
 // ---------- rules ----------
 
 type RuleAnswer =
-  | { text: string; alt?: string[]; hints?: string[]; match?: ComboboxMatch; suggest?: string[]; choose?: SavedChoiceKind; pick?: PickSpec; several?: string[]; school?: boolean }
+  | { text: string; alt?: string[]; hints?: string[]; match?: ComboboxMatch; suggest?: string[]; choose?: SavedChoiceKind; pick?: PickSpec; several?: string[]; school?: boolean; flag?: "check"; checkIf?: string[] }
   | { yesNo: boolean }
   | undefined;
 interface Rule {
@@ -1121,7 +1125,7 @@ const RULES: Rule[] = [
       return { text: all[0], alt, match: "contains" };
     },
   },
-  { name: "postalCode", test: (n) => /\b(postal code|zip|zip code|postcode)\b/.test(n), answer: (_n, _f, a) => text(a.postalCode) },
+  { name: "postalCode", test: (n) => /\b(postal code|zip|zip ?code|postcode)\b/.test(n), answer: (_n, _f, a) => text(a.postalCode) },
   { name: "addressLine1", test: (_n, f) => homeAddressPart(f.label) === "addressLine1", answer: (_n, f, a) => addressAnswer(a.addressLine1, f, a) },
   { name: "addressLine2", test: (_n, f) => homeAddressPart(f.label) === "addressLine2", answer: (_n, _f, a) => text(a.addressLine2) },
   {
@@ -1231,7 +1235,20 @@ const RULES: Rule[] = [
     answer: (_n, f, a) => {
       // A saved answer wins; with comboboxes the actor tries each candidate in order.
       // The second choice is for menus that do not offer the first; a text box takes the source itself.
-      if (a.referralSource) return withAlt(referralCandidates(a.referralSource, a.setup?.referralSecondChoice ?? undefined), "contains");
+      if (a.referralSource) {
+        const all = referralCandidates(a.referralSource, a.setup?.referralSecondChoice ?? undefined);
+        const saved = withAlt(all, "contains");
+        const found = a.jobOrigin;
+        if (!found || (f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox")) return saved;
+        // Nothing of theirs on the list: where ApplyOS really found the job comes before "Other", marked to check.
+        const own = all.filter((c) => c !== "Other");
+        const real = originCandidates(found).filter((c) => !own.some((o) => normalizeLabel(o) === normalizeLabel(c)));
+        if (f.kind === "combobox") return { ...withAlt([...own, ...real, "Other"], "contains"), checkIf: real } as RuleAnswer;
+        const options = f.options ?? [];
+        if (firstMatch(options, own)) return saved;
+        const hit = firstMatch(options.filter((o) => fitsOrigin(o, found)), real);
+        return hit ? { text: hit, flag: "check" } : saved;
+      }
       // Else only where ApplyOS really found the job, and only if the form offers it.
       const origin = a.jobOrigin;
       if (!origin || (f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox")) return undefined;
@@ -1316,7 +1333,7 @@ function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): Mappin
   if (choiceKind) {
     // Candidates are tried in order: the most specific spelling wins even if a looser one also fits another option.
     const o = hasOptions ? firstMatch(f.options ?? [], [ans.text, ...(ans.alt ?? [])]) : null;
-    return o ? { kind: "VALUE", value: o } : unanswered(f, "NO_MATCHING_OPTION");
+    return o ? { kind: "VALUE", value: o, ...(ans.flag ? { flag: ans.flag } : {}) } : unanswered(f, "NO_MATCHING_OPTION");
   }
   if (TEXT_KINDS.has(f.kind) || f.kind === "combobox") {
     return {
@@ -1328,6 +1345,7 @@ function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): Mappin
       ...(f.kind === "combobox" && ans.choose ? { choose: ans.choose } : {}),
       ...(f.kind === "combobox" && ans.pick ? { pick: ans.pick } : {}),
       ...(f.kind === "combobox" && ans.school ? { school: true } : {}),
+      ...(f.kind === "combobox" && ans.checkIf && ans.checkIf.length > 0 ? { checkIf: ans.checkIf } : {}),
       ...(ans.suggest && ans.suggest.length > 0 && f.kind !== "combobox" ? { suggest: ans.suggest } : {}),
     };
   }

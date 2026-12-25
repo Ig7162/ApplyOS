@@ -22,7 +22,7 @@ export interface EeoPick {
 
 export type EeoPlan = { kind: "PICKS"; picks: EeoPick[]; declineIfNone: EeoPick | null } | { kind: "LEAVE" };
 
-export const DECLINE_RE = /decline|prefer not|don.?t (wish|want)|do not (wish|want)|not to (say|answer)/i;
+export const DECLINE_RE = /decline|prefer not|cho(o)?se not to|don.?t (wish|want)|do not (wish|want)|not to (say|answer|disclose)/i;
 
 const DECLINE_PICK: EeoPick = {
   decline: true,
@@ -33,6 +33,7 @@ const DECLINE_PICK: EeoPick = {
     "I do not wish to answer",
     "Prefer not to say",
     "Decline to answer",
+    "Choose not to disclose",
   ],
 };
 

@@ -294,6 +294,14 @@ Rules:
 - Chrome permission prompts (location, notifications, camera, microphone) are denied over CDP on every connect (`automation/permissions.ts`; the session must stay attached).
 - A resume upload's own "fill out the application with my resume" tick is taken out before the upload (`GenericActor.untick`, exact wordings only) and the saved jobs are added instead.
 - Field questions are read whole up to `MAPPING_LABEL_MAX` (2000, `domain/label-cap.ts`; in-page scans repeat the number); logs and stored report labels stay short. A label within 10 characters of the cap is treated as possibly cut by `ackAllowed`.
+- Covered checkboxes: an input that takes its own click (even see-through, on top of its label) gets a plain `check()`. A label holding a link is clicked only on a textless drawn part that is not in or under the link, never on the link.
+- Labels: punctuation alone ("*") is not a label; a field's own error message is not part of it; wrappers that add no text or control do not count toward the climb to the question above (Rippling).
+- Fields that leave the page mid-fill (a Country change) are dropped after two re-reads and the new ones answered; country goes in first.
+- A free-text street box with no matching suggestion keeps the user's own line if it survives blur with no error; a suggestion that differs is never picked.
+- Referral source: with a saved source the form does not offer, the job's real origin is used before "Other", flagged "check" (never referral, career fair or university).
+- Coding language: several versions of one language, saved name without a version = the newest.
+- Workday date parts are typed by keys without clicking the input (a display div may cover it), read back from value / aria / display; one click on what shows there, then one more try.
+- Lever disability signature "Name" / "Date" are optional while the disability question is blank or declined, unless the box itself is `required`. Never filled.
 - Greenhouse company pages: `gh_jid` comes from the queued link too (redirects drop it), the embed is awaited ~25 s, and `FillerContext.boardHint` (`processors/board-hint.ts`, shared job lists) stands in for a page that shows no board.
 
 ## Verification inbox

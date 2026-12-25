@@ -509,7 +509,14 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
               };
               await actor.pickComboboxBy(f.selector, v, choosePick, f.multi, false);
             } else if (choose) await actor.pickComboboxBy(f.selector, v, (texts) => chooseSavedOption(choose, texts, v), f.multi);
-            else await actor.pickComboboxOption(f.selector, v, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi });
+            else {
+              const picked = (target: string, option: string) => {
+                if (!result.checkIf?.includes(target)) return;
+                result.flag = "check";
+                result.value = option;
+              };
+              await actor.pickComboboxOption(f.selector, v, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi, picked });
+            }
             break;
           }
           default:
@@ -874,6 +881,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             label: f.label, kind: f.kind, required: f.required, outcome, source: eeoFields.has(f.selector) || f.eeoSection ? "eeo" : source, value,
             intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
             matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
+            flag: o.outcome === "FILLED" && filledResult?.kind === "VALUE" ? filledResult.flag : undefined,
           }));
         }
         if (!eeoFields.has(f.selector) && !f.eeoSection) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });

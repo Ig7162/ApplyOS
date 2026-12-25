@@ -93,7 +93,7 @@ describe("preferred coding language", () => {
     expect(chooseSavedOption("codingLanguage", ["C", "C++", "C#"], "C++")).toBe(1);
     expect(chooseSavedOption("codingLanguage", ["C#", "Java"], "C++")).toBeNull();
     expect(chooseSavedOption("codingLanguage", ["JavaScript", "Ruby"], "Java")).toBeNull();
-    expect(chooseSavedOption("codingLanguage", ["Python 2", "Python 3"], "Python")).toBeNull();
+    expect(chooseSavedOption("codingLanguage", ["Python 2", "Python 3"], "Python")).toBe(1); // several versions of one language: the newest
   });
   it("hands off when nothing is saved", () => {
     expect(mapField(field(LABEL, "combobox"), answers())).toMatchObject(HUMAN);

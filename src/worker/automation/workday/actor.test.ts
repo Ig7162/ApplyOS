@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { inspectTarget } from "../generic/actions";
 import type { LocatorLike, PageLike } from "../types";
 import { WorkdayActor } from "./actor";
-import { blurActive, enterRunsSearchOnly, inspectWidget, listWidgetOptions, widgetState } from "./probe";
+import { blurActive, enterRunsSearchOnly, inspectWidget, listWidgetOptions, readDatePart, widgetState } from "./probe";
 
 /** The widget handlers against a fake DOM, so they are covered where no Chrome is installed (flow.test.ts has the real one). */
 const HOST = "https://acme.wd5.myworkdayjobs.com/en-US/External/job/x";
@@ -53,7 +53,8 @@ function fake(setup: { widget: "dropdown" | "prompt" | "date"; options?: string[
     content: async () => "",
     waitForLoadState: async () => undefined,
     locator,
-    evaluate: (async (fn: unknown) => {
+    evaluate: (async (fn: unknown, arg?: { selector: string }) => {
+      if (fn === readDatePart) return { value: values[arg?.selector ?? ""] ?? "", valuenow: "", valuetext: "", display: "" };
       if (fn === inspectWidget) return { widget: setup.widget, ...(setup.widget === "date" ? { month: "month", day: null, year: "year" } : {}) };
       if (fn === listWidgetOptions) {
         const all = setup.options ?? [];

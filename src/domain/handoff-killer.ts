@@ -99,7 +99,7 @@ const HINTS: readonly Hint[] = [
   hint("Portfolio or website link", BASICS, re(/\bportfolio\b|\bwebsite\b/), (a) => !a.portfolioUrl && !a.websiteUrl),
   hint("Phone", BASICS, re(/\b(phone|mobile|telephone)\b/), (a) => !a.phone),
   hint("Street address or county (Setup, Where you live)", "/setup?g=where-you-live", (_n, label) => homeAddressPart(label) !== null, (a) => !a.addressLine1 || !a.county),
-  hint("Postal code", BASICS, re(/\b(postal code|zip|zip code|postcode)\b/), (a) => !a.postalCode),
+  hint("Postal code", BASICS, re(/\b(postal code|zip|zip ?code|postcode)\b/), (a) => !a.postalCode),
   hint("City", BASICS, re(/\bcity\b|^(current |your )?location$/), (a) => !a.city),
   hint("State / region", BASICS, re(/^(state|province|state province|region)( of residence)?$/), (a) => !a.region),
   hint("Country", BASICS, re(/\bcountry\b/), (a) => !a.country),

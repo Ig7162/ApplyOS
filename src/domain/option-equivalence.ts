@@ -20,7 +20,7 @@ export const MODEL_RULES: ReadonlySet<string> = new Set([
 const words = (text: string): string =>
   text.toLowerCase().replace(/['’]/g, "").replace(/[^\p{L}\p{N}+#\s]/gu, " ").replace(/\s+/g, " ").trim();
 
-const UNSURE_RE = /\b(prefer not|not sure|unsure|dont know|do not know|decline|no preference|not applicable|n a)\b/;
+const UNSURE_RE = /\b(prefer not|choose not|not sure|unsure|dont know|do not know|decline|no preference|not applicable|n a)\b/;
 const NO_RE = /^(no|never|none|nope|neither|not)\b|^(i (am |m |do |did |have |was |will |would |can |could )?(not|never|no|unable|unwilling)|im (not|unable|unwilling)|i (dont|wont|cant|cannot|havent|didnt|wasnt|wouldnt))\b/;
 const YES_RE = /^(yes|yeah|yep|im|i (am|do|did|have|was|will|would|can))\b/;
 

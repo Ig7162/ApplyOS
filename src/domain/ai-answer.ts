@@ -81,7 +81,7 @@ const CLEARANCE_RE = /\bclearance\b|\bpolygraph\b/;
 const COMPENSATION_RE =
   /\b(salary|salaries|compensation|remuneration|pay (expectations?|range|rate|requirements?|band)|(expected|desired|current|target) (pay|rate)|hourly (rate|pay)|wages?|ote|on target earnings|equity|bonus|rate expectations?|ctc)\b/;
 const PERSONAL_RE =
-  /\b(e ?mail|phone|telephone|(mobile|cell) (number|phone)|(home|street|mailing|current|residential) address|zip|postal|postcode|ssn|social security|passport|driver ?s? licen[sc]e|password|referred|referrer|references? (name|contact|email|phone)|professional references?)\b|^address\b|^(your )?(middle )?name$|\b(first|last|full|legal|middle|preferred) name\b/;
+  /\b(e ?mail|phone|telephone|(mobile|cell) (number|phone)|(home|street|mailing|current|residential) address|zip(code)?|postal|postcode|ssn|social security|passport|driver ?s? licen[sc]e|password|referred|referrer|references? (name|contact|email|phone)|professional references?)\b|^address\b|^(your )?(middle )?name$|\b(first|last|full|legal|middle|preferred) name\b/;
 const LINK_RE = /\b(linkedin|github|gitlab|portfolio|website|url)\b/;
 const ALWAYS_LEGAL_RE = /\b(citizen\w*|export control\w*|itar|u s person|sanction\w*|embargo\w*|immigration status)\b/;
 /** Answered only by rules from one-time saved answers (saved-screening.ts). */
