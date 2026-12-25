@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
+import { saveOnChange, submitKeeping } from "@/components/ui/settings-form";
 import type { JobsFormState } from "@/app/jobs/actions";
 import { addWatchAction, findStartupsNowAction, saveAutoWatchAction, saveFeedSettingsAction } from "@/app/jobs/watchlist/actions";
 import { Button } from "@/components/ui/button";
@@ -37,17 +38,27 @@ export function AddWatchForm() {
   );
 }
 
+/** Both switches save as they are flipped; turning auto-queue on asks first. */
 export function FeedSettingsForm({ emailAlerts, autoQueue }: { emailAlerts: boolean; autoQueue: boolean }) {
   const [state, action, pending] = useActionState<JobsFormState, FormData>(saveFeedSettingsAction, {});
   return (
-    <form action={action} className="flex flex-col gap-2 text-sm">
-      <label className="flex min-h-11 items-center gap-2">
-        <input type="checkbox" name="emailAlerts" defaultChecked={emailAlerts} /> Email me new matches (at most one email per 30 minutes)
-      </label>
-      <label className="flex min-h-11 items-center gap-2">
-        <input type="checkbox" name="autoQueue" defaultChecked={autoQueue} /> Auto-queue the best new matches (uses your daily limit; you still review and submit each one)
-      </label>
-      <Button type="submit" className="self-start" disabled={pending}>Save</Button>
+    <form onSubmit={submitKeeping(action)} className="flex flex-col gap-3">
+      <Switch
+        name="emailAlerts"
+        label="Email me new matches"
+        description="At most one email per 30 minutes."
+        defaultChecked={emailAlerts}
+        disabled={pending}
+        onChange={saveOnChange()}
+      />
+      <Switch
+        name="autoQueue"
+        label="Queue the best new matches"
+        description="Uses your daily limit. You review and submit each one, unless automatic submission is on."
+        defaultChecked={autoQueue}
+        disabled={pending}
+        onChange={saveOnChange("Queue the best new matches without asking each time? Each one uses your daily limit, and with automatic submission on it can be sent without you.")}
+      />
       <Status state={state} />
     </form>
   );
@@ -56,14 +67,15 @@ export function FeedSettingsForm({ emailAlerts, autoQueue }: { emailAlerts: bool
 export function AutoWatchForm({ on }: { on: boolean }) {
   const [state, action, pending] = useActionState<JobsFormState, FormData>(saveAutoWatchAction, {});
   return (
-    <form action={action} className="flex flex-col gap-2">
+    <form onSubmit={submitKeeping(action)} className="flex flex-col gap-2">
       <Switch
         name="autoWatch"
         label="Watch matching startups automatically"
         description="Off: startups with a matching role are only suggested. Companies you removed stay removed."
         defaultChecked={on}
+        disabled={pending}
+        onChange={saveOnChange()}
       />
-      <Button type="submit" className="self-start" disabled={pending}>Save</Button>
       <Status state={state} />
     </form>
   );

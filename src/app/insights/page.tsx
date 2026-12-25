@@ -21,7 +21,7 @@ import { recentWeeks, shareText } from "@/domain/insights";
 import { verifySession } from "@/lib/session";
 
 const card = `${cardClass} flex flex-col gap-3`;
-const h2 = "text-lg font-semibold";
+const h2 = "font-sans text-sm font-semibold";
 const ATS: Readonly<Record<string, string>> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workday: "Workday", other: "Other sites" };
 const percent = (r: number) => Math.round(r * 100);
 
@@ -48,12 +48,13 @@ async function InsightsContent({ searchParams }: { searchParams: PageProps<"/ins
   // Company names are read and shown only when the box was ticked for this view.
   const includeCompanies = (await searchParams).companies === "1";
   const [a, summary] = await Promise.all([getAnalytics(db, userId), getShareableSummary(db, userId, { includeCompanies })]);
-  const note = "Numbers start with runs made after this update; older runs are approximate or missing.";
+  const note = "Numbers come from the runs ApplyOS has recorded; older runs are approximate or missing.";
 
   if (a.totals.applications === 0) {
     return (
       <EmptyState title="No numbers yet.">
-        {note} Queue a role from <Link href="/jobs" className="underline">Jobs</Link> to begin.
+        <p>Submit your first application to see numbers.</p>
+        <Link href="/jobs" className={buttonClass("secondary", "mt-3")}>Find jobs</Link>
       </EmptyState>
     );
   }
@@ -63,18 +64,18 @@ async function InsightsContent({ searchParams }: { searchParams: PageProps<"/ins
   return (
     <>
       <dl className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-        <StatCard label="Applications started" value={a.totals.applications} tone="active" />
-        <StatCard label={`Submitted (${a.totals.submitted})`} value={`${percent(a.totals.rate)}%`} tone="submitted" />
-        <StatCard label="Median run, minutes" value={a.medianRunMinutes ?? "—"} />
+        <StatCard label="Applications started" value={a.totals.applications} />
+        <StatCard label={`Submitted (${a.totals.submitted})`} value={`${percent(a.totals.rate)}%`} />
+        <StatCard label="Median run, minutes" value={a.medianRunMinutes ?? "Not enough data yet"} />
         <StatCard label="AI answers" value={a.aiAnswers} />
       </dl>
 
-      <section className={card}>
+      <section className="flex flex-col gap-3">
         <h2 className={h2}>What came back</h2>
         <dl className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-          <StatCard label="Replies" value={a.outcomes.replied} tone="active" />
-          <StatCard label="Interviews" value={a.outcomes.interviews} tone="active" />
-          <StatCard label="Offers" value={a.outcomes.offers} tone="submitted" />
+          <StatCard label="Replies" value={a.outcomes.replied} />
+          <StatCard label="Interviews" value={a.outcomes.interviews} />
+          <StatCard label="Offers" value={a.outcomes.offers} />
           <StatCard label="Rejections" value={a.outcomes.rejected} />
         </dl>
         <p className="text-sm text-muted">

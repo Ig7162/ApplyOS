@@ -1,4 +1,4 @@
-import type { ApplicationPreferences, CommonAnswers, ResumeData } from "@/db/types";
+import type { ApplicationPreferences, CommonAnswers, PermissionGrants, ResumeData, SetupFacts, SetupPrivate } from "@/db/types";
 import type { JobOrigin } from "./referral-source";
 import { normalizeGpa } from "./saved-choice";
 
@@ -87,6 +87,18 @@ export interface CandidateAnswers {
   appliedCompanyKeys?: ReadonlySet<string>;
   /** Where ApplyOS found this job; set by the worker. Only used when no referral source is saved. */
   jobOrigin?: JobOrigin;
+  /** Facts from /setup (setup-questions.ts). Absent = none saved. */
+  setup?: SetupFacts;
+  /** Private screening answer: rules only, never in the AI context, a log or a report value. */
+  clearanceLevel?: NonNullable<SetupPrivate["clearanceLevel"]>;
+  /** Certification names from the resume and /setup. */
+  certificationNames?: string[];
+  noticePeriodDays?: number;
+  remotePreference?: NonNullable<ApplicationPreferences["remotePreference"]>;
+  /** Set only when /setup/permissions split the certification from the other notices; else autoAcknowledge covers it. */
+  autoCertify?: boolean;
+  /** Normalized labels the user unlinked ("this isn't the same question"): no rule answers them. */
+  unlinked?: ReadonlySet<string>;
   /** Every saved job and school, most recent first, for forms that ask for each (Workday). Absent when none. */
   history?: { work: ResumeData["work"]; education: ResumeData["education"] };
 }
@@ -131,8 +143,16 @@ export function parseUsWorkAuthorization(text: string | undefined): boolean | un
   return undefined;
 }
 
+/** What /setup saved (db/setup-answers.ts). */
+export interface SetupInput {
+  facts: SetupFacts;
+  private: SetupPrivate;
+  grants: PermissionGrants;
+  unlinked?: ReadonlySet<string>;
+}
+
 /** `common` (saved common application answers) is optional; a null/missing value never overrides anything. */
-export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPreferences, common?: CommonAnswers): CandidateAnswers {
+export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPreferences, common?: CommonAnswers, setup?: SetupInput): CandidateAnswers {
   const { basics } = resume;
   const parts = basics.fullName.trim().split(/\s+/).filter(Boolean);
   const firstName = parts.length > 0 ? parts[0] : undefined;
@@ -149,7 +169,19 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     return /^https?:\/\//i.test(l.url) && h !== null && !SOCIAL_HOSTS.some((x) => h === x || h.endsWith(`.${x}`));
   })?.url;
 
+  const certificationNames = [...new Set([...resume.certifications.map((c) => c.name.trim()), ...(setup?.facts.certifications ?? [])].filter(Boolean))];
+  // A link saved on /setup only fills what the resume lacks.
+  const links = setup?.facts;
+  const acknowledge = setup?.grants.terms?.on ?? common?.autoAcknowledge;
+
   return {
+    ...(setup ? { setup: setup.facts } : {}),
+    clearanceLevel: setup?.private.clearanceLevel ?? undefined,
+    certificationNames: certificationNames.length > 0 ? certificationNames : undefined,
+    noticePeriodDays: prefs.noticePeriodDays,
+    remotePreference: prefs.remotePreference,
+    ...(setup?.grants.accuracy ? { autoCertify: setup.grants.accuracy.on } : {}),
+    ...(setup?.unlinked && setup.unlinked.size > 0 ? { unlinked: setup.unlinked } : {}),
     firstName: clean(firstName),
     lastName: clean(lastName),
     fullName: basics.fullName.trim(),
@@ -159,9 +191,9 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     region: clean(basics.location.region),
     country: clean(basics.location.country),
     postalCode: clean(basics.location.postalCode),
-    linkedinUrl: findLink(basics.links, ["linkedin.com"], /linkedin/i),
-    githubUrl: findLink(basics.links, ["github.com"], /github/i),
-    portfolioUrl: findLink(basics.links, [], /portfolio/i) ?? otherSite,
+    linkedinUrl: findLink(basics.links, ["linkedin.com"], /linkedin/i) ?? links?.linkedinUrl ?? undefined,
+    githubUrl: findLink(basics.links, ["github.com"], /github/i) ?? links?.githubUrl ?? undefined,
+    portfolioUrl: findLink(basics.links, [], /portfolio/i) ?? otherSite ?? links?.portfolioUrl ?? undefined,
     websiteUrl: findLink(basics.links, [], /website|personal|site|blog/i) ?? otherSite,
     currentCompany: clean(job?.company),
     currentTitle: clean(job?.title),
@@ -192,7 +224,7 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     conflictOfInterest: common?.conflictOfInterest ?? undefined,
     referredBySeniorLeader: common?.referredBySeniorLeader ?? undefined,
     aiToolsUsage: common?.aiToolsUsage ?? undefined,
-    autoAcknowledge: common?.autoAcknowledge || undefined,
+    autoAcknowledge: acknowledge || undefined,
     autoAcceptArbitration: common?.autoAcceptArbitration || undefined,
     autoESign: common?.autoESign || undefined,
     eSignatureName: clean(common?.eSignatureName),

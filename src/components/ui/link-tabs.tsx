@@ -17,7 +17,14 @@ export interface LinkTab {
  * Tabs that are links: the selection is a URL parameter and the server renders the panel. Arrow keys, Home and End move
  * between them like any tablist.
  */
-export function LinkTabs({ label, tabs, active, children }: { label: string; tabs: readonly LinkTab[]; active: string; children: ReactNode }) {
+export function LinkTabs({ label, tabs, active, children, extra }: {
+  label: string;
+  tabs: readonly LinkTab[];
+  active: string;
+  children: ReactNode;
+  /** Sits at the end of the tab row (filters); not part of the tab list. */
+  extra?: ReactNode;
+}) {
   const router = useRouter();
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
@@ -31,6 +38,7 @@ export function LinkTabs({ label, tabs, active, children }: { label: string; tab
 
   return (
     <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2">
       <div role="tablist" aria-label={label} onKeyDown={onKeyDown} className="flex flex-wrap gap-2">
         {tabs.map((t) => {
           const on = t.id === active;
@@ -53,6 +61,8 @@ export function LinkTabs({ label, tabs, active, children }: { label: string; tab
             </Link>
           );
         })}
+      </div>
+      {extra}
       </div>
       <div role="tabpanel" id="link-tab-panel" aria-labelledby={`tab-${active}`} className="flex flex-col gap-3">
         {children}

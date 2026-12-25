@@ -26,10 +26,7 @@ export function BatchCardBody({ card, now }: { card: BatchCard; now: Date }) {
       </header>
       {card.prepared ? <PreparedDetails item={card.prepared} now={now} /> : null}
       {card.detail ? <p className="whitespace-pre-wrap break-words rounded-lg border border-line p-3 text-sm">{card.detail}</p> : null}
-      {/* Needs-you items come first in the panel; the AI-written section is tinted here. */}
-      <div className="[&_section[aria-label^='AI']_ul]:border-warn-ink [&_section[aria-label^='AI']_ul]:bg-warn [&_section[aria-label^='AI']_ul]:text-warn-ink">
-        <ReviewPanel report={card.report} awaiting={false} />
-      </div>
+      <ReviewPanel report={card.report} awaiting={false} />
     </div>
   );
 }

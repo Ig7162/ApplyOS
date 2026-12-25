@@ -31,6 +31,8 @@
   --link: #4f46e5;
   --accent: #4f46e5;
   --control-off: #71717a;
+  /* Borders of inputs, checkboxes and radios: at least 3:1 against the card. */
+  --field-line: #8b8b94;
   /* Status: one meaning each. amber = needs you, emerald = running, cyan = verified, rose = failed or destructive. */
   --warn: #fffbeb;
   --warn-ink: #b45309;
@@ -74,6 +76,7 @@
     --link: #a5b4fc;
     --accent: #6366f1;
     --control-off: #52525b;
+    --field-line: #66666f;
     --warn: rgb(245 158 11 / 0.12);
     --warn-ink: #f59e0b;
     --warn-solid: #f59e0b;
@@ -114,6 +117,7 @@
   --link: #a5b4fc;
   --accent: #6366f1;
   --control-off: #52525b;
+  --field-line: #66666f;
   --warn: rgb(245 158 11 / 0.12);
   --warn-ink: #f59e0b;
   --warn-solid: #f59e0b;
@@ -152,6 +156,7 @@
   --color-link: var(--link);
   --color-accent: var(--accent);
   --color-control-off: var(--control-off);
+  --color-field: var(--field-line);
   --color-warn: var(--warn);
   --color-warn-ink: var(--warn-ink);
   --color-warn-solid: var(--warn-solid);
@@ -207,8 +212,24 @@ body {
     outline-offset: 2px;
   }
   input[type="checkbox"],
-  input[type="radio"] {
+  input[type="radio"]:not(.sr-only) {
     accent-color: var(--accent);
+  }
+  input[type="checkbox"]:not([role="switch"]),
+  input[type="radio"]:not(.sr-only) {
+    width: 1.125rem;
+    height: 1.125rem;
+    flex-shrink: 0;
+  }
+  input[type="file"]::file-selector-button {
+    min-height: 2.75rem;
+    margin-right: 0.75rem;
+    padding: 0 1rem;
+    border: 1px solid var(--field-line);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink);
+    cursor: pointer;
   }
   /* Anchored sections must not hide under the phone top bar. */
   [id] {
@@ -235,7 +256,7 @@ body {
     font-size: 16px !important;
   }
   input[type="checkbox"]:not([role="switch"]),
-  input[type="radio"] {
+  input[type="radio"]:not(.sr-only) {
     width: 1.375rem;
     height: 1.375rem;
   }

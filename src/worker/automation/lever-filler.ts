@@ -1,6 +1,7 @@
 import { FormNotFoundError } from "./form-not-found";
 import { isBesideSignature, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
+import { classifySetupQuestion } from "@/domain/setup-questions";
 import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, matchOption, pronounCandidates, ruleChoice, type FieldKind } from "@/domain/form-field-mapping";
 import type { Place } from "@/domain/location-suggestions";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
@@ -152,7 +153,7 @@ export function planLeverField(f: LeverField, profile: FillerContext["profile"],
   const acknowledgment = planAcknowledgment(f, answers, besideSignature);
   if (acknowledgment) return acknowledgment;
   // No rule answers essays or clearance questions (the AI step may draft essays, never clearance).
-  if ((f.kind === "textarea" && !isSpokenLanguageLabel(f.label) && !isDeadlineQuestion(f.label) && !isShortFactLabel(f.label)) || /\bclearance\b/i.test(f.label)) return leave;
+  if ((f.kind === "textarea" && !isSpokenLanguageLabel(f.label) && !isDeadlineQuestion(f.label) && !isShortFactLabel(f.label)) || (/\bclearance\b/i.test(f.label) && !classifySetupQuestion(f.label))) return leave;
   if (f.kind === "checkbox" || f.kind === "checkboxes") {
     const graduation = mapGraduationConfirmation({ ...f, kind: f.kind }, answers.educationEnd);
     if (graduation?.kind === "VALUE") {

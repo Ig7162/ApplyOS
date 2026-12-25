@@ -1,6 +1,7 @@
 import { deleteWorkdayAccountAction } from "@/app/profile/workday-actions";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { buttonClass } from "@/components/ui/button";
+import { ConfirmButton } from "@/components/ui/confirm-button";
 import { FeatureCard } from "@/components/ui/feature-card";
 import type { WorkdayAccountRow } from "@/db/workday-accounts";
 import { WORKDAY_STATUS_LABEL } from "@/domain/workday-account";
@@ -20,14 +21,14 @@ export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, dem
       collapsible
       level={3}
       title="Workday accounts"
-      status={!vaultReady ? "Not available: server key missing" : accounts.length === 0 ? "No accounts yet" : `${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`}
+      status={!vaultReady ? "Not available on this server" : accounts.length === 0 ? "No accounts yet" : `${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`}
     >
       <p className="text-sm text-muted">
         ApplyOS asks before making each account, then signs in itself. You verify the email.
       </p>
       {!vaultReady ? (
         <p role="alert" className="text-sm text-danger-ink">
-          VAULT_ENCRYPTION_KEY is not set on the server (or is malformed), so no account can be created or used.
+          This server isn&apos;t set up to store account passwords, so no account can be created or used.
         </p>
       ) : null}
       {demo ? null : <WorkdayAliasForm alias={alias} profileEmail={profileEmail} />}
@@ -52,7 +53,7 @@ export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, dem
                   </p>
                   <form action={deleteWorkdayAccountAction}>
                     <input type="hidden" name="id" value={a.id} />
-                    <Button type="submit" variant="danger">Delete ApplyOS&apos;s copy</Button>
+                    <ConfirmButton message="Delete ApplyOS's copy of this account, password included? This cannot be undone." className={buttonClass("danger")}>Delete ApplyOS&apos;s copy</ConfirmButton>
                   </form>
                 </div>
               </details>

@@ -266,3 +266,8 @@ export function renderReadme(p: Portfolio): string {
   if (reach.length > 0) out.push("## Reach me", reach.map((l) => `- [${l.kind}](${mdUrl(l.url)})`).join("\n"));
   return `${out.join("\n\n")}\n`;
 }
+
+/** Where on /profile a gap is fixed. Projects and their facts live on Experience; links and the summary on Basics. */
+export function gapHref(gap: string): "/profile?tab=basics" | "/profile?tab=experience" {
+  return /GitHub link|LinkedIn link|summary/i.test(gap) ? "/profile?tab=basics" : "/profile?tab=experience";
+}

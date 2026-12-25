@@ -101,7 +101,7 @@ export function BatchDeck({ cards }: { cards: readonly DeckCard[] }) {
       <p className="text-sm text-muted" aria-live="polite">{index + 1} of {visible.length}</p>
       <article key={card.id} aria-label={card.name} className={cardClass}>{card.body}</article>
       {error ? <p role="alert" className="text-sm text-danger-ink">{error}</p> : null}
-      <div className="flex flex-wrap items-center gap-2 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-10 max-sm:grid max-sm:grid-cols-3 max-sm:border-t max-sm:border-line max-sm:bg-card max-sm:p-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div className="flex flex-wrap items-center gap-2 sm:sticky sm:bottom-0 sm:z-10 sm:border-t sm:border-line sm:bg-page sm:py-3 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-10 max-sm:grid max-sm:grid-cols-3 max-sm:border-t max-sm:border-line max-sm:bg-card max-sm:p-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <div className="max-sm:col-span-3">
           {card.kind === "prepared" ? (
             <form ref={openForm} action={openPreparedAction} key={card.id}>

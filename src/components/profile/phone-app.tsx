@@ -98,7 +98,7 @@ export function PhoneApp({ vapidPublicKey, enabled }: { vapidPublicKey: string |
       level={3}
       id="phone"
       title="Phone app"
-      status={!vapidPublicKey ? "Push is not set up on the server" : enabled ? "Notifications allowed · turn on per device" : "Notifications paused"}
+      status={!vapidPublicKey ? "Notifications aren't set up on this server" : enabled ? "Notifications allowed · turn on per device" : "Notifications paused"}
     >
       <ol className="list-decimal pl-5 text-sm text-muted">
         <li>Connect the Tailscale app on your phone.</li>
@@ -110,7 +110,7 @@ export function PhoneApp({ vapidPublicKey, enabled }: { vapidPublicKey: string |
       ) : null}
       {support === "insecure" ? <p role="status" className="text-sm">Notifications need the https:// address of this site.</p> : null}
       {support === "unsupported" ? <p role="status" className="text-sm">This browser does not support push notifications (iOS needs 16.4 or later).</p> : null}
-      {!vapidPublicKey ? <p role="status" className="text-sm">Push notifications are not set up on the server (no VAPID keys).</p> : null}
+      {!vapidPublicKey ? <p role="status" className="text-sm">Notifications aren&apos;t set up on this server yet. Ask the person who runs it.</p> : null}
       {vapidPublicKey && support === "ready" ? (
         <div className="flex flex-wrap items-center gap-2">
           {endpoint && enabled ? (

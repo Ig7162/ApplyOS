@@ -37,10 +37,10 @@ export function GenerateDraftForm({
   const unavailable = !enabled || applications.length === 0;
 
   return (
-    <FeatureCard collapsible defaultOpen={defaultOpen} title="Write a draft with AI" status={!enabled ? "Off" : applications.length === 0 ? "Queue an application first" : "For a recruiter on one of your applications"}>
+    <FeatureCard collapsible defaultOpen={defaultOpen} title="Write a draft with AI" status={!enabled ? "Not set up on this server" : applications.length === 0 ? "Queue an application first" : "For a recruiter on one of your applications"}>
     <form ref={formRef} action={action} className="flex flex-col gap-3">
       {!enabled ? (
-        <p className="text-sm text-muted">Draft writing is off. Add ANTHROPIC_API_KEY to .env and restart the app.</p>
+        <p className="text-sm text-muted">AI drafting is not set up on this server. You can still write one yourself, below.</p>
       ) : applications.length === 0 ? (
         <p className="text-sm text-muted">Queue an application first, then write a message to its recruiter.</p>
       ) : (

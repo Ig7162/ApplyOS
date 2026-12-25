@@ -1,9 +1,10 @@
-import { cardClass } from "@/components/ui/card";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { buttonClass } from "@/components/ui/button";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
+import { ago, checkName, mergeChecks, verdict, type SystemCheck } from "@/domain/system-view";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { db } from "@/db";
@@ -29,8 +30,7 @@ import { verifySession } from "@/lib/session";
 import { fixAction, runChecksAction, setAutoUpdateAction } from "./actions";
 import { SelfImprovement } from "./self-improvement";
 
-const list = `${cardClass} flex flex-col divide-y divide-line !py-1 text-sm`;
-const button = buttonClass("secondary");
+const list = "divide-y divide-line rounded-xl border border-line bg-card px-4 text-sm";
 
 const SERVICE_FIX: Record<string, OpsFixAction> = {
   worker: "restart_worker",
@@ -41,25 +41,23 @@ const SERVICE_FIX: Record<string, OpsFixAction> = {
   postgres: "restart_postgres",
 };
 
-interface Row {
-  name: string;
-  state: "ok" | "bad" | "unknown";
-  detail: string;
-  fix?: OpsFixAction;
-}
+type Row = SystemCheck<OpsFixAction>;
 
 const LIGHT = { ok: "bg-bright", bad: "bg-danger-ink", unknown: "bg-control-off" } as const;
+const STATE = { ok: "working", bad: "not working", unknown: "not checked" } as const;
 
-function Light({ row }: { row: Row }) {
+function Light({ row, primary = false }: { row: Row; primary?: boolean }) {
   return (
-    <li className="flex items-center gap-3 p-3">
-      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${LIGHT[row.state]}`} role="img" aria-label={row.state} />
-      <span className="font-medium">{row.name}</span>
-      <span className="flex-1 text-muted">{row.detail}</span>
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-3">
+      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${LIGHT[row.state]}`} role="img" aria-label={STATE[row.state]} />
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium">{checkName(row.id)}</span>
+        <span className="block text-muted">{row.summary}</span>
+      </span>
       {row.fix && row.state !== "ok" ? (
         <form action={fixAction}>
           <input type="hidden" name="action" value={row.fix} />
-          <button type="submit" className={button}>Fix</button>
+          <button type="submit" className={buttonClass(primary ? "primary" : "secondary")}>Fix<span className="sr-only">: {checkName(row.id)}</span></button>
         </form>
       ) : null}
     </li>
@@ -94,36 +92,57 @@ async function SystemContent() {
   if (!(await isOpsAdmin(db, session))) notFound();
   const { status, worker, update, toggle, stuck, events, now, websiteStartedAt } = await load(session.userId);
 
-  const rows: Row[] = [
+  const checks: Row[] = [
     status
-      ? { name: "Docker", state: status.docker ? "ok" : "bad", detail: status.docker ? "reachable" : "unreachable: open Docker Desktop" }
-      : { name: "Ops service", state: "bad", detail: "not reporting. Run once: pnpm runtime:up" },
+      ? { id: "Docker", state: status.docker ? "ok" : "bad", summary: status.docker ? "Working" : "Can't be reached. Open Docker Desktop." }
+      : { id: "ops", state: "bad", summary: "Not reporting.", technical: "Start it once with: pnpm runtime:up" },
     ...(status?.services ?? []).map((s): Row => ({
-      name: s.service,
+      id: s.service,
       state: s.ok ? "ok" : "bad",
-      detail: s.degraded ? `${s.detail} (gave up after 3 restarts)` : s.detail,
+      summary: s.ok ? "Working" : s.degraded ? "Not working. Restarting it 3 times did not help." : "Not working",
+      technical: `${s.service}: ${s.detail}`,
       ...(SERVICE_FIX[s.service] ? { fix: SERVICE_FIX[s.service] } : {}),
     })),
   ];
   const beating = worker !== null && now - worker.at < WORKER_STALE_MS;
-  rows.push({
-    name: "Worker heartbeat",
+  checks.push({
+    id: "worker-heartbeat",
     state: beating ? "ok" : "bad",
-    detail: worker ? `${Math.round((now - worker.at) / 1000)}s ago, build ${worker.build}` : "none",
+    summary: beating ? "Working" : worker ? `Stopped responding ${ago(worker.at, now)}` : "Has not reported",
+    ...(worker ? { technical: `heartbeat ${Math.round((now - worker.at) / 1000)}s ago, build ${worker.build}` } : {}),
     fix: "restart_worker",
   });
-  if (status?.network) rows.push({ name: "Job site reach", state: status.network.ok ? "ok" : "bad", detail: status.network.summary, fix: "restart_egress_proxy" });
-  rows.push({
-    name: "Runner image",
+  if (status?.network) {
+    checks.push({
+      id: "job-site",
+      state: status.network.ok ? "ok" : "bad",
+      summary: status.network.ok ? "Working" : "Job sites can't be reached",
+      technical: status.network.summary,
+      fix: "restart_egress_proxy",
+    });
+  }
+  checks.push({
+    id: "Browser for runs",
     state: status?.runnerImage === true ? "ok" : status?.runnerImage === false ? "bad" : "unknown",
-    detail: status?.runnerImage === false ? "missing: run pnpm runner:build" : status?.runnerImage ? "present" : "unknown",
+    summary: status?.runnerImage === false ? "Missing, so no run can start. See technical details." : status?.runnerImage ? "Ready" : "Not checked",
+    ...(status?.runnerImage === false ? { technical: "Runner image missing: run pnpm runner:build" } : {}),
   });
   const providers = [
     ...Object.entries(worker?.providers ?? {}).filter(([, on]) => on).map(([name]) => name),
     ...(env.ANTHROPIC_API_KEY ? ["anthropic (outreach drafts)"] : []),
   ];
-  rows.push({ name: "AI providers", state: providers.length > 0 ? "ok" : "unknown", detail: providers.join(", ") || "none configured" });
-  rows.push({ name: "Stuck runs", state: stuck === 0 ? "ok" : "bad", detail: String(stuck), fix: "requeue_stuck" });
+  checks.push({ id: "AI providers", state: providers.length > 0 ? "ok" : "unknown", summary: providers.join(", ") || "None set up" });
+  checks.push({
+    id: "Stuck runs",
+    state: stuck === 0 ? "ok" : "bad",
+    summary: stuck === 0 ? "None" : `${stuck} ${stuck === 1 ? "run is" : "runs are"} stuck`,
+    fix: "requeue_stuck",
+  });
+  const rows = mergeChecks(checks);
+  const attention = rows.filter((r) => r.state !== "ok");
+  const fine = rows.filter((r) => r.state === "ok");
+  const technical = rows.flatMap((r) => (r.technical ? [`${checkName(r.id)}: ${r.technical}`] : []));
+  const lead = attention.find((r) => r.state === "bad" && r.fix)?.id;
 
   const autoOn = toggle ? toggle === "on" : (update?.enabled ?? false);
   const websiteRestart = update?.websiteRestartSince != null && update.websiteRestartSince > websiteStartedAt;
@@ -133,48 +152,68 @@ async function SystemContent() {
       <AutoRefresh active />
       <PageHeader
         title="System"
+        subtitle={verdict(rows)}
         actions={
           <form action={runChecksAction}>
-            <button type="submit" className={button}>Run checks now</button>
+            <button type="submit" className={buttonClass("secondary")}>Run checks now</button>
           </form>
         }
       />
-      <ul className={list}>
-        {rows.map((row) => <Light key={row.name} row={row} />)}
-      </ul>
+      {attention.length > 0 ? (
+        <ul aria-label="Needs attention" className={list}>
+          {attention.map((row) => <Light key={row.id} row={row} primary={row.id === lead} />)}
+        </ul>
+      ) : null}
+      <details>
+        <summary className="tap cursor-pointer py-2 text-sm font-medium text-link underline">{fine.length} {fine.length === 1 ? "check is" : "checks are"} fine</summary>
+        <ul className={`${list} mt-2`}>
+          {fine.map((row) => <Light key={row.id} row={row} />)}
+        </ul>
+      </details>
+      {technical.length > 0 ? (
+        <details className="text-sm">
+          <summary className="tap cursor-pointer py-2 text-link underline">Technical details</summary>
+          <ul className="mt-2 flex flex-col gap-1 break-words font-mono text-xs text-muted">
+            {technical.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </details>
+      ) : null}
 
-      <section aria-labelledby="update-title" className={`${cardClass} flex flex-col items-start gap-2 text-sm`}>
-        <h2 id="update-title" className="font-semibold">Auto-update: {autoOn ? "on" : "off"}</h2>
-        <p className="text-muted">
-          {update
-            ? `Last check ${update.lastCheckAt ? new Date(update.lastCheckAt).toLocaleString() : "never"}, commit ${update.commit?.slice(0, 7) ?? "unknown"}: ${update.lastResult}`
-            : "No check yet."}
-        </p>
-        {websiteRestart ? <p className="text-danger-ink">Website restart needed: stop it, then run pnpm build && pnpm start.</p> : null}
-        {update?.manual ? <p className="text-danger-ink">Needs a manual step: {update.manual}</p> : null}
+      {websiteRestart ? (
+        <details className="text-sm">
+          <summary className="tap cursor-pointer py-2 text-danger-ink underline">The website needs a restart to finish an update</summary>
+          <p className="text-muted">Stop it, then run pnpm build && pnpm start.</p>
+        </details>
+      ) : null}
+      {update?.manual ? <p className="text-sm text-danger-ink">An update needs a manual step: {update.manual}</p> : null}
+      <FeatureCard
+        collapsible
+        title={`Auto-update: ${autoOn ? "on" : "off"}`}
+        status={update?.lastCheckAt ? `Last checked ${ago(new Date(update.lastCheckAt).getTime(), now)}` : "Not checked yet"}
+      >
+        {update ? <p className="break-words text-sm text-muted">Version {update.commit?.slice(0, 7) ?? "unknown"}: {update.lastResult}</p> : null}
         <form action={setAutoUpdateAction}>
           <input type="hidden" name="value" value={autoOn ? "off" : "on"} />
-          <button type="submit" className={button}>Turn auto-update {autoOn ? "off" : "on"}</button>
+          <button type="submit" className={buttonClass("secondary")}>Turn auto-update {autoOn ? "off" : "on"}</button>
         </form>
-      </section>
+      </FeatureCard>
 
       <SelfImprovement />
 
-      <section aria-labelledby="events-title" className="flex flex-col gap-2">
-        <h2 id="events-title" className="text-sm font-semibold">Recent activity</h2>
-        {events.length === 0 ? <p className="text-sm text-muted">Nothing yet.</p> : (
-          <ul className={list}>
+      <FeatureCard collapsible title="Recent activity" status={events.length === 0 ? "Nothing yet" : `${events.length} recent`}>
+        {events.length === 0 ? null : (
+          <ul className="divide-y divide-line text-sm">
             {events.map((e) => (
-              <li key={e.id} className="flex flex-wrap gap-x-3 p-2">
-                <time className="text-muted" dateTime={e.time.toISOString()}>{e.time.toLocaleString()}</time>
-                <span className="font-medium">{e.checkName}</span>
+              <li key={e.id} className="flex flex-wrap gap-x-3 py-2">
+                <time className="text-muted" dateTime={e.time.toISOString()}>{ago(e.time.getTime(), now)}</time>
+                <span className="font-medium">{checkName(e.checkName)}</span>
                 <span>{e.action}</span>
                 <span className="text-muted">{e.result}</span>
               </li>
             ))}
           </ul>
         )}
-      </section>
+      </FeatureCard>
     </main>
   );
 }

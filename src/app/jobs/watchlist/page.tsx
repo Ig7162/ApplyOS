@@ -2,7 +2,12 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { FeedSettingsForm, AddWatchForm, AutoWatchForm, FindStartupsForm } from "@/components/jobs/watch-forms";
 import { buttonClass } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { cardClass } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { FeatureCard } from "@/components/ui/feature-card";
+import { MoreList } from "@/components/ui/more-list";
+import { menuItemClass, RowMenu } from "@/components/ui/row-menu";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { getAutoWatchStartups } from "@/db/startups";
@@ -16,16 +21,19 @@ import { relativeTime } from "@/domain/freshness";
 import { verifySession } from "@/lib/session";
 import { watchRowAction } from "./actions";
 
-const card = `${cardClass} flex flex-col gap-3`;
-
-function RowButton({ id, intent, label }: { id: string; intent: "enable" | "disable" | "remove" | "accept"; label: string }) {
+function RowButton({ id, intent, label, menu = false }: { id: string; intent: "enable" | "disable" | "remove" | "accept"; label: string; menu?: boolean }) {
   return (
     <form action={watchRowAction}>
       <input type="hidden" name="id" value={id} />
-      <button type="submit" name="intent" value={intent} className={buttonClass(intent === "accept" ? "secondary" : "ghost")}>{label}</button>
+      <button type="submit" name="intent" value={intent} className={menu ? menuItemClass : buttonClass(intent === "accept" ? "secondary" : "ghost")}>{label}</button>
     </form>
   );
 }
+
+/** "greenhouse" -> "Greenhouse". */
+const siteName = (ats: string) => ats.charAt(0) + ats.slice(1).toLowerCase();
+
+const isBroken = (r: { lastStatus: string | null }) => r.lastStatus !== null && r.lastStatus !== "OK";
 
 async function WatchlistContent() {
   const session = await verifySession();
@@ -40,64 +48,82 @@ async function WatchlistContent() {
 
   return (
     <main className={pageClass}>
-      <PageHeader title="Watchlist &amp; alerts" actions={<Link href="/jobs" className={buttonClass("secondary")}>Back to Jobs</Link>} />
+      <PageHeader
+        title="Watchlist &amp; alerts"
+        subtitle="Companies you watch are checked every few minutes, and strong new roles raise an alert."
+        actions={<Link href="/jobs" className={buttonClass("secondary")}>Back to Jobs</Link>}
+      />
 
-      <section className={card}>
-        <h2 className="text-lg font-semibold">Alerts</h2>
-        <FeedSettingsForm {...settings} />
-      </section>
-
-      <section className={card}>
-        <h2 className="text-lg font-semibold">Add a company</h2>
+      <section className={`${cardClass} flex flex-col gap-3`}>
+        <h2 className="font-sans text-sm font-semibold">Add a company</h2>
         <AddWatchForm />
       </section>
 
-      <section className={card}>
-        <h2 className="text-lg font-semibold">Startups</h2>
-        <AutoWatchForm on={autoWatch} />
-        {admin ? (
-          env.STARTUP_DISCOVERY_ENABLED ? (
-            <FindStartupsForm />
-          ) : (
-            <p className="text-sm text-muted">Startup discovery is off. Set STARTUP_DISCOVERY_ENABLED=true (and keep job sync on) to search for new startups.</p>
-          )
-        ) : null}
-      </section>
-
       {suggested.length > 0 ? (
-        <section className={card}>
-          <h2 className="text-lg font-semibold">Suggested ({suggested.length})</h2>
-          <ul className="flex flex-col gap-2">
-            {suggested.map((r) => (
-              <li key={r.id} className="flex items-center gap-4 text-sm">
-                <span className="mr-auto">{r.name} <span className="text-muted">{r.ats.toLowerCase()}</span></span>
-                <RowButton id={r.id} intent="accept" label="Watch" />
-                <RowButton id={r.id} intent="remove" label="No thanks" />
-              </li>
-            ))}
-          </ul>
+        <section className="flex flex-col gap-2">
+          <h2 className="font-sans text-sm font-semibold">Suggested <span className="font-mono text-muted">{suggested.length}</span></h2>
+          <div className="rounded-xl border border-line bg-card px-4">
+            <MoreList
+              limit={4}
+              className="divide-y divide-line"
+              items={suggested.map((r) => (
+                <li key={r.id} className="flex flex-wrap items-center gap-x-3 py-1.5 text-sm">
+                  <span className="mr-auto">{r.name} <span className="text-muted">{siteName(r.ats)}</span></span>
+                  <RowButton id={r.id} intent="accept" label="Watch" />
+                  <RowButton id={r.id} intent="remove" label="No thanks" />
+                </li>
+              ))}
+            />
+          </div>
         </section>
       ) : null}
 
-      <section className={card}>
-        <h2 className="text-lg font-semibold">Watching ({watched.filter((r) => r.enabled).length} of {watched.length})</h2>
-        <ul className="flex flex-col divide-y divide-line">
-          {watched.map((r) => (
-            <li key={r.id} className="flex items-center gap-4 py-2 text-sm">
-              <span className="mr-auto">
-                <span className={r.enabled ? "font-medium" : "text-muted"}>{r.name}</span>{" "}
-                <span className="text-xs text-muted">
-                  {r.ats.toLowerCase()}
-                  {r.lastCheckedAt ? ` · checked ${relativeTime(r.lastCheckedAt, now)}` : " · not checked yet"}
-                  {r.lastStatus && r.lastStatus !== "OK" ? ` · ${r.lastStatus === "NOT_FOUND" ? "board not found" : "could not be read"}` : ""}
-                </span>
-              </span>
-              <RowButton id={r.id} intent={r.enabled ? "disable" : "enable"} label={r.enabled ? "Pause" : "Resume"} />
-              <RowButton id={r.id} intent="remove" label="Remove" />
-            </li>
-          ))}
-        </ul>
+      <section className="flex flex-col gap-2">
+        <h2 className="font-sans text-sm font-semibold">Watching <span className="font-mono text-muted">{watched.filter((r) => r.enabled).length} of {watched.length}</span></h2>
+        {watched.length === 0 ? (
+          <EmptyState title="You aren't watching any company yet.">Paste a job or board link above.</EmptyState>
+        ) : (
+          <div className="rounded-xl border border-line bg-card px-4">
+            <MoreList
+              limit={10}
+              className="divide-y divide-line"
+              items={[...watched].sort((a, b) => Number(isBroken(b)) - Number(isBroken(a))).map((r) => (
+                <li key={r.id} className="flex flex-wrap items-center gap-x-3 py-1 text-sm">
+                  <span className="mr-auto min-w-0 flex-1">
+                    <span className={r.enabled ? "font-medium" : "text-muted"}>{r.name}</span>
+                    <span className="block text-[0.8125rem] text-muted">
+                      {siteName(r.ats)}
+                      {r.lastCheckedAt ? ` · checked ${relativeTime(r.lastCheckedAt, now)}` : " · not checked yet"}
+                    </span>
+                  </span>
+                  {isBroken(r) ? <Badge variant="needs-you">{r.lastStatus === "NOT_FOUND" ? "Board not found" : "Couldn't be read"}</Badge> : null}
+                  {r.enabled ? null : <Badge variant="prepared">Paused</Badge>}
+                  <RowMenu label={`More for ${r.name}`}>
+                    <RowButton id={r.id} intent={r.enabled ? "disable" : "enable"} label={r.enabled ? "Pause" : "Resume"} menu />
+                    <RowButton id={r.id} intent="remove" label="Remove" menu />
+                  </RowMenu>
+                </li>
+              ))}
+            />
+          </div>
+        )}
       </section>
+
+      <FeatureCard
+        collapsible
+        title="Alerts and startups"
+        status={[
+          settings.emailAlerts ? "Email alerts on" : "Email alerts off",
+          settings.autoQueue ? "auto-queue on" : "auto-queue off",
+          autoWatch ? "startups watched automatically" : "startups only suggested",
+        ].join(" · ")}
+      >
+        <FeedSettingsForm {...settings} />
+        <AutoWatchForm on={autoWatch} />
+        {admin ? (
+          env.STARTUP_DISCOVERY_ENABLED ? <FindStartupsForm /> : <p className="text-sm text-muted">Startup search is off on this server.</p>
+        ) : null}
+      </FeatureCard>
     </main>
   );
 }

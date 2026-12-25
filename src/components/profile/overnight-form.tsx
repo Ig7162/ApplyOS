@@ -1,5 +1,6 @@
 "use client";
 
+import { saveOnChange, submitKeeping } from "@/components/ui/settings-form";
 import { useActionState } from "react";
 import { runHeldNowAction, saveOvernightAction, type OvernightFormState } from "@/app/profile/overnight-actions";
 import { Button } from "@/components/ui/button";
@@ -40,8 +41,8 @@ export function OvernightForm({ settings, held, lastNight, timeZones }: Props) {
         </p>
         <p>Turning this off leaves anything queued for tonight waiting until you turn it on again or run it now.</p>
       </Explain>
-      <form action={action} className="flex flex-col gap-3">
-        <Switch name="enabled" label="Overnight batch mode" defaultChecked={settings.enabled} />
+      <form action={action} onSubmit={submitKeeping(action)} className="flex flex-col gap-3">
+        <Switch name="enabled" label="Overnight batch mode" defaultChecked={settings.enabled} onChange={saveOnChange()} />
         <div className="flex flex-wrap gap-3">
           <label className={label}>
             Start
@@ -80,7 +81,7 @@ export function OvernightForm({ settings, held, lastNight, timeZones }: Props) {
           Lowest fit score for a new match (0 to 100)
           <input type="number" name="fitThreshold" min={0} max={100} defaultValue={settings.fitThreshold} required className={`${fieldClass} !w-28`} />
         </label>
-        <Button type="submit" variant="primary" disabled={pending} className="self-start">Save</Button>
+        <Button type="submit" disabled={pending} className="self-start">Save times and limits</Button>
         {state.error ? <p role="alert" className="text-sm text-danger-ink">{state.error}</p> : null}
         {state.ok ? <p role="status" className="text-sm text-link">Saved.</p> : null}
       </form>

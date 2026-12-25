@@ -14,12 +14,12 @@ function Outcome({ state }: { state: SkillFormState }) {
   );
 }
 
-export function MakePlanForm({ skill }: { skill: string }) {
+export function MakePlanForm({ skill, primary = false }: { skill: string; primary?: boolean }) {
   const [state, action, pending] = useActionState<SkillFormState, FormData>(makePlanAction, {});
   return (
     <form action={action} className="flex flex-col gap-2">
       <input type="hidden" name="skill" value={skill} />
-      <Button type="submit" variant="primary" disabled={pending} className="self-start">Make a plan</Button>
+      <Button type="submit" variant={primary ? "primary" : "secondary"} disabled={pending} className="self-start">Make a plan<span className="sr-only"> for {skill}</span></Button>
       <Outcome state={state} />
     </form>
   );

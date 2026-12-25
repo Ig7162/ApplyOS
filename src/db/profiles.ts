@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
-import { candidateProfiles } from "@/db/schema";
+import { candidateProfiles, setupAnswers } from "@/db/schema";
+import { guardProfileSave } from "@/db/setup-answers";
 import {
   applicationPreferencesSchema,
   commonAnswersSchema,
@@ -24,11 +25,18 @@ export interface EditableProfile {
   /** The saved EEO answers could not be read (lost or changed key). They are shown as all DECLINE until re-entered. */
   eeoUnreadable: boolean;
   baseResumeKey: string | null;
+  /** How often /setup has written into this profile (the form posts it back). */
+  setupVersion: number;
 }
 
 /** `keyring` defaults to the one configured in the environment (EEO_ENCRYPTION_KEY); tests pass their own. */
 export interface EeoKeyOptions {
   keyring?: EeoKeyring | null;
+}
+
+export interface SaveProfileOptions extends EeoKeyOptions {
+  /** The /setup write counter the form was rendered with; a different one now refuses the save. */
+  setupVersion?: number;
 }
 
 /** Load the user's default profile for the editor. Explicit columns; always scoped to the owner. */
@@ -56,6 +64,7 @@ export async function getDefaultProfile(db: Db, userId: string, options: EeoKeyO
     eeoDefaults: eeo.ok ? eeo.eeo : EEO_ALL_DECLINE,
     eeoUnreadable: !eeo.ok,
     baseResumeKey: row.baseResumeKey,
+    setupVersion: (await db.select({ v: setupAnswers.profileVersion }).from(setupAnswers).where(eq(setupAnswers.userId, userId)).limit(1))[0]?.v ?? 0,
   };
 }
 
@@ -65,7 +74,7 @@ export async function saveDefaultProfile(
   userId: string,
   parsed: ParsedProfile,
   now: Date = new Date(),
-  options: EeoKeyOptions = {},
+  options: SaveProfileOptions = {},
 ): Promise<{ id: string }> {
   const keyring = options.keyring === undefined ? loadEeoKeyring() : options.keyring;
   const resumeData = resumeDataSchema.parse(parsed.resumeData);
@@ -74,11 +83,13 @@ export async function saveDefaultProfile(
 
   return db.transaction(async (tx) => {
     const [existing] = await tx
-      .select({ id: candidateProfiles.id, eeoDefaults: candidateProfiles.eeoDefaults })
+      .select({ id: candidateProfiles.id, eeoDefaults: candidateProfiles.eeoDefaults, commonAnswers: candidateProfiles.commonAnswers })
       .from(candidateProfiles)
       .where(and(eq(candidateProfiles.userId, userId), eq(candidateProfiles.isDefault, true)))
       .for("update")
       .limit(1);
+
+    await guardProfileSave(tx, userId, commonAnswersSchema.safeParse(existing?.commonAnswers).data ?? null, commonAnswers, options.setupVersion);
 
     // The old consent time is only needed to keep it when consent continues. Withdrawing never needs the key, and
     // answers that can no longer be read are simply replaced (consent is then stamped again).

@@ -1,4 +1,5 @@
 import { intentLabels } from "../ai/intent";
+import { isSetupFactQuestion } from "@/domain/setup-questions";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { isBesideSignature } from "@/domain/acknowledgments";
 import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind } from "@/domain/ai-answer";
@@ -1176,7 +1177,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             // Prose never goes into a date box or an unlabelled scale.
             if (!kind || f.widget === "datepicker" || (f.widget === "range" && !f.options)) continue;
             const blocked = (q: AiQuestion) =>
-              aiBlockReason(q, ai.facts) !== null ||
+              aiBlockReason(q, ai.facts) !== null || isSetupFactQuestion(q.label) ||
               // Any one option that reads like a consent makes the whole group the human's.
               (q.options ?? []).some((o) => aiBlockReason({ label: o, kind: "select" }, ai.facts) === "ATTESTATION");
             const refuse = (outcome: "AI_BLOCKED" | "AI_DECLINED") => {

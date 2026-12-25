@@ -27,7 +27,7 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
 
   return (
     <main className={`${pageClass} !max-w-3xl`}>
-      <PageHeader title="Batch review" actions={<Link href="/review" className={buttonClass("secondary")}>Back to Review</Link>} />
+      <PageHeader title="Batch review" subtitle="One filled form at a time." actions={<Link href="/review" className={buttonClass("secondary")}>Back to Review</Link>} />
       <AutoRefresh active intervalMs={10_000} />
       <LinkTabs label="Order" active={sort} tabs={SORTS}>
         {total > cards.length ? <p className="text-xs text-muted">{cards.length} of {total} are loaded.</p> : null}
@@ -42,7 +42,7 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
 }
 
 const SORTS = [
-  { id: "morning", label: "Morning stack", href: "/review/batch?sort=morning" },
+  { id: "morning", label: "Best first", href: "/review/batch?sort=morning" },
   { id: "oldest", label: "Oldest first", href: "/review/batch?sort=oldest" },
 ];
 

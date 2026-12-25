@@ -8,6 +8,7 @@ export async function HandoffGroupsSection({ userId }: { userId: string }) {
   const groups = await loadHandoffGroups(db, userId, reportKeyring());
   return (
     <HandoffGroups
+      banner
       groups={groups.map(({ key, label, input, options, members }) => ({
         key, label, input, options,
         members: members.map(({ applicationId, company }) => ({ applicationId, company })),

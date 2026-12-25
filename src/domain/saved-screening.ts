@@ -103,7 +103,7 @@ export function classifyScreeningQuestion(label: string): ScreeningQuestion | nu
 /** Answers that may not appear in a run report or be sent to a model: citizenship, export control, visa history, non-competes. */
 export function isPrivateScreeningLabel(label: string): boolean {
   const n = norm(label);
-  if (H1B_RE.test(n) || NON_COMPETE_RE.test(n) || LEGAL_STATUS_RE.test(n)) return true;
+  if (H1B_RE.test(n) || NON_COMPETE_RE.test(n) || LEGAL_STATUS_RE.test(n) || /\bclearance\b/.test(n)) return true;
   const q = classifyScreeningQuestion(label);
   return q?.topic === "restrictedCountries" || q?.topic === "citizenshipCountry";
 }

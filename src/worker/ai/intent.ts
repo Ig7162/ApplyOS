@@ -40,6 +40,12 @@ export async function intentLabels(
   let cached = 0;
   for (const f of eligible) {
     const key = intentCacheKey(f);
+    const linked = questionIntentSchema.safeParse(ai.intents?.get(f.label));
+    if (linked.success) {
+      intents.set(key, linked.data);
+      cached += 1;
+      continue;
+    }
     let stored: string | null = null;
     try {
       stored = (await ai.cache?.get(key)) ?? null;
@@ -71,7 +77,10 @@ export async function intentLabels(
   for (const f of eligible) {
     const intent = intents.get(intentCacheKey(f));
     const label = intent ? canonicalLabel(intent, f, { company: ai.context.job.company, employers }) : null;
-    if (label !== null) out.set(f.key, label);
+    if (label !== null) {
+      out.set(f.key, label);
+      if (intent) ai.intents?.record(f.label, intent);
+    }
   }
   opts.log("ai.intent", { fields: eligible.length, cached, matched: out.size, outcome });
   return out;

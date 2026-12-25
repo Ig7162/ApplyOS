@@ -22,7 +22,7 @@ async function MirrorContent({ searchParams }: { searchParams: PageProps<"/ats-m
   if (sources.length === 0) {
     return (
       <EmptyState title="No resume to check yet.">
-        Upload one on your <Link href="/profile" className="underline">Profile</Link>.
+        Upload one on your <Link href="/profile?tab=experience" className="text-link underline">Profile</Link>.
       </EmptyState>
     );
   }
@@ -73,7 +73,7 @@ export default function AtsMirrorPage({ searchParams }: PageProps<"/ats-mirror">
     <main className={pageClass}>
       <PageHeader
         title="ATS mirror"
-        subtitle="How a resume parser is likely to read your file. Nothing is saved or sent."
+        subtitle="How an applicant tracking system (ATS) is likely to read your resume. Nothing is saved or sent."
       />
       <Explain>
         <p>No one can see a particular company&apos;s parser, so this imitates common behaviour. Soft skills and other requirements are not checked.</p>

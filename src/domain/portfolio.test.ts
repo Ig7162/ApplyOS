@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPortfolio, escapeMarkdown, renderPortfolioHtml, renderReadme, techBadge, webUrl } from "./portfolio";
+import { gapHref, buildPortfolio, escapeMarkdown, renderPortfolioHtml, renderReadme, techBadge, webUrl } from "./portfolio";
 import { acceptPolish, buildPolishMessages } from "./portfolio-polish";
 import { buildSourceResume, resumeFactsSchema } from "./resume-facts";
 import { sampleResume } from "./resume-test-data";
@@ -100,5 +100,14 @@ describe("polish", () => {
   it("sends no contact details, location or GPA to the model", () => {
     const sent = JSON.stringify(buildPolishMessages(withEducation()));
     for (const secret of ["jane@example.com", "910-555-0100", "Wilmington", "28403", "3.9", "github.com"]) expect(sent).not.toContain(secret);
+  });
+});
+
+describe("gapHref", () => {
+  it("points a gap at the tab that fixes it", () => {
+    expect(gapHref("Add your GitHub link")).toBe("/profile?tab=basics");
+    expect(gapHref("Add a summary for the About section")).toBe("/profile?tab=basics");
+    expect(gapHref("Add a link for Tide Tracker")).toBe("/profile?tab=experience");
+    expect(gapHref("Add a project")).toBe("/profile?tab=experience");
   });
 });

@@ -25,7 +25,7 @@ export function JobFitForm({ choices, selected }: { choices: PostingChoice[]; se
           <label className="flex flex-col gap-1 text-sm font-medium">
             Application
             <select name="applicationId" className={fieldClass} defaultValue={selected}>
-              <option value="">None (paste below)</option>
+              <option value="">None (paste a posting)</option>
               {choices.map((c) => (
                 <option key={c.applicationId} value={c.applicationId}>
                   {c.label}
@@ -34,16 +34,24 @@ export function JobFitForm({ choices, selected }: { choices: PostingChoice[]; se
             </select>
           </label>
         ) : null}
+        {/* With an application to pick, pasting is the second way in and stays folded. The fields still post. */}
+        <details open={choices.length === 0}>
+          <summary className="tap cursor-pointer py-2 text-sm font-medium text-link underline">
+            {choices.length > 0 ? "Paste a posting instead" : "Paste a job posting"}
+          </summary>
+          <div className="mt-2 flex flex-col gap-3">
         <label className="flex flex-col gap-1 text-sm font-medium">
           Job title (optional)
           <input name="title" maxLength={200} className={fieldClass} />
         </label>
         <label className="flex flex-col gap-1 text-sm font-medium">
-          {choices.length > 0 ? "Or paste a job posting" : "Paste a job posting"}
+          Job posting
           <textarea name="posting" rows={7} maxLength={20000} className={fieldClass} />
         </label>
+          </div>
+        </details>
         <button type="submit" disabled={pending} className={buttonClass("primary", "self-start")}>
-          {pending ? "Reading..." : "Simulate the skim"}
+          {pending ? "Reading…" : "Check my resume"}
         </button>
       </form>
       <div aria-live="polite">

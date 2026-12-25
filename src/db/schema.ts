@@ -30,6 +30,8 @@ import {
   type EventMetadata,
   type JobCriteria,
   type ResumeData,
+  type PermissionGrants,
+  type SetupFacts,
 } from "./types";
 import type { GateSnapshot } from "@/domain/auto-submit-gate";
 import type { ReportCounts } from "@/domain/fill-report";
@@ -389,6 +391,55 @@ export const learnedAnswers = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [uniqueIndex("learned_answers_user_label_kind_uq").on(t.userId, t.labelKey, t.kind)],
+);
+
+/* -------------------------------------------------------------------------- */
+/* setup answers and question bank                                            */
+/* -------------------------------------------------------------------------- */
+
+/** /setup: facts kept apart from the profile, permission dates, and a counter for writes into the profile. */
+export const setupAnswers = pgTable("setup_answers", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  /** setupFactsSchema. */
+  facts: jsonb("facts").$type<SetupFacts>().notNull().default(sql`'{}'::jsonb`),
+  /** AES-256-GCM envelope of setupPrivateSchema (lib/setup-crypto.ts). */
+  sealed: jsonb("sealed").$type<{ v: 1; kid: string; iv: string; ct: string; tag: string }>(),
+  /** permissionGrantsSchema. */
+  grants: jsonb("grants").$type<PermissionGrants>().notNull().default(sql`'{}'::jsonb`),
+  /** Bumped whenever /setup writes into the profile, so a stale profile form cannot overwrite it. */
+  profileVersion: integer("profile_version").notNull().default(0),
+  updatedAt: updatedAt(),
+});
+
+/** Questions seen on the user's runs: page wording only, never an answer (domain/question-bank.ts). */
+export const questionBank = pgTable(
+  "question_bank",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    label: text("label").notNull(),
+    labelKey: text("label_key").notNull(),
+    kind: text("kind").notNull(),
+    options: jsonb("options").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    ats: text("ats").notNull(),
+    host: text("host").notNull(),
+    timesSeen: integer("times_seen").notNull().default(1),
+    outcome: text("outcome").$type<"rule" | "learned" | "ai" | "you" | "unanswered">().notNull(),
+    catalogId: text("catalog_id"),
+    intent: text("intent"),
+    /** The user said "this isn't the same question": never linked again. */
+    notSame: boolean("not_same").notNull().default(false),
+    firstSeenAt: createdAt(),
+    lastSeenAt: tstz("last_seen_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("question_bank_user_question_uq").on(t.userId, t.labelKey, t.kind, t.host),
+    index("question_bank_seen_idx").on(t.lastSeenAt),
+  ],
 );
 
 /* -------------------------------------------------------------------------- */

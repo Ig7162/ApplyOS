@@ -1,3 +1,4 @@
+import { isSetupFactQuestion } from "@/domain/setup-questions";
 import {
   aiBlockReason,
   buildChoiceMessages,
@@ -152,7 +153,7 @@ export async function runAiStep(
   for (const c of candidates) {
     signal.throwIfAborted();
     let q = c.question;
-    if (aiBlockReason(q, ai.facts) !== null) {
+    if (aiBlockReason(q, ai.facts) !== null || isSetupFactQuestion(q.label)) {
       report(q, "AI_BLOCKED", null);
       continue;
     }
@@ -170,7 +171,7 @@ export async function runAiStep(
         continue;
       }
       // The options themselves can reveal a consent or self-ID question.
-      if (aiBlockReason(q, ai.facts) !== null) {
+      if (aiBlockReason(q, ai.facts) !== null || isSetupFactQuestion(q.label)) {
         report(q, "AI_BLOCKED", null);
         continue;
       }

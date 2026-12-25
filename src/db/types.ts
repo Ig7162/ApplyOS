@@ -166,6 +166,63 @@ export const commonAnswersSchema = z.object({
 export type CommonAnswers = z.infer<typeof commonAnswersSchema>;
 export const EMPTY_COMMON_ANSWERS: CommonAnswers = commonAnswersSchema.parse({});
 
+// ---------- Setup answers ("Never ask me again", /setup) ----------
+
+export const CLEARANCE_LEVELS = ["none", "public_trust", "secret", "top_secret", "ts_sci"] as const;
+export const EDUCATION_LEVELS = ["high_school", "associate", "bachelor", "master", "doctorate"] as const;
+export const TRAVEL_PERCENTS = [0, 10, 25, 50, 75, 100] as const;
+
+const flag = z.boolean().nullable().default(null);
+const link = z.string().trim().url().regex(/^https:\/\//i).max(200).nullable().default(null);
+
+/**
+ * Facts only /setup asks for, kept apart from the profile form (which replaces the whole profile on save). `null` = not
+ * set, which is never the same as "No". Never an ID number, birth date, health, criminal or salary history.
+ */
+export const setupFactsSchema = z.object({
+  preferredName: optionalText(60),
+  travelPercent: z.union([z.literal(0), z.literal(10), z.literal(25), z.literal(50), z.literal(75), z.literal(100)]).nullable().default(null),
+  nightShifts: flag,
+  weekends: flag,
+  overtime: flag,
+  onCall: flag,
+  driversLicense: flag,
+  reliableTransport: flag,
+  reliableInternet: flag,
+  needsRelocationAssistance: flag,
+  openToContract: flag,
+  openToPartTime: flag,
+  openToInternship: flag,
+  currentlyEmployed: flag,
+  contactCurrentEmployer: flag,
+  currentlyEnrolled: flag,
+  relativesAtEmployers: flag,
+  highestCompletedEducation: z.enum(EDUCATION_LEVELS).nullable().default(null),
+  certifications: z.array(z.string().trim().min(1).max(80)).max(20).default([]),
+  /** Years of work or internship experience with a technology the user typed; 0 = none, 0.5 = under a year. */
+  technologies: z.array(z.object({ name: z.string().trim().min(1).max(40), years: z.number().min(0).max(40) })).max(30).default([]),
+  linkedinUrl: link,
+  githubUrl: link,
+  portfolioUrl: link,
+});
+export type SetupFacts = z.infer<typeof setupFactsSchema>;
+export const EMPTY_SETUP_FACTS: SetupFacts = setupFactsSchema.parse({});
+
+/** Private screening answers: encrypted at rest (lib/setup-crypto.ts), rules only. */
+export const setupPrivateSchema = z.object({ clearanceLevel: z.enum(CLEARANCE_LEVELS).nullable().default(null) });
+export type SetupPrivate = z.infer<typeof setupPrivateSchema>;
+
+/** When each permission on /setup/permissions was last switched, stamped by the server. */
+const grantSchema = z.object({ on: z.boolean(), at: z.string().datetime() });
+export const permissionGrantsSchema = z.object({
+  terms: grantSchema.optional(),
+  accuracy: grantSchema.optional(),
+  esign: grantSchema.optional(),
+  talent: grantSchema.optional(),
+  arbitration: grantSchema.optional(),
+});
+export type PermissionGrants = z.infer<typeof permissionGrantsSchema>;
+
 // ---------- Audit log metadata ----------
 
 export const eventMetadataSchema = z.record(z.string(), z.unknown());

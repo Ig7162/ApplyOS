@@ -24,6 +24,8 @@ async function SkillsContent({ searchParams }: { searchParams: Promise<Record<st
   const choices = companies.map((c) => (c === wanted && typeof application === "string" ? { ...c, ref: `app:${application}` } : c));
   const selected = wanted && typeof application === "string" ? `app:${application}` : (wanted?.ref ?? "");
   const planFor = new Map(plans.map((p) => [p.skill, p]));
+  // The biggest gap without a plan is the one thing to do here.
+  const next = report?.gaps.find((g) => !planFor.has(g.skill))?.skill;
   return (
     <>
       {!report ? (
@@ -42,12 +44,12 @@ async function SkillsContent({ searchParams }: { searchParams: Promise<Record<st
               <li key={g.skill} className={`${cardClass} flex flex-col gap-3`}>
                 <h2 className="text-lg font-semibold">{g.skill}</h2>
                 <p className="text-sm text-muted">
-                  Appears in {g.inGood} of your good matches; {g.becomeStrong} would become strong fits.
+                  Appears in {g.inGood} of your good matches{g.becomeStrong > 0 ? `; ${g.becomeStrong} would become strong fits` : ""}.
                 </p>
                 {plan ? (
                   <Link href={`/skills/${plan.id}`} className="tap text-sm text-link underline">Open your plan</Link>
                 ) : (
-                  <MakePlanForm skill={g.skill} />
+                  <MakePlanForm skill={g.skill} primary={g.skill === next} />
                 )}
               </li>
             );

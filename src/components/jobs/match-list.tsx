@@ -1,12 +1,12 @@
 "use client";
 
-import { useActionState, useId, useState } from "react";
+import { useActionState, useId, useState, type ReactNode } from "react";
 import { jobMatchesAction, type JobsFormState } from "@/app/jobs/actions";
 import { KnownLink } from "@/components/network/known-link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
-import { FitRing } from "@/components/ui/fit-ring";
+import { menuItemClass, RowMenu } from "@/components/ui/row-menu";
 import { TagRow } from "@/components/ui/tag-row";
 import type { PlaceTag } from "@/domain/job-tags";
 import type { FitReason } from "@/domain/job-match";
@@ -17,7 +17,11 @@ export interface MatchItem {
   company: string;
   location: string;
   url: string;
-  meta: string;
+  /** When it was posted, in words. */
+  posted: string;
+  /** What is known about the experience asked for. */
+  experience: string;
+  saved: boolean;
   /** "Startup · W24", or null. */
   startup: string | null;
   /** On the SimplifyJobs new-grad list. */
@@ -40,10 +44,15 @@ export interface MatchItem {
   tonight: boolean;
 }
 
-const tones = { good: "text-link", bad: "text-danger-ink" } as const;
+const tones = { good: "text-ink", bad: "text-danger-ink" } as const;
 
-/** Matched roles with checkboxes and a Queue button each; queuing a selection asks first. */
-export function MatchList({ items, empty, overnight }: { items: readonly MatchItem[]; empty: string; overnight: boolean }) {
+/** Matched roles as rows with checkboxes, one Queue button and a menu each; queuing a selection asks first. */
+export function MatchList({ items, empty, emptyAction, overnight }: {
+  items: readonly MatchItem[];
+  empty: string;
+  emptyAction?: ReactNode;
+  overnight: boolean;
+}) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const bulkId = useId();
   const [state, action, pending] = useActionState<JobsFormState, FormData>(async (prev, formData) => {
@@ -68,16 +77,20 @@ export function MatchList({ items, empty, overnight }: { items: readonly MatchIt
       {state.message ? <p role="status" className="text-sm text-muted">{state.message}</p> : null}
       {state.error ? <p role="alert" className="text-sm text-danger-ink">{state.error}</p> : null}
       {items.length === 0 ? (
-        <EmptyState title="No matches to show.">{empty}</EmptyState>
+        <EmptyState title="No matches to show.">
+          <p>{empty}</p>
+          {emptyAction ? <div className="mt-3">{emptyAction}</div> : null}
+        </EmptyState>
       ) : (
-        <>
-          <label className="flex min-h-11 items-center gap-2 self-start px-5 text-sm">
-            <input type="checkbox" className="h-[1.375rem] w-[1.375rem]" checked={allChosen} onChange={(e) => setSelected(new Set(e.target.checked ? selectable.map((i) => i.id) : []))} />
+        <div className="rounded-xl border border-line bg-card">
+          <label className="flex min-h-11 items-center gap-3 border-b border-line px-4 text-[0.8125rem] text-muted">
+            <input type="checkbox" checked={allChosen} onChange={(e) => setSelected(new Set(e.target.checked ? selectable.map((i) => i.id) : []))} />
             Select all ({selectable.length})
+            <span aria-hidden className="ml-auto">Fit is out of 100</span>
           </label>
-          <ul className="flex flex-col gap-3">
+          <ul className="divide-y divide-line">
             {items.map((m) => (
-              <li key={m.id} className={`flex flex-wrap items-center gap-4 rounded-2xl border bg-card px-5 py-4 ${selected.has(m.id) && !m.queued ? "border-accent" : "border-line"}`}>
+              <li key={m.id} className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 ${selected.has(m.id) && !m.queued ? "bg-inset" : ""}`}>
                 <label className="-m-3 shrink-0 p-3">
                   <input
                     form={bulkId}
@@ -88,53 +101,70 @@ export function MatchList({ items, empty, overnight }: { items: readonly MatchIt
                     disabled={m.queued}
                     onChange={(e) => toggle(m.id, e.target.checked)}
                     aria-label={`Select ${m.title} at ${m.company}`}
-                    className="h-[1.375rem] w-[1.375rem]"
                   />
                 </label>
-                <FitRing score={m.score} />
-                <div className="min-w-0 flex-[1_1_16rem]">
-                  <h3 className="font-sans text-base font-semibold">
+                <span title="Fit score out of 100" className={`w-8 shrink-0 text-right font-mono text-base tabular-nums ${m.score >= 70 ? "font-semibold text-ink" : "text-muted"}`}>
+                  <span className="sr-only">Fit score </span>
+                  {m.score}
+                </span>
+                <div className="min-w-0 flex-[1_1_12rem]">
+                  <h3 className="font-sans text-[0.9375rem] font-semibold">
                     <a href={m.url} target="_blank" rel="noopener noreferrer" className="tap break-words hover:underline">{m.title}</a>
                   </h3>
-                  <p className="mt-0.5 text-sm text-muted">{[m.company, m.location].filter(Boolean).join(" · ")}</p>
-                  <p className="text-[0.8125rem] text-muted">{m.meta}</p>
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <TagRow
-                      tags={[
-                        m.closingSoon !== null && { key: "closing", label: "Closing soon", node: <span title={m.closingSoon}><Badge variant="needs-you">Closing soon</Badge></span> },
-                        m.tonight && { key: "tonight", label: "Tonight", node: <Badge variant="submitted">Tonight</Badge> },
-                        m.autoQueued && { key: "auto", label: "Auto-queued", node: <Badge variant="needs-you">Auto-queued</Badge> },
-                        m.firstHour && { key: "first", label: "First-hour", node: <Badge variant="active">First-hour</Badge> },
-                        m.known > 0 && { key: "known", label: `You know ${m.known} at ${m.company}`, node: <KnownLink count={m.known} company={m.company} role={m.title} /> },
-                        m.movesFast !== null && { key: "fast", label: m.movesFast.label, node: <span title={m.movesFast.title}><Badge variant="active">{m.movesFast.label}</Badge></span> },
-                        m.isNew && { key: "new", label: "New", node: <Badge variant="active">New</Badge> },
-                        m.startup !== null && { key: "startup", label: m.startup, node: <Badge variant="active">{m.startup}</Badge> },
-                        ...m.places.map((p) => ({ key: p, label: p, node: <Badge variant={p === "NC" ? "submitted" : "prepared"}>{p}</Badge> })),
-                        m.simplify && { key: "simplify", label: "SimplifyJobs", node: <Badge variant="prepared">SimplifyJobs</Badge> },
-                      ]}
-                    />
-                  </div>
+                  <p className="text-[0.8125rem] text-muted">
+                    {[m.company, m.location, m.posted].filter(Boolean).join(" · ")}
+                    {m.reasons.filter((r) => r.tone === "bad").map((r) => <span key={r.text} className="text-danger-ink"> · {r.text}</span>)}
+                  </p>
                 </div>
-                <div className="flex flex-col items-end gap-2 max-sm:w-full max-sm:items-stretch">
-                  <span className="flex max-w-64 flex-wrap justify-end gap-x-2 text-[0.8125rem] max-sm:justify-start">
-                    {m.reasons.map((r) => <span key={r.text} className={tones[r.tone]}>{r.text}</span>)}
-                  </span>
+                <div className="flex items-center gap-3 max-md:basis-full max-md:pl-[3.75rem]">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 md:max-w-72 md:justify-end">
+                  <TagRow
+                    tags={[
+                      m.closingSoon !== null && { key: "closing", label: "Closing soon", node: <span title={m.closingSoon}><Badge variant="needs-you">Closing soon</Badge></span> },
+                      m.tonight && { key: "tonight", label: "Tonight", node: <Badge variant="submitted">Tonight</Badge> },
+                      m.autoQueued && { key: "auto", label: "Auto-queued", node: <Badge variant="needs-you">Auto-queued</Badge> },
+                      m.firstHour && { key: "first", label: "First-hour", node: <Badge variant="active">First-hour</Badge> },
+                      m.known > 0 && { key: "known", label: `You know ${m.known} at ${m.company}`, node: <KnownLink count={m.known} company={m.company} role={m.title} /> },
+                      m.saved && { key: "saved", label: "Saved", node: <Badge variant="prepared">Saved</Badge> },
+                      m.movesFast !== null && { key: "fast", label: m.movesFast.label, node: <span title={m.movesFast.title}><Badge variant="active">{m.movesFast.label}</Badge></span> },
+                      m.isNew && { key: "new", label: "New", node: <Badge variant="active">New</Badge> },
+                      m.startup !== null && { key: "startup", label: m.startup, node: <Badge variant="active">{m.startup}</Badge> },
+                      ...m.places.map((p) => ({ key: p, label: p, node: <Badge variant={p === "NC" ? "submitted" : "prepared"}>{p}</Badge> })),
+                      m.simplify && { key: "simplify", label: "SimplifyJobs", node: <Badge variant="prepared">SimplifyJobs</Badge> },
+                    ]}
+                  />
+                </div>
+                <form action={action} className="ml-auto flex items-center gap-1">
+                  <input type="hidden" name="ids" value={m.id} />
+                  <input type="hidden" name="single" value="1" />
                   {m.queued ? (
                     <Badge variant="prepared">Queued</Badge>
                   ) : (
-                    <form action={action} className="flex flex-col">
-                      <input type="hidden" name="ids" value={m.id} />
-                      <input type="hidden" name="single" value="1" />
-                      <Button type="submit" name="intent" value="queue" variant="primary" disabled={pending}>
-                        Queue<span className="sr-only">: {m.title} at {m.company}</span>
-                      </Button>
-                    </form>
+                    <Button type="submit" name="intent" value="queue" disabled={pending}>
+                      Queue<span className="sr-only">: {m.title} at {m.company}</span>
+                    </Button>
                   )}
+                  <RowMenu label={`More for ${m.title} at ${m.company}`}>
+                    <a href={m.url} target="_blank" rel="noopener noreferrer" className={menuItemClass}>View posting</a>
+                    {m.queued ? null : (
+                      <>
+                        {overnight ? <button type="submit" name="intent" value="tonight" disabled={pending} className={menuItemClass}>Queue for tonight</button> : null}
+                        {m.saved ? null : <button type="submit" name="intent" value="save" disabled={pending} className={menuItemClass}>Save for later</button>}
+                        <button type="submit" name="intent" value="dismiss" disabled={pending} className={menuItemClass}>Dismiss</button>
+                      </>
+                    )}
+                    <div className="mt-1 border-t border-line px-3 py-2 text-[0.8125rem]">
+                      <p className="font-medium">Why this score</p>
+                      {m.reasons.map((r) => <p key={r.text} className={tones[r.tone]}>{r.text}</p>)}
+                      <p className="text-muted">{m.experience}</p>
+                    </div>
+                  </RowMenu>
+                </form>
                 </div>
               </li>
             ))}
           </ul>
-        </>
+        </div>
       )}
       {/* Kept mounted so the checkboxes always belong to a form. */}
       <form

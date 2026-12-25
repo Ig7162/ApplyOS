@@ -1,9 +1,9 @@
 "use client";
 
-import { Badge, badgeVariantFor, type BadgeStatus } from "@/components/ui/badge";
 import { buttonClass } from "@/components/ui/button";
 import { fieldClass } from "@/components/ui/field";
 import { useActionState, useState } from "react";
+import { plainSendFailure } from "@/domain/outreach-failure";
 import {
   approveOutreachAction,
   editOutreachAction,
@@ -38,19 +38,6 @@ const primary =
   buttonClass("primary");
 const secondary = buttonClass("secondary");
 
-const STATUS_BADGE: Readonly<Record<OutreachStatus, BadgeStatus>> = {
-  DRAFT: "DRAFT", APPROVED: "APPROVED", SENDING: "RUNNING", SENT: "SUBMITTED", REJECTED: "REJECTED", FAILED: "FAILED",
-};
-
-const STATUS_LABEL: Readonly<Record<OutreachStatus, string>> = {
-  DRAFT: "NEEDS REVIEW",
-  APPROVED: "APPROVED",
-  SENDING: "SENDING",
-  SENT: "SENT",
-  REJECTED: "REJECTED",
-  FAILED: "FAILED",
-};
-
 /** Only https linkedin.com links are rendered as links; anything else stays plain text. */
 function safeLinkedinHref(value: string | null): string | null {
   if (!value) return null;
@@ -71,6 +58,8 @@ function ActionForm(props: {
   pendingLabel: string;
   variant?: "primary" | "secondary" | "danger";
   disabled?: boolean;
+  /** Asked before the form is posted, for what cannot be undone. */
+  confirm?: string;
 }) {
   const [state, formAction, pending] = useActionState<OutreachActionState, FormData>(props.action, {});
   const className = props.variant === "primary" ? primary : props.variant === "danger" ? buttonClass("danger") : secondary;
@@ -78,7 +67,14 @@ function ActionForm(props: {
     <form action={formAction} className="flex items-center gap-2">
       <input type="hidden" name="draftId" value={props.draftId} />
       {props.expectedVersion !== undefined ? <input type="hidden" name="expectedVersion" value={props.expectedVersion} /> : null}
-      <button type="submit" disabled={pending || props.disabled} className={className}>
+      <button
+        type="submit"
+        disabled={pending || props.disabled}
+        className={className}
+        onClick={(e) => {
+          if (props.confirm && !window.confirm(props.confirm)) e.preventDefault();
+        }}
+      >
         {pending ? props.pendingLabel : props.label}
       </button>
       {state.error ? <span role="alert" className="text-sm text-danger-ink">{state.error}</span> : null}
@@ -94,7 +90,6 @@ export function DraftCard({ draft, sendDelaySeconds, readOnly }: {
 }) {
   const effective = draft.editedMessage ?? draft.generatedMessage;
   const editable = !readOnly && (draft.status === "DRAFT" || draft.status === "APPROVED");
-  const wasEdited = draft.editedMessage !== null && draft.editedMessage !== draft.generatedMessage;
 
   const [name, setName] = useState(draft.recruiterName);
   const [email, setEmail] = useState(draft.recruiterEmail ?? "");
@@ -125,22 +120,7 @@ export function DraftCard({ draft, sendDelaySeconds, readOnly }: {
   }
 
   return (
-    <li className="flex flex-col gap-3 rounded-2xl border border-line bg-card p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-col">
-          <span className="font-medium">
-            {draft.recruiterName} <span className="text-xs font-normal text-muted">· {draft.channel}</span>
-          </span>
-          {draft.role && draft.company ? (
-            <span className="text-xs text-muted">Re: {draft.role} at {draft.company}</span>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-2">
-          {wasEdited ? <span className="text-xs text-muted">edited</span> : null}
-          <Badge variant={badgeVariantFor(STATUS_BADGE[draft.status])}>{STATUS_LABEL[draft.status]}</Badge>
-        </div>
-      </div>
-
+    <div className="flex flex-col gap-3 pb-4 pt-2">
       {editable ? (
         <form action={editAction} className="flex flex-col gap-3">
           <input type="hidden" name="draftId" value={draft.id} />
@@ -207,7 +187,7 @@ export function DraftCard({ draft, sendDelaySeconds, readOnly }: {
           <pre className="whitespace-pre-wrap font-sans">{effective}</pre>
           {draft.status === "FAILED" && draft.failureReason ? (
             <span role="alert" className="text-danger-ink">
-              Failed: {draft.failureReason} Check your inbox for a copy before approving it again, in case it did go out.
+              Failed: {plainSendFailure(draft.failureReason)} Check your inbox for a copy before approving it again, in case it did go out.
             </span>
           ) : null}
           {draft.status === "SENDING" ? (
@@ -242,9 +222,9 @@ export function DraftCard({ draft, sendDelaySeconds, readOnly }: {
           <ActionForm action={reopenOutreachAction} draftId={draft.id} label="Reopen for review" pendingLabel="Reopening…" />
         ) : null}
         {draft.status === "DRAFT" || draft.status === "APPROVED" ? (
-          <ActionForm action={rejectOutreachAction} draftId={draft.id} label="Reject" pendingLabel="Rejecting…" variant="danger" />
+          <ActionForm action={rejectOutreachAction} draftId={draft.id} label="Reject" pendingLabel="Rejecting…" variant="danger" confirm="Reject this draft? It cannot be undone." />
         ) : null}
       </div>
-    </li>
+    </div>
   );
 }

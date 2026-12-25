@@ -6,22 +6,30 @@ import { AutoSubmitForm } from "@/components/profile/auto-submit-form";
 import { FirstHourForm } from "@/components/profile/first-hour-form";
 import { profileCompleteness, type Completeness } from "@/components/profile/completeness";
 import { LearnedAnswers } from "@/components/profile/learned-answers";
+import { ANSWER_GROUPS, stoppedByField, unsetAnswers, unsetByGroup, unsetOnTabs, type AnswerGroupId } from "@/components/profile/answer-fields";
+import { AnswerGroup, AnswerLayout, type GroupSummary } from "@/components/profile/answer-groups";
 import { OvernightForm } from "@/components/profile/overnight-form";
 import { ParkAfterForm } from "@/components/profile/park-after-form";
 import { PhoneApp } from "@/components/profile/phone-app";
-import { PortfolioSection } from "@/components/profile/portfolio-section";
 import { ProfileForm } from "@/components/profile/profile-form";
 import { PROFILE_TABS } from "@/components/profile/profile-tabs";
 import { ResumeUpload } from "@/components/profile/resume-upload";
 import { WorkdayAccounts } from "@/components/workday/workday-accounts";
 import { getWorkdayAliasEmail, listWorkdayAccounts } from "@/db/workday-accounts";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
-import { ProfileTailoring, ProjectList } from "@/components/resume/profile-tailoring";
+import { ResumeDetails } from "@/components/resume/profile-tailoring";
+import { TailorSettings } from "@/components/resume/tailor-settings";
+import { CoverLetterSettings } from "@/components/cover-letter/cover-letter-settings";
+import { getCoverSettings } from "@/db/cover-letters";
+import { listLearnedAnswers } from "@/db/learned-answers";
+import { loadTopQuestions } from "@/db/handoff-killer";
+import { reportKeyring } from "@/lib/report-keyring";
 import { cardClass } from "@/components/ui/card";
 import { FeatureCard } from "@/components/ui/feature-card";
 import { PageHeader } from "@/components/ui/page-header";
+import { pageClass } from "@/components/ui/page";
 import { ProgressBar } from "@/components/ui/progress-bar";
-import { Tabs, TabButton, TabSection } from "@/components/ui/tabs";
+import { Tabs, TabSection } from "@/components/ui/tabs";
 import { db } from "@/db";
 import { EeoKeyMissingError } from "@/db/eeo-storage";
 import { countHeld, getLastSummary, getOvernightSettings } from "@/db/overnight";
@@ -44,27 +52,47 @@ import { verifySession } from "@/lib/session";
 import { signStorageKey } from "@/lib/storage";
 import { storageSigningSecret } from "@/lib/storage-server";
 
-const main = "mx-auto flex w-full max-w-[74rem] flex-1 flex-col gap-6 p-4 sm:p-8 lg:px-10";
-const panel = "flex flex-col gap-6 pt-6";
+const panel = "flex flex-col gap-6 pt-5";
+
+/** Where each item of the completeness checklist is filled in. */
+const MISSING_HREF: Readonly<Record<string, string>> = {
+  "Work experience": "/profile?tab=experience",
+  Education: "/profile?tab=experience#profile-education",
+  Skills: "/profile?tab=experience",
+  "Resume file": "/profile?tab=experience#resume-file",
+  "Work authorization answer": "/profile?tab=answers#common-answers",
+  "Sponsorship answers": "/profile?tab=answers#common-answers",
+};
 
 function CompletenessMeter({ percent, missing }: Completeness) {
   return (
-    <div className={`${cardClass} !rounded-xl !px-3.5 !py-2.5`}>
+    <div className="flex max-w-md flex-col gap-1">
       <div className="flex items-center gap-2.5 text-sm">
         <span className="text-muted">Profile complete</span>
         <ProgressBar label="Profile complete" value={percent} className="w-28" />
-        <span className="font-semibold">{percent}%</span>
+        <span className="font-mono font-medium">{percent}%</span>
       </div>
-      {missing.length > 0 ? <p className="mt-1 max-w-xs text-xs text-muted">Still empty: {missing.join(", ")}</p> : null}
+      {missing.length > 0 ? (
+        <p className="flex flex-wrap gap-x-3 text-xs text-muted">
+          Still empty:
+          {missing.map((item) => (
+            // A plain link: the tab is read from the URL.
+            <a key={item} href={MISSING_HREF[item] ?? "/profile?tab=basics"} className="tap text-link underline">{item}</a>
+          ))}
+        </p>
+      ) : null}
     </div>
   );
 }
 
+/** A set of settings as one card, its rows separated by hairlines. */
 function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section aria-label={title} className="flex flex-col gap-3">
-      <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">{title}</h2>
-      {children}
+    <section aria-label={title} className="flex flex-col gap-2">
+      <h2 className="text-sm font-semibold text-muted">{title}</h2>
+      <div className="flex flex-col rounded-xl border border-line bg-card [&>section]:rounded-none [&>section]:border-0 [&>section]:bg-transparent [&>section+section]:border-t [&>section+section]:border-line">
+        {children}
+      </div>
     </section>
   );
 }
@@ -77,11 +105,11 @@ async function ProfileContent() {
   } catch (err) {
     if (!(err instanceof EeoKeyMissingError)) throw err;
     return (
-      <main className={main}>
+      <main className={pageClass}>
         <PageHeader title="Profile" />
         <p role="alert" className="text-sm text-danger-ink">
-          Your saved EEO answers are encrypted, but EEO_ENCRYPTION_KEY is missing on the server, so the profile can&apos;t be opened.
-          Put the key back in .env and restart the app. Without the original key those answers cannot be recovered.
+          Your saved self-identification answers are encrypted and the server has lost the key that opens them, so the profile
+          can&apos;t be shown. Ask the person who runs this server to restore it. Without the original key those answers cannot be recovered.
         </p>
       </main>
     );
@@ -102,6 +130,23 @@ async function ProfileContent() {
   const demoSettings = await getDemoSettings(db, session.userId);
   const demo = await loadDemo(db, session.userId);
   const [tailoring, tailorAuto] = await Promise.all([isTailoringEnabled(db, session.userId), isTailorAutoUse(db, session.userId)]);
+  const coverSettings = await getCoverSettings(db, session.userId);
+  const learned = demo.on ? [] : await listLearnedAnswers(db, session.userId);
+  const unset = unsetAnswers(profile);
+  const byGroup = unsetByGroup(unset);
+  const tabCounts = unsetOnTabs(profile);
+  // Only questions the profile could answer, and only from the applications' own reports.
+  const stoppedIds = demo.on ? {} : stoppedByField(await loadTopQuestions(db, session.userId, reportKeyring()));
+  const stopped = Object.fromEntries(Object.entries(stoppedIds).map(([name, ids]) => [name, ids.length]));
+  const counted: readonly AnswerGroupId[] = ["eligibility", "screening", "location", "preferences"];
+  const summaries = Object.fromEntries(
+    ANSWER_GROUPS.map((g): [AnswerGroupId, GroupSummary] => [g.id, { unset: byGroup[g.id] ?? 0, counted: counted.includes(g.id), ...(g.id === "runs" ? { total: learned.length } : {}) }]),
+  ) as Record<AnswerGroupId, GroupSummary>;
+  const firstOpen = counted.find((id) => summaries[id].unset > 0) ?? "eligibility";
+  const tabs = PROFILE_TABS.map((t) => ({
+    ...t,
+    count: t.id === "basics" ? tabCounts.basics : t.id === "experience" ? tabCounts.experience : t.id === "answers" ? unset.size : 0,
+  }));
   // In demo mode no editor is rendered at all: a stand-in value must never be one click from being saved.
   const source = demo.masker ? (await getProfileFacts(db, session.userId))?.source : undefined;
   const preview = demo.masker && source ? <div className={cardClass}><ResumePreview source={demoSource(source, demo.masker)} /></div> : null;
@@ -111,53 +156,51 @@ async function ProfileContent() {
     : null;
 
   return (
-    <main className={main}>
-      <PageHeader
-        title="Profile"
-        subtitle="Everything ApplyOS uses to fill applications for you."
-        actions={<CompletenessMeter {...profileCompleteness(profile)} />}
-      />
-      <Tabs label="Profile sections" tabs={PROFILE_TABS}>
+    <main className={pageClass}>
+      <PageHeader title="Profile" subtitle="What ApplyOS uses to fill applications for you." />
+      {(() => {
+        const completeness = profileCompleteness(profile);
+        return completeness.percent < 100 ? <CompletenessMeter {...completeness} /> : null;
+      })()}
+      <Tabs label="Profile sections" tabs={tabs}>
         <div className={panel}>
           {demo.on ? (
-            <>
-              <TabSection tab={["basics", "experience", "answers"]} className="flex max-w-3xl flex-col gap-6">
-                <DemoNote>your profile is read only here. Turn demo mode off under Automation to edit it.</DemoNote>
-                {preview}
-              </TabSection>
-              <TabSection tab="projects" className="flex max-w-3xl flex-col gap-6">
-                <DemoNote>projects and portfolio tools are read only here. <Link href="/portfolio" className="underline">Open the portfolio preview</Link>.</DemoNote>
-                {preview}
-              </TabSection>
-              <TabSection tab="resume" className="flex max-w-3xl flex-col gap-6">
-                <DemoNote>your uploaded file, facts and tailoring settings are hidden.</DemoNote>
-                {preview}
-              </TabSection>
-            </>
+            <TabSection tab={["basics", "experience", "answers"]} className="flex max-w-3xl flex-col gap-6">
+              <DemoNote>
+                your profile, resume file and projects are read only here. Turn demo mode off under Automation to edit them.{" "}
+                <Link href="/portfolio" className="underline">Open the portfolio preview</Link>.
+              </DemoNote>
+              {preview}
+            </TabSection>
           ) : (
-            <>
-              <TabSection tab={["basics", "experience", "answers"]} className="flex max-w-3xl flex-col gap-6">
-                <ProfileForm
-                  defaults={{
-                    fullName: profile?.resumeData.basics.fullName ?? session.name,
-                    email: profile?.resumeData.basics.email ?? session.email,
-                    profile,
-                  }}
-                />
+            <div className="flex flex-col gap-6 empty:hidden">
+              <TabSection tab="experience" className="max-w-3xl">
+                <ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />
               </TabSection>
-              <TabSection tab="answers" className="max-w-3xl">
-                <LearnedAnswers userId={session.userId} />
+              <AnswerLayout summaries={summaries} initial={firstOpen}>
+                <TabSection tab={["basics", "experience", "answers"]} className="flex max-w-3xl flex-col gap-6">
+                  <ProfileForm
+                    defaults={{
+                      fullName: profile?.resumeData.basics.fullName ?? session.name,
+                      email: profile?.resumeData.basics.email ?? session.email,
+                      profile,
+                    }}
+                    unset={[...unset]}
+                    stopped={stopped}
+                  />
+                </TabSection>
+                <TabSection tab="answers">
+                  <AnswerGroup id="runs" note="What you filled in yourself when a run needed you. The same question is answered this way next time.">
+                    <LearnedAnswers userId={session.userId} />
+                  </AnswerGroup>
+                </TabSection>
+              </AnswerLayout>
+              <TabSection tab="experience" className="flex max-w-3xl flex-col gap-3">
+                <ResumeDetails userId={session.userId} />
               </TabSection>
-              <TabSection tab="projects" className="flex max-w-3xl flex-col gap-6">
-                <ProjectList userId={session.userId} />
-                <PortfolioSection />
-              </TabSection>
-              <TabSection tab="resume">
-                <ProfileTailoring userId={session.userId} upload={<ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />} />
-              </TabSection>
-            </>
+            </div>
           )}
-          <TabSection tab="automation" className="flex max-w-3xl flex-col gap-8">
+          <TabSection tab="automation" className="flex max-w-3xl flex-col gap-6">
             <SettingsGroup title="Applying for you">
               <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
               <FirstHourForm settings={firstHour} />
@@ -169,13 +212,15 @@ async function ProfileContent() {
               <ParkAfterForm minutes={parkAfter} freeSlotMinutes={freeSlotAfter} />
               <OvernightForm settings={overnight} held={held} lastNight={lastNight} timeZones={Intl.supportedValuesOf("timeZone")} />
             </SettingsGroup>
-            <SettingsGroup title="Resume">
-              <FeatureCard
-                level={3}
-                title="Tailored resumes"
-                status={!tailoring ? "Off" : tailorAuto ? "On · used automatically, without you reading them" : "On · you approve each one"}
-                action={<TabButton tab="resume" className="inline-flex min-h-11 items-center text-sm font-medium text-link underline">Change under Resume</TabButton>}
-              />
+            <SettingsGroup title="Resume and letters">
+              {demo.on ? (
+                <FeatureCard level={3} title="Tailored resumes and cover letters" status={`Tailoring ${tailoring ? (tailorAuto ? "on · used automatically, without you reading them" : "on · you approve each one") : "off"}. Hidden in demo mode.`} />
+              ) : (
+                <>
+                  <TailorSettings enabled={tailoring} autoUse={tailorAuto} />
+                  <CoverLetterSettings settings={coverSettings} />
+                </>
+              )}
             </SettingsGroup>
             <SettingsGroup title="Notifications">
               <PhoneApp vapidPublicKey={loadPushEnv().vapid?.publicKey ?? null} enabled={pushEnabled} />

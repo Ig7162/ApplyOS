@@ -2,6 +2,7 @@
 import { desc, eq } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { listLearnedAnswers } from "@/db/learned-answers";
+import { loadSetupInput } from "@/db/setup-answers";
 import { listPastReports, REPORT_RETENTION_DAYS } from "@/db/run-reports";
 import { candidateProfiles } from "@/db/schema";
 import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema } from "@/db/types";
@@ -25,11 +26,13 @@ export async function loadTopQuestions(
     .orderBy(desc(candidateProfiles.isDefault))
     .limit(1);
   const resume = resumeDataSchema.safeParse(profile?.resumeData);
+  const setup = await loadSetupInput(db, userId, keyring);
   const answers = resume.success
     ? buildCandidateAnswers(
         resume.data,
         applicationPreferencesSchema.safeParse(profile?.preferences).data ?? {},
         commonAnswersSchema.safeParse(profile?.commonAnswers).data,
+        setup,
       )
     : null;
   return topQuestions({ history, learned: await listLearnedAnswers(db, userId), answers });

@@ -23,6 +23,8 @@ describe("app shell", () => {
     expect(isUnderMore("/network")).toBe(true);
     expect(isUnderMore("/insights")).toBe(true);
     expect(isUnderMore("/applications")).toBe(false);
+    // Network is no longer a tab of its own: More holds it.
+    expect(activeSection("/network")).toBeNull();
     expect(isUnderMore("/review")).toBe(false);
   });
 });

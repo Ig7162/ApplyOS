@@ -1,6 +1,6 @@
 import { deleteLearnedAnswerAction, updateLearnedAnswerAction } from "@/app/profile/learned-actions";
-import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { Button, buttonClass } from "@/components/ui/button";
+import { ConfirmButton } from "@/components/ui/confirm-button";
 import { fieldClass as input } from "@/components/ui/field";
 import { db } from "@/db";
 import { listLearnedAnswers, type SavedAnswerRow } from "@/db/learned-answers";
@@ -14,7 +14,7 @@ function Field({ answer }: { answer: SavedAnswerRow }) {
       <fieldset className="flex flex-col gap-1">
         <legend className="sr-only">{label}</legend>
         {options.map((o) => (
-          <label key={o} className="flex gap-2 text-sm">
+          <label key={o} className="flex min-h-11 items-center gap-2 text-sm">
             <input type="checkbox" name="value" value={o} defaultChecked={values.includes(o)} />
             {o}
           </label>
@@ -43,27 +43,25 @@ function Field({ answer }: { answer: SavedAnswerRow }) {
 /** Server component. `userId` must come from verifySession(). */
 export async function LearnedAnswers({ userId }: { userId: string }) {
   const answers = await listLearnedAnswers(db, userId);
+  if (answers.length === 0) return <p className="p-4 text-sm text-muted">Nothing saved yet. Answers appear after you finish a run yourself.</p>;
   return (
-    <section aria-labelledby="learned-title" className={`${cardClass} flex flex-col gap-3`}>
-      <h2 id="learned-title" className="text-lg font-semibold">Saved answers from your applications</h2>
-      <p className="text-sm text-muted">
-        What you filled in yourself when a run needed you. The same question is answered this way next time.
-      </p>
-      {answers.length === 0 ? <p className="text-sm">Nothing saved yet.</p> : null}
-      <ul className="flex flex-col gap-4">
-        {answers.map((a) => (
-          <li key={a.id} className="flex flex-col gap-2">
+    <ul className="flex flex-col divide-y divide-line">
+      {answers.map((a) => (
+        <li key={a.id} className="flex flex-col gap-2 px-4 py-3">
+          <div>
             <p className="text-sm font-medium">{a.label}</p>
             <p className="text-xs text-muted">Used {a.timesUsed} {a.timesUsed === 1 ? "time" : "times"}</p>
-            <form key={a.updatedAt?.getTime()} action={updateLearnedAnswerAction} className="flex flex-wrap items-center gap-2">
-              <input type="hidden" name="id" value={a.id} />
+          </div>
+          <form key={a.updatedAt?.getTime()} action={updateLearnedAnswerAction} className="flex flex-wrap items-center gap-2">
+            <input type="hidden" name="id" value={a.id} />
+            <div className="min-w-0 flex-1 basis-48">
               <Field answer={a} />
-              <Button type="submit">Save</Button>
-              <Button type="submit" variant="danger" formAction={deleteLearnedAnswerAction}>Delete</Button>
-            </form>
-          </li>
-        ))}
-      </ul>
-    </section>
+            </div>
+            <Button type="submit">Save</Button>
+            <ConfirmButton formAction={deleteLearnedAnswerAction} message="Delete this saved answer? This cannot be undone." className={buttonClass("danger")}>Delete</ConfirmButton>
+          </form>
+        </li>
+      ))}
+    </ul>
   );
 }

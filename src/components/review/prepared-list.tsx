@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { discardPreparedAction, openPreparedAction } from "@/app/review/actions";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
+import { ConfirmButton } from "@/components/ui/confirm-button";
 import { MoreList } from "@/components/ui/more-list";
 import type { PreparedItem } from "@/db/prepared";
 import { formatWait } from "@/domain/wait-time";
@@ -18,12 +19,14 @@ export function OpenPreparedForm({ id, variant = "primary" }: { id: string; vari
   );
 }
 
+const DISCARD_CONFIRM = "Discard this prepared application? The filled form is thrown away and this cannot be undone.";
+
 /** "Discard" as an overflow menu entry. */
 export function DiscardPreparedItem({ id, className }: { id: string; className: string }) {
   return (
     <form action={discardPreparedAction}>
       <input type="hidden" name="id" value={id} />
-      <button type="submit" className={className}>Discard</button>
+      <ConfirmButton message={DISCARD_CONFIRM} className={className}>Discard</ConfirmButton>
     </form>
   );
 }
@@ -37,7 +40,7 @@ export function PreparedActions({ id, variant = "primary" }: { id: string; varia
       </form>
       <form action={discardPreparedAction}>
         <input type="hidden" name="id" value={id} />
-        <Button type="submit" variant="danger">Discard</Button>
+        <ConfirmButton message={DISCARD_CONFIRM} className={buttonClass("danger")}>Discard</ConfirmButton>
       </form>
     </div>
   );

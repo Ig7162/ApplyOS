@@ -24,10 +24,18 @@ export interface AiCache {
 }
 
 /** What the filler's AI step needs for one run. */
+export interface IntentMemory {
+  /** "NONE" = the user unlinked it: never classified again. */
+  get(label: string): string | undefined;
+  record(label: string, intent: string): void;
+}
+
 export interface AiSession {
   context: AiContext;
   facts: KnownFacts;
   cache?: AiCache;
+  /** Wordings already linked to a rule's question (the question bank). The same guards apply as to a fresh answer. */
+  intents?: IntentMemory;
   ask(task: AiTask, messages: ChatMessage[], maxTokens: number, signal: AbortSignal, options?: AskOptions): Promise<AskResult>;
   /** Tokens per minute of the provider tried first for `task`; undefined = no token budget. Batches are cut to fit it. */
   tokenBudget?(task: AiTask): number | undefined;

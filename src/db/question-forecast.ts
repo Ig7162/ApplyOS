@@ -2,22 +2,24 @@
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { listLearnedAnswers } from "@/db/learned-answers";
+import { loadSetupInput } from "@/db/setup-answers";
 import { getRunReport, listPastReports } from "@/db/run-reports";
 import { applications, candidateProfiles } from "@/db/schema";
 import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema } from "@/db/types";
-import { buildCandidateAnswers, type CandidateAnswers } from "@/domain/candidate-answers";
+import { buildCandidateAnswers, type CandidateAnswers, type SetupInput } from "@/domain/candidate-answers";
 import { normalizeLabel } from "@/domain/form-field-mapping";
 import { forecastQuestions, siteMatch, type ForecastQuestion } from "@/domain/question-forecast";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 
 /** Never selects the EEO column. Null when the stored profile does not validate. */
-function answersOf(p: { resumeData: unknown; preferences: unknown; commonAnswers: unknown }): CandidateAnswers | null {
+function answersOf(p: { resumeData: unknown; preferences: unknown; commonAnswers: unknown }, setup: SetupInput): CandidateAnswers | null {
   const resume = resumeDataSchema.safeParse(p.resumeData);
   if (!resume.success) return null;
   return buildCandidateAnswers(
     resume.data,
     applicationPreferencesSchema.safeParse(p.preferences).data ?? {},
     commonAnswersSchema.safeParse(p.commonAnswers).data,
+    setup,
   );
 }
 
@@ -41,6 +43,7 @@ export async function loadForecasts(db: Db, userId: string, applicationIds: read
   const history = await listPastReports(db, userId, keyring, (url) => targets.some((t) => siteMatch(t.jobUrl, url) !== null));
   if (history.length === 0) return out;
   const learned = await listLearnedAnswers(db, userId);
+  const setup = await loadSetupInput(db, userId, keyring);
 
   for (const t of targets) {
     const live = t.status === "RUNNING" || t.status === "AWAITING_HUMAN";
@@ -48,7 +51,7 @@ export async function loadForecasts(db: Db, userId: string, applicationIds: read
     const view = report?.readable ? report.view : null;
     const onForm = view ? [...view.needsYou, ...view.ai, ...view.filled, ...view.autoAck, ...view.skipped] : [];
     const questions = forecastQuestions({
-      target: t, history, learned, answers: answersOf(t),
+      target: t, history, learned, answers: answersOf(t, setup),
       exclude: new Set(onForm.map((e) => normalizeLabel(e.label))),
     });
     if (questions.length > 0) out.set(t.id, questions);

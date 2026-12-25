@@ -87,7 +87,7 @@ export function ReviewPanel({
           {only === "rest" || (report.valuesStored && (only === "needs" || !awaiting)) ? null : (
             <p className={muted}>
               {awaiting && only !== "needs" ? "Updates every few seconds while the run is waiting for you." : ""}
-              {report.valuesStored ? "" : " Answers were not saved because no encryption key is set."}
+              {report.valuesStored ? "" : " Answers weren't saved: encryption isn't set up on this server."}
             </p>
           )}
           {only === "rest" ? null : (

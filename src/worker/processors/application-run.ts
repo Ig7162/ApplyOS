@@ -46,6 +46,8 @@ import { eeoForFill } from "./eeo-for-fill";
 import { pushHandoffGroup } from "./handoff-group-push";
 import { createReportBuffer } from "./report-buffer";
 import { createRunRecorder } from "./run-recorder";
+import { createQuestionRecorder } from "./question-recorder";
+import { loadSetupInput } from "@/db/setup-answers";
 import { tallyEntries } from "@/domain/run-timeline";
 import { swapResume } from "./resume-swap";
 import { fillFieldForUser } from "./field-fix";
@@ -291,9 +293,13 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     await waitForSlot();
   }
 
+  /** Name and email, kept out of timeline labels and the question bank. */
+  let personal: readonly string[] = [];
+  const questions = createQuestionRecorder({ db: d.db, userId: app.userId, jobUrl: app.jobUrl, log, personal: () => personal });
   // Written before each status change the user sees, so the review panel is there when it refreshes.
   const report = createReportBuffer({
     db: d.db, userId: app.userId, applicationId: id, attempt, log, ...(d.eeoKeyring ? { keyring: d.eeoKeyring } : {}),
+    seen: (entries) => questions.seen(entries),
   });
   const readKeyring = (): EeoKeyring | null => {
     try {
@@ -302,8 +308,6 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       return null;
     }
   };
-  /** Name and email, kept out of timeline labels. */
-  let personal: readonly string[] = [];
   const timeline = createRunRecorder({
     db: d.db, userId: app.userId, applicationId: id, attempt, log, redact: () => personal,
     publish: (channel, message) => d.redis.publish(channel, message),
@@ -629,7 +633,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     if (!prefsParsed.success) log.warn("stored preferences failed validation; ignoring them");
     const commonParsed = commonAnswersSchema.safeParse(prof.commonAnswers);
     if (!commonParsed.success) log.warn("stored common answers failed validation; ignoring them");
-    const answers = buildCandidateAnswers(resume, prefsParsed.success ? prefsParsed.data : {}, commonParsed.success ? commonParsed.data : undefined);
+    const setup = await loadSetupInput(d.db, app.userId, readKeyring()).catch(() => {
+      log.warn("could not load the setup answers");
+      return undefined;
+    });
+    const answers = buildCandidateAnswers(resume, prefsParsed.success ? prefsParsed.data : {}, commonParsed.success ? commonParsed.data : undefined, setup);
     // Without these the two questions they answer simply stay the user's.
     answers.jobOrigin = await getJobOrigin(d.db, app.userId, id).catch(() => undefined);
     if (answers.noOutsideApplications) {
@@ -689,6 +697,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }),
       knownFacts(answers),
     );
+
+    await questions.load(setup ? { facts: setup.facts, certificationNames: answers.certificationNames ?? [] } : undefined);
+    if (ai) ai.intents = questions.intents;
 
     const pastAnswers = await listLearnedAnswers(d.db, app.userId).catch((e: unknown) => {
       log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load learned answers");

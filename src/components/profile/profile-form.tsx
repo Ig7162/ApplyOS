@@ -1,21 +1,27 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { saveProfileAction, type ProfileFormState } from "@/app/profile/actions";
 import { Button } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { fieldClass as field } from "@/components/ui/field";
+import { submitKeeping } from "@/components/ui/settings-form";
 import { TabSection, useTabs } from "@/components/ui/tabs";
 import type { EditableProfile } from "@/db/profiles";
 import { COUNTRIES } from "@/domain/countries";
 import { REGIONS } from "@/domain/regions";
+import { groupOfError, unsetByGroup, type AnswerGroupId, type CountedField } from "./answer-fields";
+import { AnswerGroup, useAnswerGroups } from "./answer-groups";
 import { errorTab } from "./profile-tabs";
 
-const legend = "float-left w-full font-heading text-lg font-semibold [&+*]:clear-left";
+const legend = "float-left w-full text-base font-semibold [&+*]:clear-left";
 const box = `flex flex-col gap-3 ${cardClass}`;
 const link = "inline-flex min-h-11 items-center self-start text-sm font-medium text-link underline";
-const remove = "inline-flex min-h-11 items-center self-start text-sm font-medium text-danger-ink underline";
-const row = "flex flex-col gap-2 rounded-xl border border-line p-3";
+const remove = "inline-flex min-h-11 items-center self-start text-sm font-medium text-danger-ink hover:underline";
+const tick = "flex min-h-11 items-center gap-2.5 text-sm";
+/** One answer: the question on the left, its control on the right; stacked on a phone. */
+const row = "flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4";
+const control = "sm:w-60 sm:shrink-0";
 
 const RACES = [
   "American Indian or Alaska Native",
@@ -54,9 +60,63 @@ function useRows<T>(initial: T[], blank: T) {
 
 const tri = (v: boolean | null | undefined) => (v === undefined || v === null ? "" : v ? "yes" : "no");
 
-export function ProfileForm({ defaults }: { defaults: Defaults }) {
+interface Question {
+  name: string;
+  group: AnswerGroupId;
+  label: string;
+  hint?: ReactNode;
+  error?: string;
+  node: (labelId: string) => ReactNode;
+}
+
+function Question({ q, unset, stopped }: { q: Question; unset: boolean; stopped: number }) {
+  const labelId = `q-${q.name}`;
+  return (
+    <div className={row}>
+      <div className="min-w-0 sm:pt-2.5">
+        <p id={labelId} className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
+          {q.label}
+          {unset ? <span className="rounded-full border border-warn-solid/40 px-2 text-[0.6875rem] font-medium leading-5 text-warn-ink">Not set</span> : null}
+        </p>
+        {stopped > 0 ? <p className="mt-0.5 text-xs text-muted">Stopped {stopped} {stopped === 1 ? "application" : "applications"} in the last 30 days.</p> : null}
+        {q.hint ? <p className="mt-0.5 text-xs text-muted">{q.hint}</p> : null}
+        {q.error ? <p role="alert" className="mt-0.5 text-sm text-danger-ink">{q.error}</p> : null}
+      </div>
+      <div className={control}>{q.node(labelId)}</div>
+    </div>
+  );
+}
+
+/** Yes / No / Not set as three radios, so it posts exactly what the old select did ("yes", "no" or ""). */
+function YesNo({ name, value, labelId }: { name: string; value: boolean | null | undefined; labelId: string }) {
+  const chosen = tri(value);
+  return (
+    <div role="radiogroup" aria-labelledby={labelId} className="flex gap-1.5">
+      {[["yes", "Yes"], ["no", "No"], ["", "Not set"]].map(([v, text]) => (
+        // An answer is marked in the action colour; "Not set" only in grey, so it never looks like one.
+        <label key={v} className={`flex min-h-11 flex-1 cursor-pointer items-center justify-center whitespace-nowrap rounded-lg border border-line-strong px-2 text-[0.8125rem] text-muted has-checked:bg-inset has-checked:text-ink has-focus-visible:outline-2 has-focus-visible:outline-accent ${v ? "has-checked:border-accent has-checked:font-semibold" : ""}`}>
+          <input type="radio" name={name} value={v} defaultChecked={chosen === v} className="sr-only" />
+          {text}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+/** What the form would post right now, to tell whether anything differs from what is saved. */
+const snapshot = (form: HTMLFormElement) => JSON.stringify([...new FormData(form).entries()].filter(([k]) => !k.startsWith("$")));
+
+export function ProfileForm({ defaults, unset: unsetList, stopped }: {
+  defaults: Defaults;
+  /** Common questions with no saved answer: listed first and marked "Not set". */
+  unset: readonly CountedField[];
+  /** Field name to the number of applications that stopped on it, where that is known. */
+  stopped: Readonly<Record<string, number>>;
+}) {
   const [state, action, pending] = useActionState<ProfileFormState, FormData>(saveProfileAction, {});
   const p = defaults.profile;
+  // Pinned at first render: a form left open across a /setup change must not overwrite it.
+  const [setupVersion] = useState(p?.setupVersion ?? 0);
   const basics = p?.resumeData.basics;
   const prefs = p?.preferences;
   const eeo = p?.eeoDefaults;
@@ -64,11 +124,21 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
   const err = state.fieldErrors ?? {};
   const [consent, setConsent] = useState(Boolean(eeo?.consentedAt));
   const { active, select } = useTabs();
+  const { selectGroup } = useAnswerGroups();
+  const unset: ReadonlySet<string> = new Set(unsetList);
+  const form = useRef<HTMLFormElement>(null);
+  const saved = useRef<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const check = () => {
+    if (form.current && saved.current !== null) setDirty(snapshot(form.current) !== saved.current);
+  };
 
   // A rejected save shows the first tab with a problem, unless the one on screen already has one.
   useEffect(() => {
     const tabs: string[] = Object.keys(state.fieldErrors ?? {}).map(errorTab);
     if (tabs.length > 0 && !tabs.includes(active)) select(tabs[0]);
+    const group = Object.keys(state.fieldErrors ?? {}).map(groupOfError).find((g) => g !== null);
+    if (group) selectGroup(group);
     // Only when a new result arrives, not on every tab change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
@@ -79,13 +149,133 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
   });
   const edu = useRows(p?.resumeData.education ?? [], { institution: "" } as NonNullable<typeof p>["resumeData"]["education"][number]);
 
+  // Rows added or removed, and the self-identification consent, change what would be posted without a field event.
+  useEffect(() => {
+    if (saved.current === null && form.current) saved.current = snapshot(form.current);
+    check();
+  }, [links.rows, work.rows, edu.rows, consent]);
+
+  // After a save, what is on screen is what is stored.
+  useEffect(() => {
+    if (!state.ok || !form.current) return;
+    saved.current = snapshot(form.current);
+    setDirty(false);
+  }, [state]);
+
   const skillsText = (p?.resumeData.skills ?? [])
     .map((s) => (s.keywords.length ? `${s.name}: ${s.keywords.join(", ")}` : s.name))
     .join("\n");
   const eeoRace = Array.isArray(eeo?.raceEthnicity) ? eeo.raceEthnicity : [];
 
+  const questions: Question[] = [
+    { name: "authorizedToWorkUS", group: "eligibility", label: "Legally authorized to work in the US?", error: err["common.authorizedToWorkUS"], node: (id) => <YesNo name="authorizedToWorkUS" labelId={id} value={common?.authorizedToWorkUS} /> },
+    { name: "needsSponsorshipNow", group: "eligibility", label: "Need immigration sponsorship now?", error: err["common.needsSponsorshipNow"], node: (id) => <YesNo name="needsSponsorshipNow" labelId={id} value={common?.needsSponsorshipNow} /> },
+    { name: "needsSponsorshipFuture", group: "eligibility", label: "Will need sponsorship in the future?", error: err["common.needsSponsorshipFuture"], node: (id) => <YesNo name="needsSponsorshipFuture" labelId={id} value={common?.needsSponsorshipFuture} /> },
+    { name: "usCitizen", group: "eligibility", label: "US citizen?", error: err["common.usCitizen"], node: (id) => <YesNo name="usCitizen" labelId={id} value={common?.usCitizen} /> },
+    { name: "citizenshipCountries", group: "eligibility", label: "Countries of citizenship", hint: "Up to three.", error: err["common.citizenshipCountries"], node: () => (
+      <div className="flex flex-col gap-1.5">
+        {[0, 1, 2].map((i) => (
+          <select key={i} name="citizenshipCountries" aria-label={`Country of citizenship ${i + 1}`} defaultValue={common?.citizenshipCountries?.[i] ?? ""} className={field}>
+            <option value="">{i === 0 ? "Not set" : "None"}</option>
+            {COUNTRIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        ))}
+      </div>
+    ) },
+    { name: "is18OrOlder", group: "eligibility", label: "18 or older?", error: err["common.is18OrOlder"], node: (id) => <YesNo name="is18OrOlder" labelId={id} value={common?.is18OrOlder} /> },
+    { name: "heldH1B", group: "eligibility", label: "Ever held H-1B status or had a petition approved?", error: err["common.heldH1B"], node: (id) => <YesNo name="heldH1B" labelId={id} value={common?.heldH1B} /> },
+    { name: "workAuthorization", group: "eligibility", label: "Work authorization, in your words", error: err["pref.workAuthorization"], node: (id) => <input name="workAuthorization" aria-labelledby={id} defaultValue={prefs?.workAuthorization} className={field} /> },
+    { name: "requiresSponsorship", group: "eligibility", label: "Requires sponsorship", hint: "Used to judge how well a job fits.", error: err["pref.requiresSponsorship"], node: (id) => <YesNo name="requiresSponsorship" labelId={id} value={prefs?.requiresSponsorship} /> },
+    { name: "previouslyEmployedAtEmployer", group: "screening", label: "Worked before at the company you are applying to?", error: err["common.previouslyEmployedAtEmployer"], node: (id) => <YesNo name="previouslyEmployedAtEmployer" labelId={id} value={common?.previouslyEmployedAtEmployer} /> },
+    { name: "nonCompete", group: "screening", label: "Bound by a non-compete or similar agreement?", error: err["common.nonCompete"], node: (id) => <YesNo name="nonCompete" labelId={id} value={common?.nonCompete} /> },
+    { name: "referralSource", group: "screening", label: "How you usually hear about jobs", error: err["common.referralSource"], node: (id) => (
+      <select name="referralSource" aria-labelledby={id} defaultValue={common?.referralSource ?? ""} className={field}>
+        <option value="">Not set</option><option value="LinkedIn">LinkedIn</option><option value="Job board">Job board</option><option value="Company website">Company website</option><option value="Other">Other</option>
+      </select>
+    ) },
+    { name: "languages", group: "screening", label: "Languages you speak", error: err["common.languages"], node: (id) => <input name="languages" aria-labelledby={id} defaultValue={common?.languages?.join(", ") ?? ""} placeholder="English, Spanish" className={field} /> },
+    { name: "futureOpportunities", group: "screening", label: "Should companies consider you for future openings?", error: err["common.futureOpportunities"], node: (id) => <YesNo name="futureOpportunities" labelId={id} value={common?.futureOpportunities} /> },
+    { name: "noOutsideApplications", group: "screening", label: "I only apply through ApplyOS", hint: "Lets it answer \u201chave you applied before?\u201d.", node: (id) => (
+      <label className={tick}><input type="checkbox" name="noOutsideApplications" aria-labelledby={id} defaultChecked={common?.noOutsideApplications ?? false} /> Yes</label>
+    ) },
+    { name: "pronouns", group: "screening", label: "Pronouns", error: err["common.pronouns"], node: (id) => <input name="pronouns" aria-labelledby={id} maxLength={40} defaultValue={common?.pronouns ?? ""} placeholder="e.g. they/them" className={field} /> },
+    { name: "preferredCodingLanguage", group: "screening", label: "Preferred coding language", error: err["common.preferredCodingLanguage"], node: (id) => <input name="preferredCodingLanguage" aria-labelledby={id} maxLength={40} defaultValue={common?.preferredCodingLanguage ?? ""} placeholder="e.g. Python" className={field} /> },
+    { name: "aiToolsUsage", group: "screening", label: "How often you use AI tools", hint: "Picks the closest choice on multiple-choice questions.", error: err["common.aiToolsUsage"], node: (id) => (
+      <select name="aiToolsUsage" aria-labelledby={id} defaultValue={common?.aiToolsUsage ?? ""} className={field}>
+        <option value="">Not set</option><option value="none">I don’t use them</option><option value="occasionally">Occasionally</option><option value="regularly">Regularly (weekly)</option><option value="daily">Daily</option><option value="builds">I build or automate things with AI</option>
+      </select>
+    ) },
+    { name: "governmentOfficial", group: "screening", label: "Are you a government official?", hint: "Now or in the past 5 years. Also answers \u201cever\u201d wordings, so leave Not set if you were one longer ago.", error: err["common.governmentOfficial"], node: (id) => <YesNo name="governmentOfficial" labelId={id} value={common?.governmentOfficial} /> },
+    { name: "relativeOfGovernmentOfficial", group: "screening", label: "Is a close relative a government official?", hint: "For example a parent, child, sibling or partner.", error: err["common.relativeOfGovernmentOfficial"], node: (id) => <YesNo name="relativeOfGovernmentOfficial" labelId={id} value={common?.relativeOfGovernmentOfficial} /> },
+    { name: "conflictOfInterest", group: "screening", label: "Any conflict of interest?", hint: "You or a close relative have a role or financial interest in the employer\u2019s competitor, customer or vendor. One answer for every employer.", error: err["common.conflictOfInterest"], node: (id) => <YesNo name="conflictOfInterest" labelId={id} value={common?.conflictOfInterest} /> },
+    { name: "referredBySeniorLeader", group: "screening", label: "Referred by a senior leader?", hint: "A senior leader or decision-maker referred you. One answer for every employer.", error: err["common.referredBySeniorLeader"], node: (id) => <YesNo name="referredBySeniorLeader" labelId={id} value={common?.referredBySeniorLeader} /> },
+    { name: "residenceState", group: "location", label: "State or province you live in", error: err["common.residenceState"], node: (id) => (
+      <>
+        <input name="residenceState" aria-labelledby={id} list="region-options" defaultValue={common?.residenceState ?? ""} placeholder="e.g. North Carolina" className={field} />
+        <datalist id="region-options">
+          {REGIONS.map((r) => <option key={r.code} value={r.name} />)}
+        </datalist>
+      </>
+    ) },
+    { name: "inOfficeOk", group: "location", label: "Willing to work in the office?", error: err["common.inOfficeOk"], node: (id) => (
+      <select name="inOfficeOk" aria-labelledby={id} defaultValue={common?.inOfficeOk ?? ""} className={field}>
+        <option value="">Not set</option><option value="remote_only">Remote only</option><option value="hybrid_ok">Hybrid (a few days a week) OK</option><option value="onsite_ok">Fully onsite OK</option>
+      </select>
+    ) },
+    { name: "willingToRelocate", group: "location", label: "Willing to relocate?", error: err["pref.willingToRelocate"], node: (id) => <YesNo name="willingToRelocate" labelId={id} value={prefs?.willingToRelocate} /> },
+    { name: "remotePreference", group: "location", label: "Work arrangement you want", error: err["pref.remotePreference"], node: (id) => (
+      <select name="remotePreference" aria-labelledby={id} defaultValue={prefs?.remotePreference ?? ""} className={field}>
+        <option value="">Not set</option><option value="REMOTE">Remote</option><option value="HYBRID">Hybrid</option><option value="ONSITE">On-site</option><option value="ANY">Any</option>
+      </select>
+    ) },
+    { name: "locationPreferences", group: "location", label: "Office locations, best first", hint: "Up to 5, comma-separated city names or Remote.", error: err["common.locationPreferences"], node: (id) => <input name="locationPreferences" aria-labelledby={id} defaultValue={common?.locationPreferences?.join(", ") ?? ""} placeholder="New York, Remote, Raleigh" className={field} /> },
+    { name: "openToAnyLocation", group: "location", label: "Open to any location", hint: "Fills the remaining location choices.", node: (id) => (
+      <label className={tick}><input type="checkbox" name="openToAnyLocation" aria-labelledby={id} defaultChecked={common?.openToAnyLocation ?? false} /> Yes</label>
+    ) },
+    { name: "earliestStartDate", group: "preferences", label: "Earliest start date", error: err["pref.earliestStartDate"], node: (id) => <input name="earliestStartDate" aria-labelledby={id} type="date" defaultValue={prefs?.earliestStartDate} className={field} /> },
+    { name: "salaryMin", group: "preferences", label: "Minimum salary", error: err["pref.salaryExpectation.min"], node: (id) => <input name="salaryMin" aria-labelledby={id} type="number" min={0} step={1000} defaultValue={prefs?.salaryExpectation?.min} className={field} /> },
+    { name: "salaryCurrency", group: "preferences", label: "Salary currency", hint: "3 letters.", error: err["pref.salaryExpectation.currency"], node: (id) => <input name="salaryCurrency" aria-labelledby={id} maxLength={3} defaultValue={prefs?.salaryExpectation?.currency ?? "USD"} className={field} /> },
+    { name: "noticePeriodDays", group: "preferences", label: "Notice period (days)", error: err["pref.noticePeriodDays"], node: (id) => <input name="noticePeriodDays" aria-labelledby={id} type="number" min={0} defaultValue={prefs?.noticePeriodDays} className={field} /> },
+    { name: "offerDeadline", group: "preferences", label: "Do you have an offer or recruiting deadline?", error: err["common.offerDeadline"], node: (id) => (
+      <div className="flex flex-col gap-1.5">
+        <select name="offerDeadline" aria-labelledby={id} defaultValue={tri(common?.offerDeadline?.hasDeadline)} className={field}>
+          <option value="">Not set</option>
+          <option value="no">No</option>
+          <option value="yes">Yes</option>
+        </select>
+        <label className="flex flex-col gap-1 text-xs text-muted">
+          Deadline date (if yes)
+          <input name="offerDeadlineDate" type="date" defaultValue={common?.offerDeadline?.date ?? ""} className={field} />
+        </label>
+        <label className="flex flex-col gap-1 text-xs text-muted">
+          Context (if yes, up to 200 characters)
+          <input name="offerDeadlineNote" maxLength={200} defaultValue={common?.offerDeadline?.note ?? ""} className={field} />
+        </label>
+      </div>
+    ) },
+    { name: "engineeringInterests", group: "preferences", label: "Engineering interests, best first", hint: "Up to 6, comma-separated.", error: err["common.engineeringInterests"], node: (id) => <input name="engineeringInterests" aria-labelledby={id} defaultValue={common?.engineeringInterests?.join(", ") ?? ""} placeholder="Full-stack, Backend" className={field} /> },
+  ];
+  // Unanswered common questions first; the order is otherwise fixed.
+  const sorted = [...questions].sort((a, b) => Number(unset.has(b.name)) - Number(unset.has(a.name)));
+  const unsetCounts = unsetByGroup(new Set(unsetList));
+  const groupNote = (group: AnswerGroupId) => {
+    const n = unsetCounts[group] ?? 0;
+    return n > 0 ? `${n} not set. ApplyOS hands these to you during a run.` : "Anything left as “Not set” is handed to you during a run.";
+  };
+
   return (
-    <form action={action} className="flex flex-col gap-6">
+    <form
+      ref={form}
+      action={action}
+      onSubmit={submitKeeping(action)}
+      onChange={check}
+      onInvalidCapture={(e: FormEvent) => {
+        const folded = (e.target as Element).closest("details");
+        if (folded) folded.open = true;
+      }}
+      className="flex flex-col gap-6"
+    >
+      <input type="hidden" name="setupVersion" value={setupVersion} />
       <TabSection tab="basics" className="flex flex-col gap-6">
       <fieldset id="profile-basics" className={box}>
         <legend className={legend}>Basics</legend>
@@ -127,8 +317,17 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
       <TabSection tab="experience" className="flex flex-col gap-6">
       <fieldset className={box}>
         <legend className={legend}>Work experience</legend>
+        <div className="divide-y divide-line">
         {work.rows.map((r) => (
-          <div key={r.id} className={row}>
+          <details key={r.id} open={!r.value.company && !r.value.title} className="group">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 py-1 text-sm [&::-webkit-details-marker]:hidden">
+              <span aria-hidden className="text-muted transition-transform group-open:rotate-90 motion-reduce:transition-none">▸</span>
+              <span className="min-w-0 flex-1 break-words">
+                <span className="font-medium">{[r.value.title, r.value.company].filter(Boolean).join(", ") || "New position"}</span>
+                {r.value.startDate ? <span className="text-muted"> · {r.value.startDate} to {r.value.endDate ?? "now"}</span> : null}
+              </span>
+            </summary>
+          <div className="flex flex-col gap-2 pb-3">
             <div className="grid gap-2 sm:grid-cols-2">
               <Field label="Company"><input name={`work.${r.id}.company`} defaultValue={r.value.company} className={field} /></Field>
               <Field label="Title"><input name={`work.${r.id}.title`} defaultValue={r.value.title} className={field} /></Field>
@@ -143,16 +342,27 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
             <Field label="Highlights (one per line)">
               <textarea name={`work.${r.id}.highlights`} rows={3} defaultValue={r.value.highlights.join("\n")} className={field} />
             </Field>
-            <button type="button" onClick={() => work.remove(r.id)} className={remove}>Remove</button>
+            <button type="button" onClick={() => work.remove(r.id)} className={remove}>Remove position</button>
           </div>
+          </details>
         ))}
+        </div>
         <button type="button" onClick={work.add} className={link}>Add position</button>
       </fieldset>
 
       <fieldset id="profile-education" className={box}>
         <legend className={legend}>Education</legend>
+        <div className="divide-y divide-line">
         {edu.rows.map((r, i) => (
-          <div key={r.id} className={row}>
+          <details key={r.id} open={!r.value.institution} className="group">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 py-1 text-sm [&::-webkit-details-marker]:hidden">
+              <span aria-hidden className="text-muted transition-transform group-open:rotate-90 motion-reduce:transition-none">▸</span>
+              <span className="min-w-0 flex-1 break-words">
+                <span className="font-medium">{r.value.institution || "New school"}</span>
+                {r.value.degree || r.value.field ? <span className="text-muted"> · {[r.value.degree, r.value.field].filter(Boolean).join(", ")}</span> : null}
+              </span>
+            </summary>
+          <div className="flex flex-col gap-2 pb-3">
             <div className="grid gap-2 sm:grid-cols-2">
               <Field label="Institution"><input name={`edu.${r.id}.institution`} defaultValue={r.value.institution} className={field} /></Field>
               <Field label="Degree"><input name={`edu.${r.id}.degree`} defaultValue={r.value.degree} className={field} /></Field>
@@ -161,9 +371,11 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
               <Field label="Start"><input name={`edu.${r.id}.startDate`} type="month" defaultValue={r.value.startDate} className={field} /></Field>
               <Field label="End"><input name={`edu.${r.id}.endDate`} type="month" defaultValue={r.value.endDate} className={field} /></Field>
             </div>
-            <button type="button" onClick={() => edu.remove(r.id)} className={remove}>Remove</button>
+            <button type="button" onClick={() => edu.remove(r.id)} className={remove}>Remove school</button>
           </div>
+          </details>
         ))}
+        </div>
         <button type="button" onClick={edu.add} className={link}>Add education</button>
       </fieldset>
 
@@ -175,212 +387,26 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
       </fieldset>
       </TabSection>
 
-      <TabSection tab="answers" className="flex flex-col gap-6">
-      <fieldset id="application-preferences" className={box}>
-        <legend className={legend}>Application preferences</legend>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Work authorization"><input name="workAuthorization" defaultValue={prefs?.workAuthorization} className={field} /></Field>
-          <Field label="Requires sponsorship">
-            <select name="requiresSponsorship" defaultValue={tri(prefs?.requiresSponsorship)} className={field}>
-              <option value="">Not specified</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-          </Field>
-          <Field label="Willing to relocate">
-            <select name="willingToRelocate" defaultValue={tri(prefs?.willingToRelocate)} className={field}>
-              <option value="">Not specified</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-          </Field>
-          <Field label="Work arrangement">
-            <select name="remotePreference" defaultValue={prefs?.remotePreference ?? ""} className={field}>
-              <option value="">Not specified</option><option value="REMOTE">Remote</option><option value="HYBRID">Hybrid</option>
-              <option value="ONSITE">On-site</option><option value="ANY">Any</option>
-            </select>
-          </Field>
-          <Field label="Minimum salary" error={err["pref.salaryExpectation.min"]}>
-            <input name="salaryMin" type="number" min={0} step={1000} defaultValue={prefs?.salaryExpectation?.min} className={field} />
-          </Field>
-          <Field label="Currency (3 letters)" error={err["pref.salaryExpectation.currency"]}>
-            <input name="salaryCurrency" maxLength={3} defaultValue={prefs?.salaryExpectation?.currency ?? "USD"} className={field} />
-          </Field>
-          <Field label="Notice period (days)" error={err["pref.noticePeriodDays"]}>
-            <input name="noticePeriodDays" type="number" min={0} defaultValue={prefs?.noticePeriodDays} className={field} />
-          </Field>
-          <Field label="Earliest start date">
-            <input name="earliestStartDate" type="date" defaultValue={prefs?.earliestStartDate} className={field} />
-          </Field>
-        </div>
-      </fieldset>
-
-      <fieldset id="common-answers" className={box}>
-        <legend className={legend}>Common application answers</legend>
-        <p className="text-sm text-muted">
-          Used to answer screening questions that nearly every application asks. Anything left as “Not set” is handed to you
-          during the run. Not part of the EEO section.
-        </p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Legally authorized to work in the US" error={err["common.authorizedToWorkUS"]}>
-            <select name="authorizedToWorkUS" defaultValue={tri(common?.authorizedToWorkUS)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-          </Field>
-          <Field label="Need immigration sponsorship now" error={err["common.needsSponsorshipNow"]}>
-            <select name="needsSponsorshipNow" defaultValue={tri(common?.needsSponsorshipNow)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-          </Field>
-          <Field label="Will need sponsorship in the future" error={err["common.needsSponsorshipFuture"]}>
-            <select name="needsSponsorshipFuture" defaultValue={tri(common?.needsSponsorshipFuture)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-          </Field>
-          <Field label="State or province of residence" error={err["common.residenceState"]}>
-            <input name="residenceState" list="region-options" defaultValue={common?.residenceState ?? ""} placeholder="e.g. North Carolina" className={field} />
-            <datalist id="region-options">
-              {REGIONS.map((r) => <option key={r.code} value={r.name} />)}
-            </datalist>
-          </Field>
-          <Field label="How you usually hear about jobs" error={err["common.referralSource"]}>
-            <select name="referralSource" defaultValue={common?.referralSource ?? ""} className={field}>
-              <option value="">Not set</option><option value="LinkedIn">LinkedIn</option><option value="Job board">Job board</option>
-              <option value="Company website">Company website</option><option value="Other">Other</option>
-            </select>
-          </Field>
-          <Field label="Have you previously worked at the company you're applying to?" error={err["common.previouslyEmployedAtEmployer"]}>
-            <select name="previouslyEmployedAtEmployer" defaultValue={tri(common?.previouslyEmployedAtEmployer)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-          </Field>
-          <Field label="Willing to work in the office?" error={err["common.inOfficeOk"]}>
-            <select name="inOfficeOk" defaultValue={common?.inOfficeOk ?? ""} className={field}>
-              <option value="">Not set</option><option value="remote_only">Remote only</option>
-              <option value="hybrid_ok">Hybrid (a few days a week) OK</option><option value="onsite_ok">Fully onsite OK</option>
-            </select>
-          </Field>
-          <Field label="Are you 18 or older?" error={err["common.is18OrOlder"]}>
-            <select name="is18OrOlder" defaultValue={tri(common?.is18OrOlder)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-          </Field>
-          <Field label="Are you a US citizen?" error={err["common.usCitizen"]}>
-            <select name="usCitizen" defaultValue={tri(common?.usCitizen)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-          </Field>
-          {[0, 1, 2].map((i) => (
-            <Field key={i} label={`Country of citizenship ${i + 1}`} error={i === 0 ? err["common.citizenshipCountries"] : undefined}>
-              <select name="citizenshipCountries" defaultValue={common?.citizenshipCountries?.[i] ?? ""} className={field}>
-                <option value="">Not set</option>
-                {COUNTRIES.map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-            </Field>
-          ))}
-          <Field label="Have you ever held H-1B status or had an H-1B petition approved?" error={err["common.heldH1B"]}>
-            <select name="heldH1B" defaultValue={tri(common?.heldH1B)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-          </Field>
-          <Field label="Are you bound by a non-compete or similar agreement?" error={err["common.nonCompete"]}>
-            <select name="nonCompete" defaultValue={tri(common?.nonCompete)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-          </Field>
-          <Field label="Should companies consider you for future openings?" error={err["common.futureOpportunities"]}>
-            <select name="futureOpportunities" defaultValue={tri(common?.futureOpportunities)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-          </Field>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" name="noOutsideApplications" defaultChecked={common?.noOutsideApplications ?? false} />
-            I only apply through ApplyOS (lets it answer &quot;have you applied before?&quot;)
-          </label>
-          <Field label="Preferred coding language" error={err["common.preferredCodingLanguage"]}>
-            <input name="preferredCodingLanguage" maxLength={40} defaultValue={common?.preferredCodingLanguage ?? ""} placeholder="e.g. Python" className={field} />
-          </Field>
-          <Field label="Pronouns" error={err["common.pronouns"]}>
-            <input name="pronouns" maxLength={40} defaultValue={common?.pronouns ?? ""} placeholder="e.g. he/him" className={field} />
-          </Field>
-          <Field label="Office locations, best first (up to 5, comma-separated city names or Remote)" error={err["common.locationPreferences"]}>
-            <input name="locationPreferences" defaultValue={common?.locationPreferences?.join(", ") ?? ""} placeholder="New York, Seattle, Remote, Raleigh" className={field} />
-          </Field>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" name="openToAnyLocation" defaultChecked={common?.openToAnyLocation ?? false} />
-            Open to any location (fill remaining location choices)
-          </label>
-          <Field label="Engineering interests, best first (up to 6, comma-separated)" error={err["common.engineeringInterests"]}>
-            <input name="engineeringInterests" defaultValue={common?.engineeringInterests?.join(", ") ?? ""} placeholder="Full-stack, Backend, Frontend, Infrastructure" className={field} />
-          </Field>
-          <Field label="Do you have an offer or recruiting deadline?" error={err["common.offerDeadline"]}>
-            <select name="offerDeadline" defaultValue={tri(common?.offerDeadline?.hasDeadline)} className={field}>
-              <option value="">Not set</option>
-              <option value="no">No</option>
-              <option value="yes">Yes</option>
-            </select>
-          </Field>
-          <Field label="Deadline date (if yes)">
-            <input name="offerDeadlineDate" type="date" defaultValue={common?.offerDeadline?.date ?? ""} className={field} />
-          </Field>
-          <Field label="Deadline context (if yes, up to 200 characters)">
-            <input name="offerDeadlineNote" maxLength={200} defaultValue={common?.offerDeadline?.note ?? ""} className={field} />
-          </Field>
-          <Field label="Languages you speak (comma-separated, e.g. English, Spanish)" error={err["common.languages"]}>
-            <input name="languages" defaultValue={common?.languages?.join(", ") ?? ""} className={field} />
-          </Field>
-        </div>
-      </fieldset>
-
-      <fieldset className={box}>
-        <legend className={legend}>Compliance questions</legend>
-        <p className="text-sm text-muted">
-          These are statements you make to an employer, so only your own answer is used; AI never answers them. “Not set”
-          hands the question to you.
-        </p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Are you a government official?" error={err["common.governmentOfficial"]}>
-            <select name="governmentOfficial" defaultValue={tri(common?.governmentOfficial)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-            <span className="text-muted">Now or in the past 5 years. Also answers “ever” wordings, so leave Not set if you were one longer ago.</span>
-          </Field>
-          <Field label="Is a close relative a government official?" error={err["common.relativeOfGovernmentOfficial"]}>
-            <select name="relativeOfGovernmentOfficial" defaultValue={tri(common?.relativeOfGovernmentOfficial)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-            <span className="text-muted">For example a parent, child, sibling or partner.</span>
-          </Field>
-          <Field label="Any conflict of interest?" error={err["common.conflictOfInterest"]}>
-            <select name="conflictOfInterest" defaultValue={tri(common?.conflictOfInterest)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-            <span className="text-muted">You or a close relative have a role or financial interest in the employer’s competitor, customer or vendor. One answer for every employer.</span>
-          </Field>
-          <Field label="Referred by a senior leader?" error={err["common.referredBySeniorLeader"]}>
-            <select name="referredBySeniorLeader" defaultValue={tri(common?.referredBySeniorLeader)} className={field}>
-              <option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
-            <span className="text-muted">A senior leader or decision-maker referred you. One answer for every employer.</span>
-          </Field>
-          <Field label="How often you use AI tools" error={err["common.aiToolsUsage"]}>
-            <select name="aiToolsUsage" defaultValue={common?.aiToolsUsage ?? ""} className={field}>
-              <option value="">Not set</option><option value="none">I don’t use them</option><option value="occasionally">Occasionally</option>
-              <option value="regularly">Regularly (weekly)</option><option value="daily">Daily</option><option value="builds">I build or automate things with AI</option>
-            </select>
-            <span className="text-muted">Picks the closest choice on multiple-choice questions.</span>
-          </Field>
-        </div>
-      </fieldset>
-
-      <fieldset className={box}>
-        <legend className={legend}>Acknowledgments (you&apos;re agreeing to these)</legend>
+      <TabSection tab="answers">
+        {(["eligibility", "screening", "location", "preferences"] as const).map((group) => (
+          <AnswerGroup key={group} id={group} note={groupNote(group)}>
+            {sorted.filter((q) => q.group === group).map((q) => (
+              <Question key={q.name} q={q} unset={unset.has(q.name)} stopped={stopped[q.name] ?? 0} />
+            ))}
+          </AnswerGroup>
+        ))}
+        <AnswerGroup id="agreements" note="You are agreeing to these.">
+          <div className="flex flex-col gap-3 p-4">
         <p className="text-sm text-muted">
           Off by default: these are left for you. Anything confirmed for you is listed on the review screen. Marketing
           opt-ins and background check consents are never accepted for you.
         </p>
-        <label className="flex items-start gap-2 text-sm">
+        <label className={tick}>
           <input type="checkbox" name="autoAcknowledge" defaultChecked={common?.autoAcknowledge ?? false} />
           Automatically confirm standard notices: privacy notices, “I confirm receipt”, data-processing consent,
           AI-in-hiring notices, “I certify the information is accurate”.
         </label>
-        <label className="flex items-start gap-2 text-sm">
+        <label className={tick}>
           <input type="checkbox" name="autoAcceptArbitration" defaultChecked={common?.autoAcceptArbitration ?? false} />
           Automatically accept arbitration agreements
         </label>
@@ -390,14 +416,14 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
         <Field label="Your name, as you sign it" error={err["common.eSignatureName"]}>
           <input name="eSignatureName" maxLength={120} defaultValue={common?.eSignatureName ?? ""} className={field} />
         </Field>
-        <label className="flex items-start gap-2 text-sm">
+        <label className={tick}>
           <input type="checkbox" name="autoESign" defaultChecked={common?.autoESign ?? false} />
           Sign with this name (and today’s date) in typed signature fields
         </label>
-      </fieldset>
-
-      <fieldset className={box}>
-        <legend className={legend}>Voluntary self-identification (EEO)</legend>
+          </div>
+        </AnswerGroup>
+        <AnswerGroup id="eeo" note="Voluntary self-identification (EEO).">
+          <div className="flex flex-col gap-3 p-4">
         {p?.eeoUnreadable ? (
           <p role="alert" className="text-sm text-warn-ink">
             Your saved EEO answers couldn&apos;t be read with the current encryption key, so they are shown as declined. Re-enter
@@ -408,7 +434,7 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
           Optional. By default every EEO question is answered “Decline to self-identify”. Answers below are used only
           if you tick the box, and unticking it resets them all to decline.
         </p>
-        <label className="flex items-center gap-2 text-sm">
+        <label className={tick}>
           <input type="checkbox" name="eeoConsent" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
           I consent to ApplyOS entering these answers on my behalf when an application asks.
         </label>
@@ -439,20 +465,26 @@ export function ProfileForm({ defaults }: { defaults: Defaults }) {
         <div className="flex flex-col gap-1 text-sm">
           <span>Race / ethnicity</span>
           {RACES.map((r) => (
-            <label key={r} className="flex items-center gap-2">
+            <label key={r} className={tick}>
               <input type="checkbox" name="eeoRace" value={r} disabled={!consent} defaultChecked={eeoRace.includes(r)} />
               {r}
             </label>
           ))}
         </div>
-      </fieldset>
+          </div>
+        </AnswerGroup>
       </TabSection>
 
-      <div className="sticky bottom-3 z-10 flex flex-wrap items-center gap-4 rounded-2xl border border-line bg-card p-3 shadow-sm max-md:bottom-[calc(4rem+env(safe-area-inset-bottom))]">
-        <Button type="submit" variant="primary" disabled={pending}>{pending ? "Saving…" : "Save profile"}</Button>
-        {state.ok ? <span role="status" className="text-sm text-link">Saved.</span> : null}
+      {/* Only when there is something to save; the whole profile is saved at once. */}
+      <div
+        hidden={!dirty && p !== null && !state.error && !pending}
+        className="sticky bottom-3 z-10 flex flex-wrap items-center gap-3 rounded-xl border border-line-strong bg-card p-3 shadow-lg max-md:bottom-[calc(4rem+env(safe-area-inset-bottom))]"
+      >
+        <span className="mr-auto text-sm font-medium">{p === null ? "Nothing is saved yet" : "Unsaved changes"}</span>
         {state.error ? <span role="alert" className="text-sm text-danger-ink">{state.error}</span> : null}
+        <Button type="submit" variant="primary" disabled={pending} className="max-sm:w-full">{pending ? "Saving…" : "Save profile"}</Button>
       </div>
+      {state.ok && !dirty ? <p role="status" className="text-sm text-success-ink">Saved.</p> : null}
     </form>
   );
 }

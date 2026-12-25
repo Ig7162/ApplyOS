@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { saveTopAnswersAction } from "@/app/review/questions/actions";
 import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
 import { fieldClass } from "@/components/ui/field";
 import { fixableOnce, type TopQuestion } from "@/domain/handoff-killer";
 
@@ -44,17 +43,18 @@ export function TopQuestionsForm({ questions }: { questions: readonly TopQuestio
         // "Save all" is the first submit button, so Enter saves everything typed.
         <form action={saveTopAnswersAction} className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold">Answer once</h2>
-            {canSave ? <Button type="submit">Save all</Button> : null}
+            <h2 className="font-sans text-sm font-semibold">Answer once</h2>
+            {canSave ? <Button type="submit" variant="primary">Save all</Button> : null}
           </div>
+          <div className="divide-y divide-line rounded-xl border border-line bg-card px-4">
           {once.map((q) => (
-            <section key={q.key} className={`${cardClass} flex flex-col gap-2`}>
+            <section key={q.key} className="flex flex-col gap-2 py-4">
               <p className="font-medium">{q.label}</p>
               <p className="text-sm text-muted">{stopped(q)}</p>
               {q.mode === "answer" ? (
                 <>
                   <AnswerInput q={q} />
-                  <Button type="submit" variant="secondary" name="only" value={q.key} className="self-start">Save</Button>
+                  <Button type="submit" variant="ghost" name="only" value={q.key} className="self-start">Save just this</Button>
                 </>
               ) : q.mode === "profile" ? (
                 <Link href={q.fix.href} className="tap self-start text-sm font-medium text-link underline">
@@ -63,14 +63,15 @@ export function TopQuestionsForm({ questions }: { questions: readonly TopQuestio
               ) : null}
             </section>
           ))}
+          </div>
         </form>
       ) : null}
       {yourself.length > 0 ? (
         <section className="flex flex-col gap-2">
-          <h2 className="text-lg font-semibold">You&apos;ll keep doing these yourself</h2>
-          <ul className={`${cardClass} flex flex-col gap-3`}>
+          <h2 className="font-sans text-sm font-semibold">You&apos;ll keep doing these yourself</h2>
+          <ul className="divide-y divide-line rounded-xl border border-line bg-card px-4">
             {yourself.map((q) => (
-              <li key={q.key}>
+              <li key={q.key} className="py-3">
                 <p className="font-medium">{q.label}</p>
                 <p className="text-sm text-muted">{q.reason}. {stopped(q)}.</p>
               </li>

@@ -5,7 +5,9 @@ import { z } from "zod";
 import { dropPlanAction } from "@/app/skills/actions";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { Checklist, FinishForm, QueueBestForm, RepoForm } from "@/components/skills/plan-forms";
-import { Button, buttonClass } from "@/components/ui/button";
+import { buttonClass } from "@/components/ui/button";
+import { ConfirmButton } from "@/components/ui/confirm-button";
+import { FeatureCard } from "@/components/ui/feature-card";
 import { cardClass } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
@@ -77,16 +79,15 @@ async function PlanContent({ params }: { params: Promise<{ id: string }> }) {
       </section>
       {done ? null : (
         <>
-          <section aria-labelledby="finish" className={`${cardClass} flex flex-col gap-3`}>
-            <h2 id="finish" className="text-lg font-semibold">Finished?</h2>
+          <FeatureCard collapsible id="finish" title="Finished? Add it to your profile" status={`${plan.skill} counts only once you describe what you built`}>
             <p className="text-sm text-muted">
               {plan.skill} is added to your profile only through what you write here. It shows up in tailored resumes as your project.
             </p>
             <FinishForm id={plan.id} skill={plan.skill} />
-          </section>
+          </FeatureCard>
           <form action={dropPlanAction}>
             <input type="hidden" name="id" value={plan.id} />
-            <Button type="submit" variant="ghost">Drop this plan</Button>
+            <ConfirmButton message="Drop this plan? Your ticked steps are lost." className={buttonClass("danger")}>Drop this plan</ConfirmButton>
           </form>
         </>
       )}

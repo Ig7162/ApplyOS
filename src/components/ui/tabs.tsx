@@ -60,6 +60,12 @@ export function Tabs({ label, tabs, children }: { label: string; tabs: readonly 
             className={`min-h-11 px-2 text-[0.8125rem] font-medium ${t.id === active ? "text-ink shadow-[inset_0_-2px_0_var(--accent)]" : "text-muted hover:text-ink"}`}
           >
             {t.label}
+            {t.count ? (
+              <span className="ml-1.5 font-mono text-xs text-warn-ink">
+                {t.count}
+                <span className="sr-only"> not set</span>
+              </span>
+            ) : null}
           </button>
         ))}
       </div>

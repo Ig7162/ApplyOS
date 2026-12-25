@@ -1,5 +1,6 @@
 "use client";
 
+import { submitKeeping } from "@/components/ui/settings-form";
 import { useActionState } from "react";
 import { saveParkAfterAction, type ParkFormState } from "@/app/profile/park-actions";
 import { Button } from "@/components/ui/button";
@@ -10,7 +11,7 @@ export function ParkAfterForm({ minutes, freeSlotMinutes }: { minutes: number; f
   const [state, action, pending] = useActionState<ParkFormState, FormData>(saveParkAfterAction, {});
   return (
     <FeatureCard collapsible level={3} title="When you are away" status={`Saves a form after ${minutes} min · ${freeSlotMinutes > 0 ? `frees the slot after ${freeSlotMinutes} min` : "never frees the slot early"}`}>
-      <form action={action} className="flex flex-col gap-3">
+      <form action={action} onSubmit={submitKeeping(action)} className="flex flex-col gap-3">
         <label className="flex flex-wrap items-center gap-2 text-sm">
           Save a filled form for later after
           <input type="number" name="parkAfterMinutes" min={2} max={60} defaultValue={minutes} required className={`${fieldClass} !w-24`} />

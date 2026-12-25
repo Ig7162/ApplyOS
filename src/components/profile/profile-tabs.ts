@@ -1,11 +1,10 @@
 import type { TabItem } from "@/components/ui/tab-state";
 
+/** Resume and Projects live under Experience now; the aliases keep older `?tab=` links working. */
 export const PROFILE_TABS: readonly TabItem[] = [
   { id: "basics", label: "Basics" },
-  { id: "experience", label: "Experience" },
-  { id: "projects", label: "Projects" },
+  { id: "experience", label: "Experience", aliases: ["resume", "projects"] },
   { id: "answers", label: "Answers" },
-  { id: "resume", label: "Resume" },
   { id: "automation", label: "Automation" },
 ];
 

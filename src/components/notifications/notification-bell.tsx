@@ -1,6 +1,8 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { hasShell } from "@/components/shell/nav";
 import { z } from "zod";
 import { markNotificationsReadAction } from "@/app/notification-actions";
 import { showBrowserNotification } from "./browser-notification";
@@ -22,6 +24,8 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [permission, setPermission] = useState<NotificationPermission | null>(null);
   const known = useRef<Set<string> | null>(null);
+  // Signed-out pages have no bell, so there is nothing to ask for.
+  const signedIn = hasShell(usePathname());
 
   const load = useCallback(async () => {
     try {
@@ -49,15 +53,16 @@ export function NotificationBell() {
   }, []);
 
   useEffect(() => {
+    if (!signedIn) return;
     const first = setTimeout(() => void load(), 0);
     const timer = setInterval(() => void load(), POLL_MS);
     return () => {
       clearTimeout(first);
       clearInterval(timer);
     };
-  }, [load]);
+  }, [load, signedIn]);
 
-  if (!data) return null;
+  if (!data || !signedIn) return null;
   return (
     <div className="fixed right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.5rem,env(safe-area-inset-top))] z-50 flex flex-col items-end gap-2 text-sm">
       <button

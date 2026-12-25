@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { buttonClass } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
 import { LinkTabs } from "@/components/ui/link-tabs";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass, pillClass } from "@/components/ui/page";
@@ -32,6 +31,7 @@ import { TopGapLink } from "@/components/skills/top-gap-link";
 import { AddCompanyForm, CriteriaForm } from "@/components/jobs/jobs-forms";
 import { MatchList, type MatchItem } from "@/components/jobs/match-list";
 import { RunCapForm } from "@/components/jobs/run-cap-form";
+import { env } from "@/lib/env";
 import { verifySession } from "@/lib/session";
 import { refreshJobsAction } from "./actions";
 
@@ -45,7 +45,7 @@ function ago(d: Date | null): string {
 
 const VIEWS = ["fresh", "all", "startups", "saved"] as const;
 type View = (typeof VIEWS)[number];
-const VIEW_LABEL: Readonly<Record<View, string>> = { fresh: "Fresh (24h)", all: "All matches", startups: "Startups", saved: "Saved" };
+const VIEW_LABEL: Readonly<Record<View, string>> = { fresh: "Fresh", all: "All", startups: "Startups", saved: "Saved" };
 
 const viewParams = z.object({
   tab: z.enum(VIEWS).catch("fresh"),
@@ -63,8 +63,8 @@ const SCORED_LIMIT = 500;
 const SHOWN_LIMIT = 200;
 
 const EMPTY: Readonly<Record<View, string>> = {
-  fresh: "Nothing new in the last 24 hours. Try All matches, or press “Refresh now” under Companies.",
-  all: "The worker reads the company lists on a schedule; press “Refresh now” under Companies, or loosen your search.",
+  fresh: "Nothing new in the last 24 hours. Try All, or check the company lists again.",
+  all: "Company lists are read on a schedule. Check again now, or loosen your search under Search settings.",
   startups: "No open startup roles match your search yet.",
   saved: "Roles you save are kept here.",
 };
@@ -143,11 +143,9 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       queued: m.status === "QUEUED",
       movesFast: movesFastTag(speedOf(m)),
       tonight: m.status === "QUEUED" && isHeld(m.url),
-      meta: [
-        m.status === "SAVED" ? "Saved" : "",
-        m.minYears === null ? (m.ats === "WORKDAY" || m.ats === "SIMPLIFY" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`,
-        postedLabel(freshnessOf(m, now), now),
-      ].filter(Boolean).join(" · "),
+      saved: m.status === "SAVED",
+      posted: postedLabel(freshnessOf(m, now), now),
+      experience: m.minYears === null ? (m.ats === "WORKDAY" || m.ats === "SIMPLIFY" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`,
     }));
   const demo = await loadDemo(db, userId);
   // Search links are built from preferred cities, which may be the user's own.
@@ -157,67 +155,27 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
     [...criteria.states, ...(criteria.includeRemote ? ["remote"] : [])].join(", "),
     `skips more than ${criteria.maxYears} ${criteria.maxYears === 1 ? "year" : "years"}`,
   ].filter(Boolean).join(" · ");
-  const disclosure = `${cardClass} !py-2 [&[open]>summary]:mb-4`;
-  const summaryClass = "flex min-h-11 cursor-pointer items-center font-heading text-[1.0625rem] font-semibold";
-
-  return (
-    <main className={pageClass}>
-      <PageHeader
-        title="Jobs"
-        subtitle={subtitle}
-        actions={<Link href="/jobs/watchlist" className={buttonClass("secondary")}>Watchlist &amp; alerts</Link>}
-      />
-      <TopGapLink userId={userId} />
-
-      <div className="flex flex-col gap-3">
-        <details className={disclosure}>
-          <summary className={summaryClass}>Edit search</summary>
-          {demo.on ? <DemoNote>your saved search is hidden. Turn demo mode off to edit it.</DemoNote> : <CriteriaForm criteria={criteria} />}
-        </details>
-        <details className={disclosure}>
-          <summary className={summaryClass}>Companies, LinkedIn and Indeed</summary>
-          <div className="flex flex-col gap-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-sm text-muted">
-                Watching {summary.enabled} of {summary.total} company job lists ({summary.openJobs.toLocaleString()} open roles). Last checked {ago(summary.lastSyncedAt)}
-                {summary.failing > 0 ? `. ${summary.failing} could not be read and are skipped until they work.` : "."}
-              </p>
-              <form action={refreshJobsAction}>
-                <button type="submit" className={buttonClass("secondary")}>Refresh now</button>
-              </form>
-            </div>
-            <AddCompanyForm />
-            <p className="border-t border-line pt-4 text-sm text-muted">
-              ApplyOS does not read LinkedIn or Indeed (they ban accounts that automate them). Open a search in your own browser, find a role, open its Apply button, and paste the company&apos;s application page link under
-              {" "}<Link href="/applications" className="text-link underline">Applications</Link>.
-            </p>
-            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-              {links.map((l) => (
-                <li key={`${l.site}-${l.label}`}>
-                  <a href={l.url} target="_blank" rel="noopener noreferrer" className="tap break-all text-link underline">{l.site}: {l.label}</a>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </details>
-        <details className={disclosure}>
-          <summary className={summaryClass}>Daily limit<span className="ml-2 font-sans text-sm font-normal text-muted">{used} of {cap} used today</span></summary>
-          <RunCapForm cap={cap} used={used} />
-        </details>
-      </div>
-
-      <LinkTabs
-        label="Job views"
-        active={tab}
-        tabs={VIEWS.map((v) => ({
-          id: v,
-          label: VIEW_LABEL[v],
-          href: jobsHref(v, sort, hide, showStale, fastOnly),
-          count: byView[v].length >= SCORED_LIMIT ? `${SCORED_LIMIT}+` : byView[v].length,
-        }))}
-      >
-        {fresh ? null : (
-          <div className="flex flex-wrap items-center gap-2">
+  const filterCount = Number(sort === "newest") + Number(hide) + Number(showStale);
+  const refresh = (
+    <form action={refreshJobsAction}>
+      <button type="submit" className={buttonClass("secondary")}>Check company lists now</button>
+    </form>
+  );
+  const emptyText = fastOnly
+    ? "No fast-moving companies in this view yet. Record replies and offers on Applications."
+    : tab === "startups" && !env.STARTUP_DISCOVERY_ENABLED
+      ? "Startup search is off on this server, so no new startups are being found."
+      : EMPTY[tab];
+  const filters = (
+    <>
+      <Link href={jobsHref(tab, sort, hide, showStale, !fastOnly)} title="Companies that tend to move fast (your results, or a small-team guess)" aria-current={fastOnly} className={pillClass}>Fast loop</Link>
+      {fresh ? null : (
+        <details className="open:basis-full">
+          <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-full px-3 text-[0.8125rem] font-medium text-link [&::-webkit-details-marker]:hidden">
+            Filters{filterCount > 0 ? <span className="font-mono text-xs">{filterCount}</span> : null}
+            <span aria-hidden className="text-xs">▾</span>
+          </summary>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
             <span className="text-sm text-muted">Sort:</span>
             <Link href={jobsHref(tab, "fit", hide, showStale, fastOnly)} aria-current={sort === "fit"} className={pillClass}>Best fit</Link>
             <Link href={jobsHref(tab, "newest", hide, showStale, fastOnly)} aria-current={sort === "newest"} className={pillClass}>Newest</Link>
@@ -230,14 +188,83 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
               </Link>
             )}
           </div>
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          <Link href={jobsHref(tab, sort, hide, showStale, !fastOnly)} title="Companies that tend to move fast (your results, or a small-team guess)" aria-current={fastOnly} className={pillClass}>Fast loop</Link>
-          {fastOnly ? <span className="text-sm text-muted">From your results, or a small-team guess</span> : null}
+        </details>
+      )}
+    </>
+  );
+  const part = "flex flex-col gap-3 border-t border-line px-4 py-4";
+  const partTitle = "font-sans text-sm font-semibold";
+
+  return (
+    <main className={pageClass}>
+      <PageHeader
+        title="Jobs"
+        subtitle={subtitle}
+        actions={<Link href="/jobs/watchlist" className={buttonClass("secondary")}>Watchlist &amp; alerts</Link>}
+      />
+      <TopGapLink userId={userId} />
+
+      <details className="rounded-xl border border-line bg-card">
+        <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 px-4 py-2">
+          <span className="text-sm font-semibold">Search settings</span>
+          <span className="text-[0.8125rem] text-muted">{summary.enabled} company lists · {used} of {cap} runs used today</span>
+        </summary>
+        <div className={part}>
+          <h2 className={partTitle}>What to look for</h2>
+          {demo.on ? <DemoNote>your saved search is hidden. Turn demo mode off to edit it.</DemoNote> : <CriteriaForm criteria={criteria} />}
         </div>
+        <div className={part}>
+          <h2 className={partTitle}>Companies</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-muted">
+              Watching {summary.enabled} of {summary.total} company job lists ({summary.openJobs.toLocaleString()} open roles). Last checked {ago(summary.lastSyncedAt)}
+              {summary.failing > 0 ? `. ${summary.failing} could not be read and are skipped until they work.` : "."}
+            </p>
+            {refresh}
+          </div>
+          <AddCompanyForm />
+        </div>
+        <div className={part}>
+          <h2 className={partTitle}>Daily limit</h2>
+          <RunCapForm cap={cap} used={used} />
+        </div>
+        <div className={part}>
+          <h2 className={partTitle}>LinkedIn and Indeed</h2>
+          <p className="text-sm text-muted">
+            ApplyOS does not read LinkedIn or Indeed (they ban accounts that automate them). Open a search in your own browser, find a role, open its Apply button, and paste the company&apos;s application page link under
+            {" "}<Link href="/applications" className="text-link underline">Applications</Link>.
+          </p>
+          <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            {links.map((l) => (
+              <li key={`${l.site}-${l.label}`}>
+                <a href={l.url} target="_blank" rel="noopener noreferrer" className="tap break-all text-link underline">{l.site}: {l.label}</a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </details>
+
+      <LinkTabs
+        label="Job views"
+        active={tab}
+        extra={filters}
+        tabs={VIEWS.map((v) => ({
+          id: v,
+          label: VIEW_LABEL[v],
+          href: jobsHref(v, sort, hide, showStale, fastOnly),
+          count: byView[v].length >= SCORED_LIMIT ? `${SCORED_LIMIT}+` : byView[v].length,
+        }))}
+      >
+        {fastOnly ? <p className="text-sm text-muted">Fast loop: from your results, or a small-team guess.</p> : null}
         <h2 className="sr-only">{VIEW_LABEL[tab]}</h2>
         <MarkSeen ids={items.filter((i) => i.isNew).map((i) => i.id)} />
-        <MatchList key={tab} items={items} empty={fastOnly ? "No fast-moving companies in this view yet. Record replies and offers on Applications." : EMPTY[tab]} overnight={overnight.enabled} />
+        <MatchList
+          key={tab}
+          items={items}
+          empty={emptyText}
+          emptyAction={fastOnly || tab === "saved" ? null : refresh}
+          overnight={overnight.enabled}
+        />
       </LinkTabs>
     </main>
   );

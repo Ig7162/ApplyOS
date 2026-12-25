@@ -17,6 +17,9 @@ protected() {
     src/domain/question-intent* | src/domain/option-equivalence* | *failure-snapshot* | src/worker/ai/intent*) return 0 ;;
     # What the filler may click, type into or follow.
     src/worker/automation/generic/clicks* | src/worker/automation/generic/actions* | src/worker/automation/generic/widgets* | src/worker/automation/tabs*) return 0 ;;
+    # What the filler may tick or sign, and the answers and questions /setup keeps.
+    src/domain/acknowledgments* | src/domain/permissions* | src/domain/saved-screening* | src/domain/setup-* | src/domain/question-bank*) return 0 ;;
+    src/db/setup-answers* | src/db/question-bank* | src/app/setup/* | src/components/setup/*) return 0 ;;
     docs/self-improving.md) return 0 ;;
     *) return 1 ;;
   esac

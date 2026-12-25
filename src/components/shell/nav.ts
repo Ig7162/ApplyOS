@@ -1,20 +1,17 @@
 /** Where each entry of the app shell points, and which one a path belongs to. */
-export type SectionId = "review" | "jobs" | "applications" | "network" | "profile";
+export type SectionId = "review" | "jobs" | "applications" | "profile";
 
-/** The phone tab bar, in order. */
+/** The everyday sections, in order. The phone tab bar adds "More" after them. */
 export const SECTIONS: readonly { id: SectionId; label: string; href: string }[] = [
   { id: "review", label: "Review", href: "/review" },
   { id: "applications", label: "Applications", href: "/applications" },
   { id: "jobs", label: "Jobs", href: "/jobs" },
-  { id: "network", label: "Network", href: "/network" },
   { id: "profile", label: "Profile", href: "/profile" },
 ];
 
-/** The sidebar keeps the four everyday sections; Network lives under More there. */
-export const SIDEBAR_SECTIONS = SECTIONS.filter((s) => s.id !== "network");
-
 export const MORE_LINKS: readonly { label: string; href: string }[] = [
   { label: "Review all", href: "/review/batch" },
+  { label: "Network", href: "/network" },
   { label: "Watchlist", href: "/jobs/watchlist" },
   { label: "Outreach", href: "/outreach" },
   { label: "Insights", href: "/insights" },
@@ -35,5 +32,4 @@ export const hasShell = (pathname: string): boolean => !["/", "/login", "/signup
 export const hasOwnBottomBar = (pathname: string): boolean => pathname === "/review/batch" || /^\/applications\/[^/]+\/(live|ready)$/.test(pathname);
 
 /** Whether the sidebar's More group holds the page being shown. */
-export const isUnderMore = (pathname: string): boolean =>
-  activeSection(pathname) === "network" || pathname === "/system" || MORE_LINKS.some((l) => l.href === pathname);
+export const isUnderMore = (pathname: string): boolean => pathname === "/system" || MORE_LINKS.some((l) => l.href === pathname);

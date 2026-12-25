@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ackCategories } from "./acknowledgments";
 import type { FillReportEntry } from "./fill-report";
 import { isEeoLabel } from "./form-field-mapping";
 
@@ -195,6 +196,13 @@ export function gateReasons(input: GateInput): string[] {
   // Answers reached by classifying a new wording, or by matching an option worded differently, wait for a human look.
   const inferred = entries.filter((e) => FILLED.has(e.outcome) && (e.intent === true || e.matched === "equivalence")).map((e) => e.label);
   if (inferred.length > 0) reasons.push(`Answered from a new wording, check these: ${names(inferred)}`);
+  // Agreements that bind are pressed by the user: a typed signature, an arbitration waiver, or a truth certification over AI-written answers.
+  const agreed = new Set(entries.filter((e) => FILLED.has(e.outcome)).flatMap((e) => ackCategories({ label: e.label })));
+  if (agreed.has("ESIGNATURE")) reasons.push("Your typed signature is on this form, so submitting it is yours");
+  if (agreed.has("ARBITRATION")) reasons.push("This form accepts an arbitration agreement, so submitting it is yours");
+  if (agreed.has("ACCURACY_CERTIFICATION") && entries.some((e) => e.outcome === "AI_FILLED" || e.outcome === "AI_DRAFT")) {
+    reasons.push("It certifies the answers are true and AI wrote some, so submitting it is yours");
+  }
   const drafts = entries.filter((e) => e.outcome === "AI_DRAFT").map((e) => e.label);
   if (!settings.allowAiEssays && drafts.length > 0) reasons.push(`AI-written answers need your review: ${names(drafts)}`);
 

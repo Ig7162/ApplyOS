@@ -115,3 +115,26 @@ describe("inferred answers", () => {
     expect(reasons.some((r) => r.includes("Ever worked for Alphabet?") && r.includes("Willing to relocate?"))).toBe(true);
   });
 });
+
+describe("agreements that bind", () => {
+  const ack = (label: string) => ({ label, kind: "checkbox", required: true, outcome: "AUTO_ACK" as const, source: "saved_answer" as const });
+  const reasons = (entries: ReturnType<typeof ack>[], extra: { label: string; kind: string; required: boolean; outcome: "AI_FILLED"; source: "ai" }[] = []) =>
+    gateReasons({
+      settings: { enabled: true, dailyCap: 10, allowAiEssays: true, blockedCompanies: [] },
+      entries: [...entries, ...extra],
+      page: { captcha: false, loginWall: false, validationErrors: false, fields: [], expectFields: false },
+      company: "Acme", urls: [], submittedToday: 0, humanTouched: false, alreadyPressed: false, eeoConsented: false,
+    }).filter((r) => r !== "The resume upload wasn't confirmed");
+
+  it("leaves a signature or an arbitration agreement for the user to submit", () => {
+    expect(reasons([ack("Signature")])).toEqual(["Your typed signature is on this form, so submitting it is yours"]);
+    expect(reasons([ack("I agree to the arbitration agreement")])[0]).toContain("arbitration");
+  });
+
+  it("holds a truth certification only when AI wrote an answer", () => {
+    const certify = ack("I certify the information is true and complete");
+    expect(reasons([certify])).toEqual([]);
+    expect(reasons([certify], [{ label: "Why us?", kind: "text", required: true, outcome: "AI_FILLED", source: "ai" }]).some((r) => r.startsWith("It certifies"))).toBe(true);
+    expect(reasons([ack("I acknowledge the privacy notice")])).toEqual([]);
+  });
+});

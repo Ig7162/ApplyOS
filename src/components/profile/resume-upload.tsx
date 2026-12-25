@@ -4,18 +4,19 @@ import { useActionState } from "react";
 import { deleteResumeAction, uploadResumeAction, type ProfileFormState } from "@/app/profile/actions";
 import { Button, buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
+import { ConfirmButton } from "@/components/ui/confirm-button";
 
 export function ResumeUpload({ hasProfile, resumeUrl }: { hasProfile: boolean; resumeUrl: string | null }) {
   const [state, action, pending] = useActionState<ProfileFormState, FormData>(uploadResumeAction, {});
   return (
-    <section aria-labelledby="base-resume-title" className={`${cardClass} flex flex-col gap-3`}>
-      <h2 id="base-resume-title" className="text-[1.0625rem] font-semibold">Uploaded file</h2>
+    <section id="resume-file" aria-labelledby="base-resume-title" className={`${cardClass} flex flex-col gap-3`}>
+      <h2 id="base-resume-title" className="text-base font-semibold">Resume file</h2>
       {!hasProfile ? <p className="text-sm text-muted">Save your profile first, then upload a resume.</p> : null}
       {resumeUrl ? (
-        <div className="flex items-center gap-4 text-sm">
+        <div className="flex flex-wrap items-center gap-3 text-sm">
           <a href={resumeUrl} className={buttonClass("secondary")}>Download current resume</a>
           <form action={deleteResumeAction}>
-            <Button type="submit" variant="danger">Remove</Button>
+            <ConfirmButton message="Remove the uploaded resume file? This cannot be undone." className={buttonClass("danger")}>Remove</ConfirmButton>
           </form>
         </div>
       ) : null}
@@ -29,7 +30,7 @@ export function ResumeUpload({ hasProfile, resumeUrl }: { hasProfile: boolean; r
           aria-label="Resume file"
           className="min-h-11 max-w-full text-sm"
         />
-        <Button type="submit" variant="primary" disabled={!hasProfile || pending}>
+        <Button type="submit" variant="secondary" disabled={!hasProfile || pending}>
           {pending ? "Uploading…" : resumeUrl ? "Replace" : "Upload"}
         </Button>
       </form>

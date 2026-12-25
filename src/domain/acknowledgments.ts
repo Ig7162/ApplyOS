@@ -133,6 +133,8 @@ export function classifyAcknowledgment(q: AckQuestion): AckClass {
 
 export interface AckSettings {
   autoAcknowledge?: boolean | undefined;
+  /** The "true and complete" certification on its own; unset = autoAcknowledge covers it, as it always did. */
+  autoCertify?: boolean | undefined;
   autoAcceptArbitration?: boolean | undefined;
   autoESign?: boolean | undefined;
   eSignatureName?: string | undefined;
@@ -149,6 +151,8 @@ export function ackAllowed(label: string, categories: readonly AckCategory[], s:
       case "BACKGROUND_CHECK_CONSENT":
       case "MARKETING_OPT_IN":
         return false;
+      case "ACCURACY_CERTIFICATION":
+        return (s.autoCertify ?? s.autoAcknowledge) === true;
       default:
         return s.autoAcknowledge === true;
     }

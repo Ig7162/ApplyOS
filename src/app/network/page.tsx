@@ -1,6 +1,8 @@
 import { buttonClass } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
+import { ConfirmButton } from "@/components/ui/confirm-button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { FeatureCard } from "@/components/ui/feature-card";
+import { RowMenu } from "@/components/ui/row-menu";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { fieldClass } from "@/components/ui/field";
@@ -25,8 +27,6 @@ const params = z.object({
   page: z.coerce.number().int().positive().catch(1),
 });
 
-const box = `${cardClass} flex flex-col gap-3`;
-
 async function NetworkContent({ searchParams }: { searchParams: PageProps<"/network">["searchParams"] }) {
   const { userId } = await verifySession();
   const view = params.parse(await searchParams);
@@ -38,26 +38,43 @@ async function NetworkContent({ searchParams }: { searchParams: PageProps<"/netw
 
   return (
     <main className={pageClass}>
-      <PageHeader title="Network" subtitle="Who you know, and referral asks you send yourself." />
+      <PageHeader
+        title="Network"
+        subtitle="Who you know, and referral asks you send yourself."
+        actions={demo.on ? undefined : <a href="#add-contacts" className={buttonClass("primary")}>Add contacts</a>}
+      />
 
       {view.company ? <ReferralPanel userId={userId} company={view.company} role={view.role ?? ""} first={view.contact} defaultOpen /> : null}
 
-      <section className={box}>
-        <h2 className="text-lg font-semibold">Contacts ({total})</h2>
-        <form className="flex flex-wrap gap-2">
-          <input name="q" defaultValue={view.q ?? ""} placeholder="Name, company or title" aria-label="Search contacts" className={`${fieldClass} !w-auto min-w-0 flex-1`} />
-          <button type="submit" className={buttonClass("secondary")}>Search</button>
-        </form>
+      <section className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-sans text-sm font-semibold">Contacts <span className="font-mono text-muted">{total}</span></h2>
+          {!demo.on && (total > 0 || view.q) ? (
+            <RowMenu label="More for contacts">
+              <DeleteAllForm />
+            </RowMenu>
+          ) : null}
+        </div>
+        {total > 0 || view.q ? (
+          <form className="flex flex-wrap gap-2">
+            <input name="q" defaultValue={view.q ?? ""} placeholder="Name, company or title" aria-label="Search contacts" className={`${fieldClass} !w-auto min-w-0 flex-1`} />
+            <button type="submit" className={buttonClass("secondary")}>Search</button>
+          </form>
+        ) : null}
         {rows.length === 0 ? (
-          <p className="text-sm text-muted">{view.q ? "No matches." : "No contacts yet."}</p>
+          view.q ? (
+            <EmptyState title="No matches.">Try a shorter name or the company alone.</EmptyState>
+          ) : (
+            <EmptyState title="No contacts yet.">Add the people you know, and Jobs and Applications will show who works where.</EmptyState>
+          )
         ) : (
-          <ul className="flex flex-col divide-y divide-line">
+          <ul className="divide-y divide-line rounded-xl border border-line bg-card px-4">
             {rows.map((c) => (
-              <li key={c.id} className="py-2">
+              <li key={c.id} className="py-1">
                 <details>
-                  <summary className="tap cursor-pointer break-words text-sm">
+                  <summary className="flex min-h-12 cursor-pointer flex-col justify-center break-words py-1 text-sm">
                     <span className="font-medium">{`${c.firstName} ${c.lastName}`.trim()}</span>
-                    <span className="text-muted">{[c.title, c.company].filter(Boolean).map((v) => ` · ${v}`).join("")}</span>
+                    <span className="text-[0.8125rem] text-muted">{[c.title, c.company].filter(Boolean).join(" · ")}</span>
                   </summary>
                   {demo.on ? null : <ContactForm
                     contact={{
@@ -65,14 +82,14 @@ async function NetworkContent({ searchParams }: { searchParams: PageProps<"/netw
                       profileUrl: c.profileUrl, email: c.email, relationship: c.relationship, uncwAlum: c.uncwAlum, notes: c.notes,
                     }}
                   />}
-                  <div className="flex flex-wrap gap-3 pt-2 text-sm">
+                  <div className="flex flex-wrap gap-3 py-2 text-sm">
                     {c.company ? (
                       <Link href={`/network?${new URLSearchParams({ company: c.company, contact: c.id }).toString()}`} className={buttonClass("secondary")}>Ask for a referral</Link>
                     ) : null}
                     {demo.on ? null : (
                       <form action={deleteContactAction}>
                         <input type="hidden" name="id" value={c.id} />
-                        <button type="submit" className={buttonClass("danger")}>Delete</button>
+                        <ConfirmButton message="Delete this contact? This cannot be undone." className={buttonClass("danger")}>Delete</ConfirmButton>
                       </form>
                     )}
                   </div>
@@ -85,11 +102,10 @@ async function NetworkContent({ searchParams }: { searchParams: PageProps<"/netw
           {view.page > 1 ? <Link href={pageHref(view.page - 1)} className={buttonClass("secondary")}>Previous</Link> : null}
           {view.page * CONTACTS_PAGE_SIZE < total ? <Link href={pageHref(view.page + 1)} className={buttonClass("secondary")}>Next</Link> : null}
         </div>
-        {!demo.on && (total > 0 || view.q) ? <DeleteAllForm /> : null}
       </section>
 
       {demo.on ? <DemoNote>contacts are shown by initials. Turn demo mode off to import or edit them.</DemoNote> : (
-        <FeatureCard collapsible defaultOpen={total === 0 && !view.q} title="Add contacts" status="Import from LinkedIn or add by hand">
+        <FeatureCard collapsible id="add-contacts" defaultOpen={total === 0 && !view.q} title="Add contacts" status="Import from LinkedIn or add by hand">
           <p className="max-w-[65ch] text-sm text-muted">
             On LinkedIn: Settings → Data privacy → Get a copy of your data → Connections. Upload the Connections.csv they give you
             (up to 5 MB). ApplyOS never visits LinkedIn and never messages anyone.

@@ -16,7 +16,7 @@ async function ShareContent({ searchParams }: { searchParams: PageProps<"/share"
   const shared = parseShare({ url: one(params.url), text: one(params.text), title: one(params.title) });
   return (
     <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-6 p-4 sm:p-8">
-      <PageHeader title="Shared job" subtitle="Check the details, then queue it." actions={<Link href="/applications" className={buttonClass("ghost")}>Applications</Link>} />
+      <PageHeader title="Shared job" subtitle="Check the details, then queue it." actions={<Link href="/applications" className={buttonClass("ghost")}>Back to Applications</Link>} />
       {shared.url ? null : <p role="alert" className="rounded-[10px] bg-danger px-3 py-2 text-sm text-danger-ink">No link was shared. Paste one below.</p>}
       <AddApplicationForm key={shared.url} initialUrl={shared.url} initialCompany={shared.company} initialRole={shared.title} />
     </main>

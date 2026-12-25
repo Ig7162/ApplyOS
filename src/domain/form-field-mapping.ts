@@ -27,6 +27,7 @@ import {
   type PickSpec,
 } from "./saved-answers";
 import { chooseSavedOption, type SavedChoiceKind } from "./saved-choice";
+import { classifySetupQuestion, isSetupFactQuestion, setupAnswer, type SetupAnswer } from "./setup-questions";
 import { mapEeoOptions, planEeo, type EeoAnswers, type EeoPick } from "./eeo-mapping";
 
 /**
@@ -701,6 +702,49 @@ export function isShortFactLabel(label: string): boolean {
 const EMPLOYEE_REFERRAL_RE = /\bemployee\b.*\b(tell|told|refer(red)?)\b.*\b(you|this (position|role|job|opening|opportunity))\b|\b(were you|have you been) referred\b.*\bemployee\b/;
 export const isEmployeeReferralQuestion = (label: string): boolean => EMPLOYEE_REFERRAL_RE.test(normalizeLabel(label));
 
+/** The level /setup saved as completed, for a "completed" question the dated history cannot answer. */
+function savedCompletedEducation(f: FieldDescriptor, a: CandidateAnswers): RuleAnswer {
+  const saved = a.setup?.highestCompletedEducation;
+  if (!saved || !asksCompleted(f.label)) return undefined;
+  const names: Record<typeof saved, string[]> = {
+    high_school: ["High School", "High School Diploma", "High school diploma or equivalent", "High School or equivalent"],
+    associate: ["Associate's Degree", "Associate"],
+    bachelor: ["Bachelor's Degree", "Bachelors", "Bachelor"],
+    master: ["Master's Degree", "Masters", "Master"],
+    doctorate: ["Doctorate", "PhD", "Doctor of Philosophy (Ph.D.)"],
+  };
+  const [first = "", ...alt] = names[saved];
+  return { text: first.replace("Degree", "degree"), ...(f.kind === "text" || f.kind === "textarea" ? {} : { text: first, alt, match: "contains" }) };
+}
+
+/** Writes a /setup answer into this field: options are matched exactly, never loosely. */
+function resolveSetup(f: FieldDescriptor, ans: SetupAnswer): MappingResult {
+  if ("yesNo" in ans) return resolveAnswer(f, ans);
+  const options = f.options ?? [];
+  if ("years" in ans) {
+    if (f.kind === "select" || f.kind === "radio") {
+      const hit = ans.option(options);
+      return hit === null ? unanswered(f, "NO_MATCHING_OPTION") : { kind: "VALUE", value: hit };
+    }
+    return resolveAnswer(f, { text: ans.text });
+  }
+  const [first, ...alt] = ans.exact;
+  if (first === undefined) return unanswered(f, "NO_ANSWER");
+  if (f.kind === "select" || f.kind === "radio") {
+    const hit = ans.exact.map(normalizeLabel).flatMap((w) => options.filter((o) => normalizeLabel(o) === w))[0];
+    return hit === undefined ? unanswered(f, "NO_MATCHING_OPTION") : { kind: "VALUE", value: hit };
+  }
+  return resolveAnswer(f, { text: first, alt });
+}
+
+/** The /setup answer to this question; null when it is none of them, or nothing is saved (the rules below apply). */
+function mapSetupQuestion(f: FieldDescriptor, a: CandidateAnswers): MappingResult | null {
+  if (f.kind === "file" || f.kind === "checkbox" || f.kind === "unknown") return null;
+  const q = classifySetupQuestion(f.label, a);
+  const ans = q ? setupAnswer(q, a) : undefined;
+  return ans ? resolveSetup(f, ans) : null;
+}
+
 /** The latest degree's level, in words the form can take; the user's when a "completed" list would overstate it. */
 function highestEducation(f: FieldDescriptor, a: CandidateAnswers, now: Date): RuleAnswer {
   const schools = a.history?.education ?? [];
@@ -734,7 +778,11 @@ const RULES: Rule[] = [
       return option ? { text: option } : undefined;
     },
   },
-  { name: "highestEducation", test: (_n, f) => isHighestEducationLabel(f.label), answer: (_n, f, a, now) => highestEducation(f, a, now) },
+  {
+    name: "highestEducation",
+    test: (_n, f) => isHighestEducationLabel(f.label),
+    answer: (_n, f, a, now) => highestEducation(f, a, now) ?? savedCompletedEducation(f, a),
+  },
   {
     // Employer-specific: never a name. "No" only for a required one, when the saved source is plainly not a referral.
     name: "employeeReferral",
@@ -1226,6 +1274,8 @@ export function mapField(field: FieldDescriptor, answers: CandidateAnswers, eeo?
     if (field.key === "#resume" || /\b(resume|cv|curriculum vitae)\b/.test(n)) return { kind: "FILE", which: "resume" };
     return unanswered(field, "UNSUPPORTED_FIELD"); // cover letter and other attachments are never invented
   }
+  // The user said this wording is not the question it was taken for: theirs from now on.
+  if (answers.unlinked?.has(n)) return unanswered(field, "NO_ANSWER");
   const graduation = mapGraduationConfirmation(field, answers.educationEnd);
   if (graduation) return graduation;
   const acknowledgment = mapAcknowledgment(field, answers, now);
@@ -1236,6 +1286,8 @@ export function mapField(field: FieldDescriptor, answers: CandidateAnswers, eeo?
   if (isOneTimeCodeLabel(field.label)) return unanswered(field, "UNSUPPORTED_FIELD");
   if (field.eeoSection || EEO_RE.test(n)) return mapEeo(field, eeo);
   if (isSpokenLanguageLabel(field.label)) return mapLanguages(field, answers.languages);
+  const saved = mapSetupQuestion(field, answers);
+  if (saved) return saved;
 
   const rule = RULES.find((r) => r.test(n, field));
   if (!rule) return unanswered(field, "UNKNOWN_QUESTION");
@@ -1253,8 +1305,16 @@ export function rulesRecognize(f: { label: string; kind: string; required: boole
     classifyScreeningQuestion(f.label) !== null ||
     mapGraduationConfirmation(field, undefined) !== null ||
     isSpokenLanguageLabel(f.label) ||
+    isSetupFactQuestion(f.label) ||
     RULES.some((r) => r.test(n, field))
   );
+}
+
+/** Which rule speaks about this question (for the question bank), by name. */
+export function ruleNameFor(f: { label: string; kind: string; required: boolean }): string | null {
+  const field: FieldDescriptor = { key: "", label: f.label, kind: f.kind as FieldKind, required: f.required };
+  if (isSpokenLanguageLabel(f.label)) return "spokenLanguages";
+  return RULES.find((r) => r.test(normalizeLabel(f.label), field))?.name ?? null;
 }
 
 export interface RuleChoice {

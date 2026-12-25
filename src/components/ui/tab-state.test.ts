@@ -18,3 +18,11 @@ describe("tab selection", () => {
     expect(tabForKey("Enter", "basics", tabs)).toBeNull();
   });
 });
+
+describe("old tab names", () => {
+  it("opens the tab that took them over", () => {
+    const merged = [{ id: "basics", label: "Basics" }, { id: "experience", label: "Experience", aliases: ["resume", "projects"] }];
+    expect(parseTab("resume", merged)).toBe("experience");
+    expect(parseTab("projects", merged)).toBe("experience");
+  });
+});

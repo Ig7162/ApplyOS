@@ -6,6 +6,7 @@ import { KnownLink } from "@/components/network/known-link";
 import { OpenPreparedForm } from "@/components/review/prepared-list";
 import { Badge } from "@/components/ui/badge";
 import { buttonClass } from "@/components/ui/button";
+import { ConfirmButton } from "@/components/ui/confirm-button";
 import { menuItemClass, RowMenu } from "@/components/ui/row-menu";
 import { TagRow } from "@/components/ui/tag-row";
 import type { ApplicationRow as Row } from "@/db/applications";
@@ -41,11 +42,11 @@ export interface ApplicationRowProps {
   outcome: string | null;
 }
 
-function IdForm({ id, action, children, className }: { id: string; action: (f: FormData) => Promise<void>; children: ReactNode; className: string }) {
+function IdForm({ id, action, children, className, confirm }: { id: string; action: (f: FormData) => Promise<void>; children: ReactNode; className: string; confirm?: string }) {
   return (
     <form action={action}>
       <input type="hidden" name="id" value={id} />
-      <button type="submit" className={className}>{children}</button>
+      {confirm ? <ConfirmButton message={confirm} className={className}>{children}</ConfirmButton> : <button type="submit" className={className}>{children}</button>}
     </form>
   );
 }
@@ -116,7 +117,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
             <IdForm id={r.id} action={queueForTonightAction} className={menuItemClass}>Queue for tonight</IdForm>
           ) : null}
           {r.status === "QUEUED" ? <IdForm id={r.id} action={cancelApplicationAction} className={danger}>Cancel</IdForm> : null}
-          {at === "prepared" ? <IdForm id={r.id} action={discardPreparedAction} className={danger}>Discard</IdForm> : null}
+          {at === "prepared" ? <IdForm id={r.id} action={discardPreparedAction} className={danger} confirm="Discard this prepared application? The filled form is thrown away and this cannot be undone.">Discard</IdForm> : null}
         </RowMenu>
       </div>
       {submission && r.status === "FAILED" ? (

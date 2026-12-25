@@ -16,6 +16,8 @@ export function createReportBuffer(o: {
   attempt: number;
   log: Logger;
   keyring?: () => EeoKeyring | null;
+  /** The question bank: told what was seen on each write. Must not throw or be awaited. */
+  seen?: (entries: readonly FillReportEntry[]) => void;
 }) {
   const entries: FillReportEntry[] = [];
   /** What the user has typed into fields left to them, as of the latest read. */
@@ -73,6 +75,11 @@ export function createReportBuffer(o: {
     /** Writes everything so far (idempotent upsert). */
     async flush(): Promise<void> {
       if (entries.length === 0) return;
+      try {
+        o.seen?.(entries);
+      } catch (e) {
+        o.log.warn({ errName: errName(e) }, "could not note the questions");
+      }
       try {
         await saveRunReport(o.db, { userId: o.userId, applicationId: o.applicationId, attempt: o.attempt, entries }, readKeyring());
       } catch (e) {

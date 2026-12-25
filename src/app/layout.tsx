@@ -63,7 +63,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <div className="flex min-w-0 flex-1 flex-col">
           <Suspense>{children}</Suspense>
         </div>
-        <NotificationBell />
+        {/* Reads the path, so it needs a boundary on dynamic routes. */}
+        <Suspense fallback={null}>
+          <NotificationBell />
+        </Suspense>
         <RegisterServiceWorker />
       </body>
     </html>

@@ -4,7 +4,6 @@ import { useActionState, useState } from "react";
 import { saveFactsAction, type TailorActionState } from "@/app/resume-tailor/actions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { cardClass } from "@/components/ui/card";
 import { fieldClass as field } from "@/components/ui/field";
 import { hasNumber } from "@/domain/resume-numbers";
 import { suggestTechnologies } from "@/domain/resume-suggest";
@@ -147,8 +146,7 @@ export function FactsForm({ hasProfile, work, projects }: Props) {
   const rows = [...projects, ...Array.from({ length: extra }, (): Project => ({ name: "", technologies: [], bullets: [] }))];
 
   return (
-    <section id="facts" aria-labelledby="facts-title" className={`${cardClass} flex flex-col gap-4`}>
-      <h2 id="facts-title" className="text-lg font-semibold">Facts for tailored resumes</h2>
+    <div className="flex flex-col gap-4">
       <p className="text-sm">Tailored resumes can only use numbers and technologies that appear here or in your bullets, so they never invent anything.</p>
       {!hasProfile ? (
         <p className="text-sm text-muted">Save your profile first.</p>
@@ -177,6 +175,6 @@ export function FactsForm({ hasProfile, work, projects }: Props) {
           <Status state={facts} />
         </form>
       )}
-    </section>
+    </div>
   );
 }

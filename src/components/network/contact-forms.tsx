@@ -1,6 +1,7 @@
 "use client";
 
 import { buttonClass } from "@/components/ui/button";
+import { menuItemClass } from "@/components/ui/row-menu";
 import { fieldClass } from "@/components/ui/field";
 import { useActionState } from "react";
 import { deleteAllContactsAction, importContactsAction, saveContactAction, type NetworkActionState } from "@/app/network/actions";
@@ -88,7 +89,7 @@ export function DeleteAllForm() {
         if (!window.confirm("Delete every contact and referral draft? This cannot be undone.")) e.preventDefault();
       }}
     >
-      <button type="submit" className={buttonClass("danger", "self-start")}>Delete all contacts</button>
+      <button type="submit" className={`${menuItemClass} text-danger-ink`}>Delete all contacts</button>
     </form>
   );
 }
