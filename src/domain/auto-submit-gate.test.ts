@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoSubmitSettingsSchema, evaluateAutoSubmit, gateReasons, isBlockedCompany, onlyTheUserCanFix, type GateInput, type GatePage } from "./auto-submit-gate";
+import { autoSubmitSettingsSchema, evaluateAutoSubmit, gateReasons, isBlockedCompany, onlyTheUserCanFix, type GateInput, type GatePage, REASON_NOT_PROVEN } from "./auto-submit-gate";
 import { replayMayAutoSubmit } from "./prepared";
 import type { FillReportEntry } from "./fill-report";
 
@@ -15,7 +15,7 @@ const base: GateInput = {
   submittedToday: 0,
   humanTouched: false,
   alreadyPressed: false,
-  eeoConsented: false,
+  eeoConsented: false, proven: true,
 };
 const withEntries = (...more: FillReportEntry[]): Partial<GateInput> => ({ entries: [resume, ...more] });
 
@@ -57,7 +57,7 @@ describe("gate", () => {
       /AI-written.*Essay/,
     ],
     ["self-ID without consent", withEntries(entry({ label: "Gender", source: "eeo" })), /Self-ID/],
-    ["self-ID from the AI", { eeoConsented: true, ...withEntries(entry({ label: "Veteran status", outcome: "AI_FILLED", source: "ai", confidence: "high" })) }, /Self-ID/],
+    ["self-ID from the AI", { eeoConsented: true, proven: true, ...withEntries(entry({ label: "Veteran status", outcome: "AI_FILLED", source: "ai", confidence: "high" })) }, /Self-ID/],
     ["no resume", { entries: [entry({})] }, /resume upload/],
     ["resume only prefilled by the page", { entries: [entry({ label: "Resume", kind: "file", source: "page" })] }, /resume upload/],
   ])("refuses: %s", (_name, over, reason) => {
@@ -69,7 +69,7 @@ describe("gate", () => {
   it("allows high-confidence choices, permitted essays, consented self-ID and optional gaps", () => {
     const input = {
       ...base,
-      eeoConsented: true,
+      eeoConsented: true, proven: true,
       ...withEntries(
         entry({ label: "Level", outcome: "AI_FILLED", source: "ai", confidence: "high" }),
         entry({ label: "Essay", outcome: "AI_DRAFT", source: "ai" }),
@@ -118,7 +118,7 @@ describe("inferred answers", () => {
       settings: { enabled: true, dailyCap: 10, allowAiEssays: false, blockedCompanies: [] },
       entries, page: { requiredEmpty: [], captcha: false, login: false, validationErrors: [] },
       urls: ["https://boards.greenhouse.io/x/jobs/1"], company: "X", submittedToday: 0,
-      alreadyPressed: false, humanTouched: false, eeoConsented: false,
+      alreadyPressed: false, humanTouched: false, eeoConsented: false, proven: true,
     } as unknown as Parameters<typeof gateReasons>[0]);
     expect(reasons.some((r) => r.includes("Ever worked for Alphabet?") && r.includes("Willing to relocate?"))).toBe(true);
   });
@@ -131,7 +131,7 @@ describe("agreements that bind", () => {
       settings: { enabled: true, dailyCap: 10, allowAiEssays: true, blockedCompanies: [] },
       entries: [...entries, ...extra],
       page: { captcha: false, loginWall: false, validationErrors: false, fields: [], expectFields: false },
-      company: "Acme", urls: [], submittedToday: 0, humanTouched: false, alreadyPressed: false, eeoConsented: false,
+      company: "Acme", urls: [], submittedToday: 0, humanTouched: false, alreadyPressed: false, eeoConsented: false, proven: true,
     }).filter((r) => r !== "The resume upload wasn't confirmed");
 
   it("leaves a signature or an arbitration agreement for the user to submit", () => {
@@ -144,5 +144,13 @@ describe("agreements that bind", () => {
     expect(reasons([certify])).toEqual([]);
     expect(reasons([certify], [{ label: "Why us?", kind: "text", required: true, outcome: "AI_FILLED", source: "ai" }]).some((r) => r.startsWith("It certifies"))).toBe(true);
     expect(reasons([ack("I acknowledge the privacy notice")])).toEqual([]);
+  });
+});
+
+describe("proof", () => {
+  it("never submits a form without a full proof, and does not park on that alone", () => {
+    const reasons = gateReasons({ ...base, proven: false });
+    expect(reasons).toEqual([REASON_NOT_PROVEN]);
+    expect(onlyTheUserCanFix(reasons)).toBe(false);
   });
 });

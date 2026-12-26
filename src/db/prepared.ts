@@ -1,6 +1,7 @@
 /** Prepared applications (domain/prepared.ts). Every function but the retention one is scoped by `userId`. */
 import { and, asc, count, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { transitionApplication, type Db } from "@/db/application-transitions";
+import { listProofs, type StoredProof } from "@/db/form-proofs";
 import { listReportCounts } from "@/db/run-reports";
 import { applications, jobPostings, notifications, preparedApplications, userSettings } from "@/db/schema";
 import { type HumanReason } from "@/domain/application-transition";
@@ -117,6 +118,8 @@ export interface PreparedItem {
   postingClosed: boolean;
   /** Fields the run filled (run report counts); unknown when there is no report (they are deleted after 30 days). */
   filled?: number;
+  /** The current attempt's form check. Absent = not checked, so never "Ready". */
+  proof?: StoredProof | null;
 }
 
 const isPrepared = (userId: string) =>
@@ -149,6 +152,7 @@ export async function listPrepared(db: Db, userId: string, applicationId?: strin
     .where(and(isPrepared(userId), applicationId ? eq(applications.id, applicationId) : undefined))
     .orderBy(asc(applications.failedAt), asc(applications.id));
   const counts = await listReportCounts(db, userId, rows.map((r) => r.id));
+  const proofs = await listProofs(db, userId, rows.map((r) => r.id));
   return rows.map(({ failedAt, tailoredResumeId, needs, notes, humanTouched, saved, ...r }) => ({
     ...r,
     preparedAt: failedAt ?? new Date(0),
@@ -158,6 +162,7 @@ export async function listPrepared(db: Db, userId: string, applicationId?: strin
     tailored: tailoredResumeId !== null,
     saved: saved === true,
     ...filledCount(counts.get(r.id)),
+    proof: proofs.get(r.id) ?? null,
   }));
 }
 

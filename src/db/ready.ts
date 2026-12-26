@@ -2,6 +2,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { getFitProfile, getJobCriteria } from "@/db/jobs";
+import { getProof, type StoredProof } from "@/db/form-proofs";
 import { getRunReport, type RunReport } from "@/db/run-reports";
 import { getAutoSubmitAttempt } from "@/db/submissions";
 import { getLatestTailored, getTailoringState, getTailorSubject } from "@/db/tailored-resumes";
@@ -29,6 +30,8 @@ export interface SubmitState {
   note: SubmitNote | null;
   /** Why ApplyOS has no single Submit button to press, as last seen in this handoff. */
   noButton?: NoButtonWhy | null;
+  /** The current attempt's form check. Absent = not checked. */
+  proof?: StoredProof | null;
 }
 
 export async function getSubmitState(db: Db, userId: string, applicationId: string): Promise<SubmitState | null> {
@@ -67,7 +70,7 @@ export async function getSubmitState(db: Db, userId: string, applicationId: stri
     }
   }
   const pressed = (await getAutoSubmitAttempt(db, applicationId)) !== null;
-  return { ...app, canSubmit, pressed, note, noButton: button ?? null };
+  return { ...app, canSubmit, pressed, note, noButton: button ?? null, proof: await getProof(db, userId, applicationId) };
 }
 
 export interface ReadyView extends SubmitState {
@@ -131,7 +134,7 @@ export const noButtonMessage = (why: NoButtonWhy): string => `${NO_BUTTON_REASON
 export type SubmitOffer = { offer: true } | { offer: false; why: string };
 
 /** Whether "Submit" may be offered. The worker reads the form again before it presses anything. */
-export function submitOffer(s: Pick<SubmitState, "status" | "humanActionReason" | "canSubmit" | "pressed" | "noButton">, report: RunReport | null): SubmitOffer {
+export function submitOffer(s: Pick<SubmitState, "status" | "humanActionReason" | "canSubmit" | "pressed" | "noButton" | "proof">, report: RunReport | null): SubmitOffer {
   const no = (why: string): SubmitOffer => ({ offer: false, why });
   if (s.status !== "AWAITING_HUMAN" || s.humanActionReason !== "FINAL_REVIEW") return no("This application isn't waiting at the final review.");
   if (s.pressed) return no("Submit was already pressed once. Check your email before pressing it again.");
@@ -140,5 +143,6 @@ export function submitOffer(s: Pick<SubmitState, "status" | "humanActionReason" 
   const left = requiredLeft(report.view);
   if (left > 0) return no(`${left} required ${left === 1 ? "field is" : "fields are"} still empty.`);
   if (s.noButton) return no(noButtonMessage(s.noButton));
+  if (!s.proof?.proven) return no("The form hasn't been checked, so look it over and submit it in the live view.");
   return { offer: true };
 }

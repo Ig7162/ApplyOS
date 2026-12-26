@@ -20,7 +20,7 @@ export const FAILURE_CODES = [
 ] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
-export const PREPARED_MESSAGE = "Prepared — ready for you";
+export const PREPARED_MESSAGE = "Prepared — waiting for you";
 
 export const SUBMIT_UNKNOWN_MESSAGE = "ApplyOS may have submitted this — check your email before retrying.";
 

@@ -27,7 +27,7 @@ describe("a form with nothing filled is never called filled", () => {
   const parked = { reason: "FINAL_REVIEW" as const, needs: [], notes: [] };
   it("in the ending, the list line and the empty reason", () => {
     expect(preparedEnding({ ...parked, filled: 0 })).toMatchObject({ ending: "ANSWER", sentence: "Nothing on the form was filled." });
-    expect(preparedEnding({ ...parked, filled: 3 }).ending).toBe("READY");
+    expect(preparedEnding({ ...parked, filled: 3, proof: { proven: true } }).ending).toBe("READY");
     expect(endingOf({ status: "AWAITING_HUMAN", reason: "FINAL_REVIEW", filled: 0 })!.sentence).not.toMatch(/form is filled/);
     expect(emptyParkReason({ reason: "FINAL_REVIEW", filled: 0, needs: 0 })).toBe("Nothing was filled");
     const line = statusLine({ status: "FAILED", failureCode: "PREPARED", reason: null, parked: { reason: "FINAL_REVIEW", filled: 0, needs: 0 } });
@@ -35,7 +35,7 @@ describe("a form with nothing filled is never called filled", () => {
   });
 
   it("and is not counted among the filled forms", () => {
-    const item = (id: string, filled: number) => ({ id, company: "A", role: "B", preparedAt: new Date(), reason: "FINAL_REVIEW", filled });
+    const item = (id: string, filled: number) => ({ id, company: "A", role: "B", preparedAt: new Date(), reason: "FINAL_REVIEW", filled, proof: { proven: true } });
     expect(mergeBatch([], [item("empty", 0), item("full", 2)]).map((e) => e.id)).toEqual(["full"]);
   });
 });
@@ -44,7 +44,7 @@ describe("a parked row without a run report", () => {
   it("does not claim nothing was filled", () => {
     expect(emptyParkReason({ reason: "FINAL_REVIEW", needs: 0 })).toBeNull();
     expect(emptyParkReason({ reason: "FINAL_REVIEW", filled: 0, needs: 0 })).toBe("Nothing was filled");
-    expect(preparedEnding({ reason: "FINAL_REVIEW", needs: [], notes: [] }).ending).toBe("READY");
+    expect(preparedEnding({ reason: "FINAL_REVIEW", needs: [], notes: [], proof: { proven: true } }).ending).toBe("READY");
     expect(preparedEnding({ reason: "FINAL_REVIEW", needs: [], notes: [], filled: 0 }).ending).toBe("ANSWER");
   });
 });

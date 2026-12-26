@@ -80,6 +80,8 @@ export interface GateInput {
   preparedHold?: boolean;
   /** An automatically tailored resume with a style note or a repair, not yet approved by the user. */
   unreadResume?: boolean;
+  /** A current proof of the page with everything proven (domain/proof.ts). */
+  proven: boolean;
 }
 
 export type Verification = { status: "passed" } | { status: "failed"; labels: string[] } | { status: "unavailable" };
@@ -98,12 +100,14 @@ const REASON_READ_RESUME = "Read the tailored resume first";
 const REASON_UNREADABLE = "Couldn't re-read the form";
 const REASON_UNCHECKED = "Couldn't double-check the answers";
 
+export const REASON_NOT_PROVEN = "The filled form couldn't be double-checked";
+
 /**
  * Is every reason something only the user can deal with (a missing answer, an unsure one, a CAPTCHA, a limit)? Then an
  * absent user's form can be parked at once. False for our own trouble reading or checking, and after an earlier press.
  */
 export function onlyTheUserCanFix(reasons: readonly string[]): boolean {
-  const not = [REASON_ALREADY_PRESSED, REASON_HELPED, REASON_PREPARED_HOLD, REASON_UNREADABLE, REASON_UNCHECKED, "Automatic submission is off", "LinkedIn and Indeed"];
+  const not = [REASON_ALREADY_PRESSED, REASON_HELPED, REASON_PREPARED_HOLD, REASON_UNREADABLE, REASON_UNCHECKED, REASON_NOT_PROVEN, "Automatic submission is off", "LinkedIn and Indeed"];
   return reasons.length > 0 && !reasons.some((r) => not.some((n) => r.startsWith(n)));
 }
 
@@ -190,6 +194,7 @@ export function gateReasons(input: GateInput): string[] {
   if (input.preparedHold) reasons.push(REASON_PREPARED_HOLD);
   // The user's to clear, so it is not in onlyTheUserCanFix's list: the form can be parked.
   if (input.unreadResume) reasons.push(REASON_READ_RESUME);
+  if (!input.proven) reasons.push(REASON_NOT_PROVEN);
   if (input.urls.some(isForbiddenSite)) reasons.push("LinkedIn and Indeed are never submitted automatically");
   if (isBlockedCompany(settings.blockedCompanies, input.company, input.urls)) reasons.push("This company is on your blocked list");
   if (input.submittedToday >= settings.dailyCap) reasons.push(`Today's limit of ${settings.dailyCap} automatic submissions is reached`);

@@ -9,16 +9,18 @@ import { isSiteBlockedNotes } from "@/domain/block-page";
 import { ENDING_ORDER, ENDING_TITLES, preparedEnding } from "@/domain/ending";
 import { emptyParkReason } from "@/domain/stop-reason";
 import { formatWait } from "@/domain/wait-time";
+import { proofLine } from "@/domain/proof";
+import { formatCheckedAt } from "@/lib/proof-view";
 import { SummaryBox } from "./summary-box";
 
 const muted = "text-sm text-muted";
 
 /** The "Open & finish" button on its own, for the phone action bar on the live page. */
-export function OpenPreparedForm({ id, variant = "primary" }: { id: string; variant?: "primary" | "secondary" }) {
+export function OpenPreparedForm({ id, variant = "primary", label = "Open & finish" }: { id: string; variant?: "primary" | "secondary"; label?: string | undefined }) {
   return (
     <form action={openPreparedAction} className="flex">
       <input type="hidden" name="id" value={id} />
-      <Button type="submit" variant={variant} className="w-full">Open &amp; finish</Button>
+      <Button type="submit" variant={variant} className="w-full">{label}</Button>
     </form>
   );
 }
@@ -40,13 +42,13 @@ export function OpenPostingLink({ href, variant = "primary" }: { href: string; v
   return <a href={href} target="_blank" rel="noopener noreferrer" className={buttonClass(variant)}>Open the job posting</a>;
 }
 
-export function PreparedActions({ id, variant = "primary", postingUrl }: { id: string; variant?: "primary" | "secondary"; postingUrl?: string | undefined }) {
+export function PreparedActions({ id, variant = "primary", postingUrl, label = "Open & finish" }: { id: string; variant?: "primary" | "secondary"; postingUrl?: string | undefined; label?: string | undefined }) {
   return (
     <div className="flex items-center gap-3">
       {postingUrl ? <OpenPostingLink href={postingUrl} variant={variant} /> : null}
       <form action={openPreparedAction}>
         <input type="hidden" name="id" value={id} />
-        <Button type="submit" variant={postingUrl ? "secondary" : variant}>Open &amp; finish</Button>
+        <Button type="submit" variant={postingUrl ? "secondary" : variant}>{label}</Button>
       </form>
       <form action={discardPreparedAction}>
         <input type="hidden" name="id" value={id} />
@@ -72,6 +74,7 @@ export function PreparedDetails({ item, now }: { item: PreparedItem; now: Date }
     <div className="flex min-w-0 flex-col">
       <span className="text-sm font-medium">{preparedEnding(item).sentence} {preparedEnding(item).action === "Open it when you're ready" ? "Open it when you're ready." : ""}</span>
       <span className={muted}>{needsLine(item)}</span>
+      {item.reason === "FINAL_REVIEW" && item.proof ? <span className="text-xs text-muted">{proofLine(item.proof.result)} · {formatCheckedAt(item.proof.result.at, "UTC")} UTC</span> : null}
       {item.notes.map((note) => (
         <span key={note} className="text-xs text-muted">{note}</span>
       ))}
@@ -109,7 +112,7 @@ export function PreparedList({ items, now, prompts, defaultOpen }: {
               <PreparedDetails item={item} now={now} />
             </div>
             {item.needs.length > 0 ? <Link href={`/applications/${item.id}/ask`} className={buttonClass("secondary")}>Answer</Link> : null}
-            <PreparedActions id={item.id} variant="secondary" postingUrl={isSiteBlockedNotes(item.notes) ? item.jobUrl : undefined} />
+            <PreparedActions id={item.id} variant="secondary" label={preparedEnding(item).ending === "CHECK" ? "Open & check" : undefined} postingUrl={isSiteBlockedNotes(item.notes) ? item.jobUrl : undefined} />
             {prompts?.get(item.id) ? <div className="w-full">{prompts.get(item.id)}</div> : null}
           </li>
         ))}

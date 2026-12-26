@@ -1,3 +1,4 @@
+import { fakeProof } from "@/test/proof";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -111,7 +112,7 @@ const filler: FormFiller = {
   async *run(c): AsyncGenerator<StepResult> {
     c.report?.(reportEntry({ label: "Resume", kind: "file", required: true, outcome: "FILLED", source: "profile" }));
     yield {
-      kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmed, detail: "Review it.",
+      kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", proof: fakeProof(), isResolved: confirmed, detail: "Review it.",
       submit: { ats: "greenhouse", recheck: async () => [{ label: "Resume", kind: "file", required: true, filled: true, eeo: false }] },
     };
     yield { kind: "SUBMITTED" };

@@ -196,7 +196,7 @@ export function AskFlow({ applicationId, company, role, questions, state, reason
     setResuming(true);
     setSaid(null);
     const r = await sendRunSignalAction(applicationId, "RESUME").catch(() => ({ ok: false as const, error: "Couldn't reach ApplyOS. Try again." }));
-    if (r.ok) setSaid("Carrying on. You'll be told when it's ready to submit.");
+    if (r.ok) setSaid("Carrying on. You'll be told when it's filled.");
     else {
       setResuming(false);
       setSaid(("error" in r && r.error) || "Couldn't do that. Try again.");
@@ -341,7 +341,7 @@ export function AskFlow({ applicationId, company, role, questions, state, reason
       [title, line] = [`${left} left to answer`, "You skipped some. They're still waiting."];
       action = <button type="button" className={big("primary", "w-full")} onClick={() => go(startIndex(shown.map((x) => ({ ...x, status: statusOf(x) }))))}>Go back to them</button>;
     } else if (state === "prepared" && returns && total > 0) {
-      [title, line] = [ANSWERED, "It fills the form again and carries on. You'll be told when it needs you or is ready."];
+      [title, line] = [ANSWERED, "It fills the form again and carries on. You'll be told when it needs you or is filled."];
     } else if (state === "prepared") {
       line = "Open it to refill the form with your answers, then finish and submit.";
       action = finish;

@@ -1,3 +1,4 @@
+import { readFieldValues } from "../recheck";
 import { fieldShowsValue, resolveOwnMenu } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { inspectWorkdaySession } from "../workday-auth";
@@ -263,6 +264,15 @@ export function createFakeSite(sites: Record<string, FakeSite>, options: { redir
     evaluate: (async (fn: unknown, arg: unknown) => {
       if (fn === scanPage) return scan();
       if (fn === inspectWorkdaySession) return site().signedIn ?? false;
+      if (fn === readFieldValues) {
+        return (arg as { selectors: string[] }).selectors.map((selector) => {
+          const field = find(selector)?.field;
+          if (!field) return [];
+          if (field.kind === "file") return [files.get(field.id)?.name ?? ""].filter(Boolean);
+          const held = valueOf(field);
+          return held === "" ? [] : field.kind === "checkboxes" ? held.split("|") : [held];
+        });
+      }
       if (fn === inspectTarget) return inspect((arg as { selector: string }).selector);
       if (fn === resolveOwnMenu) {
         const field = find((arg as { inputSelector: string }).inputSelector)?.field;

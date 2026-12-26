@@ -37,7 +37,7 @@ describe("disability form signature", () => {
     const reasons = gateReasons({
       settings: { enabled: true, dailyCap: 10, allowAiEssays: true, blockedCompanies: [] },
       entries, page: { captcha: false, loginWall: false, validationErrors: false, fields: [], expectFields: false },
-      company: "Acme", urls: ["https://jobs.lever.co/acme/1"], submittedToday: 0, alreadyPressed: false, humanTouched: false, eeoConsented: true,
+      company: "Acme", urls: ["https://jobs.lever.co/acme/1"], submittedToday: 0, alreadyPressed: false, humanTouched: false, eeoConsented: true, proven: true,
     });
     expect(reasons).toContain("Your typed signature is on this form, so submitting it is yours");
   });

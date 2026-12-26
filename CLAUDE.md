@@ -454,6 +454,16 @@ A run never waits on an absent user: it saves its place, closes, and the next jo
 
 `domain/ending.ts` derives one of four for Review, Applications, the live and question pages; statuses and failure codes are unchanged, old rows need no migration: **Ready to submit**, **Needs an answer**, **Needs you to sign in or pass a check**, **Can't be done here** (blocked, closed, already maybe submitted, failed), each with one sentence and one action.
 
+## Proof before Ready
+
+A form is "Ready to submit" only with a proof of THIS attempt in which everything is proven (`domain/proof.ts` `isProven`). No proof = "Filled, not checked yet" / "Open & check". Migration 0035 (`form_proofs`).
+
+- Check (`worker/automation/proof.ts`, all four fillers, before a FINAL_REVIEW handoff): a fresh read-only enumeration, twice about 1 s apart, plus the generic scan: every required field holds a real answer, ApplyOS's own answers still hold, no validation message, no dialog, no Next (greyed counts), a send control or review page. 5 s bound; failed = "Couldn't double-check this form". One refill of ApplyOS's answers through the guarded actor, else one UNKNOWN_FIELD naming the fields. After the user had the keyboard only presence and errors count. Agent loop pages are counted as Next leaves them.
+- Stored: counts and scrubbed labels only; owner-scoped (`db/form-proofs.ts`); read only for the current attempt; dropped when the form changes. New code that changes a form must reprove or delete it.
+- Pictures (`proof-picture.ts`): personal data like question crops (`proofs/...`, same sweep, never logged or sent to AI, absent in demo mode). EEO areas are painted on the image; none with a password, code, ID-number, birth-date or CAPTCHA showing. A failed picture never affects the proof.
+- Submit tap and auto-submit require a current full proof (fail closed). Never write "Ready" on a screen, push or ending without one. Any new filler must call `proveBeforeReady`. Log `proof.check` (counts).
+- Limits: unread custom widgets = not proven; pages the user advanced themselves are not counted; the stub filler has no proof; not run on live sites.
+
 ## Inline fixes
 
 "Needs you" items are answered in the Review panel instead of in the browser.

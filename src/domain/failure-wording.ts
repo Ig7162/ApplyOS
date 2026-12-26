@@ -12,7 +12,7 @@ const WORDING: Readonly<Record<FailureCode, string>> = {
   AUTOMATION_ERROR: "Automation hit an error",
   NETWORK_ERROR: "Couldn't reach the job site",
   SUBMIT_UNKNOWN: "May have been submitted",
-  PREPARED: "Prepared — ready for you",
+  PREPARED: "Prepared — waiting for you",
   POSTING_CLOSED: "The job posting closed before it ran",
 };
 

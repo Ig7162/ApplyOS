@@ -27,8 +27,16 @@ const RUN_SNAPSHOT_KEY_RE = /^runs\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-\d\.jp
 /** A picture of one field left to the user (domain/question-crops.ts). */
 const CROP_KEY_RE = /^crops\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-[0-9a-f]{16}\.jpg$/;
 
+/** A picture of a whole filled form, taken with its proof (domain/proof.ts). */
+const PROOF_KEY_RE = /^proofs\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-[0-5]\.jpg$/;
+export const MAX_PROOF_PICTURES = 6;
+
+export function newProofKey(userId: string, applicationId: string, attempt: number, n: number): string {
+  return `proofs/${userId}/${applicationId}/${attempt}-${n}.jpg`;
+}
+
 export const isValidStorageKey = (key: string): boolean =>
-  isValidResumeKey(key) || SUBMISSION_KEY_RE.test(key) || RUN_SNAPSHOT_KEY_RE.test(key) || CROP_KEY_RE.test(key);
+  isValidResumeKey(key) || SUBMISSION_KEY_RE.test(key) || RUN_SNAPSHOT_KEY_RE.test(key) || CROP_KEY_RE.test(key) || PROOF_KEY_RE.test(key);
 
 /** Derived from the report label, so the page finds a field's picture without a table. */
 export function newCropKey(userId: string, applicationId: string, attempt: number, label: string): string {
@@ -80,17 +88,19 @@ export class LocalDiskStorage implements ObjectStorage {
     await rm(this.resolve(key), { force: true });
   }
 
-  /** Every stored field picture with when it was written: the retention sweep has no table to go by. */
+  /** Every stored field or whole-form picture with when it was written: the retention sweep has no table to go by. */
   async listCrops(): Promise<{ key: string; modifiedAt: Date }[]> {
     const under = (dir: string) => readdir(path.resolve(this.root, dir)).catch(() => []);
     const found: { key: string; modifiedAt: Date }[] = [];
-    for (const user of await under("crops")) {
-      for (const app of await under(`crops/${user}`)) {
-        for (const file of await under(`crops/${user}/${app}`)) {
-          const key = `crops/${user}/${app}/${file}`;
-          if (!CROP_KEY_RE.test(key)) continue;
-          const info = await stat(this.resolve(key)).catch(() => null);
-          if (info) found.push({ key, modifiedAt: info.mtime });
+    for (const [dir, pattern] of [["crops", CROP_KEY_RE], ["proofs", PROOF_KEY_RE]] as const) {
+      for (const user of await under(dir)) {
+        for (const app of await under(`${dir}/${user}`)) {
+          for (const file of await under(`${dir}/${user}/${app}`)) {
+            const key = `${dir}/${user}/${app}/${file}`;
+            if (!pattern.test(key)) continue;
+            const info = await stat(this.resolve(key)).catch(() => null);
+            if (info) found.push({ key, modifiedAt: info.mtime });
+          }
         }
       }
     }

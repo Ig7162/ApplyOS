@@ -1,10 +1,12 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { saveProof } from "@/db/form-proofs";
 import { saveRunReport } from "@/db/run-reports";
 import { applicationEvents, applications, submissions } from "@/db/schema";
 import { reportEntry } from "@/domain/fill-report";
 import { parseEeoKey } from "@/lib/eeo-crypto";
 import { createTestDb, seedApplication } from "@/test/pglite";
+import { fakeProofResult } from "@/test/proof";
 import { submitNowAction, submitProgressAction } from "./actions";
 
 const keyring = { current: parseEeoKey("c".repeat(64)), previous: [] };
@@ -29,7 +31,7 @@ beforeEach(() => {
   state.sent = [];
 });
 
-async function seed(opts: { reason?: "FINAL_REVIEW" | "CAPTCHA"; canSubmit?: boolean; left?: boolean; status?: "RUNNING" } = {}) {
+async function seed(opts: { reason?: "FINAL_REVIEW" | "CAPTCHA"; canSubmit?: boolean; left?: boolean; status?: "RUNNING"; unchecked?: boolean } = {}) {
   const s = await seedApplication(t.db);
   await t.db
     .update(applications)
@@ -43,6 +45,7 @@ async function seed(opts: { reason?: "FINAL_REVIEW" | "CAPTCHA"; canSubmit?: boo
     userId: s.user.id, applicationId: s.app.id, attempt: 0,
     entries: [reportEntry({ label: "Why us?", kind: "text", required: true, outcome: opts.left ? "NEEDS_YOU" : "FILLED", source: opts.left ? "none" : "you" })],
   }, keyring);
+  if (!opts.unchecked) await saveProof(t.db, { userId: s.user.id, applicationId: s.app.id, attempt: 0, result: fakeProofResult() });
   state.userId = s.user.id;
   return s;
 }
@@ -54,6 +57,12 @@ describe("submitNowAction", () => {
     expect(r).toMatchObject({ ok: true });
     expect(state.sent).toMatchObject([{ kind: "SUBMIT_NOW", actor: "USER", userId: s.user.id, attempt: 0 }]);
     expect(await submitProgressAction(s.app.id, r.ok ? r.at : "")).toMatchObject({ status: "AWAITING_HUMAN", result: null });
+  });
+
+  it("refuses a form that was never checked", async () => {
+    const s = await seed({ unchecked: true });
+    expect(await submitNowAction(s.app.id)).toMatchObject({ ok: false, error: expect.stringMatching(/hasn't been checked/) });
+    expect(state.sent).toEqual([]);
   });
 
   it("refuses another user's application", async () => {

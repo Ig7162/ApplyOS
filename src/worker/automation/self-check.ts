@@ -3,48 +3,15 @@
  * one. A field that lost it is written once more through the same guarded path; one that still does not hold it goes to
  * the user (NOT_STUCK). Reading only, apart from that one rewrite. Never logs a value.
  */
-import { sameValue } from "@/domain/field-format";
-import { normalizeOptionText } from "@/domain/form-field-mapping";
+import { holds, type Shown, type Written } from "@/domain/held-answer";
+import { fieldKeys } from "@/domain/proof";
+import type { Answer } from "./proof";
 import { ActionError } from "./greenhouse/actions";
 import { withValues, type LocatedField } from "./recheck";
 import type { Eyes, Looked } from "./eyes/eyes";
 import type { AutomationLog, PageLike } from "./types";
 
-export interface Written {
-  key: string;
-  kind: string;
-  /** What was written. Absent = only "is there something" can be checked (suggestions, ranked picks, files). */
-  expected?: readonly string[] | undefined;
-  /** The options offered when it was written. */
-  options?: readonly string[] | undefined;
-}
-
-export interface Shown {
-  filled: boolean;
-  value?: string | readonly string[] | undefined;
-  options?: readonly string[] | undefined;
-}
-
-const TEXT_KINDS: ReadonlySet<string> = new Set(["text", "textarea", "email", "tel", "url"]);
-const CHOICE_KINDS: ReadonlySet<string> = new Set(["select", "radio", "yesno", "checkboxes"]);
-
-export function holds(w: Written, now: Shown): boolean {
-  if (!now.filled) return false;
-  if (!w.expected || w.expected.length === 0) return true;
-  const held = now.value === undefined ? [] : typeof now.value === "string" ? [now.value] : [...now.value];
-  if (TEXT_KINDS.has(w.kind)) {
-    const [wanted] = w.expected;
-    return held.length !== 1 || wanted === undefined || sameValue(wanted, held[0] ?? "");
-  }
-  if (!CHOICE_KINDS.has(w.kind)) return true;
-  const offeredThen = new Set((w.options ?? []).map(normalizeOptionText));
-  const offeredNow = new Set((now.options ?? w.options ?? []).map(normalizeOptionText));
-  const wanted = w.expected.map(normalizeOptionText).filter((v) => offeredThen.has(v));
-  if (wanted.some((v) => !offeredNow.has(v))) return false;
-  // A value that reads like none of the options cannot be judged (the page words its answer its own way).
-  const chosen = held.map(normalizeOptionText).filter((v) => offeredNow.has(v));
-  return chosen.length === 0 || wanted.every((v) => chosen.includes(v));
-}
+export { holds, type Shown, type Written };
 
 /** The strings of a written answer; undefined when it cannot be compared. */
 export const expectedOf = (value: unknown): string[] | undefined =>
@@ -111,15 +78,24 @@ export interface Redo {
  */
 export async function finalCheck(
   redo: ReadonlyMap<string, Redo>,
-  opts: { page: PageLike; read(): Promise<ReadonlyArray<LocatedField & { key: string }>>; signal: AbortSignal; log: AutomationLog; eyes?: Eyes | undefined },
+  opts: {
+    page: PageLike;
+    read(): Promise<ReadonlyArray<LocatedField & { key: string }>>;
+    signal: AbortSignal;
+    log: AutomationLog;
+    eyes?: Eyes | undefined;
+    /** Receives what was written, for the proof check before the handoff (proof.ts). */
+    keep?(answers: Answer[]): void;
+  },
 ): Promise<string[]> {
   if (redo.size === 0) return [];
   let fields: ReadonlyArray<LocatedField & { key: string }> = [];
+  let last = new Map<string, Shown>();
   const read = async (): Promise<Map<string, Shown>> => {
     fields = await opts.read();
     // Values that cannot be read leave the presence check, which the enumeration already gave.
     const values = await withValues(opts.page, fields).catch(() => []);
-    return new Map(fields.map((f, i) => [f.key, { filled: f.filled, value: expectedOf(values[i]?.value), options: f.options }]));
+    return (last = new Map(fields.map((f, i) => [f.key, { filled: f.filled, value: expectedOf(values[i]?.value), options: f.options }])));
   };
   const first = await read();
   const written: Written[] = fields.flatMap((f) => {
@@ -147,5 +123,21 @@ export async function finalCheck(
     opts.signal,
   );
   opts.log("agent.selfcheck", { checked: result.checked, refilled: result.refilled, reformatted: 0 });
+  if (opts.keep) {
+    const places = fieldKeys(fields);
+    opts.keep(
+      fields.flatMap((f, i) => {
+        const item = redo.get(f.key);
+        if (!item) return [];
+        const nth = Number(places[i]?.split("|")[0] ?? 0);
+        const value = last.get(f.key)?.value;
+        return [{
+          label: f.label, nth, kind: f.kind, expected: item.expected, options: written.find((w) => w.key === f.key)?.options,
+          seen: value === undefined ? undefined : typeof value === "string" ? [value] : value,
+          write: () => item.write(),
+        }];
+      }),
+    );
+  }
   return result.lost;
 }

@@ -1,6 +1,7 @@
 /** Owner-scoped reads for the review queue (/review) and its nav badge. */
 import { and, asc, count, eq, gte, inArray } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
+import { listProofs, type StoredProof } from "@/db/form-proofs";
 import { listReportCounts } from "@/db/run-reports";
 import { applications, tailoredResumes } from "@/db/schema";
 import type { ReportCounts } from "@/domain/fill-report";
@@ -13,6 +14,8 @@ export interface ReviewItem {
   reason: HumanReason | null;
   waitingSince: Date | null;
   counts: ReportCounts | null;
+  /** The current attempt's form check. Absent = not checked. */
+  proof?: StoredProof | null;
 }
 
 export interface QueueItem {
@@ -47,11 +50,12 @@ export async function getReviewQueue(db: Db, userId: string): Promise<ReviewQueu
     .filter((r) => r.status === "AWAITING_HUMAN")
     .sort((a, b) => (a.waitingSince?.getTime() ?? 0) - (b.waitingSince?.getTime() ?? 0));
   const counts = await listReportCounts(db, userId, waiting.map((r) => r.id));
+  const proofs = await listProofs(db, userId, waiting.map((r) => r.id));
   const plain = (status: "RUNNING" | "QUEUED") =>
     rows.filter((r) => r.status === status).map(({ id, company, role }) => ({ id, company, role }));
 
   return {
-    awaiting: waiting.map(({ id, company, role, reason, waitingSince }) => ({ id, company, role, reason, waitingSince, counts: counts.get(id) ?? null })),
+    awaiting: waiting.map(({ id, company, role, reason, waitingSince }) => ({ id, company, role, reason, waitingSince, counts: counts.get(id) ?? null, proof: proofs.get(id) ?? null })),
     running: plain("RUNNING"),
     queued: plain("QUEUED"),
   };

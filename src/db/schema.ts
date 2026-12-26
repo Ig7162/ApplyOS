@@ -21,6 +21,7 @@ import type { FormCopyField } from "../domain/form-copy";
 import type { WaitingFor } from "../domain/auto-return";
 import type { OutcomeStage } from "../domain/outcomes";
 import type { OvernightSource } from "../domain/overnight";
+import type { ProofResult } from "../domain/proof";
 import type { SkillPlanStatus, StoredPlan } from "../domain/skill-plan";
 import { WORKDAY_ACCOUNT_STATUSES } from "../domain/workday-account";
 import {
@@ -375,6 +376,29 @@ export const runReports = pgTable(
     index("run_reports_created_idx").on(t.createdAt),
   ],
 );
+
+/* -------------------------------------------------------------------------- */
+/* form_proofs                                                                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * "Proof before Ready" (domain/proof.ts): the last check of a filled form. Counts and scrubbed labels only, never a
+ * value. One row per application; it counts only while `attempt` is the application's current one.
+ */
+export const formProofs = pgTable("form_proofs", {
+  applicationId: uuid("application_id")
+    .primaryKey()
+    .references(() => applications.id, { onDelete: "cascade" }),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  attempt: integer("attempt").notNull(),
+  proven: boolean("proven").notNull(),
+  result: jsonb("result").$type<ProofResult>().notNull(),
+  /** How many pictures of the form are stored for this proof (lib/storage.ts). */
+  pictures: integer("pictures").notNull().default(0),
+  createdAt: createdAt(),
+});
 
 /* -------------------------------------------------------------------------- */
 /* learned_answers                                                            */

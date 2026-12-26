@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isAllowedPushEndpoint, pushSubscriptionSchema } from "./push-subscription";
-import { isAppPath, jobAlertMessage, needsYouMessage, preparedMessage, readyMessage, submittedMessage, testMessage } from "./push-messages";
+import { isAppPath, jobAlertMessage, needsYouMessage, preparedMessage, readyMessage, submittedMessage, testMessage, uncheckedMessage } from "./push-messages";
 
 const keys = { p256dh: "B".repeat(87), auth: "a".repeat(22) };
 
@@ -57,8 +57,8 @@ describe("push messages", () => {
   it("words the alerts and keeps names short and on one line", () => {
     expect(needsYouMessage(app)).toEqual({ title: "Acme needs you", body: "Engineer", url: `/applications/${app.applicationId}/live` });
     expect(submittedMessage(app).title).toBe("Submitted to Acme");
-    expect(preparedMessage(1).body).toBe("1 application ready for you");
-    expect(preparedMessage(2)).toMatchObject({ body: "2 applications ready for you", url: "/review" });
+    expect(preparedMessage(1).body).toBe("1 application waiting for you");
+    expect(preparedMessage(2)).toMatchObject({ body: "2 applications waiting for you", url: "/review" });
     const long = needsYouMessage({ ...app, company: `A\n${"c".repeat(200)}` });
     expect(long.title).not.toContain("\n");
     expect(long.title.length).toBeLessThan(100);
@@ -75,5 +75,13 @@ describe("readyMessage", () => {
     expect(readyMessage(ref, false)).toEqual({ title: "Acme is ready — tap to review", body: "Engineer", url: "/applications/a1/ready" });
     expect(readyMessage(ref, true)).toEqual({ ...readyMessage(ref, false), urgent: true });
     expect(isAppPath(readyMessage(ref, true).url)).toBe(true);
+  });
+});
+
+describe("uncheckedMessage", () => {
+  it("never says ready", () => {
+    const m = uncheckedMessage({ applicationId: "a1", company: "Acme", role: "Engineer" });
+    expect(`${m.title} ${m.body}`).not.toMatch(/ready/i);
+    expect(m.url).toBe("/applications/a1/ready");
   });
 });

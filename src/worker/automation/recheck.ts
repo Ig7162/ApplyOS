@@ -31,6 +31,13 @@ export function readFieldValues(arg: { selectors: string[] }): string[][] {
       const box = el.closest('[data-automation-id^="formField"]') ?? prompt;
       return Array.from(box.querySelectorAll('[data-automation-id="selectedItem"]')).map((p) => text(p.querySelector('[data-automation-id="promptOption"]') ?? p));
     }
+    // A button or ARIA radio standing for one choice of a group: what is chosen is said by the group.
+    if (el.matches('[role="radio"]') || (el instanceof HTMLButtonElement && (el.hasAttribute("aria-pressed") || /^(yes|no)$/i.test(text(el))))) {
+      const holder = el.closest('[role="radiogroup"]') ?? el.parentElement ?? el;
+      const on = (c: Element) =>
+        ["aria-checked", "aria-pressed", "aria-selected", "data-selected"].some((n) => c.getAttribute(n) === "true") || /(^|[\s_-])(selected|active|checked)([\s_-]|$)/i.test(c.getAttribute("class") || "");
+      return Array.from(holder.querySelectorAll('button, [role="radio"]')).filter(on).map((c) => text(c) || c.getAttribute("aria-label") || "");
+    }
     if (el instanceof HTMLSelectElement) {
       return el.value === "" ? [] : Array.from(el.selectedOptions).map((o) => text(o));
     }

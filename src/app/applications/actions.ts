@@ -72,7 +72,7 @@ export async function addApplicationAction(_prev: QueueFormState, formData: Form
       }
       await enqueue(result.id, result.attemptCount);
       revalidatePath("/applications");
-      return { ok: true, message: fastLane ? "On it. You'll get a notification when it's ready." : "Queued." };
+      return { ok: true, message: fastLane ? "On it. You'll get a notification when it's filled." : "Queued." };
   }
 }
 

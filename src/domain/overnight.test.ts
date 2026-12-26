@@ -58,8 +58,8 @@ describe("overnight settings", () => {
     const counts = { filled: 5, submitted: 2, needsYou: 3, prepared: 1, failed: 4 };
     expect(summaryText(counts)).toBe("Overnight: 5 filled, 2 submitted, 3 need you (1 prepared)");
     expect(overnightMessage({ ...counts, prepared: 0 })).toEqual({ title: "ApplyOS", body: summaryText({ ...counts, prepared: 0 }), url: "/review" });
-    expect(overnightMessage({ ...counts, prepared: 3 })).toEqual({ title: "ApplyOS", body: "3 applications ready to review", url: "/review/batch" });
-    expect(overnightMessage({ ...counts, prepared: 1 }).body).toBe("1 application ready to review");
+    expect(overnightMessage({ ...counts, prepared: 3 })).toEqual({ title: "ApplyOS", body: "3 applications to review", url: "/review/batch" });
+    expect(overnightMessage({ ...counts, prepared: 1 }).body).toBe("1 application to review");
   });
 });
 

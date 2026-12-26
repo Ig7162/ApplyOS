@@ -3,7 +3,8 @@ import { statusLine, stopAction, stopReason } from "./stop-reason";
 
 describe("stopReason", () => {
   it.each([
-    [{ reason: "FINAL_REVIEW" }, "Ready to submit"],
+    [{ reason: "FINAL_REVIEW" }, "Filled, not checked yet"],
+    [{ reason: "FINAL_REVIEW", proven: true }, "Ready to submit"],
     [{ reason: "CAPTCHA" }, "CAPTCHA"],
     [{ reason: "LOGIN_REQUIRED" }, "Sign-in needed"],
     [{ reason: "WORKDAY_ACCOUNT" }, "Workday account needed"],

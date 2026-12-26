@@ -184,5 +184,5 @@ export function replayMayAutoSubmit(input: { humanTouched: boolean; answers: rea
 }
 
 export function preparedTitle(count: number): string {
-  return count === 1 ? "1 application is ready for you" : `${count} applications are ready for you`;
+  return count === 1 ? "1 application is waiting for you" : `${count} applications are waiting for you`;
 }

@@ -42,7 +42,9 @@ export interface ApplicationRowProps {
   /** Recorded outcome, already masked for demo mode. */
   outcome: string | null;
   /** The parked row of a prepared application. */
-  parked?: Pick<PreparedItem, "reason" | "needs" | "notes"> | undefined;
+  parked?: Pick<PreparedItem, "reason" | "needs" | "notes" | "proof"> | undefined;
+  /** A waiting final review: the filled form passed the proof check. */
+  proven?: boolean | undefined;
   /** Something the posting asks for that the user said they do not have. */
   warning?: string | undefined;
   /** A queued application's "Form read" line. */
@@ -59,7 +61,7 @@ function IdForm({ id, action, children, className, confirm }: { id: string; acti
 }
 
 /** One application: who, where it stands, at most two tags, one action, and the rest behind a menu. */
-export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine }: ApplicationRowProps) {
+export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proven }: ApplicationRowProps) {
   const at = pipelineStage(r);
   const live = `/applications/${r.id}/live` as const;
   const status = statusLine({
@@ -70,6 +72,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
     parked: parked ? { reason: parked.reason, filled: report ? report.filled + report.ai : undefined, needs: parked.needs.length, notes: parked.notes } : undefined,
     tonight: r.overnightHold,
     autoReturn: r.autoReturn,
+    proven: proven ?? parked?.proof?.proven,
     submittedOn: submission?.submittedAt?.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
   });
   const ats = URL.canParse(r.jobUrl) ? ATS_NAME[detectAts(new URL(r.jobUrl)) ?? ""] : undefined;

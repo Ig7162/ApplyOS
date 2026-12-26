@@ -1,3 +1,4 @@
+import { fakeProof } from "@/test/proof";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -81,7 +82,7 @@ function form(typed: Record<string, string> = {}) {
         ...(hit ? { outcome: "FILLED" as const, source: "past_answer" as const, value: hit.value } : { outcome: "NEEDS_YOU" as const, source: "none" as const }),
       }));
       yield {
-        kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: async () => false,
+        kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", proof: fakeProof(), isResolved: async () => false,
         submit: { ats: "greenhouse", recheck: async () => fields() },
       };
     },

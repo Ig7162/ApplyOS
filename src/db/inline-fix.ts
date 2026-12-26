@@ -2,6 +2,7 @@
 import { and, eq, max } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { saveConsentGrant } from "@/db/consent-grants";
+import { deleteProof } from "@/db/form-proofs";
 import { getRunReport, saveRunReport } from "@/db/run-reports";
 import { insertRunSteps } from "@/db/run-timeline";
 import { applications, preparedApplications, runSteps } from "@/db/schema";
@@ -68,6 +69,8 @@ export async function savePreparedFix(
     });
     const next = entries.map((e) => (e === entry ? saved : e));
     await saveRunReport(tx, { userId, applicationId, attempt: app.attempt, entries: next }, keyring);
+    // The form as it was checked is not the form that will be filled now.
+    await deleteProof(tx, userId, applicationId);
     const [last] = await tx
       .select({ seq: max(runSteps.seq) })
       .from(runSteps)
@@ -114,6 +117,7 @@ export async function savePreparedConsent(
       label: consent.wording, kind: entry.kind, required: entry.required, outcome: entry.outcome, source: entry.source, fix: { state: "SAVED", at: input.at },
     });
     await saveRunReport(tx, { userId, applicationId, attempt: app.attempt, entries: entries.map((e) => (e === entry ? marked : e)) }, keyring);
+    await deleteProof(tx, userId, applicationId);
     return { ok: true, label: entry.label, kind: entry.kind, values: [], options: undefined };
   });
 }

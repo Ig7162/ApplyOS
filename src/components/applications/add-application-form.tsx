@@ -66,7 +66,7 @@ export function AddApplicationForm({ initialUrl = "", initialCompany = "", initi
       </div>
       <label className="flex min-h-11 items-center gap-3 text-[0.8125rem]">
         <input type="checkbox" checked={doItNow} onChange={(e) => setDoItNow(e.target.checked)} className="h-5 w-5" />
-        <span>Do it now <span className="text-muted">(goes first, and tells you when it&apos;s ready)</span></span>
+        <span>Do it now <span className="text-muted">(goes first, and tells you when it&apos;s filled)</span></span>
       </label>
       {site ? (
         <BridgeFlow key={url} formId={formId} site={site} hints={hints} doItNow={doItNow} />

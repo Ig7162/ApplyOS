@@ -4,7 +4,7 @@ import type { Bitmap } from "@/domain/visual-check";
 
 const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
-export function decodePng(file: Buffer): Bitmap {
+export function decodePng(file: Buffer, maxPixels = 8_000_000): Bitmap {
   if (!file.subarray(0, 8).equals(SIGNATURE)) throw new Error("not a PNG");
   let width = 0;
   let height = 0;
@@ -18,7 +18,7 @@ export function decodePng(file: Buffer): Bitmap {
       width = body.readUInt32BE(0);
       height = body.readUInt32BE(4);
       const colour = body[9];
-      if (body[8] !== 8 || (colour !== 2 && colour !== 6) || body[12] !== 0 || width * height > 8_000_000) throw new Error("unsupported PNG");
+      if (body[8] !== 8 || (colour !== 2 && colour !== 6) || body[12] !== 0 || width * height > maxPixels) throw new Error("unsupported PNG");
       channels = colour === 6 ? 4 : 3;
     } else if (type === "IDAT") data.push(body);
     at += 12 + length;

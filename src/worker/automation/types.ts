@@ -1,3 +1,4 @@
+import type { StepProof, UserEdits } from "./proof";
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import type { EeoAnswers } from "@/domain/eeo-mapping";
 import type { FieldFocusOutcome } from "@/domain/field-focus";
@@ -43,7 +44,7 @@ export interface PageLike {
   locator(selector: string): LocatorLike;
   waitForLoadState(state?: "load" | "domcontentloaded" | "networkidle"): Promise<void>;
   /** Evidence for automatic submission. Optional: without it nothing is submitted automatically. */
-  screenshot?(options: { type: "jpeg"; quality: number; fullPage: boolean; clip?: { x: number; y: number; width: number; height: number } }): Promise<Buffer>;
+  screenshot?(options: { type: "jpeg" | "png"; quality?: number; fullPage: boolean; scale?: "css"; caret?: "initial"; clip?: { x: number; y: number; width: number; height: number } }): Promise<Buffer>;
   /** Runs `fn(arg)` inside the page. `fn` must be self-contained and `arg`/result plain serializable data. */
   evaluate<A, R>(fn: (arg: A) => R, arg: A): Promise<R>;
 }
@@ -71,6 +72,8 @@ export type StepResult =
       focusField?: (label: string) => Promise<FieldFocusOutcome>;
       /** FINAL_REVIEW only: what automatic submission needs (auto-submit.ts). Absent = only the human can submit. */
       submit?: SubmitTarget;
+      /** FINAL_REVIEW only: the proof check (proof.ts). Absent = not checked, so never "Ready". */
+      proof?: StepProof;
       /** WORKDAY_ACCOUNT only: the tenant the card is about, and where the user's answer goes. */
       workday?: { tenantHost: string; choose(choice: WorkdayChoice): void };
       /**
@@ -165,6 +168,10 @@ export interface FailedField {
 }
 
 export interface FillerContext {
+  /** What the user has changed since the run wrote it, so the proof check never argues with or overwrites them. */
+  userEdits?: (() => UserEdits) | undefined;
+  /** A picture of the page as it is, self-ID covered (proof-picture.ts). Personal data; null when not allowed. */
+  proofShot?: ((page: PageLike, cover: readonly string[]) => Promise<Buffer | null>) | undefined;
   /** New tabs and popups (tabs.ts). Absent = window.open is followed in the same tab. */
   tabs?: import("./tabs").Tabs;
   page: PageLike;

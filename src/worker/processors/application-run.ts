@@ -51,7 +51,7 @@ import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, ty
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { getAppliedCompanyKeys, getJobOrigin, getJobOutsideUS } from "@/db/screening-facts";
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
-import { finishWorkdayMessage, needsYouMessage, preparedMessage, readyMessage, submittedMessage, type PushMessage } from "@/domain/push-messages";
+import { finishWorkdayMessage, needsYouMessage, preparedMessage, readyMessage, submittedMessage, uncheckedMessage, type PushMessage } from "@/domain/push-messages";
 import type { SendPush } from "@/lib/push";
 import type { AiRuntime } from "../ai/session";
 import type { RunTailoring } from "./resume-tailor";
@@ -67,6 +67,10 @@ import { tallyEntries } from "@/domain/run-timeline";
 import { swapResume } from "./resume-swap";
 import { fillFieldForUser } from "./field-fix";
 import { captureQuestionCrops } from "./question-crops";
+import { captureProofPicture } from "../automation/proof-picture";
+import { deleteProof, saveProof } from "@/db/form-proofs";
+import { isProven, proofDetail, uncheckedProof, UNCHECKED_DETAIL, type ProofResult } from "@/domain/proof";
+import { MAX_PROOF_PICTURES, newProofKey } from "@/lib/storage";
 import { answerableHere } from "@/domain/ask-flow";
 import { focusFieldForUser } from "./field-focus";
 import { setCoverLetterForUser } from "./cover-letter-set";
@@ -426,6 +430,40 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   let changedBefore = false;
   /** The latest look at the form, for naming what is still empty. */
   let lastFields: readonly RecheckField[] = [];
+  // Proof before Ready (domain/proof.ts). The stored proof is of the form as it was when checked: a change after it
+  // removes it at once, and it is taken again.
+  let proofNow: ProofResult | null = null;
+  let proofStale = false;
+  let reprove: ((page: PageLike) => Promise<void>) | null = null;
+  const fixedValues = new Map<string, readonly string[]>();
+  const dropProof = async (): Promise<void> => {
+    proofNow = null;
+    await deleteProof(d.db, app.userId, id).catch(() => log.warn("could not remove the old form check"));
+  };
+  /** Saves a check and, for a proven form, the pictures of it. A failed picture never affects the proof. */
+  const recordProof = async (result: ProofResult, pictures: () => Promise<Buffer[]>): Promise<void> => {
+    proofNow = result;
+    proofStale = false;
+    let stored = 0;
+    if (d.storage) {
+      try {
+        for (let n = 0; n < MAX_PROOF_PICTURES; n++) await d.storage.delete(newProofKey(app.userId, id, attempt, n));
+        for (const image of isProven(result) ? (await pictures()).slice(-MAX_PROOF_PICTURES) : []) {
+          await d.storage.put(newProofKey(app.userId, id, attempt, stored), image);
+          stored += 1;
+        }
+      } catch (e) {
+        log.debug({ errName: e instanceof Error ? e.name : "unknown" }, "form picture skipped");
+      }
+    }
+    try {
+      await saveProof(d.db, { userId: app.userId, applicationId: id, attempt, result, pictures: stored });
+    } catch (e) {
+      // Without a stored proof the form is never called ready.
+      proofNow = null;
+      log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not save the form check");
+    }
+  };
   const seeForm = (fields: readonly RecheckField[]) => {
     lastFields = fields;
     capture.observe(fields);
@@ -433,6 +471,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     if (formSeen !== undefined && now !== formSeen) {
       activeAt = Date.now();
       formChanged = true;
+      proofStale = true;
     }
     formSeen = now;
   };
@@ -451,6 +490,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           .then(seeForm)
           .catch((e: unknown) => log.debug({ errName: e instanceof Error ? e.name : "unknown" }, "form recheck skipped"));
       }
+      // Changed since it was checked: checked again while the page is there, else no longer called checked.
+      if (proofStale) await (page && reprove ? reprove(page) : dropProof());
       const entries = report.entries();
       parkedForReview = reason === "FINAL_REVIEW" && neededLabels(entries).length === 0;
       const saved = await savePrepared(
@@ -609,6 +650,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         .then(async (fields) => {
           if (ac.signal.aborted) return;
           seeForm(fields);
+          if (proofStale && reprove) {
+            await dropProof();
+            await reprove(page);
+          }
           if (report.recheck(fields)) await report.flush();
           if (formChanged && waitingFor) await keepAnswers(waitingFor);
         })
@@ -1035,6 +1080,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     steps = d.filler.run({
       ...(boardHint ? { boardHint } : {}),
       page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
+      userEdits: () => ({ formTouched: hadControl, values: fixedValues }),
+      ...(d.storage ? { proofShot: captureProofPicture } : {}),
       ...(snapshot ? { snapshot } : {}),
       report: (entry) => {
         const origin = entry.source === "past_answer" ? replayed.get(entry.label) : undefined;
@@ -1086,14 +1133,40 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       // NEEDS_HUMAN: stop all input, only observe.
       clock.pause();
 
-      // The page to review, with automatic submission on: the gate decides between one Submit press and the handoff.
       let detail = step.detail;
+      // The page to review: what the filler's second look found is stored before anything can call it ready.
+      reprove = null;
+      if (step.reason === "FINAL_REVIEW") {
+        const check = step.proof;
+        const take = async (result: ProofResult, cover: readonly string[], at: PageLike) => {
+          await recordProof(result, async () => {
+            const last = await captureProofPicture(at, cover);
+            return last ? [...(check?.pictures ?? []), last] : [];
+          });
+        };
+        await untilAborted(take(check?.result ?? uncheckedProof(d.now?.() ?? new Date()), check?.cover ?? [], page), ac.signal);
+        if (check) {
+          reprove = async (at) => {
+            if ((await d.redis.get(controlInputKey(id)).catch(() => "unknown")) !== null) hadControl = true;
+            const next = await check.again(at);
+            await take(next.result, next.cover, at);
+          };
+        }
+        const short = proofNow ? proofDetail(proofNow) : UNCHECKED_DETAIL;
+        if (short) detail = [short, step.detail].filter(Boolean).join(" ").slice(0, 1500);
+      } else {
+        await dropProof();
+      }
+      const checkedDetail = detail;
+
+      // With automatic submission on, the gate decides between one Submit press and the handoff.
       if (autoSubmitOn && d.storage && step.reason === "FINAL_REVIEW" && step.submit && !autoTried && !d.drain?.draining()) {
         autoTried = true;
         const auto = await untilAborted(
           autoSubmit({
             db: d.db, storage: d.storage, userId: app.userId, applicationId: id, attempt, company: app.company, jobUrl: app.jobUrl,
             page, target: step.submit, isConfirmed: step.isResolved, entries: report.entries(), ai, eeoConsented: eeoRead.eeo !== null,
+            proven: isProven(proofNow),
             humanTouched: everAwaited, signal: ac.signal, log: autoLog,
             ...(prior && !prior.autoEligible ? { preparedHold: true } : {}),
             ...(resumeUnread ? { unreadResume: true } : {}),
@@ -1108,7 +1181,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           break;
         }
         if (auto.kind === "HANDOFF") {
-          detail = [auto.message, step.detail].filter(Boolean).join(" ").slice(0, 1500);
+          detail = [auto.message, checkedDetail].filter(Boolean).join(" ").slice(0, 1500);
           gateNotes = auto.reasons;
           // Only the user can finish this and nobody is here: park it now rather than hold a runner. Not for a run the
           // user opened themselves, and not without a key (the filled form would simply be lost).
@@ -1204,7 +1277,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       everAwaited = true;
       const tellUser = async () => {
         told = true;
-        if (step.reason === "FINAL_REVIEW" && app.autoReturn) {
+        if (step.reason === "FINAL_REVIEW" && app.autoReturn && isProven(proofNow)) {
           // One "Ready to submit" per application, however often it comes back.
           const first = await d.db
             .update(applications)
@@ -1215,7 +1288,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           if (first.length === 0) return;
         }
         notify(
-          step.reason === "FINAL_REVIEW" ? readyMessage(pushRef, app.fastLane)
+          step.reason === "FINAL_REVIEW" ? (isProven(proofNow) ? readyMessage(pushRef, app.fastLane) : uncheckedMessage(pushRef))
           : isWorkdayFinishDetail(step.detail) ? finishWorkdayMessage(pushRef)
           : needsYouMessage(pushRef, step.reason === "UNKNOWN_FIELD" && answerableHere(report.entries())),
         );
@@ -1238,6 +1311,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         userActed = true;
         await report.learn();
         await keepAnswers(step.reason);
+        if (reprove) await untilAborted(reprove(page), ac.signal);
         const empty = d.filler.recheck && lastFields.length > 0
           ? [...new Set(lastFields.filter((f) => f.required && !f.filled).map((f) => reportLabelKey(f.label)))]
           : neededLabels(report.entries());
@@ -1271,6 +1345,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           tailoredOnForm = tailoredResumeId;
           timeline.step("RESUME_UPLOADED", { label: "Resume" });
         }
+        if (reprove) await untilAborted(reprove(page), ac.signal);
       };
       // The user approved a cover letter while we wait (cover-letter-set.ts).
       const onSetCoverLetter = async (request: Extract<RunSignal, { kind: "SET_COVER_LETTER" }>) => {
@@ -1282,7 +1357,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           }),
           ac.signal,
         );
-        if (result === "SET") formChanged = true;
+        if (result === "SET") {
+          formChanged = true;
+          if (reprove) await untilAborted(reprove(page), ac.signal);
+        }
       };
       // Inline fixes: the user answered one field in the review panel (field-fix.ts).
       const onFillField = async (request: Extract<RunSignal, { kind: "FILL_FIELD" }>) => {
@@ -1294,8 +1372,12 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           }),
           ac.signal,
         );
-        if (result === "FILLED") formChanged = true;
-        if (result === "FILLED") await checkpoint();
+        if (result === "FILLED") {
+          formChanged = true;
+          fixedValues.set(reportLabelKey(request.label), request.values);
+          if (reprove) await untilAborted(reprove(page), ac.signal);
+          await checkpoint();
+        }
         // An answer can switch a greyed-out button on: look again.
         if (result === "FILLED" && noButton && submitAts) {
           const now = await untilAborted(checkSubmitButton({ page, ats: submitAts, signal: ac.signal, log: autoLog }), ac.signal);
@@ -1335,7 +1417,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
                   submit: async () => {
                     // Fold in what the form holds now before judging what is left.
                     await rechecks.now();
+                    // And look over the whole form once more: a press needs a current, full proof.
+                    if (reprove) await reprove(page);
                     return userSubmit({
+                      proven: isProven(proofNow),
                       db: d.db, storage, userId: app.userId, applicationId: id, attempt, company: app.company, jobUrl: app.jobUrl,
                       page, target, isConfirmed: step.isResolved, entries: report.entries(), signal: ac.signal, log: autoLog,
                       onPressed: () => { pressedSubmit = true; userActed = true; },
@@ -1492,6 +1577,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
       timeline.step("RESUMED", { counts: tallyEntries(report.entries()), acted: !byMail });
 
+      // What the user typed just before resuming counts as theirs from here on.
+      if ((await d.redis.get(controlInputKey(id)).catch(() => "unknown")) !== null) hadControl = true;
+      // Automation carries on: what was checked is about to change.
+      reprove = null;
+      await dropProof();
       await transitionApplication(d.db, {
         id, from: "AWAITING_HUMAN", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish,
         metadata: { resumedBy: res },
@@ -1651,7 +1741,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       });
       // Waited on: say this one is ready, and open it. Others get the count. A restart sends one push per user instead.
       // Told at the handoff already: parking it is not news.
-      if (!drainParked && !told && app.fastLane && parkedForReview) notify(readyMessage(pushRef, true));
+      if (!drainParked && !told && app.fastLane && parkedForReview) notify(isProven(proofNow) ? readyMessage(pushRef, true) : uncheckedMessage(pushRef));
       else if (!drainParked && !told && ready > 0) notify(preparedMessage(ready));
       if (recorded) await absorbAnswers();
     }

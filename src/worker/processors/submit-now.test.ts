@@ -1,4 +1,5 @@
 /** "One link, done" through the run processor: the ready push, SUBMIT_NOW and the fast lane (PGlite, real Redis). */
+import { fakeProof } from "@/test/proof";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +10,8 @@ import { Redis } from "ioredis";
 import pino from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { retryApplication, SubmitUnknownError } from "@/db/applications";
+import { getOwnedLiveSummary } from "@/db/application-queries";
+import { getProof } from "@/db/form-proofs";
 import { getSubmitState } from "@/db/ready";
 import { applicationEvents, applications, submissions, users } from "@/db/schema";
 import { countAutoSubmitsToday } from "@/db/submissions";
@@ -72,6 +75,8 @@ interface Form {
   captcha?: boolean;
   emptyRequired?: boolean;
   submittable?: boolean;
+  /** The form check found a required field empty, or never ran. */
+  proof?: "unproven" | "none";
 }
 
 function fakeRun(form: Form) {
@@ -101,7 +106,7 @@ function fakeRun(form: Form) {
     async *run(c): AsyncGenerator<StepResult> {
       c.report?.(reportEntry({ label: "Resume", kind: "file", required: true, outcome: "FILLED", source: "profile" }));
       yield {
-        kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: async (p) => p.url().endsWith("/confirmation"),
+        kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", ...(form.proof === "none" ? {} : { proof: fakeProof(() => form.proof !== "unproven") }), isResolved: async (p) => p.url().endsWith("/confirmation"),
         ...(form.submittable === false ? {} : {
           submit: {
             ats: "greenhouse" as const,
@@ -154,6 +159,29 @@ describe("the ready push", () => {
       { title: "Acme is ready — tap to review", body: "Engineer", url: `/applications/${r.app.id}/ready`, ...extra },
     ]);
     expect(await r.state()).toMatchObject({ canSubmit: true, pressed: false, note: null });
+    await r.done;
+  });
+});
+
+describe("without a proof of the filled form", () => {
+  it.each(["unproven", "none"] as const)("%s: never called ready, and Submit is refused", async (proof) => {
+    const r = await start({ proof });
+    const sent = JSON.stringify(r.push.mock.calls);
+    expect(sent).toContain("filled, not checked yet");
+    expect(sent.replace(/\/ready"/g, "")).not.toMatch(/ready/i);
+    expect((await getProof(db, r.user.id, r.app.id))?.proven).toBe(false);
+    expect((await getOwnedLiveSummary(db, r.user.id, r.app.id))?.humanActionDetail).toMatch(proof === "none" ? /Couldn't double-check this form/ : /Resume/);
+    await r.tap();
+    await waitFor(async () => (await r.state())?.note != null);
+    expect((await r.state())?.note).toMatchObject({ result: "BLOCKED" });
+    await r.done;
+    expect(r.page.url()).not.toContain("confirmation");
+    expect(await rows()).toEqual([]);
+  });
+
+  it("a proven form is stored for this attempt", async () => {
+    const r = await start();
+    expect(await getProof(db, r.user.id, r.app.id)).toMatchObject({ proven: true, attempt: 0 });
     await r.done;
   });
 });

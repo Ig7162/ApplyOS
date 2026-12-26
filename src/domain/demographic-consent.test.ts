@@ -83,7 +83,7 @@ describe("demographic-data consent", () => {
       submittedToday: 0,
       humanTouched: false,
       alreadyPressed: false,
-      eeoConsented: false,
+      eeoConsented: false, proven: true,
     };
     expect(evaluateAutoSubmit(input, { status: "passed" })).toEqual({ ok: true });
   });

@@ -23,6 +23,7 @@ import { LeverActor } from "./lever/actions";
 import { enumerateLeverFields, leverFieldsSchema, LEVER_FORM_SELECTOR, type LeverField } from "./lever/enumerate";
 import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
+import { proofLabel, proveBeforeReady, valuedRead, type Answer, type ProofSource } from "./proof";
 import { finalCheck, type Redo } from "./self-check";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
@@ -292,7 +293,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot: keepStructure, eyes, timeZone }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot: keepStructure, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
@@ -658,12 +659,14 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         const expected = plan.kind === "TEXT" || plan.kind === "SELECT" ? [plan.value] : undefined;
         redo.set(field.selector, { expected, write: () => apply(field, plan) });
       }
+      let written: Answer[] = [];
       const unstuck = await finalCheck(redo, {
+        keep: (answers) => void (written = answers),
         page,
         signal,
         log,
         eyes,
-        read: async () => (await readLeverFields(page, false)).map((r) => ({ ...r, key: r.selector, eeoSection: isEeoName(r.name) })),
+        read: async () => (await readLeverFields(page, false)).map((r) => ({ ...r, label: FIXED_LABELS[r.name] ?? r.label, key: r.selector, eeoSection: isEeoName(r.name) })),
       });
       for (const selector of unstuck) {
         const field = fields.find((f) => f.selector === selector);
@@ -775,14 +778,22 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
 
       // ---- final review: a human presses Submit (and solves hCaptcha). We only watch for the thanks page. ----
       // No cap here: each turn takes a tap of the user's, and the wait clocks bound it. A finished form is never failed.
+      const source: ProofSource = {
+        read: async (p) => valuedRead(p, (await readLeverFields(p, false)).map((f) => ({ ...f, label: FIXED_LABELS[f.name] ?? f.label, eeoSection: isEeoName(f.name) }))),
+        answers: () => written,
+      };
+      const asked = new Set(fields.flatMap((f) => (needHuman.has(f.selector) ? [proofLabel(FIXED_LABELS[f.name] ?? f.label)] : [])));
       for (;;) {
         signal.throwIfAborted();
         if (await leverConfirmationShown(page)) {
           yield { kind: "SUBMITTED" };
           return;
         }
+        const proof = yield* proveBeforeReady({ page, source, signal, log, sleep, edits: userEdits, report, asked });
+        // The user was asked about a field and may have sent it themselves meanwhile: look again from the top.
+        if (proof.askedUser) continue;
         yield {
-          kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: leverConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}),
+          kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", proof, isResolved: leverConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}),
           submit: {
             ats: "lever",
             recheck: async (p) =>

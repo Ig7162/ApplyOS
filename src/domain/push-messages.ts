@@ -31,7 +31,7 @@ export interface ApplicationRef {
 }
 
 export function preparedMessage(count: number): PushMessage {
-  const what = count === 1 ? "1 application ready for you" : `${count} applications ready for you`;
+  const what = count === 1 ? "1 application waiting for you" : `${count} applications waiting for you`;
   return { title: "ApplyOS", body: what, url: "/review" };
 }
 
@@ -85,7 +85,12 @@ export function finishWorkdayMessage(app: ApplicationRef): PushMessage {
 
 const readyPath = (applicationId: string) => `/applications/${encodeURIComponent(applicationId)}/ready`;
 
-/** The form is filled and waits for one tap. `urgent` only for a run the user marked "Do it now". */
+/** Filled, but the proof check (domain/proof.ts) could not prove it: never called ready. */
+export function uncheckedMessage(app: ApplicationRef): PushMessage {
+  return { title: `${clip(app.company)}: filled, not checked yet`, body: clip(app.role), url: readyPath(app.applicationId) };
+}
+
+/** The form is filled and waits for one tap; only sent with a full proof. `urgent` only for a run the user marked "Do it now". */
 export function readyMessage(app: ApplicationRef, urgent: boolean): PushMessage {
   return { title: `${clip(app.company)} is ready — tap to review`, body: clip(app.role), url: readyPath(app.applicationId), ...(urgent ? { urgent: true } : {}) };
 }
@@ -121,7 +126,7 @@ export function testMessage(): PushMessage {
 export function overnightMessage(counts: NightCounts): PushMessage {
   const ready = counts.prepared;
   if (ready > 0) {
-    return { title: "ApplyOS", body: `${ready} application${ready === 1 ? "" : "s"} ready to review`, url: "/review/batch" };
+    return { title: "ApplyOS", body: `${ready} application${ready === 1 ? "" : "s"} to review`, url: "/review/batch" };
   }
   return { title: "ApplyOS", body: summaryText(counts), url: "/review" };
 }

@@ -44,6 +44,8 @@ import { installNameShim } from "./greenhouse-filler";
 import { readJobDescription } from "./job-description";
 import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
+import { checkForm, proofLabel, proveBeforeReady, valuedRead, type Answer, type ProofRead, type ProofSource } from "./proof";
+import { fieldKeys, type PageProof } from "@/domain/proof";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import { expectedOf, selfCheck, type Shown, type Written } from "./self-check";
 import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike, StepResult } from "./types";
@@ -162,7 +164,7 @@ function accountMessage(url: string): string {
 }
 
 /** A control that could send what is on screen. Wider than isSubmitControl: it only decides whether to say "ready". */
-function canSend(c: PageControl, s: PageScan): boolean {
+export function canSend(c: PageControl, s: PageScan): boolean {
   if (c.region === "cookie") return false;
   const text = c.text.trim();
   if (isSubmitControl(c) || /submit|^(send|done)$/i.test(text)) return true;
@@ -528,6 +530,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let revisiting = false;
       let askedAtEnd = false;
       const reportedLabels = new Set<string>();
+      // Proof before Ready (proof.ts): each form page as it was checked when Next took us past it.
+      const committed = new Map<number, { proof: PageProof; shot: Buffer | null }>();
+      const formPages = new Set<number>();
+      const pageAnswers = new Map<number, Map<string, Answer>>();
+      const asked = new Set<string>();
       const openLabels = new Set<string>();
       /** Cover letter fields already answered (page id + field key), so a page read twice is not written twice. */
       const coverDone = new Map<string, CoverOutcome>();
@@ -898,6 +905,26 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       signal.throwIfAborted();
       await open(jobUrl);
       await capture();
+
+      const proofRead = async (p: PageLike): Promise<ProofRead[]> => {
+        const sc = await scan(p, false);
+        const moot = (f: GenericField) => mootFollowUp(f.label, profile.answers) || dayMayBeBlank(f) || (f.kind === "file" && isParserUpload(f) && !isResumeField(f, sc.fields));
+        const read = await valuedRead(p, sc.fields);
+        return read.map((v, i) => {
+          const f = sc.fields[i];
+          return f ? { ...v, required: v.required && !moot(f), invalid: f.invalid === true || Boolean(f.error) } : v;
+        });
+      };
+      const source: ProofSource = {
+        read: proofRead,
+        answers: () => [...(pageAnswers.get(memory.number)?.values() ?? [])],
+        earlier: () => ({
+          pages: [...committed].filter(([number]) => number !== memory.number).map(([, c]) => c.proof),
+          missing: [...formPages].some((number) => number !== memory.number && !committed.has(number)),
+        }),
+        page: () => memory.number || 1,
+      };
+      const proofDeps = { signal, log, sleep, edits: ctx.userEdits };
 
       walk: for (;;) {
       while (n < maxSteps) {
@@ -2020,12 +2047,14 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           const now = onPage.reformatted.has(label) ? onPage.wrote.get(label) : undefined;
           return now === undefined ? w : { ...w, expected: [now] };
         });
+        let lastRead: { field: GenericField; value: string | readonly string[] | undefined }[] = [];
         const checked = await selfCheck(
           checks,
           {
             read: async () => {
               const fields = (await scan(page, false)).fields;
               const values = await withValues(page, fields);
+              lastRead = fields.map((field, i) => ({ field, value: values[i]?.value }));
               return new Map(fields.map((f, i): [string, Shown] => [keyOf(f), { filled: f.filled, value: values[i]?.value, options: f.options }]));
             },
             refill: async (key) => {
@@ -2058,6 +2087,25 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           // The report below says FAILED, which replaces an AI answer reported as it went in.
         }
         if (checked.checked > 0 || reformatted > 0) log("agent.selfcheck", { checked: checked.checked, refilled: checked.refilled, reformatted });
+        // What was written here, for the proof check: looked for again by label, not by the element written to.
+        if (s.fields.length > 0 && !s.password) formPages.add(onPage.number);
+        const places = fieldKeys(lastRead.map((r) => r.field));
+        for (const [i, { field, value }] of lastRead.entries()) {
+          const check = checks.find((c) => c.key === keyOf(field));
+          if (!check) continue;
+          const answers = pageAnswers.get(onPage.number) ?? new Map<string, Answer>();
+          pageAnswers.set(onPage.number, answers);
+          answers.set(places[i] ?? "", {
+            label: field.label, nth: Number(places[i]?.split("|")[0] ?? 0), kind: check.kind, options: check.options,
+            // Stars and sliders say their value in no comparable way: presence only.
+            ...(field.widget === "rating" || field.widget === "range" ? {} : { expected: check.expected, seen: value === undefined ? undefined : typeof value === "string" ? [value] : value }),
+            write: async () => {
+              const entry = done.get(check.key);
+              const result = results.get(check.key);
+              if (page.url() === here && entry && result) await apply(entry.field, result);
+            },
+          });
+        }
         // ---- vision help: only what the normal ways could not fill; the answer is still the rules' ----
         if (ctx.eyes?.canHelp) {
           const help = async (f: GenericField, result: MappingResult, source: Done["source"]) => {
@@ -2244,6 +2292,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           onPage.askedHuman = true;
           step(pageState, actions, "none", "handoff");
           const entries = [...deferred].sort(([x], [y]) => x - y);
+          for (const f of needHuman.values()) asked.add(proofLabel(f.label));
           const total = entries.reduce((sum, [, d]) => sum + d.labels.length, 0);
           const earlier = entries.reduce((sum, [page, d]) => sum + (page === onPage.number ? 0 : d.labels.length), 0);
           const later = (await ctx.upcoming?.())?.filter((label) => !seenLabels.has(label)).length ?? 0;
@@ -2283,6 +2332,18 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         // Not pressed, it is treated as a page that stayed: the errors, the one question, then the end.
         const spent = earlierPress !== undefined && (earlierPress.n >= 2 || filledNames.every((name) => earlierPress.filled.has(name)));
         if (!spent) presses.set(signature, { n: (earlierPress?.n ?? 0) + 1, filled: new Set([...(earlierPress?.filled ?? []), ...filledNames]) });
+        // This page's own check, as it is left behind; it counts only if Next gets us past it.
+        let leaving: { proof: PageProof; shot: Buffer | null } | null = null;
+        if (!spent && formPages.has(onPage.number)) {
+          // Messages from a refused earlier try are moot if Next accepts the page now.
+          const accepted = async (p: PageLike) => (await proofRead(p)).map((f) => ({ ...f, invalid: false }));
+          const checkedPage = await checkForm(page, { ...source, read: accepted, earlier: undefined, accepted: true }, proofDeps, true);
+          const [proof] = checkedPage.result.pages.filter((x) => x.page === onPage.number);
+          if (proof && !checkedPage.result.problems.includes("UNCHECKED")) {
+            const shot = committed.size < 5 ? ((await ctx.proofShot?.(page, checkedPage.cover)) ?? null) : null;
+            leaving = { proof, shot };
+          }
+        }
         const pressed = spent ? false : next.href ? (await open(next.href), true) : await press(next);
         let after = await scan(page, false);
         for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && pressed && !movedOn(before, after, page.url()) && after.errors.length === 0; i++) {
@@ -2300,6 +2361,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (!spent && movedOn(before, after, page.url())) {
           step(pageState, actions, "next", "moved");
           nextFailed = false;
+          if (leaving) committed.set(onPage.number, leaving);
           if (left.length > 0) {
             const count = [...deferred.values()].reduce((sum, d) => sum + d.labels.length, 0);
             log("agent.deferred", { count });
@@ -2378,6 +2440,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const earlierCount = earlier.reduce((sum, [, d]) => sum + d.labels.length, 0);
       if (!askedAtEnd && (earlier.length > 0 || (here.length > 0 && unfinished && !cappedOut))) {
         askedAtEnd = true;
+        for (const f of last.fields) if (waiting.includes(keyOf(f))) asked.add(proofLabel(f.label));
         const total = here.length + earlierCount;
         const needed =
           earlierCount > 0
@@ -2457,10 +2520,16 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           yield { ...human("UNKNOWN_FIELD", why, ready), code };
           continue;
         }
+        // A field left empty on an earlier page was already put to the user (or cannot be reached from here).
+        for (const c of committed.values()) for (const u of c.proof.unproven) asked.add(u.label);
+        const pictures = [...committed].sort(([x], [y]) => x - y).flatMap(([number, c]) => (number !== memory.number && c.shot ? [c.shot] : []));
+        const proof = yield* proveBeforeReady({ page, source, ...proofDeps, report: ctx.report, asked, pictures });
+        // The user was asked about a field: the page is looked at afresh.
+        if (proof.askedUser) continue;
         // A field the site is complaining about is never "all filled".
         const named = siteErrors(end.fields);
         yield {
-          kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmationShown,
+          kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", proof, isResolved: confirmationShown,
           detail: named ? `${named} Fix it before you submit. ${detail === MSG.done || detail.startsWith(MSG.done) ? detail.slice(MSG.done.length).trim() : detail}`.trim().slice(0, 1500) : detail,
           ...(atReview && !unfinished && filledAny && !named ? { submit: { ats: "generic" as const, recheck: async (p: PageLike) => withValues(p, (await scan(p, false)).fields) } } : {}),
         };

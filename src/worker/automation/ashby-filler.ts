@@ -40,6 +40,7 @@ import { ASHBY_DESCRIPTION, visitForDescription } from "./job-description";
 import { challengeShowing, installNameShim, loginWall } from "./greenhouse-filler";
 import { gotoWithRetry } from "./navigation";
 import { withValues } from "./recheck";
+import { proofLabel, proveBeforeReady, valuedRead, type Answer, type ProofSource } from "./proof";
 import { finalCheck, type Redo } from "./self-check";
 import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
@@ -311,7 +312,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, snapshot, eyes, timeZone }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, snapshot, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
@@ -669,7 +670,8 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
           plan.do === "text" ? [plan.value] : plan.do === "yesno" ? [plan.yes ? "Yes" : "No"] : plan.do === "check" ? plan.indexes.map((i) => field.options?.[i] ?? "") : undefined;
         redo.set(field.id, { expected, write: () => apply(field, plan) });
       }
-      const unstuck = await finalCheck(redo, { page, signal, log, eyes, read: async () => [...(await readNow()).values()].map((r) => ({ ...r, key: r.id })) });
+      let written: Answer[] = [];
+      const unstuck = await finalCheck(redo, { keep: (answers) => void (written = answers), page, signal, log, eyes, read: async () => [...(await readNow()).values()].map((r) => ({ ...r, key: r.id })) });
       for (const id of unstuck) {
         const field = fields.find((f) => f.id === id);
         if (field) degrade(field, new ActionError("NOT_STUCK"));
@@ -789,14 +791,22 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
 
       // ---- final review: a human presses Submit. We only watch for the success state. ----
       // No cap here: each turn takes a tap of the user's, and the wait clocks bound it. A finished form is never failed.
+      const source: ProofSource = {
+        read: async (p) => valuedRead(p, await readAshbyFields(p, false)),
+        answers: () => written,
+      };
+      const asked = new Set([...latest.values()].flatMap((f) => (needHuman.has(f.id) ? [proofLabel(f.label)] : [])));
       for (;;) {
         signal.throwIfAborted();
         if (await ashbyConfirmationShown(page)) {
           yield { kind: "SUBMITTED" };
           return;
         }
+        const proof = yield* proveBeforeReady({ page, source, signal, log, sleep, edits: userEdits, report, asked });
+        // The user was asked about a field and may have sent it themselves meanwhile: look again from the top.
+        if (proof.askedUser) continue;
         yield {
-          kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: ashbyConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}),
+          kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", proof, isResolved: ashbyConfirmationShown, ...(aiDetail ? { detail: aiDetail } : {}),
           submit: { ats: "ashby", recheck: async (p) => withValues(p, await readAshbyFields(p, false)) },
         };
       }

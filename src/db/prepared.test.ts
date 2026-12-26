@@ -106,7 +106,7 @@ describe("the alert", () => {
     await announcePrepared(db, p.userId);
     await announcePrepared(db, p.userId);
     const feed = await listNotifications(db, p.userId);
-    expect(feed).toMatchObject({ unread: 1, items: [{ kind: "prepared", title: "1 application is ready for you", url: "/review" }] });
+    expect(feed).toMatchObject({ unread: 1, items: [{ kind: "prepared", title: "1 application is waiting for you", url: "/review" }] });
     await saveFeedSettings(db, p.userId, { emailAlerts: true, autoQueue: false });
     expect(await claimDigest(db, p.userId, new Date())).toBeNull();
     await discardPrepared(db, p.userId, p.id);

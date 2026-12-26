@@ -12,6 +12,7 @@ import { HandoffGroupsSection } from "@/components/review/handoff-groups-section
 import { db } from "@/db";
 import { getBatch } from "@/db/batch-review";
 import { loadDemo } from "@/db/demo-mode";
+import { loadProofViews } from "@/lib/proof-load";
 import { reportKeyring } from "@/lib/report-keyring";
 import { verifySession } from "@/lib/session";
 
@@ -23,7 +24,9 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
   const asked = (await searchParams).sort;
   const batch = await getBatch(db, userId, reportKeyring(), now, asked === "morning" || asked === "oldest" ? asked : undefined);
   const { total, sort } = batch;
-  const cards = (await loadDemo(db, userId)).mask(batch.cards);
+  const demo = await loadDemo(db, userId);
+  const cards = demo.mask(batch.cards);
+  const proofs = demo.mask(await loadProofViews(db, userId, cards.map((c) => c.id), { demo: demo.on }));
 
   return (
     <main className={`${pageClass} !max-w-3xl`}>
@@ -33,7 +36,7 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
         {total > cards.length ? <p className="text-xs text-muted">{cards.length} of {total} are loaded.</p> : null}
         <BatchDeck
           key={sort}
-          cards={cards.map((c) => ({ id: c.id, kind: c.kind, name: `${c.role} at ${c.company}`, body: <BatchCardBody card={c} now={now} /> }))}
+          cards={cards.map((c) => ({ id: c.id, kind: c.kind, name: `${c.role} at ${c.company}`, body: <BatchCardBody card={c} now={now} proof={proofs.get(c.id)} /> }))}
         />
       </LinkTabs>
       <HandoffGroupsSection userId={userId} />

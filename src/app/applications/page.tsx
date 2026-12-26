@@ -17,6 +17,7 @@ import { estimateForApplications } from "@/db/closing-soon";
 import { getOvernightSettings } from "@/db/overnight";
 import { listReportCounts } from "@/db/run-reports";
 import { listPrepared } from "@/db/prepared";
+import { listProofs } from "@/db/form-proofs";
 import { loadForecasts } from "@/db/question-forecast";
 import { reportKeyring } from "@/lib/report-keyring";
 import { listSubmissions } from "@/db/submissions";
@@ -44,6 +45,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const overnight = (await getOvernightSettings(db, userId)).enabled;
   const reports = await listReportCounts(db, userId, rows.map((r) => r.id));
   const parked = new Map((await listPrepared(db, userId)).map((p) => [p.id, p]));
+  const proofs = await listProofs(db, userId, rows.filter((r) => r.status === "AWAITING_HUMAN").map((r) => r.id));
   const submitted = await listSubmissions(db, userId, rows.map((r) => r.id));
   const autoTailored = await listAutoTailored(db, userId, rows.map((r) => r.id));
   const clearance = await listClearanceWarnings(db, userId, rows.map((r) => r.id), reportKeyring());
@@ -72,7 +74,8 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
         key={r.id}
         row={r}
         report={reports.get(r.id)}
-              parked={parked.get(r.id)}
+        parked={parked.get(r.id)}
+        proven={proofs.get(r.id)?.proven}
         submission={submitted.get(r.id)}
         resumeId={autoTailored.get(r.id)}
         known={known.get(r.company)}

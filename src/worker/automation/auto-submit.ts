@@ -50,6 +50,8 @@ export interface AutoSubmitDeps {
   preparedHold?: boolean;
   /** The form holds an automatically tailored resume the user should read first. */
   unreadResume?: boolean;
+  /** A current proof of the page with everything proven (domain/proof.ts). */
+  proven: boolean;
   signal: AbortSignal;
   log: AutomationLog;
   /** Called just before the click, and again if the site confirms: the run must know both even if it is then aborted. */
@@ -230,6 +232,7 @@ async function attempt(d: AutoSubmitDeps): Promise<AutoSubmitResult> {
     eeoConsented: d.eeoConsented,
     ...(d.preparedHold ? { preparedHold: true } : {}),
     ...(d.unreadResume ? { unreadResume: true } : {}),
+    proven: d.proven,
   };
   // The second AI check costs a model call, so it only runs when everything else passes.
   const early = gateReasons(input);
@@ -341,7 +344,15 @@ async function pressSubmitOnce(d: PressDeps, labels: string[], source?: "USER"):
   return { kind: "CONFIRMED" };
 }
 
-export type UserSubmitDeps = PressDeps & { company: string; jobUrl: string; entries: readonly FillReportEntry[] };
+export type UserSubmitDeps = PressDeps & {
+  company: string;
+  jobUrl: string;
+  entries: readonly FillReportEntry[];
+  /** A current proof of the page with everything proven (domain/proof.ts). */
+  proven: boolean;
+};
+
+export const NOT_PROVEN_REASON = "The form couldn't be double-checked. Look it over and press Submit on the page";
 
 export type UserSubmitResult =
   | { kind: "SUBMITTED" }
@@ -364,6 +375,7 @@ export async function userSubmit(d: UserSubmitDeps): Promise<UserSubmitResult> {
     const { gate } = await readPage(d);
     const reasons = formReasons(d.entries, gate);
     if (reasons.length > 0) return blocked(reasons);
+    if (!d.proven) return blocked([NOT_PROVEN_REASON]);
     d.signal.throwIfAborted();
     const labels = d.entries.filter((e) => e.outcome !== "SKIPPED").map((e) => e.label);
     const press = await pressSubmitOnce({ ...d, onPressed: () => { pressed = true; d.onPressed(); } }, labels, "USER");

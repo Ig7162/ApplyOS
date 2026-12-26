@@ -16,6 +16,9 @@ import { getRunReport } from "@/db/run-reports";
 import { loadForecasts } from "@/db/question-forecast";
 import { UpcomingQuestions } from "@/components/live/upcoming-questions";
 import { listPrepared } from "@/db/prepared";
+import { cardClass } from "@/components/ui/card";
+import { ProofLine } from "@/components/proof/proof-line";
+import { loadProofViews } from "@/lib/proof-load";
 import { getRunTimeline } from "@/db/run-timeline";
 import { RunStepsProvider } from "@/components/live/run-steps";
 import { buttonClass } from "@/components/ui/button";
@@ -109,6 +112,8 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   }
 
   const subject = await getTailorSubject(db, userId, app.id);
+  const finalReview = app.status === "AWAITING_HUMAN" ? app.humanActionReason === "FINAL_REVIEW" : prepared?.reason === "FINAL_REVIEW";
+  const proof = finalReview ? demo.mask((await loadProofViews(db, userId, [app.id], { demo: demo.on })).get(app.id) ?? null) : null;
   const noButton = app.humanActionReason === "FINAL_REVIEW" ? (await getSubmitState(db, userId, app.id))?.noButton : null;
   const submitBlocked = noButton ? noButtonMessage(noButton) : null;
   const clearanceAsked = (await listClearanceWarnings(db, userId, [app.id], reportKeyring())).has(app.id);
@@ -176,7 +181,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
                     <OpenPostingLink href={subject.jobUrl} />
                     <OpenPreparedForm id={app.id} variant="secondary" />
                   </div>
-                ) : <OpenPreparedForm id={app.id} variant={workday && usableVaultKeyring() !== null ? "secondary" : "primary"} />,
+                ) : <OpenPreparedForm id={app.id} variant={workday && usableVaultKeyring() !== null ? "secondary" : "primary"} label={prepared.reason === "FINAL_REVIEW" && !prepared.proof?.proven ? "Open & check" : undefined} />,
                 preparedMenu: <DiscardPreparedItem id={app.id} className={`${menuItemClass} text-danger-ink`} />,
               }
             : {})}
@@ -184,9 +189,10 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
           retry={<RetryForm id={app.id} unknown={app.failureCode === "SUBMIT_UNKNOWN"} />}
           submitted={app.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={app.id} /> : null}
           support={<CopyDiagnostics applicationId={app.id} />}
-          initial={{ submitBlocked, needs: app.status === "AWAITING_HUMAN" ? (sections?.needsYou.map((e) => e.label) ?? []) : [], status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
+          initial={{ submitBlocked, proven: proof?.proven === true, needs: app.status === "AWAITING_HUMAN" ? (sections?.needsYou.map((e) => e.label) ?? []) : [], status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
         />
       </RunStepsProvider>
+      {finalReview ? <div className={`${cardClass} mb-4`}><ProofLine view={proof} /></div> : null}
       {needsNow ? (
         answered > 0 ? (
           <FeatureCard

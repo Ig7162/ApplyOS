@@ -24,6 +24,8 @@ export type LiveStatus = Pick<LiveSummary, "status" | "failureCode" | "humanActi
   requiredLeft?: number | null;
   /** Set at the final review when ApplyOS has no Submit button to press: the user presses it in the browser. */
   submitBlocked?: string | null;
+  /** At the final review: the filled form passed the proof check. */
+  proven?: boolean;
   /** At the final review: ApplyOS can press Submit for the user right now. */
   canSubmit?: boolean;
   /** Labels of the fields waiting for the user, for Previous / Next in the live view. */
@@ -43,8 +45,9 @@ export async function getLiveStatusAction(applicationId: string): Promise<LiveSt
   const demo = s ? await loadDemo(db, userId) : null;
   const submitState = s?.humanActionReason === "FINAL_REVIEW" ? await getSubmitState(db, userId, parsed.data) : null;
   const why = submitState?.noButton;
+  const proven = submitState?.proof?.proven === true;
   const canSubmit = submitState ? submitOffer(submitState, report).offer : false;
-  return s && demo ? { needs: report?.readable ? reviewSections(report.view).needsYou.map((e) => demo.mask(e.label)) : [], canSubmit, submitBlocked: why ? noButtonMessage(why) : null, requiredLeft: report?.readable ? requiredLeft(report.view) : null, status: s.status, failureCode: s.failureCode, humanActionReason: s.humanActionReason, humanActionDetail: demo.mask(s.humanActionDetail), cancelRequested } : null;
+  return s && demo ? { needs: report?.readable ? reviewSections(report.view).needsYou.map((e) => demo.mask(e.label)) : [], canSubmit, proven, submitBlocked: why ? noButtonMessage(why) : null, requiredLeft: report?.readable ? requiredLeft(report.view) : null, status: s.status, failureCode: s.failureCode, humanActionReason: s.humanActionReason, humanActionDetail: demo.mask(s.humanActionDetail), cancelRequested } : null;
 }
 
 export type ViewerTokenResult = { ok: true; url: string; token: string; scope: "VIEW" | "CONTROL" } | { ok: false; error: string };

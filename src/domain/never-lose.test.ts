@@ -30,7 +30,8 @@ describe("decideReturn", () => {
 describe("endingOf", () => {
   const parked: EndingInput = { status: "FAILED", failureCode: "PREPARED" };
   it.each([
-    [{ ...parked, reason: "FINAL_REVIEW" }, "READY"],
+    [{ ...parked, reason: "FINAL_REVIEW" }, "CHECK"],
+    [{ ...parked, reason: "FINAL_REVIEW", proven: true }, "READY"],
     [{ ...parked, reason: "UNKNOWN_FIELD", needs: 2 }, "ANSWER"],
     [{ ...parked, reason: "LOGIN_REQUIRED" }, "SIGN_IN"],
     [{ ...parked, reason: "CAPTCHA" }, "SIGN_IN"],
@@ -39,7 +40,8 @@ describe("endingOf", () => {
     [{ ...parked, reason: "FINAL_REVIEW", postingClosed: true }, "CANT"],
     [{ status: "FAILED", failureCode: "SUBMIT_UNKNOWN" }, "CANT"],
     [{ status: "FAILED", failureCode: "NETWORK_ERROR" }, "CANT"],
-    [{ status: "AWAITING_HUMAN", reason: "FINAL_REVIEW" }, "READY"],
+    [{ status: "AWAITING_HUMAN", reason: "FINAL_REVIEW" }, "CHECK"],
+    [{ status: "AWAITING_HUMAN", reason: "FINAL_REVIEW", proven: true }, "READY"],
     [{ status: "FAILED", failureCode: "CANCELLED" }, null],
     [{ status: "SUBMITTED" }, null],
     [{ status: "RUNNING", autoReturn: true }, null],

@@ -58,12 +58,12 @@ const PAUSED: Record<string, string> = {
   LOGIN_REQUIRED: "Paused: the site wants you to sign in",
   WORKDAY_ACCOUNT: "Paused: a Workday account is needed",
   UNKNOWN_FIELD: "Paused: the form has a question for you",
-  FINAL_REVIEW: "Ready for your review",
+  FINAL_REVIEW: "Filled, not checked yet",
 };
 
 /** The pill's words; some stops are not a question at all. */
-const pausedLabel = (reason: string, detail: string | null | undefined): string | undefined =>
-  isNoticeGate(detail) ? "Paused: agree to the site's notice" : isGreyedButton(detail) ? "Paused: the site's button is greyed out" : PAUSED[reason];
+const pausedLabel = (reason: string, detail: string | null | undefined, proven: boolean): string | undefined =>
+  isNoticeGate(detail) ? "Paused: agree to the site's notice" : isGreyedButton(detail) ? "Paused: the site's button is greyed out" : reason === "FINAL_REVIEW" && proven ? "Ready for your review" : PAUSED[reason];
 
 /** Fixed to the bottom of a phone screen; part of its card from `sm` up. */
 const BAR =
@@ -675,7 +675,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
       {awaiting ? (
         <section aria-labelledby="task-title" className={`${cardClass} flex flex-col gap-4 border-warn-solid/50`}>
           <div>
-            <h2 id="task-title" className="text-base font-semibold text-warn-ink">{pausedLabel(reason ?? "", status.humanActionDetail) ?? "Waiting for you"}</h2>
+            <h2 id="task-title" className="text-base font-semibold text-warn-ink">{pausedLabel(reason ?? "", status.humanActionDetail, status.proven === true) ?? "Waiting for you"}</h2>
             <p className="mt-1 break-words text-sm text-muted">
               {(reason === "FINAL_REVIEW" ? status.submitBlocked : null) ??
                 handoffLine({ reason, detail: status.humanActionDetail, fallback: REASONS[reason ?? ""] ?? "Waiting for you.", requiredLeft: status.requiredLeft ?? null })}

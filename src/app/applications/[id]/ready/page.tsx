@@ -12,6 +12,8 @@ import { OutcomeSection } from "@/components/applications/outcome-section";
 import { Presence } from "@/components/presence/presence";
 import { OpenPreparedForm } from "@/components/review/prepared-list";
 import { ChangeControl } from "@/components/live/change-control";
+import { ProofLine } from "@/components/proof/proof-line";
+import { loadProofViews } from "@/lib/proof-load";
 import { CheckChip } from "@/components/live/check-chip";
 import { ScreeningCard } from "@/components/screening/screening-card";
 import { Badge } from "@/components/ui/badge";
@@ -42,6 +44,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
   const workday = view.failureCode === "PREPARED" ? demo.mask(await getPreparedWorkdayPrompt(db, userId, id)) : null;
   const { report, tailored } = view;
   const counts = report ? (report.readable ? report.view.counts : report.counts) : null;
+  const proof = demo.mask((await loadProofViews(db, userId, [id], { demo: demo.on })).get(id) ?? null);
   const blank = report?.readable ? [...report.view.needsYou, ...report.view.skipped] : [];
   const requiredBlank = blank.filter((e) => e.required).length;
   const offer = submitOffer(view, report);
@@ -96,10 +99,11 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
       ) : view.status === "FAILED" && !prepared ? (
         <p role="alert" className="text-sm text-danger-ink">This run ended before it could be submitted.</p>
       ) : prepared ? (
-        <p className="text-sm">The form was saved for you. Open it to fill it again up to that place, then submit.</p>
+        <p className="text-sm">The form was saved for you. Open it to fill it again up to that place, check it, then submit.</p>
       ) : null}
       {filling ? <RefreshWhileFilling /> : null}
       {view.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={id} /> : null}
+      {view.status === "AWAITING_HUMAN" && view.humanActionReason === "FINAL_REVIEW" || (prepared && proof) ? <ProofLine view={proof} /> : null}
       {prepared && workday ? <WorkdayCard key={workday.handoffId} applicationId={id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} /> : null}
 
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
@@ -190,7 +194,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
         <ActionBar>
           <div className="flex items-center gap-2 sm:justify-end">
             <NotNow />
-            <div className="max-sm:flex-1"><OpenPreparedForm id={id} /></div>
+            <div className="max-sm:flex-1"><OpenPreparedForm id={id} label={proof?.proven ? undefined : "Open & check"} /></div>
           </div>
         </ActionBar>
       ) : view.status === "SUBMITTED" ? (
