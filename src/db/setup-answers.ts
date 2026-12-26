@@ -186,6 +186,32 @@ export async function saveSetupAnswer(db: Db, userId: string, id: string, posted
   return saved ? { ok: true } : NO_PROFILE;
 }
 
+/**
+ * Writes one fact into the default profile's resume data (GPA, a school date, the ZIP code), under the profile row lock,
+ * and marks open profile forms stale. False when there is no profile or no such school.
+ */
+export async function saveResumeFact(
+  db: Db,
+  userId: string,
+  fact: { field: "gpa" | "startDate" | "endDate"; education: number; value: string } | { field: "postalCode"; value: string },
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [profile] = await tx.select({ id: candidateProfiles.id, resumeData: candidateProfiles.resumeData }).from(candidateProfiles).where(defaultProfile(userId)).for("update").limit(1);
+    if (!profile) return false;
+    const resume = resumeDataSchema.parse(profile.resumeData);
+    if (fact.field === "postalCode") resume.basics.location.postalCode = fact.value;
+    else {
+      const school = resume.education[fact.education];
+      if (!school) return false;
+      school[fact.field] = fact.value;
+    }
+    await tx.update(candidateProfiles).set({ resumeData: resumeDataSchema.parse(resume), updatedAt: new Date() }).where(and(eq(candidateProfiles.id, profile.id), eq(candidateProfiles.userId, userId)));
+    await lockSetup(tx, userId);
+    await tx.update(setupAnswers).set({ profileVersion: sql`${setupAnswers.profileVersion} + 1` }).where(eq(setupAnswers.userId, userId));
+    return true;
+  });
+}
+
 const EMPLOYER_INPUTS = ["addressLine1", "city", "state", "zip", "county", "country", "reasonForLeaving"] as const;
 
 /**

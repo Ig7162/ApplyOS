@@ -6,6 +6,7 @@ import { getInlineFixStateAction, submitInlineFixAction } from "@/app/applicatio
 import { Button } from "@/components/ui/button";
 import { fieldClass } from "@/components/ui/field";
 import type { InlineFix } from "@/domain/inline-fix";
+import { SaveOffer, saveToProfile } from "./save-offer";
 
 export const FAILED_NOTE = "Couldn't fill — do it in the browser";
 export const BUSY_NOTE = "You're typing in the browser — try again in a moment";
@@ -14,7 +15,7 @@ const POLLS = 20;
 export const CHANGE_FAILED_NOTE = "Couldn't change it — check this field in the browser";
 
 /** The answer box for one "Needs you" field, or for changing an answer (`change`, starting from `initial`). */
-export function InlineFixForm({ applicationId, label, fix, prepared, last, initial, change = false, onDone, primary = false }: {
+export function InlineFixForm({ applicationId, label, fix, prepared, last, initial, change = false, onDone, primary = false, save }: {
   applicationId: string;
   label: string;
   fix: InlineFix;
@@ -25,10 +26,14 @@ export function InlineFixForm({ applicationId, label, fix, prepared, last, initi
   onDone?: () => void;
   /** The main action of the card it sits in. */
   primary?: boolean;
+  /** This answer has a place in the profile. */
+  save?: { gap: boolean } | undefined;
 }) {
   const router = useRouter();
   const [values, setValues] = useState<string[]>(initial ?? []);
   const [sending, setSending] = useState(false);
+  const [remember, setRemember] = useState(false);
+  const [unsaved, setUnsaved] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const failedNote = change ? CHANGE_FAILED_NOTE : FAILED_NOTE;
   const shown = note ?? (last === "FAILED" ? failedNote : last === "BUSY" ? BUSY_NOTE : null);
@@ -40,6 +45,7 @@ export function InlineFixForm({ applicationId, label, fix, prepared, last, initi
     try {
       const sent = await submitInlineFixAction(applicationId, label, values);
       if (!sent.ok) return setNote(sent.error);
+      setUnsaved(remember ? await saveToProfile(applicationId, label, values) : null);
       if (!sent.saved) {
         let state: Awaited<ReturnType<typeof getInlineFixStateAction>> = "PENDING";
         for (let i = 0; i < POLLS && state === "PENDING"; i += 1) {
@@ -90,10 +96,12 @@ export function InlineFixForm({ applicationId, label, fix, prepared, last, initi
           ))}
         </fieldset>
       )}
+      {save ? <SaveOffer checked={remember} onChange={setRemember} gap={save.gap} disabled={sending} /> : null}
       <Button type="submit" variant={primary ? "primary" : "secondary"} disabled={sending || !values.some((v) => v.trim() !== "")} className="self-start">
         {sending ? (prepared ? "Saving…" : "Filling…") : prepared ? "Save answer" : change ? "Change it" : "Fill it in"}
       </Button>
       {shown ? <p role="alert" className="text-sm text-danger-ink">{shown}</p> : null}
+      {unsaved ? <p role="alert" className="text-sm text-warn-ink">{unsaved}</p> : null}
     </form>
   );
 }

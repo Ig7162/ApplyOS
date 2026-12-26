@@ -10,6 +10,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { loadDemo } from "@/db/demo-mode";
+import { loadSaveOffers } from "@/db/profile-save";
 import { getSubmitState, noButtonMessage } from "@/db/ready";
 import { getRunReport } from "@/db/run-reports";
 import { loadForecasts } from "@/db/question-forecast";
@@ -112,7 +113,8 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const submitBlocked = noButton ? noButtonMessage(noButton) : null;
   const clearanceAsked = (await listClearanceWarnings(db, userId, [app.id], reportKeyring())).has(app.id);
   const needsNow = app.status === "AWAITING_HUMAN" || prepared !== undefined;
-  const fix = !demo.on && needsNow ? { applicationId: app.id, prepared: prepared !== undefined } : undefined;
+  const saves = !demo.on && needsNow && report?.readable ? await loadSaveOffers(db, userId, report.view.needsYou, reportKeyring()) : {};
+  const fix = !demo.on && needsNow ? { applicationId: app.id, prepared: prepared !== undefined, saves } : undefined;
   const panel = (only?: "needs" | "rest") => (
     <ReviewPanel
       report={report}

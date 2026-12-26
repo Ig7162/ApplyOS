@@ -59,7 +59,7 @@ export function ReviewPanel({
   awaiting: boolean;
   submitted?: boolean;
   /** Offers inline fixes: the run is waiting for the user, or the application is prepared. */
-  fix?: { applicationId: string; prepared: boolean } | undefined;
+  fix?: { applicationId: string; prepared: boolean; saves?: Record<string, { gap: boolean }> } | undefined;
   /** Inside a card that already has the title and counts. */
   bare?: boolean;
   /** The live page splits the panel: what needs the user sits in the task card, the rest below. */
@@ -101,15 +101,16 @@ export function ReviewPanel({
                     {e.label}
                     <span className={muted}>
                       {" "}
-                      ({e.required ? "required" : "optional"}, {e.outcome === "FAILED" ? "could not fill" : "left blank"})
+                      ({e.required ? "required" : "optional"}, {offer?.saves?.[e.label]?.gap ? "not in your profile yet" : e.outcome === "FAILED" ? "could not fill" : "left blank"})
                     </span>
                   </p>
                   {offer && input ? (
-                    <InlineFixForm applicationId={offer.applicationId} primary={only === "needs" && e.label === sections.needsYou.find((x) => inlineFix(x, all))?.label} label={e.label} fix={input} prepared={offer.prepared} {...(last ? { last } : {})} />
+                    <InlineFixForm applicationId={offer.applicationId} primary={only === "needs" && e.label === sections.needsYou.find((x) => inlineFix(x, all))?.label} label={e.label} fix={input} prepared={offer.prepared} save={offer.saves?.[e.label]} {...(last ? { last } : {})} />
                   ) : offer && e.required ? (
                     <>
                       {last ? <p className="text-sm text-danger-ink">{last === "BUSY" ? BUSY_NOTE : FAILED_NOTE}</p> : null}
                       <p className={muted}>Do this one in the browser.</p>
+                      {offer.saves?.[e.label]?.gap ? <a href="/setup" className="tap text-sm text-link underline">Add it to your profile for next time</a> : null}
                     </>
                   ) : null}
                 </>

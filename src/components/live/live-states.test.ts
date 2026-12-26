@@ -8,6 +8,7 @@ import { RunStepsProvider } from "./run-steps";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }), useSearchParams: () => new URLSearchParams(), usePathname: () => "/" }));
 vi.mock("@/app/applications/[id]/live/inline-fix-actions", () => ({ getInlineFixStateAction: vi.fn(), submitInlineFixAction: vi.fn() }));
+vi.mock("@/app/applications/[id]/live/save-profile-actions", () => ({ saveToProfileAction: vi.fn() }));
 vi.mock("@/app/applications/[id]/live/focus-actions", () => ({ focusFieldAction: vi.fn(), getFocusResultAction: vi.fn() }));
 vi.mock("@/app/applications/[id]/ready/actions", () => ({ submitNowAction: vi.fn(), submitProgressAction: vi.fn() }));
 vi.mock("@/app/applications/[id]/live/actions", () => ({ getLiveStatusAction: vi.fn(), issueViewerTokenAction: vi.fn(), sendRunSignalAction: vi.fn() }));

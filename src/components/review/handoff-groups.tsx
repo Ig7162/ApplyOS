@@ -9,6 +9,7 @@ import { Button, buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { fieldClass } from "@/components/ui/field";
 import { MoreList } from "@/components/ui/more-list";
+import { SaveOffer, saveToProfile } from "@/components/live/save-offer";
 import type { InlineFix } from "@/domain/inline-fix";
 
 const POLLS = 20;
@@ -19,6 +20,8 @@ export interface GroupView {
   input: InlineFix["input"];
   options: string[];
   members: { applicationId: string; company: string }[];
+  /** The answer has a place in the profile. */
+  save?: { gap: boolean } | undefined;
 }
 
 type Outcome = "PENDING" | "FILLED" | "SAVED" | "FAILED";
@@ -34,6 +37,7 @@ function GroupForm({ group, onAnswered }: { group: GroupView; onAnswered: (resul
   const [values, setValues] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [remember, setRemember] = useState(false);
   const companies = [...new Set(group.members.map((m) => m.company))].join(", ");
 
   async function submit(event: FormEvent) {
@@ -43,7 +47,12 @@ function GroupForm({ group, onAnswered }: { group: GroupView; onAnswered: (resul
     try {
       const sent = await answerHandoffGroupAction(group.key, values, group.members.map((m) => m.applicationId));
       if (!sent.ok) setError(sent.error);
-      else await onAnswered(sent.results);
+      else {
+        const first = sent.results.find((r) => r.status !== "failed");
+        const unsaved = remember && first ? await saveToProfile(first.applicationId, first.label, values) : null;
+        if (unsaved) setError(unsaved);
+        await onAnswered(sent.results);
+      }
     } catch {
       setError("Something went wrong. Try again.");
     } finally {
@@ -85,6 +94,7 @@ function GroupForm({ group, onAnswered }: { group: GroupView; onAnswered: (resul
           onChange={(e) => setValues([e.target.value])}
         />
       )}
+      {group.save ? <SaveOffer checked={remember} onChange={setRemember} gap={group.save.gap} disabled={sending} /> : null}
       <Button type="submit" variant="primary" disabled={sending || !values.some((v) => v.trim() !== "")} className="self-start">
         {sending ? "Applying…" : "Apply to all"}
       </Button>

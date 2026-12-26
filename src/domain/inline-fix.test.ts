@@ -28,7 +28,6 @@ describe("inlineFix", () => {
     ["Complete the CAPTCHA", "text"],
     ["Subscribe", "checkbox"],
     ["Phone number", "text"],
-    ["Home address", "text"],
     ["Date of birth", "date"],
     ["How old are you?", "text"],
     ["Today's date", "date"],
@@ -38,10 +37,16 @@ describe("inlineFix", () => {
     ["Salary expectations and security clearance level", "text"],
     ["Export control status", "text"],
     ["I consent to a background check", "text"],
-    ["GPA", "text"],
     ["Are you open to weekends?", "yesno"],
   ])("leaves %s to the browser", (label, kind) => {
     expect(inlineFix(entry(label, kind))).toBeNull();
+  });
+
+  it("lets the user type their own GPA and address, which stay unlearnable", () => {
+    for (const label of ["Home address", "GPA"]) {
+      expect(inlineFix(entry(label, "text"))?.input).toBe("text");
+      expect(isLearnableQuestion({ label, kind: "text" })).toBe(false);
+    }
   });
 
   it("lets the user type salary, start date, links, email, phone and dates", () => {

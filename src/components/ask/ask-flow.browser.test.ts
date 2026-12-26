@@ -24,6 +24,7 @@ const STUBS: Record<string, string> = {
     export const submitInlineFixAction = async (id, label, values) => { window.__sent.push(["fix", label, values]); return { ok: true, saved: false, at: "t" }; };
     export const tickConsentAction = async (id, label, wording) => { window.__sent.push(["consent", label, wording]); return { ok: true, saved: false, at: "t" }; };
     export const getInlineFixStateAction = async () => window.__result;`,
+  "@/app/applications/[id]/live/save-profile-actions": `export const saveToProfileAction = async (id, label, values, replace) => { window.__sent.push(["save", label, values, replace]); return { status: "saved" }; };`,
   "next/navigation": `export const useRouter = () => ({ refresh() {}, replace() {} });`,
   "next/link": `import { createElement } from "react"; export default function Link(props) { return createElement("a", props); }`,
 };
@@ -34,7 +35,7 @@ import { createRoot } from "react-dom/client";
 import { AskFlow } from "@/components/ask/ask-flow";
 createRoot(document.getElementById("root")).render(h(AskFlow, {
   applicationId: "a", company: "Northwind", role: "Software Engineer, New Grad", state: "waiting", reason: "UNKNOWN_FIELD",
-  questions: window.__questions, nextHref: "/applications/b/ask",
+  questions: window.__questions, saves: window.__saves, nextHref: "/applications/b/ask",
 }));
 `;
 
@@ -133,7 +134,7 @@ describe.skipIf(!executablePath)("just the question, on a phone", () => {
     await page.close();
   });
 
-  async function start(theme: "light" | "dark" = "light", size = { width: 390, height: 844 }) {
+  async function start(theme: "light" | "dark" = "light", size = { width: 390, height: 844 }, saves: Record<string, { gap: boolean }> = {}) {
     const context = await browser.newContext({ viewport: size, hasTouch: true, isMobile: true, deviceScaleFactor: 2, colorScheme: theme, reducedMotion: "reduce" });
     const page = await context.newPage();
     const questions = buildQuestions(ENTRIES, { prepared: false }).map((q, i) => (i === 0 ? { ...q, crop } : q));
@@ -143,7 +144,7 @@ describe.skipIf(!executablePath)("just the question, on a phone", () => {
       if (path === "/app.css") return route.fulfill({ contentType: "text/css", body: assets.css });
       return route.fulfill({
         contentType: "text/html",
-        body: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><link rel="stylesheet" href="/app.css"><script>window.__questions=${JSON.stringify(questions)};window.__sent=[];window.__result="FILLED"</script></head><body class="bg-page text-ink"><div id="root"></div><script type="module" src="/app.js"></script></body></html>`,
+        body: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><link rel="stylesheet" href="/app.css"><script>window.__questions=${JSON.stringify(questions)};window.__saves=${JSON.stringify(saves)};window.__sent=[];window.__result="FILLED"</script></head><body class="bg-page text-ink"><div id="root"></div><script type="module" src="/app.js"></script></body></html>`,
       });
     });
     await page.goto(`${ORIGIN}/`);
@@ -219,6 +220,21 @@ describe.skipIf(!executablePath)("just the question, on a phone", () => {
     await shot(page, "8-end-skipped");
     await context.close();
   }, 90_000);
+
+  it("remembers an answer only when the user ticks the box", async () => {
+    const saves = { [ENTRIES[0]!.label]: { gap: true } };
+    for (const tick of [false, true]) {
+      const { context, page } = await start("light", undefined, saves);
+      await page.getByText("Not in your profile yet").waitFor();
+      const box = page.getByRole("checkbox", { name: "Save this for next time?" });
+      expect(await box.isChecked()).toBe(false);
+      if (tick) await box.check();
+      await page.getByRole("button", { name: "Yes", exact: true }).tap();
+      await page.getByText("2 of 7").waitFor();
+      expect(await sent(page)).toEqual([["fix", ENTRIES[0]!.label, ["Yes"]], ...(tick ? [["save", ENTRIES[0]!.label, ["Yes"], false]] : [])]);
+      await context.close();
+    }
+  }, 60_000);
 
   it("says when an answer could not be saved and stays put", async () => {
     const { context, page } = await start("dark");

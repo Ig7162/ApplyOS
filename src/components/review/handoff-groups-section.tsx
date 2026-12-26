@@ -1,3 +1,4 @@
+import { groupViews } from "@/components/review/group-views";
 import { HandoffGroups } from "@/components/review/handoff-groups";
 import { db } from "@/db";
 import { loadHandoffGroups } from "@/db/handoff-groups";
@@ -9,10 +10,7 @@ export async function HandoffGroupsSection({ userId }: { userId: string }) {
   return (
     <HandoffGroups
       banner
-      groups={groups.map(({ key, label, input, options, members }) => ({
-        key, label, input, options,
-        members: members.map(({ applicationId, company }) => ({ applicationId, company })),
-      }))}
+      groups={await groupViews(userId, groups)}
     />
   );
 }

@@ -11,6 +11,7 @@ import { DEMOGRAPHIC_RE, REPORT_MAX_OPTIONS, REPORT_OPTION_MAX, SECRET_RE, type 
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
 import { isOneTimeCodeLabel, isSignatureBlockLabel, isUnlabelledField } from "./label-safety";
 import { exactOptionIndex } from "./learned-answers";
+import { isOwnProfileFact } from "./profile-save";
 
 export const INLINE_TEXT_MAX = 2000;
 export const INLINE_VALUES_MAX = 20;
@@ -94,7 +95,9 @@ function allowedFix(e: FillReportEntry, all: readonly FillReportEntry[]): Inline
   if (BROWSER_ONLY_RE.test(n)) return null;
   const kind = (e.kind === "url" || e.kind === "email" || e.kind === "tel" || e.kind === "date" ? "text" : e.kind) as AiQuestionKind;
   const reason = aiBlockReason({ label: e.label, kind, ...(e.options ? { options: e.options } : {}) }, FACTS);
-  if (reason !== null && !userMayType(reason, e.kind, n) && !isOneTimeCodeLabel(e.label)) return null;
+  // The candidate's own GPA, address and the like are theirs to type, though never the model's.
+  const own = (reason === "PERSONAL" || reason === "NOT_ESTABLISHED") && isOwnProfileFact(e.label, e.kind);
+  if (reason !== null && !own && !userMayType(reason, e.kind, n) && !isOneTimeCodeLabel(e.label)) return null;
   if (all.filter((other) => other.label === e.label).length > 1) return null;
 
   const options = e.options ?? [];

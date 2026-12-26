@@ -11,6 +11,7 @@ import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { loadDemo } from "@/db/demo-mode";
 import { listPrepared } from "@/db/prepared";
+import { loadSaveOffers } from "@/db/profile-save";
 import { getReviewQueue } from "@/db/review-queue";
 import { getRunReport } from "@/db/run-reports";
 import { getPreparedWorkdayPrompt, getWorkdayPrompt } from "@/db/workday-accounts";
@@ -58,6 +59,8 @@ async function AskContent({ params, searchParams }: { params: Promise<{ id: stri
   const [queue, prepared] = await Promise.all([getReviewQueue(db, userId), listPrepared(db, userId)]);
   const nextId = nextJob([...queue.awaiting.map((a) => a.id), ...prepared.filter((p) => p.needs.length > 0 || p.id === app.id).map((p) => p.id)], app.id);
 
+  const saves = demo.on ? {} : await loadSaveOffers(db, userId, entries, reportKeyring());
+
   const preparedItem = isPrepared ? prepared.find((p) => p.id === app.id) : undefined;
   const reason = app.humanActionReason ?? preparedItem?.reason ?? null;
   const workday = state === "waiting" || isPrepared
@@ -76,6 +79,7 @@ async function AskContent({ params, searchParams }: { params: Promise<{ id: stri
       company={app.company}
       role={app.role}
       questions={questions}
+      saves={saves}
       state={state}
       reason={reason}
       gate={gate}

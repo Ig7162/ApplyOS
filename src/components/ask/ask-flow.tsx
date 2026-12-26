@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { getInlineFixStateAction, submitInlineFixAction, tickConsentAction } from "@/app/applications/[id]/live/inline-fix-actions";
 import { sendRunSignalAction } from "@/app/applications/[id]/live/actions";
 import { FIELD_KEY } from "@/components/ask/field-key";
+import { GAP_LABEL, SaveOffer, saveToProfile } from "@/components/live/save-offer";
 import { buttonClass } from "@/components/ui/button";
 import { indexFromSearch, mergeQuestions, openCount, startIndex, type AskQuestion } from "@/domain/ask-flow";
 
@@ -86,7 +87,7 @@ function Crop({ src, latest, label }: { src: string; latest: string | undefined;
   );
 }
 
-export function AskFlow({ applicationId, company, role, questions, state, reason, gate, initialIndex, nextHref, finish, task, demo = false, returns = false }: {
+export function AskFlow({ applicationId, company, role, questions, state, reason, gate, initialIndex, nextHref, finish, task, saves = {}, demo = false, returns = false }: {
   applicationId: string;
   company: string;
   role: string;
@@ -101,6 +102,8 @@ export function AskFlow({ applicationId, company, role, questions, state, reason
   returns?: boolean;
   /** "Open & finish" of a prepared application. */
   finish?: ReactNode;
+  /** Which questions have a place in the profile, by label. */
+  saves?: Record<string, { gap: boolean }>;
   /** The Workday account question. */
   task?: ReactNode;
   demo?: boolean;
@@ -118,6 +121,8 @@ export function AskFlow({ applicationId, company, role, questions, state, reason
   const [marks, setMarks] = useState<Record<string, Mark>>({});
   const [search, setSearch] = useState("");
   const [said, setSaid] = useState<string | null>(null);
+  const [keep, setKeep] = useState<Record<string, boolean>>({});
+  const [unsaved, setUnsaved] = useState<string | null>(null);
   const [resuming, setResuming] = useState(false);
   const at = useRef(index);
   useEffect(() => {
@@ -168,6 +173,8 @@ export function AskFlow({ applicationId, company, role, questions, state, reason
         ? await tickConsentAction(applicationId, question.label, question.text)
         : await submitInlineFixAction(applicationId, question.label, values);
       if (!sent.ok) return mark({ state: "error", note: sent.error });
+      // Only what the user ticked for this very question.
+      setUnsaved(keep[question.label] && question.control.type !== "consent" ? await saveToProfile(applicationId, question.label, values) : null);
       let result: Awaited<ReturnType<typeof getInlineFixStateAction>> = sent.saved ? "FILLED" : "PENDING";
       for (let i = 0; i < POLLS && result === "PENDING"; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, i === 0 ? 400 : 1000));
@@ -309,6 +316,7 @@ export function AskFlow({ applicationId, company, role, questions, state, reason
       return (
         <div className="flex flex-col gap-3 rounded-lg border border-line bg-card p-4">
           <p className="text-base">{c.why}</p>
+          {saves[question.label]?.gap && !demo ? <p className="text-sm text-muted">{GAP_LABEL}. <Link href="/setup" className="text-link underline">Add it there</Link> for next time.</p> : null}
           {openLive("primary", "Open live view", "w-full") ?? finish}
           {c.link ? <Link href={c.link.href} className="inline-flex !min-h-12 items-center text-base text-link underline">{c.link.label}</Link> : null}
         </div>
@@ -384,6 +392,10 @@ export function AskFlow({ applicationId, company, role, questions, state, reason
           <form id="ask-form" onSubmit={submit} className="flex flex-col gap-4">
             <h2 id="ask-question" className={`whitespace-pre-line break-words font-semibold leading-snug ${q.text.length > 160 ? "text-base" : "text-[1.375rem]"}`}>{q.text}</h2>
             {q.crop ? <Crop key={q.label} src={q.crop} latest={questions.find((x) => x.label === q.label)?.crop} label={q.text} /> : null}
+            {saves[q.label] && status !== "saved" && !demo && q.control.type !== "consent" && q.control.type !== "blocked" ? (
+              <SaveOffer checked={keep[q.label] === true} onChange={(on) => setKeep((all) => ({ ...all, [q.label]: on }))} gap={saves[q.label]!.gap} disabled={locked} />
+            ) : null}
+            {unsaved ? <p role="alert" className="text-sm text-warn-ink">{unsaved}</p> : null}
             {control(q)}
             <div role="status" className="min-h-6 text-base">
               {saving ? <p className="text-muted">{state === "prepared" ? "Saving…" : "Filling it in…"}</p> : null}
