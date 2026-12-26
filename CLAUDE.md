@@ -464,6 +464,11 @@ A form is "Ready to submit" only with a proof of THIS attempt in which everythin
 - Submit tap and auto-submit require a current full proof (fail closed). Never write "Ready" on a screen, push or ending without one. Any new filler must call `proveBeforeReady`. Log `proof.check` (counts).
 - Limits: unread custom widgets = not proven; pages the user advanced themselves are not counted; the stub filler has no proof; not run on live sites.
 
+## Degree lists and the prepared card
+
+- A degree list holding two degrees of the saved level (profile says only "Bachelor's") is the user's at once: nothing is typed to find out, no matcher or model picks (`domain/degree-choice.ts`), the report entry says "Your profile says Bachelor's. Which one is it?", and "Save this for next time?" writes the named degree to the matching school with no replace question. A list that was not read at mapping time is still searched.
+- A prepared card says each thing once (`domain/prepared-card.ts`): title, sentence, extras not already in them; "If you pressed Submit" only when something was filled and it is not a notice or a first-page wall. The question-page link shows only with an open question.
+
 ## Inline fixes
 
 "Needs you" items are answered in the Review panel instead of in the browser.

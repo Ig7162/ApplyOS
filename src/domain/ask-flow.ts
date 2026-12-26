@@ -85,6 +85,8 @@ export interface AskQuestion {
   label: string;
   /** The question in full. */
   text: string;
+  /** Why it is the user's, in plain words. */
+  note?: string | undefined;
   status: "open" | "saved" | "failed" | "busy";
   control: AskControl;
   /** The answer on record, when it is whole and unmasked. */
@@ -124,7 +126,7 @@ export function buildQuestions(entries: readonly FillReportEntry[], o: { prepare
             : answered
               ? { type: "none" }
               : { type: "blocked", ...blockedHere(e) };
-      return { label: e.label, text: e.wording ?? e.label, status, control, value: answered && fix ? prefillValues(e, fix) : [] };
+      return { label: e.label, text: e.wording ?? e.label, ...(status !== "saved" && e.note ? { note: e.note } : {}), status, control, value: answered && fix ? prefillValues(e, fix) : [] };
     });
 }
 

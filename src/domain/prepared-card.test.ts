@@ -1,0 +1,35 @@
+import { describe, expect, it } from "vitest";
+import { noticeGateMessage, SITE_BLOCKED_MESSAGE } from "./block-page";
+import { preparedCard, type PreparedCardFacts } from "./prepared-card";
+
+const item = (over: Partial<PreparedCardFacts>): PreparedCardFacts => ({ reason: "UNKNOWN_FIELD", needs: [], notes: [], humanTouched: true, filled: 0, ...over });
+
+describe("a prepared card says each thing once", () => {
+  it("a notice: one title, one sentence naming it, nothing else", () => {
+    const card = preparedCard(item({ notes: [noticeGateMessage("Privacy Notice and Security Agreement")] }));
+    expect(card).toEqual({
+      title: "Agree to the site's notice first",
+      sentence: "The site asks you to agree to its Privacy Notice and Security Agreement first.",
+      extras: [],
+      checkEmail: false,
+    });
+  });
+
+  it.each(["CAPTCHA", "LOGIN_REQUIRED", "WORKDAY_ACCOUNT"] as const)("%s on the first page: no repeat and no email line", (reason) => {
+    const card = preparedCard(item({ reason }));
+    expect(card.extras).toEqual([]);
+    expect(card.checkEmail).toBe(false);
+  });
+
+  it("drops a note the sentence or title already holds, and keeps one that adds something", () => {
+    const card = preparedCard(item({ filled: 4, needs: ["GPA"], notes: ["One question is waiting for you.", "Automatic submission is off"] }));
+    expect(card.extras).toEqual(["Needs: GPA", "Automatic submission is off"]);
+    expect(preparedCard(item({ notes: [SITE_BLOCKED_MESSAGE] })).extras).toEqual([]);
+  });
+
+  it("asks to check the email only when something was filled", () => {
+    expect(preparedCard(item({ reason: "FINAL_REVIEW", filled: 5 })).checkEmail).toBe(true);
+    expect(preparedCard(item({ reason: "FINAL_REVIEW", filled: 0 })).checkEmail).toBe(false);
+    expect(preparedCard(item({ reason: "CAPTCHA", filled: 5 })).checkEmail).toBe(true);
+  });
+});

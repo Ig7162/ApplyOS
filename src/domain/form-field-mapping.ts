@@ -645,6 +645,8 @@ function completedLevel(a: CandidateAnswers, now: Date): number {
 type RuleAnswer =
   | { text: string; alt?: string[]; hints?: string[]; match?: ComboboxMatch; suggest?: string[]; choose?: SavedChoiceKind; pick?: PickSpec; several?: string[]; school?: boolean; flag?: "check"; checkIf?: string[] }
   | { yesNo: boolean }
+  /** The list is known and nothing in it is safely the saved answer: nothing is tried. */
+  | { none: true }
   | undefined;
 interface Rule {
   name: string;
@@ -1472,8 +1474,14 @@ const RULES: Rule[] = [
     answer: (_n, f, a) => {
       const hints = a.degree ? degreeCandidates(a.degree) : undefined;
       if (!a.degree || !hints) return undefined;
-      // A list that is known: the exact degree, or the one option of its level. Two that differ are the user's.
-      if (f.options?.length && degreeName(a.degree)) return { text: degreeLevelOption(a.degree, f.options) ?? degreeName(a.degree)! };
+      // A list that is known: the exact degree, or the one option of its level. Two that differ are the user's, and
+      // nothing is typed to find out. A list naming no degree level at all may be partial: searched as before.
+      if (f.options?.length && !TEXT_KINDS.has(f.kind)) {
+        const listed = degreeLevelOption(a.degree, f.options) ?? firstMatch([...f.options], hints);
+        if (listed) return { text: listed };
+        if (f.options.some((o) => degreeHints(o))) return { none: true };
+      }
+      if (f.options?.length && degreeName(a.degree)) return { text: degreeName(a.degree)! };
       return { text: hints[0], alt: hints.slice(1), match: "contains" };
     },
   },
@@ -1508,6 +1516,7 @@ function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): Mappin
   const hasOptions = f.options !== undefined && f.options.length > 0;
   const choiceKind = f.kind === "select" || f.kind === "radio";
 
+  if ("none" in ans) return unanswered(f, "NO_MATCHING_OPTION");
   if ("yesNo" in ans) {
     if (choiceKind) {
       const o = hasOptions ? matchYesNoOption(f.options ?? [], ans.yesNo) : null;
@@ -1809,6 +1818,7 @@ export function ruleChoice(field: FieldDescriptor, answers: CandidateAnswers, no
   if (!rule || !ans || notTheirs(rule.name, field)) return null;
   // The rules picked an option: whatever failed was not the wording.
   if (field.kind !== "combobox" && resolveAnswer(field, ans).kind === "VALUE") return null;
+  if ("none" in ans) return null;
   if ("yesNo" in ans) return { rule: rule.name, values: [ans.yesNo ? "Yes" : "No"], yesNo: ans.yesNo };
   if (ans.pick || ans.several || ans.choose === "gpa" || ans.choose === "aiUsage") return null;
   const yesNoText = ans.text === "Yes" ? true : ans.text === "No" ? false : undefined;

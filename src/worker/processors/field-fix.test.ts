@@ -179,3 +179,14 @@ describe("a consent box the user agreed to", () => {
     expect(await listLearnedAnswers(t.db, s.userId)).toEqual([]);
   });
 });
+
+describe("a degree list the saved level cannot settle", () => {
+  it("says why it was left to the user, once the choices are known", () => {
+    const report = createReportBuffer({ db: {} as never, userId: "u", applicationId: "a", attempt: 0, log: pino({ level: "silent" }), keyring: () => null });
+    report.saved("Bachelor's Degree");
+    report.add(reportEntry({ label: "Degree", kind: "combobox", required: true, outcome: "NEEDS_YOU", source: "none" }));
+    expect(report.entries()[0]?.note).toBeUndefined();
+    report.options([{ label: "Degree", kind: "combobox", required: true, filled: false, eeo: false, options: ["Bachelor of Arts", "Bachelor of Science"] }]);
+    expect(report.entries()[0]?.note).toBe("Your profile says Bachelor's. Which one is it?");
+  });
+});

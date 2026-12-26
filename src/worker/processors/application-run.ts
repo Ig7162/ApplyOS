@@ -1077,6 +1077,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       : undefined;
 
     const boardHint = await loadBoardHint(d.db, app.url);
+    report.saved(profile.answers.degree);
     steps = d.filler.run({
       ...(boardHint ? { boardHint } : {}),
       page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,

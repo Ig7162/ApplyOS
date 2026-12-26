@@ -51,8 +51,9 @@ import { ReferralPanel } from "@/components/network/referral-panel";
 import { CompanyBriefCard } from "@/components/company-brief/company-brief-card";
 import { HiringManagerCard } from "@/components/hiring-manager/hiring-manager-card";
 import { verifySession } from "@/lib/session";
-import { isSiteBlockedNotes, noticeGateNote, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
-import { emptyParkReason } from "@/domain/stop-reason";
+import { buildQuestions } from "@/domain/ask-flow";
+import { isSiteBlockedNotes } from "@/domain/block-page";
+import { preparedCard } from "@/domain/prepared-card";
 import { listClearanceWarnings } from "@/db/posting-warnings";
 import { CLEARANCE_WARNING } from "@/domain/posting-requirements";
 
@@ -135,6 +136,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const all = view ? [...view.needsYou, ...view.ai, ...view.filled, ...view.autoAck, ...view.skipped] : [];
   const sections = view ? reviewSections(view) : null;
   const needsCount = sections?.needsYou.length ?? 0;
+  const hasQuestion = needsNow && buildQuestions(all, { prepared: prepared !== undefined, demo: demo.on }).some((q) => q.status !== "saved");
   const inline = fix !== undefined && sections !== null && sections.needsYou.some((e) => inlineFix(e, all) !== null);
   const answered = view ? view.ai.length + view.filled.length + view.autoAck.length + (sections?.skipped.length ?? 0) : 0;
   const workdayCard = workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat /> : null;
@@ -145,7 +147,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   return (
     <main className={`${pageClass} max-w-[76rem]! max-sm:pb-28`}>
       <PhoneAsk applicationId={app.id} needsUser={needsNow} />
-      {needsNow ? (
+      {hasQuestion ? (
         <Link href={`/applications/${app.id}/ask`} className="tap mb-2 inline-flex min-h-11 items-center text-sm text-link underline">Answer one question at a time</Link>
       ) : null}
       <Presence applicationId={app.id} />
@@ -172,9 +174,9 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
           inline={inline}
           {...(prepared
             ? {
-                prepared: <PreparedDetails item={prepared} now={new Date()} />,
-                preparedEmpty: emptyParkReason({ reason: prepared.reason, filled: prepared.filled, needs: prepared.needs.length, notes: prepared.notes }) ?? undefined,
-                preparedNote: isSiteBlockedNotes(prepared.notes) ? SITE_BLOCKED_MESSAGE : noticeGateNote(prepared.notes),
+                prepared: <PreparedDetails item={prepared} now={new Date()} headed />,
+                preparedTitle: preparedCard(prepared).title,
+                preparedSentence: preparedCard(prepared).sentence,
                 // One filled button: beside an account card that offers to create it, that one leads.
                 preparedAction: isSiteBlockedNotes(prepared.notes) && subject?.jobUrl ? (
                   <div className="flex flex-wrap gap-2">

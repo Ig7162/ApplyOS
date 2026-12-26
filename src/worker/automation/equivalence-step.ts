@@ -1,3 +1,5 @@
+import { isOpenDegreeChoice } from "@/domain/degree-choice";
+import { degreeName } from "@/domain/form-field-mapping";
 import type { RuleChoice } from "@/domain/form-field-mapping";
 import {
   acceptEquivalent,
@@ -64,6 +66,8 @@ export async function runEquivalenceStep(
       }
     }
     if (!options || options.length === 0) continue;
+    // A saved level and two degrees of that level: no wording match can say which the user holds.
+    if (item.choice.rule === "degree" && !degreeName(item.choice.values[0] ?? "") && isOpenDegreeChoice("degree", options)) continue;
     const match = matchEquivalent(options, item.choice);
     if (match !== null) await write(item, match);
     else if (ai && item.model !== false && askable(item.choice, options)) {

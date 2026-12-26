@@ -5,6 +5,7 @@ import { saveRunReport } from "@/db/run-reports";
 import { applyRecheck, openToUser, type RecheckField } from "@/domain/fill-recheck";
 import { REPORT_MAX_ENTRIES, type FillReportEntry } from "@/domain/fill-report";
 import { withFixOptions } from "@/domain/inline-fix";
+import { degreeQuestion } from "@/domain/degree-choice";
 import { collectLearned, type CapturedAnswer } from "@/domain/learned-answers";
 import { loadEeoKeyring, type EeoKeyring } from "@/lib/eeo-crypto";
 
@@ -22,6 +23,19 @@ export function createReportBuffer(o: {
   const entries: FillReportEntry[] = [];
   /** What the user has typed into fields left to them, as of the latest read. */
   const captured = new Map<string, CapturedAnswer>();
+  let savedDegree: string | undefined;
+  /** A degree list the saved level cannot settle says why it was left to the user (domain/degree-choice.ts). */
+  const explain = (): boolean => {
+    let changed = false;
+    for (const [i, e] of entries.entries()) {
+      if (!openToUser(e)) continue;
+      const note = degreeQuestion(e.label, savedDegree, e.options);
+      if (!note || e.note === note) continue;
+      entries[i] = { ...e, note };
+      changed = true;
+    }
+    return changed;
+  };
   const errName = (e: unknown) => (e instanceof Error ? e.name : "unknown");
 
   const readKeyring = (): EeoKeyring | null => {
@@ -36,6 +50,10 @@ export function createReportBuffer(o: {
   return {
     /** A copy of what the run has reported so far (for the auto-submit gate). */
     entries: (): FillReportEntry[] => [...entries],
+    /** The degree the profile holds, so a choice between two of its level can be put to the user. */
+    saved(degree: string | undefined): void {
+      savedDegree = degree;
+    },
     add(entry: FillReportEntry): void {
       // A later look at the same question wins: the user filled one that was left to them (a page revisited), or an
       // answer that had gone in turned out not to have stayed (the self-check).
@@ -46,6 +64,7 @@ export function createReportBuffer(o: {
       if (at < 0 && entry.flag === "check") at = entries.findIndex((e) => !e.flag && e.label === entry.label && e.kind === entry.kind && e.outcome === entry.outcome);
       if (at >= 0) entries.splice(at, 1);
       if (entries.length < REPORT_MAX_ENTRIES) entries.push(entry);
+      explain();
     },
     /** Drops the entries `drop` matches, then adds `entry`. */
     replace(drop: (e: FillReportEntry) => boolean, entry: FillReportEntry): void {
@@ -63,7 +82,7 @@ export function createReportBuffer(o: {
     options(fields: readonly RecheckField[]): boolean {
       const result = withFixOptions(entries, fields);
       if (result.changed) entries.splice(0, entries.length, ...result.entries);
-      return result.changed;
+      return explain() || result.changed;
     },
     /** Saves the user's own answers for next time. Called when a human wait ends with "resume" or a resolved page. */
     async learn(): Promise<void> {

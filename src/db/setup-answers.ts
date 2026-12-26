@@ -193,7 +193,7 @@ export async function saveSetupAnswer(db: Db, userId: string, id: string, posted
 export async function saveResumeFact(
   db: Db,
   userId: string,
-  fact: { field: "gpa" | "startDate" | "endDate"; education: number; value: string } | { field: "postalCode"; value: string },
+  fact: { field: "gpa" | "degree" | "startDate" | "endDate"; education: number; value: string } | { field: "postalCode"; value: string },
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
     const [profile] = await tx.select({ id: candidateProfiles.id, resumeData: candidateProfiles.resumeData }).from(candidateProfiles).where(defaultProfile(userId)).for("update").limit(1);

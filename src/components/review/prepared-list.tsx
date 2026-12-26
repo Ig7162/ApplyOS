@@ -5,12 +5,13 @@ import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/confirm-button";
 import { MoreList } from "@/components/ui/more-list";
 import type { PreparedItem } from "@/db/prepared";
-import { isSiteBlockedNotes } from "@/domain/block-page";
+import { isSiteBlockedNotes, noticeGateNote } from "@/domain/block-page";
 import { ENDING_ORDER, ENDING_TITLES, preparedEnding } from "@/domain/ending";
 import { emptyParkReason } from "@/domain/stop-reason";
 import { formatWait } from "@/domain/wait-time";
 import { proofLine } from "@/domain/proof";
 import { formatCheckedAt } from "@/lib/proof-view";
+import { preparedCard, unsaid } from "@/domain/prepared-card";
 import { SummaryBox } from "./summary-box";
 
 const muted = "text-sm text-muted";
@@ -58,32 +59,27 @@ export function PreparedActions({ id, variant = "primary", postingUrl, label = "
   );
 }
 
-function needsLine(item: PreparedItem): string {
+/**
+ * What one prepared application is waiting for, each thing once (domain/prepared-card.ts). Labels and reasons only.
+ * `headed` = the card around this already shows the title and the sentence.
+ */
+export function PreparedDetails({ item, now, headed = false }: { item: PreparedItem; now: Date; headed?: boolean }) {
+  const card = preparedCard(item);
   const empty = emptyParkReason({ reason: item.reason, filled: item.filled, needs: item.needs.length, notes: item.notes });
-  if (empty) return item.needs.length > 0 ? `${empty}. Needs: ${item.needs.join(", ")}` : empty;
-  if (item.needs.length > 0) return `Needs: ${item.needs.join(", ")}`;
-  if (item.reason === "CAPTCHA") return "Needs: a CAPTCHA solved";
-  if (item.reason === "LOGIN_REQUIRED") return "Needs: you to sign in";
-  if (item.reason === "WORKDAY_ACCOUNT") return "Needs: a Workday account";
-  return "Needs: your review";
-}
-
-/** What one prepared application is waiting for. Labels and reasons only. */
-export function PreparedDetails({ item, now }: { item: PreparedItem; now: Date }) {
+  const extras = headed || noticeGateNote(item.notes) || isSiteBlockedNotes(item.notes) ? card.extras : [...unsaid(empty ? [empty] : [], [card.sentence]), ...card.extras];
   return (
     <div className="flex min-w-0 flex-col">
-      <span className="text-sm font-medium">{preparedEnding(item).sentence} {preparedEnding(item).action === "Open it when you're ready" ? "Open it when you're ready." : ""}</span>
-      <span className={muted}>{needsLine(item)}</span>
-      {item.reason === "FINAL_REVIEW" && item.proof ? <span className="text-xs text-muted">{proofLine(item.proof.result)} · {formatCheckedAt(item.proof.result.at, "UTC")} UTC</span> : null}
-      {item.notes.map((note) => (
-        <span key={note} className="text-xs text-muted">{note}</span>
+      {headed ? null : <span className="text-sm font-medium">{card.sentence}</span>}
+      {extras.map((line) => (
+        <span key={line} className={muted}>{line}</span>
       ))}
+      {item.reason === "FINAL_REVIEW" && item.proof && !headed ? <span className="text-xs text-muted">{proofLine(item.proof.result)} · {formatCheckedAt(item.proof.result.at, "UTC")} UTC</span> : null}
       <span className="text-xs text-muted">
         Prepared {formatWait(item.preparedAt, now)} ago{item.tailored ? " · tailored resume" : ""}
-        {item.saved ? "" : " · will be filled again from your profile"}
+        {item.saved || item.filled === 0 ? "" : " · will be filled again from your profile"}
       </span>
       {item.postingClosed ? <span className="text-xs font-medium text-danger-ink">Posting closed</span> : null}
-      {item.humanTouched ? <span className="text-xs text-muted">If you pressed Submit yourself, check your email first.</span> : null}
+      {card.checkEmail ? <span className="text-xs text-muted">If you pressed Submit yourself, check your email first.</span> : null}
     </div>
   );
 }

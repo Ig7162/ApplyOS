@@ -43,6 +43,20 @@ describe("saving for next time", () => {
     expect((await loadSaveOffers(db, userId, entries, keyring)).GPA).toEqual({ gap: false });
   });
 
+  it("names the degree the saved level stood for, with no replace question", async () => {
+    const { userId, id } = await setup();
+    const { resumeData } = await profile(userId);
+    const resume = resumeDataSchema.parse(resumeData);
+    await db.update(candidateProfiles).set({ resumeData: { ...resume, education: [{ institution: "State University", degree: "Bachelor's Degree" }] } }).where(eq(candidateProfiles.userId, userId));
+    const entries = [open("Degree", "combobox", ["Bachelor of Arts", "Bachelor of Science"])];
+    await saveRunReport(db, { userId, applicationId: id, attempt: 0, entries }, keyring);
+    expect((await loadSaveOffers(db, userId, entries, keyring)).Degree).toEqual({ gap: false });
+    expect(await saveForNextTime(db, userId, keyring, { applicationId: id, label: "Degree", values: ["Bachelor of Science"], replace: false })).toEqual({ status: "saved" });
+    expect((await profile(userId)).resumeData).toMatchObject({ education: [{ degree: "Bachelor of Science" }] });
+    // A different degree of its own name is a change: asked first.
+    expect(await saveForNextTime(db, userId, keyring, { applicationId: id, label: "Degree", values: ["Bachelor of Arts"], replace: false })).toMatchObject({ status: "replace" });
+  });
+
   it("writes a common answer through the setup writer, only for the owner", async () => {
     const { userId, id } = await setup();
     const other = await seedApplication(db);

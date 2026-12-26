@@ -11,7 +11,7 @@ import { companyKey } from "./company-match";
 import { employerDetailField, employerKey, type EmployerField } from "./employer-details";
 import { DEMOGRAPHIC_RE, SECRET_RE, type FillReportEntry } from "./fill-report";
 import { isFollowUpLabel } from "./follow-up";
-import { isCodingLanguagePreference, isEeoLabel, mapField, normalizeLabel, ruleNameFor, type FieldKind } from "./form-field-mapping";
+import { degreeHints, degreeName, isCodingLanguagePreference, isEeoLabel, mapField, normalizeLabel, ruleNameFor, type FieldKind } from "./form-field-mapping";
 import { homeAddressPart, isPostalCodeLabel } from "./home-address";
 import { isOneTimeCodeLabel, isSignatureBlockLabel } from "./label-safety";
 import { isAboutAnotherParty } from "./other-party";
@@ -31,6 +31,7 @@ const ENTRY_RE = /\(\s*work experience (\d+)\s*\)\s*\*?\s*$/i;
 export type SaveTarget =
   | { store: "setup"; ids: string[] }
   | { store: "gpa"; education: number }
+  | { store: "degree"; education: number }
   | { store: "eduDate"; education: number; which: "startDate" | "endDate" }
   | { store: "postalCode" }
   | { store: "employer"; key: string; field: Exclude<EmployerField, "addressLine2"> };
@@ -90,6 +91,10 @@ export function saveTargetFor(e: FillReportEntry, all: readonly FillReportEntry[
   }
   if (isPostalCodeLabel(e.label)) return { store: "postalCode" };
   const rule = ruleNameFor(e);
+  if (rule === "degree" && e.options?.some((o) => degreeName(o))) {
+    const education = educationIndex(e.label, s);
+    return education < 0 ? null : { store: "degree", education };
+  }
   if (rule === "gpa" || rule === "educationDate" || rule === "graduationDate") {
     const education = educationIndex(e.label, s);
     if (education < 0) return null;
@@ -113,6 +118,7 @@ export function currentValue(target: SaveTarget, s: SaveSources): string | null 
   if (target.store === "postalCode") return s.resume.basics.location.postalCode?.trim() || null;
   if (target.store === "gpa") return s.resume.education[target.education]?.gpa?.trim() || null;
   if (target.store === "eduDate") return s.resume.education[target.education]?.[target.which] || null;
+  if (target.store === "degree") return s.resume.education[target.education]?.degree?.trim() || null;
   if (target.store === "employer") return s.facts.employers.find((x) => x.key === target.key)?.[target.field]?.trim() || null;
   const values = target.ids.map((id) => {
     const entry = catalogEntry(id);
@@ -172,6 +178,12 @@ export function planSave(e: FillReportEntry, target: SaveTarget, values: readonl
   const typed = values[0]!.trim();
   if (!typed) return null;
   if (target.store === "gpa") return /^\d(\.\d{1,3})?$/.test(typed) && Number(typed) <= 5 ? { target, value: typed } : null;
+  if (target.store === "degree") {
+    // Only a degree of its own name, at the level already saved: never a change of level from a form's option.
+    const saved = s.resume.education[target.education]?.degree?.trim();
+    const level = degreeHints(typed)?.[0];
+    return degreeName(typed) && level && (!saved || degreeHints(saved)?.[0] === level) ? { target, value: typed } : null;
+  }
   if (target.store === "eduDate") {
     const date = isoDate(typed);
     return date ? { target, value: date.month } : null;
@@ -216,6 +228,7 @@ export function planSave(e: FillReportEntry, target: SaveTarget, values: readonl
 /** A short name for the place, for "Replace your saved ...?". */
 export function targetName(target: SaveTarget): string {
   if (target.store === "gpa") return "GPA";
+  if (target.store === "degree") return "degree";
   if (target.store === "eduDate") return target.which === "startDate" ? "school start date" : "school end date";
   if (target.store === "postalCode") return "ZIP code";
   if (target.store === "employer") return target.field === "reasonForLeaving" ? "reason for leaving" : "employer address";

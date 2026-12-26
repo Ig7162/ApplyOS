@@ -20,6 +20,7 @@ import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseEeoOption } from "@/domain/eeo-mapping";
 import { isPrivateScreeningLabel } from "@/domain/saved-screening";
 import { homeAddressPart, isHomeAddressLabel, chooseZipSuggestion, isPostalCodeLabel } from "@/domain/home-address";
+import { isOpenDegreeChoice } from "@/domain/degree-choice";
 import { chooseSavedOption, searchTextFor } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
@@ -1866,7 +1867,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             // Prose never goes into a date box or an unlabelled scale.
             if (!kind || f.widget === "datepicker" || (f.widget === "range" && !f.options)) continue;
             const blocked = (q: AiQuestion) =>
-              aiBlockReason(q, ai.facts) !== null || isSetupFactQuestion(q.label) ||
+              aiBlockReason(q, ai.facts) !== null || isSetupFactQuestion(q.label) || isOpenDegreeChoice(q.label, q.options) ||
               // Any one option that reads like a consent makes the whole group the human's.
               (q.options ?? []).some((o) => aiBlockReason({ label: o, kind: "select" }, ai.facts) === "ATTESTATION");
             const refuse = (outcome: "AI_BLOCKED" | "AI_DECLINED") => {

@@ -7,7 +7,7 @@ import { getRunReport } from "@/db/run-reports";
 import { loadSetupView, saveEmployerDetails, saveResumeFact, saveSetupAnswer } from "@/db/setup-answers";
 import { commonAnswersSchema } from "@/db/types";
 import type { FillReportEntry } from "@/domain/fill-report";
-import { normalizeLabel } from "@/domain/form-field-mapping";
+import { degreeName, normalizeLabel } from "@/domain/form-field-mapping";
 import { currentValue, planSave, saveTargetFor, targetName, type SaveSources } from "@/domain/profile-save";
 import { catalogEntry, parseSetupAnswer, savedValue } from "@/domain/setup-catalog";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
@@ -81,7 +81,9 @@ export async function saveForNextTime(
 
   const current = currentValue(to, sources);
   if (current !== null && same(current, write.value)) return { status: "saved" };
-  if (current !== null && !input.replace) return { status: "replace", name: targetName(to), current };
+  // Naming the degree the saved level stood for refines it: nothing is being replaced.
+  const refines = to.store === "degree" && current !== null && !degreeName(current);
+  if (current !== null && !input.replace && !refines) return { status: "replace", name: targetName(to), current };
   if (to.store === "employer") {
     const before = sources.facts.employers.find((e) => e.key === to.key);
     const posted = Object.fromEntries(Object.entries(before ?? {}).filter((x): x is [string, string] => typeof x[1] === "string" && x[0] !== "key"));
@@ -90,7 +92,7 @@ export async function saveForNextTime(
   }
   const saved = await saveResumeFact(
     db, userId,
-    to.store === "postalCode" ? { field: "postalCode", value: write.value } : { field: to.store === "gpa" ? "gpa" : to.which, education: to.education, value: write.value },
+    to.store === "postalCode" ? { field: "postalCode", value: write.value } : { field: to.store === "eduDate" ? to.which : to.store, education: to.education, value: write.value },
   );
   return saved ? { status: "saved" } : NOT_HERE;
 }
