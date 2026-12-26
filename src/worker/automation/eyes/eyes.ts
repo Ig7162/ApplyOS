@@ -114,6 +114,9 @@ function clamp(r: Rect, width: number, height: number): Rect | null {
   return w >= 8 && h >= 8 ? { x, y, w, h } : null;
 }
 
+/** Unanswered calls after which a run stops asking. */
+const MAX_NO_REPLY = 2;
+
 export function createEyes(deps: EyesDeps): Eyes {
   const { page, signal, log, known, ai } = deps;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -130,6 +133,7 @@ export function createEyes(deps: EyesDeps): Eyes {
   };
   const pagesAsked = new Set<string>();
   let calls = 0;
+  let silent = 0;
 
   const run = async <A, R>(fn: (arg: A) => R, arg: A): Promise<R> => {
     signal.throwIfAborted();
@@ -178,7 +182,10 @@ export function createEyes(deps: EyesDeps): Eyes {
   async function ask(goal: "field" | "way_on", question: string, png: Buffer): Promise<{ reply: VisionReply | null; provider: string }> {
     calls += 1;
     const res = await ai!.see!(visionPrompt(goal, question), png, REPLY_TOKENS, signal);
-    return { reply: res.ok ? parseVisionReply(res.text) : null, provider: res.provider ?? "none" };
+    const reply = res.ok ? parseVisionReply(res.text) : null;
+    // A provider that does not answer costs seconds per field: after two, this run stops asking.
+    if (!reply && ++silent === MAX_NO_REPLY) log("eyes.help_off", { code: "NO_REPLY" });
+    return { reply, provider: res.provider ?? "none" };
   }
 
   /** Never on a challenge, a block page, a sign-in host, LinkedIn or Indeed. */
@@ -188,7 +195,7 @@ export function createEyes(deps: EyesDeps): Eyes {
     return !(await isSiteBlocked(page));
   };
 
-  const canHelp = ai?.see !== undefined;
+  const canHelp = (): boolean => ai?.see !== undefined && silent < MAX_NO_REPLY;
   const report = (label: string, outcome: string, widget: string, n: number, provider: string) =>
     log("eyes.help", { label: label.replace(/\s+/g, " ").trim().slice(0, 90), outcome, widget, tries: n, provider });
 
@@ -243,7 +250,9 @@ export function createEyes(deps: EyesDeps): Eyes {
   }
 
   return {
-    canHelp,
+    get canHelp() {
+      return canHelp();
+    },
     helped: (label) => helpedLabels.has(reportLabelKey(label)),
     doubt: (labels) => labels.forEach(flag),
     check,
@@ -266,7 +275,7 @@ export function createEyes(deps: EyesDeps): Eyes {
       guard(async () => {
         const { label, selector, values } = request;
         const [value] = values;
-        if (!canHelp || !request.required || values.length !== 1 || value === undefined || value === "") return false;
+        if (!canHelp() || !request.required || values.length !== 1 || value === undefined || value === "") return false;
         if (/^(file|radio|checkbox|checkboxes|yesno)$/.test(request.kind)) return false;
         if (isEeoLabel(label) || isOneTimeCodeLabel(label) || isPrivateArea(label) || !(await allowedPage())) return false;
         // A question that quotes the candidate's own data is not repeated to a model.
@@ -278,7 +287,7 @@ export function createEyes(deps: EyesDeps): Eyes {
         let outcome = "NONE";
         const key = `${selector}|${label}`;
         let n = tries.get(key) ?? 0;
-        while (n < MAX_TRIES_PER_FIELD && calls < MAX_VISION_CALLS) {
+        while (n < MAX_TRIES_PER_FIELD && calls < MAX_VISION_CALLS && canHelp()) {
           tries.set(key, ++n);
           const size = await viewport();
           const seen = seenSchema.parse(await run(observeField, { selector, scroll: true }));
@@ -326,7 +335,7 @@ export function createEyes(deps: EyesDeps): Eyes {
 
     wayOn: () =>
       guard(async () => {
-        if (!canHelp || calls >= MAX_VISION_CALLS || !(await allowedPage())) return null;
+        if (!canHelp() || calls >= MAX_VISION_CALLS || !(await allowedPage())) return null;
         const url = page.url();
         const size = await viewport();
         const marks = marksSchema.parse(await run(listMarks, { clip: null, max: 30 })).filter((m) => !m.link && !m.disabled && m.region === "main");
@@ -350,6 +359,6 @@ export function createEyes(deps: EyesDeps): Eyes {
         };
       }, null),
 
-    orphans: () => guard(async () => (canHelp ? orphanSchema.parse(await run(findUnreadDropdowns, { max: 5 })) : []), []),
+    orphans: () => guard(async () => (canHelp() ? orphanSchema.parse(await run(findUnreadDropdowns, { max: 5 })) : []), []),
   };
 }

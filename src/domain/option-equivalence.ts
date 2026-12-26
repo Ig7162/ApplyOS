@@ -4,6 +4,7 @@
  * thing. Never used for EEO, citizenship, H-1B, non-compete, age, GPA, salary, contact details or passwords: the caller
  * only has values from domain/form-field-mapping ruleChoice and learned answers. Never log values.
  */
+import { codingLanguages } from "./saved-choice";
 import { z } from "zod";
 import { parseModelJson, MAX_AI_OPTIONS, type ChatMessage } from "./ai-answer";
 import { countriesNamed, findCountry } from "./countries";
@@ -99,6 +100,7 @@ export function acceptEquivalent(choice: RuleChoice, option: string): boolean {
       return region ? holds(region.name) || holds(region.code) : holds(value);
     }
     case "codingLanguage":
+      return codingLanguages(value).some((v) => holds(v));
     case "spokenLanguages":
       return holds(value);
     case "source": {

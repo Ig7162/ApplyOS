@@ -60,7 +60,7 @@ export function isClassifiable(f: IntentField): boolean {
   if (/\brank\w*\b/.test(n) || isRankedPreferenceLabel(f.label) || isOfficeChoiceLabel(f.label) || classifyRanked(n) !== null) return false;
   if (isComplianceTopic(n) || ackCategories({ label: f.label, options: f.options }).length > 0) return false;
   const reason = aiBlockReason({ label: f.label, kind: "select", ...(f.options ? { options: f.options } : {}) }, ALL_FACTS);
-  if (reason === "ATTESTATION" || reason === "CLEARANCE" || reason === "COMPENSATION") return false;
+  if (reason === "ATTESTATION" || reason === "CLEARANCE" || reason === "COMPENSATION" || reason === "HISTORY") return false;
   return !rulesRecognize(f);
 }
 

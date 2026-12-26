@@ -1,7 +1,7 @@
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import { employerDetailAnswer } from "@/domain/employer-details";
 import { mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
-import { chooseSchoolOption, degreeHints, isEeoLabel, normalizeLabel, normalizeOptionText, schoolCandidates, type MappingResult } from "@/domain/form-field-mapping";
+import { chooseSchoolOption, degreeHints, isEeoLabel, normalizeLabel, normalizeOptionText, schoolCandidates, type MappingResult, disciplineAlternates } from "@/domain/form-field-mapping";
 import { findRegion } from "@/domain/regions";
 import type { GenericField, PageScan } from "../generic/scan";
 import { mayAcceptTerms } from "../workday-auth";
@@ -121,7 +121,11 @@ function entryField(f: GenericField, saved: number | undefined, history: History
     const hints = school.degree ? [...(degreeHints(school.degree) ?? []), school.degree] : [];
     return value(hints[0], f, { alt: hints.slice(1), match: "contains" });
   }
-  if (/field of study|area of study|^major|^discipline/.test(n)) return value(school.field?.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim(), f, { match: "contains" });
+  if (/field of study|area of study|^major|^discipline/.test(n)) {
+    const field = school.field?.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+    const alt = field ? disciplineAlternates(field) : [];
+    return value(field, f, { match: "contains", ...(alt.length > 0 ? { alt } : {}) });
+  }
   if (/gpa|overall result/.test(n)) return value(school.gpa, f);
   if (/^(first year|from|start)/.test(n)) return dateValue(school.startDate, f);
   if (/^(last year|to\b|end|graduation)/.test(n)) return dateValue(school.endDate, f);

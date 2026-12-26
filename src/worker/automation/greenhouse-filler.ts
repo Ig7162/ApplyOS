@@ -6,7 +6,7 @@ import type { EeoPick } from "@/domain/eeo-mapping";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedHit } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
-import { chooseSavedOption } from "@/domain/saved-choice";
+import { chooseSavedOption, searchTextFor } from "@/domain/saved-choice";
 import { aiReviewDetail, optionalForAi, runAiStep, type AiCandidate } from "./ai-step";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
 import { focusField } from "./field-focus";
@@ -508,7 +508,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
                 return i;
               };
               await actor.pickComboboxBy(f.selector, v, choosePick, f.multi, false);
-            } else if (choose) await actor.pickComboboxBy(f.selector, v, (texts) => chooseSavedOption(choose, texts, v), f.multi);
+            } else if (choose) await actor.pickComboboxBy(f.selector, searchTextFor(choose, v), (texts) => chooseSavedOption(choose, texts, v), f.multi);
             else {
               const picked = (target: string, option: string) => {
                 if (!result.checkIf?.includes(target)) return;

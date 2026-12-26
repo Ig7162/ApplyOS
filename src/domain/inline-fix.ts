@@ -34,7 +34,7 @@ const isLinkLabel = (n: string): boolean => LINK_RE.test(n) && n.split(" ").leng
 /** Blocked for the AI, but the user's own to type: salary, start date, links, and email or phone boxes. */
 function userMayType(reason: AiBlockReason, kind: string, n: string): boolean {
   if (reason === "COMPENSATION" || reason === "DATE") return true;
-  if (reason === "COMMITMENT" || reason === "JOB_TERMS" || reason === "EMPLOYER") return true;
+  if (reason === "COMMITMENT" || reason === "JOB_TERMS" || reason === "EMPLOYER" || reason === "HISTORY") return true;
   return reason === "PERSONAL" && (kind === "email" || kind === "tel" || kind === "url" || isLinkLabel(n));
 }
 

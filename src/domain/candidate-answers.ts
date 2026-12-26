@@ -25,6 +25,8 @@ export interface CandidateAnswers {
   county?: string;
   /** The company applied to; set by the worker. What "us" and "here" mean in "have you worked with us before?". */
   employerName?: string;
+  /** Set when the posting or the page says the job is outside the United States. */
+  jobOutsideUS?: boolean;
   linkedinUrl?: string;
   githubUrl?: string;
   portfolioUrl?: string;
@@ -81,6 +83,8 @@ export interface CandidateAnswers {
   autoESign?: boolean;
   /** The /setup `demographics` permission. */
   autoDemographicConsent?: boolean;
+  /** The /setup `privacyGate` permission. */
+  autoPrivacyGate?: boolean;
   eSignatureName?: string;
   /** ISO date (YYYY-MM-DD). */
   earliestStartDate?: string;
@@ -204,6 +208,7 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     remotePreference: prefs.remotePreference,
     ...(setup?.grants.accuracy ? { autoCertify: setup.grants.accuracy.on } : {}),
     ...(setup?.grants.demographics?.on ? { autoDemographicConsent: true } : {}),
+    ...(setup?.grants.privacyGate?.on ? { autoPrivacyGate: true } : {}),
     ...(setup?.unlinked && setup.unlinked.size > 0 ? { unlinked: setup.unlinked } : {}),
     firstName: clean(firstName),
     lastName: clean(lastName),

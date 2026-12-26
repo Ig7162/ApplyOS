@@ -11,6 +11,7 @@ const FACTS = setupFactsSchema.parse({
   preferredName: "Sammy", travelPercent: 25, nightShifts: true, weekends: true, overtime: true, onCall: true, driversLicense: true,
   reliableTransport: true, reliableInternet: true, needsRelocationAssistance: false, openToContract: true, openToPartTime: false,
   openToInternship: true, holidays: true, relativeAtFinancialFirm: false, referralSecondChoice: "Company website", currentlyEmployed: true, contactCurrentEmployer: false, currentlyEnrolled: true, relativesAtEmployers: false,
+  workedForGovernment: false, debarred: false, otherPaidWork: false, textsOk: true,
   highestCompletedEducation: "bachelor", certifications: ["AWS Cloud Practitioner"],
   technologies: [{ name: "React", years: 2 }, { name: "C++", years: 0 }, { name: "Go", years: 0.5 }],
   linkedinUrl: "https://linkedin.com/in/sam", githubUrl: "https://github.com/sam", portfolioUrl: "https://sam.example.com",

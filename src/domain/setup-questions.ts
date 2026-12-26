@@ -18,6 +18,7 @@ export type SetupQuestion =
   | { id: "driversLicense" | "reliableTransport" | "reliableInternet" | "needsRelocationAssistance" }
   | { id: "openToContract" | "openToPartTime" | "openToInternship" }
   | { id: "currentlyEmployed" | "contactCurrentEmployer" | "currentlyEnrolled" | "relativesAtEmployers" }
+  | { id: "workedForGovernment" | "debarred" | "otherPaidWork" }
   | { id: "completedDegree"; level: "associate" | "bachelor" | "master" | "doctorate" }
   | { id: "certifications"; name: string | null }
   | { id: "technologies"; name: string; ask: "years" | "experience" | "professional" | "atLeast"; min?: number }
@@ -31,6 +32,7 @@ export function setupText(label: string): string {
     .toLowerCase()
     .replace(/\(\s*(required|optional)\s*\)/g, " ")
     .replace(/['\u2019\u2018`]/g, "")
+    .replace(/\b(relative|family member|member)\(s\)/g, "$1s")
     .replace(/[*\u2731]/g, " ")
     .replace(/\bu\.s\.a?\.?/g, "us")
     .replace(/[,;:()]/g, " ")
@@ -46,7 +48,13 @@ const WILLING = "(?:able|willing|available|open|comfortable)(?: and (?:able|will
 const AS_NEEDED = "(?: (?:as|when|if) (?:needed|required|necessary))?";
 const work = (what: string) => new RegExp(`^${YOU}(?:${WILLING}) (?:to )?work(?:ing)? (?:on )?${what}${AS_NEEDED}$`);
 
+const US_GOVERNMENT = "(?:the )?(?:us|united states)(?: federal)? government(?: as a civilian(?: employee)?)?";
+
 const SIMPLE: ReadonlyArray<readonly [Exclude<SetupQuestion["id"], "technologies" | "certifications" | "completedDegree" | "travelPercent" | "clearance" | "schedule" | "relativeAtFinancialFirm">, RegExp]> = [
+  ["workedForGovernment", new RegExp(`^have you (?:ever )?(?:been employed|worked) (?:by|for) ${US_GOVERNMENT}(?: before| previously)?$`)],
+  ["debarred", /^(?:are you (?:now|currently) or have you ever been|are you currently|have you (?:ever )?been) (?:debarred|suspended or debarred|debarred or suspended) from (?:participat(?:ion|ing) in )?(?:us )?(?:federal |government )contract(?:s|ing)(?: or subcontract(?:s|ing))?$/],
+  ["otherPaidWork", /^(?:if you accept (?:a|the|this) (?:position|offer|role|job)(?: (?:with|at) [\w&. -]{1,40}?)? )?(?:will|do you (?:plan|intend) to|are you going to) you (?:also )?(?:perform|continue|keep|do|maintain)?(?: (?:any )?(?:other |outside )?(?:paid )?work(?:ing)?)(?: paid or unpaid)? for any other (?:company|employer|organization|entity)(?: or (?:company|entity|organization))?$/],
+  ["otherPaidWork", /^(?:will you|do you (?:plan|intend) to) (?:continue|keep|maintain) (?:any )?(?:other|outside) (?:paid )?(?:work|employment|jobs?)(?: after (?:starting|you start|joining))?$/],
   ["preferredName", /^(?:what is your )?preferred (?:first )?name$|^nickname$|^what (?:should we|would you like us to) call you$/],
   ["eveningsAndWeekends", work("(?:evenings|nights) (?:and|&) weekends")],
   ["weekends", work("weekends?(?: shifts?)?")],
@@ -92,7 +100,7 @@ const FINANCIAL_RELATIVE_RE = new RegExp(
 );
 
 const RELATIVES_RE =
-  /^(?:do you (?:currently )?have|are any of your) (?:any )?(?:relatives?|family members?)(?: or (?:relatives?|family members?))?(?: (?:who )?(?:are )?(?:currently )?)?(?:work(?:ing|s)?|employed) (?:at|for|by) (.{1,60})$/;
+  /^(?:do you (?:currently )?have|are any of your) (?:any )?(?:relatives?|family members?)(?: or (?:relatives?|family members?|(?:other )?individuals with whom you (?:have|share) a (?:close )?(?:personal )?relationship))?(?:(?: (?:who )?(?:are )?(?:currently )?)?(?:work(?:ing|s)?|employed) (?:at|for|by)| at(?! (?:home|the|this|your|an?|any) )) (.{1,60})$/;
 const NOT_AN_EMPLOYER_RE = /\b(hedge funds?|brokerage|broker[- ]?dealers?|trading firms?|financial institutions?|or|and|government\w*|federal|public|agency|competitor\w*|customer\w*|vendor\w*|supplier\w*|official\w*)\b/;
 
 const TRAVEL_YESNO_RE = new RegExp(`^${YOU}(?:${WILLING}) to travel(?: (?:for (?:work|this (?:role|position|job))))?(?: (?:up to |approximately |about |around )?(\\d{1,3}) ?(?:%|percent)(?: of (?:the )?time)?)?${AS_NEEDED}$`);
@@ -116,13 +124,29 @@ const CERT_LIST_RE = /^(?:(?:which|what) (?:professional )?certifications do you
 const CERT_HELD_RE = /^do you (?:currently )?(?:have|hold|possess) (?:a |an |the )?(.+?)(?: certification| certificate)?$/;
 
 const CLEARANCE_HELD_RE = /^do you (?:currently )?(?:have|hold|possess) (?:an? )?(?:active |current )?(?:us )?(?:government |dod |federal )?security clearance$/;
-const CLEARANCE_LEVEL_RE = /^(?:what is )?(?:your )?(?:current )?(?:level of )?(?:active )?security clearance(?: level)?$|^what (?:level of )?(?:active )?security clearance do you (?:currently )?(?:hold|have)$/;
+const CLEARANCE_LEVEL_RE = /^(?:active )?security clearance(?: -)? active$|^(?:what is )?(?:your )?current (?:and )?highest level of security clearance(?: (?:obtained|held))?$|^(?:what is )?(?:your )?(?:current )?(?:level of )?(?:active )?security clearance(?: level)?$|^what (?:level of )?(?:active )?security clearance do you (?:currently )?(?:hold|have)$/;
 
 const techKey = (name: string): string => setupText(name).replace(/\s+/g, " ");
 
 /** Which question this is. `answers` is only read for the user's own typed technology and certification names. */
+/** Words a list of who counts as a relative is made of. Anything else in it is a condition, and the user's. */
+const KIN = new Set(
+  ("spouse parent parents child children sibling siblings in-law in-laws grandparent grandparents grandchild grandchildren cousin cousins aunt uncle niece nephew domestic partner partners step half foster guardian " +
+    "significant other others fiance fiancee roommate roommates anyone someone person persons member members of your the a household family relative relatives living residing who lives resides in with you or and any as well such etc relationship by blood marriage adoption dependent dependents dating romantic").split(" "),
+);
+const DEFINITION_RE = /^this (?:includes|may include|would include)(?: but (?:is |are )?not limited to)? (.+)$/;
+
+/** The question without a trailing sentence that only says who counts as a relative. */
+function withoutDefinition(t: string): string {
+  const at = t.indexOf("?");
+  if (at < 0 || !/\b(relatives?|family members?)\b/.test(t.slice(0, at))) return t;
+  const list = DEFINITION_RE.exec(t.slice(at + 1).trim())?.[1];
+  const pure = list !== undefined && list.split(/[\s/]+/).every((w) => KIN.has(w.replace(/[.]+$/, "")));
+  return pure ? t.slice(0, at) : t;
+}
+
 export function classifySetupQuestion(label: string, answers?: Pick<CandidateAnswers, "setup" | "certificationNames">): SetupQuestion | null {
-  const t = setupText(label);
+  const t = withoutDefinition(setupText(label));
   if (t === "" || t.length > 200 || NEGATED_RE.test(t)) return null;
   for (const [id, re] of SIMPLE) if (re.test(t)) return { id };
   for (const re of SCHEDULE_RES) {
@@ -183,6 +207,7 @@ export function isSetupFactQuestion(label: string): boolean {
 export type SetupAnswer =
   | { yesNo: boolean }
   | { exact: string[] }
+  | { travel: { percent: number; yes?: boolean }; exact?: string[] }
   | { years: number; text: string; option: (options: readonly string[]) => string | null };
 
 const yesNo = (v: boolean | null | undefined): SetupAnswer | undefined => (v === null || v === undefined ? undefined : { yesNo: v });
@@ -234,6 +259,9 @@ export function setupAnswer(q: SetupQuestion, a: CandidateAnswers): SetupAnswer 
     case "currentlyEmployed":
     case "contactCurrentEmployer":
     case "currentlyEnrolled":
+    case "workedForGovernment":
+    case "debarred":
+    case "otherPaidWork":
       return yesNo(s?.[q.id]);
     case "eveningsAndWeekends":
       // Both, or the user says which: "no" to one half is not "no" to the question.
@@ -251,10 +279,10 @@ export function setupAnswer(q: SetupQuestion, a: CandidateAnswers): SetupAnswer 
     case "travelPercent": {
       const max = s?.travelPercent;
       if (max === null || max === undefined) return undefined;
-      if (q.ask === "percent") return { exact: [`${max}%`, `Up to ${max}%`] };
+      if (q.ask === "percent") return { travel: { percent: max }, exact: [`${max}%`, `Up to ${max}%`] };
       if (q.percent !== null) return { yesNo: max >= q.percent };
-      if (max === 0) return { yesNo: false };
-      return max >= 25 ? { yesNo: true } : undefined;
+      // Whether "yes" alone is honest; an option that names a share is picked by the saved percent either way.
+      return { travel: { percent: max, ...(max === 0 ? { yes: false } : max >= 25 ? { yes: true } : {}) } };
     }
     case "completedDegree": {
       const held = s?.highestCompletedEducation;

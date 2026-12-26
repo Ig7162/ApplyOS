@@ -1,7 +1,7 @@
 /**
  * What a look-only visit is given instead of the page. It can navigate (GET), read, and press ONE kind of thing: the
  * controls that are allowed before anything is filled (the page's own Apply / Start, an application tab, a cookie
- * banner's Reject / Close). There is no way to type, upload, select, tick, press a key or send a form through it.
+ * banner's Reject / Close, and the close button of a pop-up over the page that asks for nothing). There is no way to type, upload, select, tick, press a key or send a form through it.
  */
 import { readBlockText } from "../automation/site-blocked";
 import { classifyClick, isSubmitControl, type ClickContext, type ClickKind } from "../automation/generic/clicks";
@@ -26,7 +26,7 @@ const READERS: ReadonlySet<unknown> = new Set<unknown>([
   enumerateFormFields, visibleChallenge, enumerateAshbyFields, enumerateLeverFields,
 ]);
 
-const ALLOWED_CLICKS: ReadonlySet<ClickKind> = new Set<ClickKind>(["apply", "apply_manually", "tab", "cookie_reject"]);
+const ALLOWED_CLICKS: ReadonlySet<ClickKind> = new Set<ClickKind>(["dismiss", "apply", "apply_manually", "tab", "cookie_reject"]);
 
 const refuse = (what: string) => async (): Promise<never> => {
   throw new LookOnlyError(what);

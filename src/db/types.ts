@@ -214,6 +214,14 @@ export const setupFactsSchema = z.object({
   contactCurrentEmployer: flag,
   currentlyEnrolled: flag,
   relativesAtEmployers: flag,
+  /** Civilian work for the U.S. government. */
+  workedForGovernment: flag,
+  /** Debarred or suspended from government contracting. */
+  debarred: flag,
+  /** Other paid work kept after starting. */
+  otherPaidWork: flag,
+  /** May employers text about an application? */
+  textsOk: flag,
   /** Household or immediate family at a trading firm, hedge fund or brokerage. */
   relativeAtFinancialFirm: flag,
   /** Picked when the saved referral source is not on a form's list. */
@@ -247,6 +255,7 @@ export const permissionGrantsSchema = z.object({
   esign: grantSchema.optional(),
   talent: grantSchema.optional(),
   demographics: grantSchema.optional(),
+  privacyGate: grantSchema.optional(),
   arbitration: grantSchema.optional(),
 });
 export type PermissionGrants = z.infer<typeof permissionGrantsSchema>;

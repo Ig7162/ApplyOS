@@ -276,7 +276,9 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
     } else if (type === "tel") {
       kind = "tel";
       selector = selectorFor(el);
-      filled = (el as HTMLInputElement).value.trim() !== "";
+      // A box holding only the dial code the widget put there ("+1") is empty.
+      const held = (el as HTMLInputElement).value.trim();
+      filled = held !== "" && !(/^[+\d\s().-]+$/.test(held) && held.replace(/\D/g, "").length < 7);
     } else if (type === "url") {
       kind = "url";
       selector = selectorFor(el);

@@ -96,6 +96,8 @@ const menuProbeSchema = z.object({
   noOptions: z.boolean().default(false),
   /** The field's own menu shows a "Loading..." notice: a search is still running. */
   loading: z.boolean().default(false),
+  /** A list the server fills after a delay (Oracle Recruiting's cx-select, or any grid). */
+  remote: z.boolean().default(false),
 });
 export type MenuProbe = z.infer<typeof menuProbeSchema>;
 
@@ -164,6 +166,18 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
     owned = within(byId(controlsId));
     if (owned.length > 0) via = "controls";
   }
+  // A grid-shaped list (Oracle): its rows or cells are the options, only inside the list the input names.
+  const controlled = controlsId !== "" ? byId(controlsId) : null;
+  const grid = controlled ? (controlled.matches('[role="grid"]') ? controlled : (inside(controlled, '[role="grid"]')[0] ?? null)) : null;
+  if (owned.length === 0 && controlled) {
+    const rows = inside(controlled, '[role="row"]').flatMap((row) => {
+      const cells = inside(row, '[role="gridcell"]').filter(isVisible);
+      const [only] = cells;
+      return cells.length === 0 ? [] : [cells.length === 1 && only ? only : row];
+    });
+    owned = (rows.length > 0 ? rows : inside(controlled, '[role="gridcell"]')).filter(isVisible);
+    if (owned.length > 0) via = "controls";
+  }
   if (owned.length === 0 && activeId !== "") {
     const active = byId(activeId);
     const list = active ? closest(active, '[role="listbox"], [class*="menu"], [class*="listbox"]') : null;
@@ -201,7 +215,8 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
   const texts: string[] = [];
   owned.forEach((el, i) => {
     el.setAttribute("data-applyos-opt", String(i));
-    texts.push(textOf(el).replace(/\s+/g, " ").trim().slice(0, 400));
+    const cells = el.matches('[role="row"]') ? inside(el, '[role="gridcell"]') : [];
+    texts.push((cells.length > 0 ? cells.map(textOf).join(" ") : textOf(el)).replace(/\s+/g, " ").trim().slice(0, 400));
   });
   const noticeRoot = shell ?? up(input);
   const noOptions = texts.length === 0 && noticeRoot !== null && inside(noticeRoot, '[class*="menu-notice--no-options"]').some(isVisible);
@@ -213,7 +228,8 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
         (el) => isVisible(el) && ((el.getAttribute("class") || "").includes("menu-notice--loading") || /^loading/i.test((el.textContent || "").trim())),
       ),
   );
-  return { texts, via, diag, noOptions, loading };
+  const remote = grid !== null || input.classList.contains("cx-select-input");
+  return { texts, via, diag, noOptions, loading, remote };
 }
 
 /** After an option click: does this input's field now hold a value? Self-contained (runs in the page). */
@@ -419,7 +435,10 @@ export class GuardedActor {
   fillText(selector: string, value: string, kind: "text" | "textarea" | "email" | "tel" | "url"): Promise<void> {
     return this.timed(async (page) => {
       const l = this.loc(page, selector);
-      await l.fill(value);
+      // A widget that starts the box with the North American dial code keeps it in front of a ten-digit number.
+      const before = kind === "tel" ? (await l.inputValue()).trim() : "";
+      const prefix = /^\+1$/.test(before) && !value.trim().startsWith("+") && value.replace(/\D/g, "").length === 10 ? before : "";
+      await l.fill(prefix ? `${prefix} ${value}` : value);
       const got = await l.inputValue();
       if (kind === "tel") {
         const digits = (v: string) => v.replace(/\D/g, "");
@@ -428,7 +447,7 @@ export class GuardedActor {
         const holds = (v: string) => digits(v) !== "" && digits(v).endsWith(national);
         if (holds(got)) return;
         // A masked or country-picking input rejected the written form: type the national digits, once.
-        await l.fill("");
+        await l.fill(prefix ? `${prefix} ` : "");
         await l.pressSequentially(national, { delay: 25 });
         if (!holds(await l.inputValue())) throw new ActionError("NOT_STUCK");
         return;
@@ -508,7 +527,7 @@ export class GuardedActor {
     const first = await this.stableMenu(page, selector);
     if (first.stable) return first;
     // Clicking an open menu would close it: only wait longer.
-    if (first.probe.diag.expanded === "true") return this.stableMenu(page, selector);
+    if (first.probe.diag.expanded === "true" || first.probe.remote) return this.stableMenu(page, selector);
     if (first.probe.texts.length > 0 || first.probe.noOptions || first.probe.loading) return first;
     mark(at, "open");
     await input.click();
@@ -536,12 +555,18 @@ export class GuardedActor {
    * timeout.
    */
   protected async stableMenu(page: PageLike, selector: string): Promise<{ probe: MenuProbe; stable: boolean }> {
-    const deadline = Date.now() + this.cfg.optionWaitMs;
+    let deadline = Date.now() + this.cfg.optionWaitMs;
+    let extended = false;
     let prev: string[] = [];
     let repeats = 0;
     let noOptionsSince: number | null = null;
     for (let polls = 1; ; polls += 1) {
       const probe = await this.probe(page, selector);
+      // A server-filled list gets half as long again.
+      if (probe.remote && !extended) {
+        extended = true;
+        deadline += this.cfg.optionWaitMs / 2;
+      }
       const listed = !probe.loading && probe.texts.length > 0;
       repeats = !listed ? 0 : repeats > 0 && sameTexts(prev, probe.texts) ? repeats + 1 : 1;
       if (repeats >= STABLE_POLLS) return { probe, stable: true };
@@ -567,7 +592,11 @@ export class GuardedActor {
   /** Clicks the option tagged by the last probe, then checks the field shows a value. */
   protected async clickOption(page: PageLike, selector: string, idx: number): Promise<void> {
     await page.locator(`[data-applyos-opt="${idx}"]`).click();
-    if (!(await page.evaluate(fieldShowsValue, { inputSelector: selector }))) throw new ActionError("NOT_STUCK");
+    // Some lists write the choice back a moment after the click.
+    for (let waited = 0; !(await page.evaluate(fieldShowsValue, { inputSelector: selector })); waited += POLL_MS) {
+      if (waited >= Math.min(this.cfg.optionWaitMs, 1500)) throw new ActionError("NOT_STUCK");
+      await this.cfg.sleep(POLL_MS);
+    }
   }
 
   /**

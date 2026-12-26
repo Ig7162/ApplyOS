@@ -73,7 +73,8 @@ export function isLearnableQuestion(q: LearnedQuestion): boolean {
   const aiKind: AiQuestionKind = kind.data === "url" ? "text" : kind.data;
   const reason = aiBlockReason({ label: q.label, kind: aiKind, ...(q.options ? { options: [...q.options] } : {}) }, FACTS);
   // Relocation willingness is kept from the model, but the user's own answer carries over.
-  return reason === null || reason === "COMMITMENT";
+  // So do legal and government history: only the user's own word ever answers them.
+  return reason === null || reason === "COMMITMENT" || reason === "HISTORY";
 }
 
 /** The values worth keeping, or null: nothing, an essay, or contact details. */

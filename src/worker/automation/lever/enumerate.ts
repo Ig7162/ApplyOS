@@ -134,7 +134,9 @@ export function enumerateLeverFields(arg: { tag: boolean }): unknown[] {
         const shown = question ? textOf(question.querySelector(".filename, .resume-upload-success-filename")) : "";
         filled = ((el as HTMLInputElement).files || { length: 0 }).length > 0 || shown !== "";
       } else {
-        filled = (el as HTMLInputElement).value.trim() !== "";
+        const held = (el as HTMLInputElement).value.trim();
+        // A phone box holding only the widget's dial code ("+1") is empty.
+        filled = held !== "" && !(type === "tel" && /^[+\d\s().-]+$/.test(held) && held.replace(/\D/g, "").length < 7);
       }
       const hidden = name === "location" ? (root.querySelector('input[name="selectedLocation"]') as HTMLInputElement | null) : null;
       if (hidden) filled = hidden.value.trim() !== "";

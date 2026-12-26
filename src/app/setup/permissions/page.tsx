@@ -59,8 +59,8 @@ async function Permissions() {
         </li>
       </ul>
       <p className="max-w-2xl text-[0.8125rem] text-muted">
-        Always yours, with no switch: background, credit and drug checks, non-compete agreements, marketing and text messages,
-        recording or AI note-taker consent, and job offers.
+        Always yours, with no switch: background, credit and drug checks, non-compete agreements, marketing, recording or AI
+        note-taker consent, and job offers. Whether employers may text you is a question on the previous page.
       </p>
     </main>
   );

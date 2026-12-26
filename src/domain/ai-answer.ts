@@ -9,6 +9,7 @@ import type { CommonAnswers, ResumeData } from "@/db/types";
 import type { CandidateAnswers } from "./candidate-answers";
 import { isComplianceTopic } from "./compliance-answers";
 import { DECLINE_RE } from "./eeo-mapping";
+import { isTextingQuestion } from "./texting";
 import { offerDeadlineText } from "./saved-answers";
 import { draftEvidence, unsupportedClaim, type DraftClaim, type DraftEvidence } from "./draft-claims";
 import { workKey, type ResumeFacts } from "./resume-facts";
@@ -71,7 +72,7 @@ export function knownFacts(a: CandidateAnswers): KnownFacts {
 
 // ---------- blocklist ----------
 
-export type AiBlockReason = "EEO" | "ATTESTATION" | "CLEARANCE" | "COMPENSATION" | "PERSONAL" | "LEGAL_STATUS" | "DATE" | "NOT_ESTABLISHED" | "CHECKBOX" | "COMMITMENT" | "JOB_TERMS" | "EMPLOYER";
+export type AiBlockReason = "EEO" | "ATTESTATION" | "CLEARANCE" | "COMPENSATION" | "PERSONAL" | "LEGAL_STATUS" | "DATE" | "NOT_ESTABLISHED" | "CHECKBOX" | "COMMITMENT" | "JOB_TERMS" | "EMPLOYER" | "HISTORY";
 
 const EEO_EXTRA_RE =
   /\b(gender|sex|age|date of birth|birth ?date|how old|18 years|(at least|over|under) (18|eighteen)|(18|eighteen) (or|and) (older|over)|religio\w*|marital|pregnan\w*|lgbt\w*|sexual\w*|transgender|neurodiver\w*|first generation|socio ?economic|national origin|indigenous|tribal|military|veteran|disab\w*|accommodations?|pronouns?|race|ethnic\w*|demographic\w*)\b/;
@@ -105,6 +106,27 @@ const MINIMUM_RE = /\b(meet|satisfy|possess|have)\b.*\b(minimum|basic|required)\
 const SELF_RATING_RE = /\brate (your|yourself)\b|\bself rat\w+|\bon a scale (of|from) \d/;
 const HOUSEHOLD_RE = /\b(immediate family|household)\b/;
 
+/**
+ * Legal and government history: debarment, public or military service, procurement, later restrictions, other work,
+ * lobbying, court cases, inquiries, dismissals and past violations. The model has no evidence for any of them; the user
+ * answers once and it is remembered.
+ */
+const HISTORY_RES: readonly RegExp[] = [
+  /\bdebar\w*|\bsuspended (or (debarred|excluded) )?from (participat\w*|doing business|government|federal|contract\w*)|\bexcluded (from|by) .{0,40}\b(government|federal)\b/,
+  /\b(have you|are you|were you|did you|have any)\b.{0,80}\b(work\w*|employ\w*|serv\w+|retain\w*|position|official)\b.{0,60}\b(government|military|armed forces|federal|civil service|department of|public (sector|office))\b/,
+  /\b(have you|are you|were you|did you)\b.{0,60}\b(government|federal|military|public) (employee|official|service|contractor employee)\b/,
+  /\bretained by\b.{0,30}\bgovernment\b|\bprocurement\b|\bpost (government )?employment\b|\brevolving door\b|\bgovernment (laws|ethics|employment restrictions?)\b|\bemployment history will need to be reviewed\b/,
+  /\b(work|employment|job|business)\b.{0,40}\bfor any other (company|employer|entity|organi[sz]ation)\b|\b(outside|other|secondary) (paid )?(employment|work activit\w+|business (activit\w+|interests?))\b|\bmoonlight\w*|\bpaid or unpaid\b/,
+  /\blobby(ing|ist)?\b|\blitigation\b|\blawsuits?\b|\bparty to (a|an|any) (legal )?(proceeding|action|suit)\b/,
+  /\b(subject of|under|named in)\b.{0,30}\binvestigation\b|\b(been|ever) investigated\b/,
+  /\b(been|ever|were you)\b.{0,30}\b(terminated|dismissed|fired|discharged|asked to resign)\b|\b(termination|dismissal) (for cause|from)\b/,
+  /\b(have you|been)\b.{0,60}\bviolat(ed|ion|ions)\b|\bprior violations?\b/,
+];
+export const isHistoryQuestion = (label: string): boolean => {
+  const n = normalizeLabel(label);
+  return HISTORY_RES.some((re) => re.test(n));
+};
+
 /** Why this question must never reach the model; null when it may. */
 export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" | "eeoSection">, facts: KnownFacts): AiBlockReason | null {
   const n = normalizeLabel(q.label);
@@ -112,7 +134,9 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (q.eeoSection || isEeoLabel(q.label) || EEO_EXTRA_RE.test(n) || options.some((o) => DECLINE_RE.test(o) || EEO_OPTION_RE.test(normalizeLabel(o)))) return "EEO";
   if (isComplianceTopic(n)) return "ATTESTATION";
   if (isOneTimeCodeLabel(q.label) || isUnlabelledField(q.label)) return "PERSONAL";
+  if (isTextingQuestion(q.label)) return "ATTESTATION";
   if (ATTESTATION_RE.test(n) || options.some((o) => ATTESTATION_OPTION_RE.test(o.trim()))) return "ATTESTATION";
+  if (isHistoryQuestion(q.label)) return "HISTORY";
   if (isEmployerDetailLabel(q.label) || HOME_PLACE_RE.test(n)) return "PERSONAL";
   if (isGraduationDateLabel(q.label)) return "DATE";
   // Promises about the candidate's time, their standing against the job's minimum, and how good they say they are.

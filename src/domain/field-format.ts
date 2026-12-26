@@ -93,7 +93,7 @@ export function reformatValue(value: string, ctx: FormatContext): string | null 
     const nine = /^(\d{5})[- ]?\d{4}$/.exec(v);
     if (nine && /5[- ]?digit|zip|postal/.test(message)) return nine[1] ?? null;
   }
-  if ((ctx.kind === "tel" || /\b(phone|mobile|telephone)\b/.test(label)) && /digit|format|valid|number|phone/.test(message) && PHONE_SHAPE.test(v)) {
+  if ((ctx.kind === "tel" || /\b(phone|mobile|telephone)\b/.test(label)) && /digit|format|valid|number|phone/.test(message) && !/\bis required\b/.test(message) && PHONE_SHAPE.test(v)) {
     const digits = v.replace(/\D/g, "");
     const national = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
     return changed(national.length === 10 ? national : null);

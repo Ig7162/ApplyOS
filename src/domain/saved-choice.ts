@@ -94,6 +94,27 @@ function latestVersion(hits: readonly number[], words: readonly string[]): numbe
   return newer(versionOf(words[first] ?? ""), versionOf(words[second] ?? "")) ? first : null;
 }
 
+/** The saved preference read as an ordered list: "Python, Java", "C/C++", "Go or Rust". */
+export function codingLanguages(value: string): string[] {
+  return value
+    .replace(/\bpl\s*\/\s*sql\b/gi, "PL SQL")
+    .split(/\s*(?:,|;|\/|&|\band\b|\bor\b)\s*/i)
+    .map((v) => v.trim())
+    .filter((v) => v !== "");
+}
+
+/** The whole saved text as one name ("C/C++" offered as such), else the first of its languages that fits one option. */
+function chooseFromLanguages(options: readonly string[], value: string): number | null {
+  for (const wanted of [value, ...codingLanguages(value)]) {
+    const hit = chooseCodingLanguage(options, wanted);
+    if (hit !== null) return hit;
+  }
+  return null;
+}
+
+/** What to type into a searching dropdown: one language, never the whole list. */
+export const searchTextFor = (kind: SavedChoiceKind, value: string): string => (kind === "codingLanguage" ? (codingLanguages(value)[0] ?? value) : value);
+
 /** Exact name first; else the only option holding the name as whole words ("Python" and "Python 3", either way). */
 function chooseCodingLanguage(options: readonly string[], value: string): number | null {
   const wanted = languageWords(value);
@@ -138,7 +159,7 @@ export function chooseSavedOption(kind: SavedChoiceKind, options: readonly strin
     case "gpa":
       return chooseGpa(options, value);
     case "codingLanguage":
-      return chooseCodingLanguage(options, value);
+      return chooseFromLanguages(options, value);
     case "attestation":
       return chooseAttestation(options, value === "Yes");
     case "aiUsage":

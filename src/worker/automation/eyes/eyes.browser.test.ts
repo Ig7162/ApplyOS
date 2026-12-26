@@ -187,6 +187,31 @@ describe.skipIf(!executablePath)("eyes in Chrome", () => {
     await page.close();
   });
 
+  it("stops asking for the rest of a run after two unanswered calls", async () => {
+    const page = await open(DROPDOWN);
+    let asked = 0;
+    const { eyes, logs } = setup(page);
+    const silent = createEyes({
+      page: Object.assign(Object.create(page as unknown as PageLike) as PageLike, {
+        url: () => page.url(), evaluate: page.evaluate.bind(page), locator: page.locator.bind(page), screenshot: page.screenshot.bind(page),
+      }),
+      signal: new AbortController().signal,
+      log: (event) => void logs.push(event),
+      known: knownText("Ada Lovelace", "ada@example.com", { phone: "9105550123" }),
+      ai: { see: async (): Promise<AskResult> => (asked++, { ok: false, code: "TIMEOUT", provider: "gemini" } as unknown as AskResult) } as unknown as AiSession,
+      budgetMs: 20_000,
+    });
+    expect(eyes.canHelp).toBe(true);
+    const [orphan] = await silent.orphans();
+    for (const label of ["First office", "Second office", "Third office", "Fourth office"]) {
+      await expect(silent.rescue({ label, selector: orphan!.selector, kind: "combobox", required: true, values: ["Raleigh"] })).resolves.toBe(false);
+    }
+    expect(asked).toBe(2);
+    expect(silent.canHelp).toBe(false);
+    expect(logs.filter((l) => l === "eyes.help_off")).toHaveLength(1);
+    await page.close();
+  });
+
   it("never asks on a CAPTCHA page, and never about a private question", async () => {
     const page = await open(CAPTCHA);
     const { eyes, images } = setup(page, { selector: "#dd", action: "open_list" });

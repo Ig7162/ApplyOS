@@ -57,7 +57,7 @@ export function inspectTarget(arg: { selector: string }): unknown {
   const declared = host && (tag === "button" || tag === "input") ? (host.getAttribute("type") || "").toLowerCase() : "";
   let suggests = false;
   for (let h = host, i = 0; dom && h && i < 3; h = dom.host(h), i += 1) suggests ||= /autocomplete|typeahead|autosuggest/i.test(h.tagName);
-  const words = (n: Node): string => (n.nodeType === 3 ? n.textContent || "" : dom ? dom.nodes(n).map(words).join(" ") : n.textContent || "");
+  const words = (n: Node): string => (n.nodeType === 3 ? n.textContent || "" : /^(STYLE|SCRIPT)$/.test((n as Element).tagName) ? "" : dom ? dom.nodes(n).map(words).join(" ") : n.textContent || "");
   const siblings = el.parentElement ? Array.from(el.parentElement.children).filter((c) => c.matches("button[aria-pressed]")).length : 0;
   const editable = el.isContentEditable;
   const listBox = tag === "input" ? (dom ? dom.closest(el, '[aria-haspopup="listbox"][aria-owns], [aria-haspopup="listbox"][aria-controls]') : el.closest('[aria-haspopup="listbox"][aria-owns], [aria-haspopup="listbox"][aria-controls]')) : null;
@@ -147,6 +147,14 @@ export function markComboControl(arg: { selector: string }): boolean {
   if (!box || !/[_-]control($|[\s_-])/i.test(box.getAttribute("class") || "") || box.querySelectorAll("input:not([type=hidden])").length !== 1 || box.querySelector('button, a, select, [class*="multi-value"]')) return false;
   box.setAttribute("data-applyos-hit", "1");
   return true;
+}
+
+/** In-page: a button that belongs to no form, so pressing it sends nothing even without a type. */
+export function outsideForm(arg: { selector: string }): boolean {
+  const dom = (window as DomWindow).__applyosDom;
+  const el = dom ? dom.first(arg.selector) : document.querySelector<HTMLElement>(arg.selector);
+  if (!el) return false;
+  return !(el as HTMLButtonElement).form && !(dom ? dom.closest(el, "form") : el.closest("form"));
 }
 
 /** In-page: the button is in the code box's form, or in none (an action bar below it). */
@@ -301,6 +309,26 @@ export class GenericActor extends GuardedActor {
   /** The submit/link guard runs on top of the abort check, so an abort during inspection still stops the action. */
   protected override pageFor(signal: AbortSignal): PageLike {
     return guardedPage(abortablePage(this.rawPage, signal));
+  }
+
+  /** The close button of a pop-up over the page (clicks.ts decides which). A button with no type reads "submit". */
+  dismissPopup(selector: string): Promise<void> {
+    return this.timed(async (_guarded, raw) => {
+      const t = await inspect(raw, selector);
+      if (!t.found || t.inLink || CONTROL_TEXT.test(t.text) || FORBIDDEN_TEXT.test(t.text)) throw new ActionError("REFUSED");
+      if (unsafe(t) && (await raw.evaluate(outsideForm, { selector })) !== true) throw new ActionError("REFUSED");
+      await raw.locator(selector).click();
+    });
+  }
+
+  /** The agree button of a privacy notice (clicks.ts `privacyGate`, under the user's own switch). Never Decline. */
+  consentToPrivacy(selector: string): Promise<void> {
+    return this.timed(async (_guarded, raw) => {
+      const t = await inspect(raw, selector);
+      if (!t.found || t.inLink || !/^(consent (&|and) continue|i consent|accept (&|and) continue|agree (&|and) continue)$/i.test(t.text)) throw new ActionError("REFUSED");
+      if (unsafe(t) && (await raw.evaluate(outsideForm, { selector })) !== true) throw new ActionError("REFUSED");
+      await raw.locator(selector).click();
+    });
   }
 
   /** One option of a yes/no or radio pair made of buttons or ARIA radios; it must then read chosen. */

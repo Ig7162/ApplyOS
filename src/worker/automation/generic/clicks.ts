@@ -5,7 +5,7 @@ import type { PageControl } from "./scan";
  * control, never widen this. Anything not recognised is refused.
  */
 
-export type ClickKind = "upload_method" | "apply" | "apply_manually" | "resume_application" | "tab" | "next" | "add" | "cookie_reject" | "back";
+export type ClickKind = "dismiss" | "upload_method" | "apply" | "apply_manually" | "resume_application" | "tab" | "next" | "add" | "cookie_reject" | "back";
 
 /** Never clicked, whatever else the text says: sending the application, accounts, payments, consenting. */
 export const FORBIDDEN_TEXT =
@@ -57,6 +57,54 @@ export interface ClickContext {
 
 const clean = (text: string): string => text.replace(/\u2019/g, "'").replace(/\s+/g, " ").trim();
 
+// ---------- pop-ups over the page ----------
+
+const CLOSE_TEXT = /^(\u00d7|\u2715|\u2716|x|close|dismiss|not now|no,? thanks)$/i;
+const CLOSE_NAME = /^(close|dismiss)\b/i;
+/** Anything that reads as a decision, an account, a check or a loss of work: that pop-up is the user's. */
+const OVERLAY_DECISION =
+  /consent|privacy|\bterms\b|cookie|agree|legal|\bpolicy\b|\bpolicies\b|gdpr|disclaimer|arbitrat|sign[ -]?(in|up)\b|log[ -]?in\b|\bregist|\bcreate (an |your )?account\b|password|captcha|\brobot\b|\bverif|submit|session|\bexpir|\bleave\b|unsaved|discard|\bdelete\b|withdraw|\bsms\b|text message|personal (data|information)|data (processing|protection)|acknowledg|certif|signature/i;
+const HARMLESS_CHOICE = /^(learn|read) more$/i;
+
+const isCloseControl = (text: string, name: string): boolean => CLOSE_TEXT.test(text) || CLOSE_NAME.test(name);
+
+/** The close control of a pop-up that covers the page and asks for nothing. */
+export function isDismissControl(c: PageControl): boolean {
+  const o = c.overlay;
+  if (!o || o.blocked || c.disabled || c.href !== null || (c.type === "submit" && c.inForm)) return false;
+  const text = clean(c.text);
+  if (!isCloseControl(text, clean(o.name)) || FORBIDDEN_TEXT.test(text) || OVERLAY_DECISION.test(`${o.text} ${text} ${o.name}`)) return false;
+  return o.choices.every((choice) => isCloseControl(clean(choice), clean(choice)) || HARMLESS_CHOICE.test(clean(choice)));
+}
+
+const CONSENT_BUTTON = /^(consent (&|and) continue|i consent|accept (&|and) continue|agree (&|and) continue)$/i;
+const PRIVACY_NOTICE = /\bprivacy (policy|notice|statement)\b/i;
+/** A second subject in the same dialog: the whole thing is the user's. */
+const OTHER_SUBJECT =
+  /market|promot|newsletter|\bsms\b|text(ing| messages?)|\bcalls?\b|background|credit|drug|consumer report|arbitrat|\bterms\b|employment agreement|talent (community|network|pool)|job alerts|signature|e-?sign|cookie|tracking|\bsell|\bsale\b|third[- ]part|biometric|record(ed|ing)|non-?compete/i;
+const HARMLESS_BESIDE = /^(decline( (&|and) close)?|i decline|do not consent|cancel|close|back|\u00d7|x|(read (our |the )?)?privacy (policy|notice|statement)|(learn|read) more)$/i;
+/** Longer than this is a whole policy nobody here can weigh. */
+const MAX_NOTICE_CHARS = 1500;
+
+export interface PrivacyGate {
+  control: PageControl;
+  /** Only a privacy notice: may be agreed to when the user switched that on. */
+  plain: boolean;
+}
+
+/** A pop-up over the page that wants agreement to a privacy notice. Not reached through classifyClick. */
+export function privacyGate(controls: readonly PageControl[]): PrivacyGate | null {
+  for (const control of controls) {
+    const o = control.overlay;
+    if (!o || o.blocked || control.disabled || !CONSENT_BUTTON.test(clean(control.text)) || !PRIVACY_NOTICE.test(o.text)) continue;
+    const plain =
+      control.href === null && !(control.type === "submit" && control.inForm) && o.text.length <= MAX_NOTICE_CHARS && !OTHER_SUBJECT.test(o.text) &&
+      o.choices.every((choice) => HARMLESS_BESIDE.test(clean(choice)) || CONSENT_BUTTON.test(clean(choice)));
+    return { control, plain };
+  }
+  return null;
+}
+
 /** Which section an "Add" control extends; null when it is not an education or experience one. */
 export function addSection(c: Pick<PageControl, "text" | "section">): "education" | "experience" | null {
   for (const text of [c.text, c.section]) {
@@ -73,6 +121,7 @@ export function classifyClick(c: PageControl, ctx: ClickContext): ClickKind | nu
     // Only refusing or closing. If the banner offers nothing but Accept, it is left alone.
     return REJECT_TEXT.test(text) ? "cookie_reject" : null;
   }
+  if (isDismissControl(c)) return "dismiss";
   if (FORBIDDEN_TEXT.test(text)) return null;
   if (NEXT_TEXT.test(text)) return c.region === "main" && !/\b(reading|shopping|later)\b/i.test(text) ? "next" : null;
   // Past here nothing may submit a form that has fields on screen.

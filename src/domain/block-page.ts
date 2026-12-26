@@ -20,3 +20,9 @@ export const isBlockFrame = (src: string): boolean => /^https:\/\/[^/]*captcha-d
 
 /** Was this application parked because the site blocked the browser? */
 export const isSiteBlockedNotes = (notes: readonly string[] | undefined): boolean => notes?.includes(SITE_BLOCKED_MESSAGE) === true;
+
+/** A privacy notice the site wants agreed to before the application, and the user has not let ApplyOS agree. */
+export const PRIVACY_GATE_MESSAGE =
+  "The site wants you to agree to its privacy notice first. Agree there yourself, or turn on \"Press 'Consent & Continue'\" under Setup, Permissions.";
+
+export const isPrivacyGateNotes = (notes: readonly string[] | undefined): boolean => notes?.includes(PRIVACY_GATE_MESSAGE) === true;

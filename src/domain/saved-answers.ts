@@ -9,7 +9,11 @@ export type PickSpec =
   | { kind: "office"; saved: string[]; openToAny: boolean }
   | { kind: "engineering"; ordinal: number; saved: string[] }
   /** `start` and `today` are YYYY-MM-DD; `graduation` is YYYY-MM. */
-  | { kind: "startDate"; start: string; today: string; graduation?: string };
+  | { kind: "startDate"; start: string; today: string; graduation?: string }
+  /** How much of the time the user can travel; `yes` is what a bare Yes / No question gets. */
+  | { kind: "travel"; percent: number; yes?: boolean }
+  /** The yearly pay the user asks for, against a list of ranges. */
+  | { kind: "payRange"; amount: number };
 
 export interface OfferDeadlineAnswer {
   hasDeadline: boolean;
@@ -259,9 +263,63 @@ function startDateIndex(options: readonly string[], spec: Extract<PickSpec, { ki
   return inner.length === 1 ? (inner[0]?.i ?? null) : null;
 }
 
+/** The share of time an option names: a range, a ceiling or a single figure. Null when it names none. */
+function travelRange(option: string): { low: number; high: number } | null {
+  const t = option.toLowerCase();
+  if (!/%|percent/.test(t) || /\b(more than|over|above|at least|greater)\b|\+/.test(t)) return /%|percent/.test(t) ? { low: 101, high: 101 } : null;
+  const range = /(\d{1,3})\s*(?:%|percent)?\s*(?:-|\u2013|\u2014|to)\s*(\d{1,3})\s*(?:%|percent)/.exec(t);
+  if (range) return { low: Number(range[1]), high: Number(range[2]) };
+  const one = /(\d{1,3})\s*(?:%|percent)/.exec(t);
+  if (!one) return { low: 101, high: 101 };
+  const n = Number(one[1]);
+  // "Up to 25%" agrees to 25: only someone who saved that much or more may pick it.
+  return /\b(less than|under|below)\b/.test(t) ? { low: 0, high: n - 1 } : { low: n, high: n };
+}
+
+function travelIndex(options: readonly string[], spec: Extract<PickSpec, { kind: "travel" }>): number | null {
+  // A list of bare figures under a question about a percentage ("0-25", "26-50") reads as percentages.
+  const bare = !options.some((o) => /%|percent/i.test(o)) && options.every((o) => /^\s*(up to )?\d{1,3}(\s*(-|\u2013|to)\s*\d{1,3})?\s*$|^\s*(none|select.*|n\/?a)\s*$/i.test(o));
+  const ranges = options.map((o) => travelRange(bare ? o.replace(/\d{1,3}/g, "$&%") : o));
+  if (ranges.every((r) => r === null)) {
+    if (spec.yes === undefined) return null;
+    const word = spec.yes ? /^\s*yes\b/i : /^\s*no\b/i;
+    const hits = options.flatMap((o, i) => (word.test(o) ? [i] : []));
+    return hits.length === 1 ? (hits[0] ?? null) : null;
+  }
+  const fits = ranges.flatMap((r, i) => (r && r.low <= spec.percent && r.low <= 100 && (spec.percent <= r.high || r.low === r.high) && !/^\s*no\b/i.test(options[i] ?? "") ? [{ i, ...r }] : []));
+  // Never more than the user saved: the highest option whose top is within it, and only when it is the only one.
+  const within = fits.filter((r) => r.high <= spec.percent);
+  const top = Math.max(...within.map((r) => r.high));
+  const best = within.filter((r) => r.high === top);
+  const exact = best.filter((r) => r.low === r.high);
+  const chosen = exact.length > 0 ? exact : best;
+  return chosen.length === 1 ? (chosen[0]?.i ?? null) : null;
+}
+
+/** Bounds of a yearly pay option in whole units; null when it is not clearly one. */
+function payBounds(option: string): { low: number; high: number } | null {
+  const t = option.toLowerCase().replace(/,(?=\d{3})/g, "");
+  if (/[\u20ac\u00a3\u20b9\u00a5]|\b(eur|gbp|cad|inr|hour|hr|hourly)\b/.test(t)) return null;
+  const amounts = [...t.matchAll(/(\d+(?:\.\d+)?)\s*(k)?/g)].map((m) => Number(m[1]) * (m[2] ? 1000 : 1));
+  if (amounts.length === 0 || amounts.length > 2 || amounts.some((a) => a < 1000)) return null;
+  const [first = 0, second] = amounts;
+  if (second !== undefined) return { low: first, high: second };
+  if (/\b(less than|under|below|up to)\b/.test(t)) return { low: 0, high: first - 1 };
+  if (/\+|\b(or (more|above|higher)|and (above|up)|over|above|more than|at least)\b/.test(t)) return { low: first, high: Number.MAX_SAFE_INTEGER };
+  return null;
+}
+
 /** The index of the option that answers, or null (the human chooses). */
 export function pickSavedAnswer(spec: PickSpec, options: readonly string[]): number | null {
   if (spec.kind === "startDate") return startDateIndex(options, spec);
+  if (spec.kind === "travel") return travelIndex(options, spec);
+  if (spec.kind === "payRange") {
+    const hits = options.flatMap((o, i) => {
+      const b = payBounds(o);
+      return b && b.low <= spec.amount && spec.amount <= b.high ? [i] : [];
+    });
+    return hits.length === 1 ? (hits[0] ?? null) : null;
+  }
   if (spec.kind === "office") return officeIndex(options, spec.saved, spec.openToAny);
   const ranked = spec.kind === "location" ? rankLocationOptions(options, spec.saved, spec.openToAny) : rankInterestOptions(options, spec.saved);
   return ranked[spec.ordinal - 1] ?? null;

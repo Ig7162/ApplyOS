@@ -34,10 +34,10 @@ export function sanitizeLine(line: string): string | null {
   return oneLine.length > MAX_LINE_CHARS ? `${oneLine.slice(0, MAX_LINE_CHARS)}…` : oneLine;
 }
 
-/** Log fields that describe what happened. Anything else (values, error messages, page option texts) is left out. */
+/** Log fields that describe what happened. Anything else (values, error messages) is left out. */
 const LOG_KEYS = [
   "event", "label", "kind", "outcome", "code", "reason", "stage", "step", "provider", "required", "n", "page_state", "clicked",
-  "count", "found", "settled", "status", "attempt", "tries", "maxTries", "action", "to", "errName", "ats", "matches", "disabled", "texts", "checked", "mismatched", "widget", "unreliable",
+  "count", "found", "settled", "status", "attempt", "tries", "maxTries", "action", "to", "errName", "ats", "matches", "disabled", "texts", "checked", "mismatched", "widget", "unreliable", "optionsSeen",
 ] as const;
 
 const scalar = (v: unknown): string | null =>
@@ -62,6 +62,10 @@ export function formatLogLine(raw: string, applicationId: string): string | null
     const v = scalar(e[k]);
     return v === null ? [] : [`${k}=${v}`];
   });
+  // What a dropdown offered when nothing fitted: the page's own option texts, capped (never the wanted value).
+  if (e.outcome === "DEGRADED:NO_OPTION" && Array.isArray(e.optionsSample)) {
+    fields.push(`optionsSample=${e.optionsSample.filter((v) => typeof v === "string").slice(0, 6).map((v: string) => v.slice(0, 60)).join(" | ")}`);
+  }
   const err = typeof e.err === "object" && e.err !== null ? (e.err as Record<string, unknown>) : null;
   const errType = err ? (scalar(err.type) ?? scalar(err.name)) : null;
   if (errType) fields.push(`errType=${errType}`);

@@ -19,6 +19,7 @@ import { ruleNameFor } from "./form-field-mapping";
 import { findRegion } from "./regions";
 import { classifyRanked } from "./saved-answers";
 import { classifyScreeningQuestion } from "./saved-screening";
+import { isTextingQuestion } from "./texting";
 import { asksNamedYears, classifySetupQuestion, setupText } from "./setup-questions";
 
 export type SetupInputType = "yesno" | "onlyYes" | "choice" | "multi" | "list" | "text" | "url" | "date" | "number" | "deadline" | "technologies";
@@ -89,6 +90,11 @@ export const SETUP_GROUPS: readonly SetupGroup[] = [
       { id: "referralSecondChoice", store: "facts", question: "If that isn't on the list, what should ApplyOS pick?", help: "For example Company website. Leave unset to choose yourself.", input: "text", example: { label: "How did you hear about us?", kind: "text" } },
       yesno("previouslyEmployedAtEmployer", "common", "Have you worked before at companies you are applying to?", "Have you previously been employed here?", "Leave unset if it differs by company."),
       { id: "noOutsideApplications", store: "common", question: "Do you apply to jobs only through ApplyOS?", help: "Lets ApplyOS answer \"have you applied here before?\" with No when its own history shows none.", input: "onlyYes", example: { label: "Have you previously applied to Initech?", kind: "radio", options: YN } },
+    ],
+  },
+  {
+    id: "texts", title: "Text messages", more: false, entries: [
+      { ...yesno("textsOk", "facts", "May employers text you about your application?", "We may use SMS during the hiring process. Do you give us permission to text you?"), help: "No answers every such question. Yes only answers ones limited to recruiting texts: calls, automated messages or marketing stay yours." },
     ],
   },
   {
@@ -172,6 +178,13 @@ export const SETUP_GROUPS: readonly SetupGroup[] = [
       { ...yesno("relativesAtEmployers", "facts", "Do any relatives work at companies you apply to?", "Do you have any relatives who work at Initech?"), help: "Only \"No\" is filled in. If yes, you answer each one." },
       yesno("governmentOfficial", "common", "Have you been a government official in the past 5 years?", "Are you a government official?"),
       yesno("relativeOfGovernmentOfficial", "common", "Is a close relative a government official?", "Are you a relative of a government official?"),
+    ],
+  },
+  {
+    id: "government", title: "Government and other work", more: true, entries: [
+      { ...yesno("workedForGovernment", "facts", "Have you ever worked for the U.S. government (civilian)?", "Have you ever worked for the U.S. government?"), help: "Civilian jobs. If you served in the military, leave this unset." },
+      yesno("debarred", "facts", "Are you, or have you ever been, debarred or suspended from government contracting?", "Are you now or have you ever been debarred or suspended from participation in government contracting?"),
+      { ...yesno("otherPaidWork", "facts", "Will you keep other paid work after starting?", "If you accept a position with Initech, will you also perform work (paid or unpaid) for any other company or entity?"), help: "Forms may say \"paid or unpaid\": choose No only if you will have no other work at all." },
     ],
   },
   {
@@ -347,6 +360,7 @@ export function catalogIdFor(f: { label: string; kind: string; required: boolean
     const id = { usCitizen: "usCitizen", citizenshipCountry: "citizenshipCountries", restrictedCountries: "citizenshipCountries", laterResidency: "residencyAfterCitizenship", latestStatusCountry: "citizenshipCountries", heldH1B: "heldH1B", nonCompete: "nonCompete", previouslyApplied: "noOutsideApplications", legalStatus: null, futureOpportunities: null }[screening.topic];
     return id;
   }
+  if (isTextingQuestion(f.label)) return "textsOk";
   const setup = classifySetupQuestion(f.label, known ? { setup: known.facts, certificationNames: known.certificationNames } : undefined);
   if (setup) return SETUP_IDS[setup.id] ?? (BY_ID.has(setup.id) ? setup.id : null);
   if (asksNamedYears(f.label)) return "technologies";

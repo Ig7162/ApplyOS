@@ -47,7 +47,7 @@ import { ReferralPanel } from "@/components/network/referral-panel";
 import { CompanyBriefCard } from "@/components/company-brief/company-brief-card";
 import { HiringManagerCard } from "@/components/hiring-manager/hiring-manager-card";
 import { verifySession } from "@/lib/session";
-import { isSiteBlockedNotes, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
+import { isPrivacyGateNotes, isSiteBlockedNotes, PRIVACY_GATE_MESSAGE, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
 import { emptyParkReason } from "@/domain/stop-reason";
 import { listClearanceWarnings } from "@/db/posting-warnings";
 import { CLEARANCE_WARNING } from "@/domain/posting-requirements";
@@ -166,7 +166,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
             ? {
                 prepared: <PreparedDetails item={prepared} now={new Date()} />,
                 preparedEmpty: emptyParkReason({ reason: prepared.reason, filled: prepared.filled, needs: prepared.needs.length, notes: prepared.notes }) ?? undefined,
-                preparedNote: isSiteBlockedNotes(prepared.notes) ? SITE_BLOCKED_MESSAGE : undefined,
+                preparedNote: isSiteBlockedNotes(prepared.notes) ? SITE_BLOCKED_MESSAGE : isPrivacyGateNotes(prepared.notes) ? PRIVACY_GATE_MESSAGE : undefined,
                 // One filled button: beside an account card that offers to create it, that one leads.
                 preparedAction: isSiteBlockedNotes(prepared.notes) && subject?.jobUrl ? (
                   <div className="flex flex-wrap gap-2">

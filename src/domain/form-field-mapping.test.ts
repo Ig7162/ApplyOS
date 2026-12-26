@@ -210,7 +210,7 @@ describe("country, education and city rules", () => {
   });
 
   it("discipline uses the field, plus Computer Science for computing fields", () => {
-    expect(mapField(combo("Discipline*"), edu)).toMatchObject({ value: "Computer Science", alt: ["Computer Science"] });
+    expect(mapField(combo("Discipline*"), edu)).toMatchObject({ value: "Computer Science", alt: ["Computer and Information Science", "Computer Sciences"] });
     const bio = mapField(combo("Discipline*"), { ...edu, educationField: "Biology" });
     expect(bio).toMatchObject({ value: "Biology" });
     expect(bio).not.toHaveProperty("alt");

@@ -136,7 +136,7 @@ async function adapterForm(s: Session, jobUrl: string, boardHint: EmbedBoard | u
 const NO_ENTRIES = { education: 0, experience: 0 };
 const context = (url: string, form: boolean): ClickContext => ({ hasForm: form, entries: NO_ENTRIES, added: NO_ENTRIES, workday: workdayTenantHost(url) !== null });
 
-const PRESS_ORDER: readonly ClickKind[] = ["cookie_reject", "apply_manually", "apply", "tab"];
+const PRESS_ORDER: readonly ClickKind[] = ["dismiss", "cookie_reject", "apply_manually", "apply", "tab"];
 
 /** A sign-in offered in the page itself (Workday's social wall), as opposed to a header link. */
 const SIGN_IN_WALL = /^(sign in|log in|create account|(sign|log) in with (email|google|linkedin|apple)|continue with (email|google|linkedin|apple))$/i;
@@ -219,7 +219,7 @@ async function genericForm(s: Session, jobUrl: string, adapterTried: boolean): P
       const { control, kind } = entry;
       used.add(`${here}:${control.aid}`);
       const href = control.href;
-      if (href && kind !== "cookie_reject") {
+      if (href && kind !== "cookie_reject" && kind !== "dismiss") {
         if (isSignInHost(href)) return stopped("SIGN_IN");
         // Another site's link is left alone, as in a real run.
         if ((sameOrigin(href, here) || isAtsUrl(href)) && !neverRead(href)) await open(s, href);

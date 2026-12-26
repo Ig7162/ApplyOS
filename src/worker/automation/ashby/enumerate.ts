@@ -102,7 +102,8 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
       control = textInput;
       const value = textInput.value.trim();
       const type = typeOf(textInput);
-      filled = value !== "";
+      // A phone box holding only the widget's dial code ("+1") is empty.
+      filled = value !== "" && !(type === "tel" && /^[+\d\s().-]+$/.test(value) && value.replace(/\D/g, "").length < 7);
       if (textInput.getAttribute("role") === "combobox") {
         kind = "combobox";
         // Typed text with the menu still open is not a chosen suggestion.

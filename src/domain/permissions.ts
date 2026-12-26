@@ -1,11 +1,11 @@
 /**
  * The set-once permissions on /setup/permissions: what ApplyOS may tick or sign for the user. Pure. Nothing else is ever
- * offered: background, credit and drug checks, non-competes, marketing, SMS, recording or AI-notetaker consent and job
- * offers are always the user's.
+ * offered: background, credit and drug checks, non-competes, marketing, recording or AI-notetaker consent and job offers
+ * are always the user's. Text messages have no switch here: only the saved /setup question answers them.
  */
 import type { CommonAnswers, PermissionGrants } from "@/db/types";
 
-export const PERMISSION_KEYS = ["terms", "accuracy", "esign", "talent", "demographics", "arbitration"] as const;
+export const PERMISSION_KEYS = ["terms", "accuracy", "esign", "talent", "demographics", "privacyGate", "arbitration"] as const;
 export type PermissionKey = (typeof PERMISSION_KEYS)[number];
 
 export interface Permission {
@@ -46,6 +46,11 @@ export const PERMISSIONS: readonly Permission[] = [
     does: "Ticks the box that lets a company collect and store your answers to its voluntary demographic survey. It never changes the answers themselves: those come only from your profile, and stay declined if you haven't given any.",
   },
   {
+    key: "privacyGate",
+    title: "Press 'Consent & Continue' on a site's privacy notice",
+    does: "Some sites (ADP, for one) show a privacy notice before the application and only go on if you agree. This presses their agree button when the notice is about privacy and nothing else. Never Decline, and never anything about marketing, texts, checks, arbitration or cookies.",
+  },
+  {
     key: "arbitration",
     title: "Accept arbitration agreements",
     does: "Ticks or signs agreements to settle disputes in private arbitration.",
@@ -67,6 +72,7 @@ export function permissionState(key: PermissionKey, common: CommonAnswers | null
     esign: (common?.autoESign ?? false) && Boolean(common?.eSignatureName),
     talent: common?.futureOpportunities === true,
     demographics: grants.demographics?.on ?? false,
+    privacyGate: grants.privacyGate?.on ?? false,
     arbitration: common?.autoAcceptArbitration ?? false,
   };
   const grant = grants[key];

@@ -1,5 +1,5 @@
 /** Why an application stopped, in the words the lists show. Pure, client safe. */
-import { isSiteBlockedNotes } from "./block-page";
+import { isPrivacyGateNotes, isSiteBlockedNotes } from "./block-page";
 import { endingOf, ENDING_TITLES, FINISHING } from "./ending";
 import type { HumanReason } from "./application-transition";
 import { failureWording } from "./failure-wording";
@@ -47,6 +47,7 @@ export function stopAction(reason: HumanReason | null): "Review" | "Answer" | "O
 export function emptyParkReason({ reason, filled, needs, notes }: { reason: HumanReason | null; filled: number; needs: number; notes?: readonly string[] | undefined }): string | null {
   if (filled > 0) return null;
   if (isSiteBlockedNotes(notes)) return "Blocked by the site";
+  if (isPrivacyGateNotes(notes)) return "Agree to the site's privacy notice first";
   switch (reason) {
     case "LOGIN_REQUIRED":
       return "Needs you to sign in";

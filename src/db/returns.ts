@@ -9,7 +9,7 @@ import { answerContexts } from "@/db/xray";
 import { applicationEvents, applications, consentGrants, coverLetters, jobPostings, preparedApplications, submissions } from "@/db/schema";
 import { decideReturn, nextWaiting, refusedNote, RETURN_URGENT_MS, waitingForSchema, type AskedState, type WaitingFor } from "@/domain/auto-return";
 import type { HumanReason } from "@/domain/application-transition";
-import { SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
+import { PRIVACY_GATE_MESSAGE, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import type { FillReportEntry } from "@/domain/fill-report";
 import { normalizeLabel } from "@/domain/form-field-mapping";
@@ -104,7 +104,7 @@ export async function recordWaiting(
   const { waiting, newlyRefused } = nextWaiting({
     previous: previous.success ? previous.data : null,
     asked,
-    wall: input.reason === "LOGIN_REQUIRED" || input.reason === "CAPTCHA" || input.reason === "WORKDAY_ACCOUNT" || row.notes.includes(SITE_BLOCKED_MESSAGE),
+    wall: input.reason === "LOGIN_REQUIRED" || input.reason === "CAPTCHA" || input.reason === "WORKDAY_ACCOUNT" || row.notes.includes(SITE_BLOCKED_MESSAGE) || row.notes.includes(PRIVACY_GATE_MESSAGE),
     now: input.now ?? new Date(),
   });
   const notes = newlyRefused.length > 0 ? [...row.notes, ...newlyRefused.map(refusedNote)].slice(-20) : row.notes;

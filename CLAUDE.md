@@ -278,7 +278,9 @@ Rules:
 - Never add a question for: SSN or ID numbers, birth date or age beyond 18-or-older, health or disability, criminal history, drug tests, salary history, passwords, references' contacts. EEO stays in the profile.
 - Clearance level is AES-256-GCM encrypted (`lib/setup-crypto.ts`, EEO key ring; `db:encrypt-eeo` rotates it) and private screening data: never in AI, logs, report values or learned answers.
 - A profile form opened before a `/setup` write is refused (`profile_version`, `guardProfileSave`).
-- Permissions (`domain/permissions.ts`): terms, accuracy, typed-name signature, talent contact, arbitration (the same `autoAcceptArbitration` field). Each off by default, separate, dated by the server. `demographics` (only its own switch, never `terms` / `autoAcknowledge`) ticks the box consenting to processing of voluntary demographic-survey answers, matched as the whole label (`isDemographicConsentLabel`, `DEMOGRAPHIC_CONSENT`), even inside the EEO section; it never changes a survey answer and account creation never uses it. `autoAcknowledge` keeps covering accuracy until the user splits them. Background/credit/drug checks, non-compete, marketing, SMS, recording/note-taker consent and offers are never offered.
+- Permissions (`domain/permissions.ts`): terms, accuracy, typed-name signature, talent contact, arbitration (the same `autoAcceptArbitration` field). Each off by default, separate, dated by the server. `demographics` (only its own switch, never `terms` / `autoAcknowledge`) ticks the box consenting to processing of voluntary demographic-survey answers, matched as the whole label (`isDemographicConsentLabel`, `DEMOGRAPHIC_CONSENT`), even inside the EEO section; it never changes a survey answer and account creation never uses it. `autoAcknowledge` keeps covering accuracy until the user splits them. Background/credit/drug checks, non-compete, marketing, recording/note-taker consent and offers are never offered. SMS has no permission switch: only the /setup question below answers it.
+- `privacyGate` (own switch, implied by nothing): the agent loop may press a privacy notice's "Consent & Continue" (exact wordings, `clicks.ts privacyGate`, `GenericActor.consentToPrivacy`) when the pop-up is about privacy and nothing else; once per page, never Decline, never the X-ray look. Off or unclear = handoff `PRIVACY_NOTICE` ("Agree to the site's privacy notice first"). It adds no auto-submit gate reason.
+- Texting (`domain/texting.ts`, `facts.textsOk`, "May employers text you about your application?"): rules only. No answers every permission-to-text question; Yes only recruiting texts (calls, automatic dialing, marketing, third parties, any matter, future jobs = the user). Bundled with terms / privacy / certification, or reversed = the user. A lone box is ticked only for a limited wording and a Yes.
 - Gate, additionally: no automatic submit of a form with a typed signature or arbitration acceptance, or an accuracy certification beside any AI answer.
 - Question bank (`question_bank`, `domain/question-bank.ts`): scrubbed label, kind, options, ATS/host, counts, how it ended. Never values; EEO, secrets, codes, signatures and personal-data labels are skipped. Fire-and-forget, 180 days, 1000 per user. Catalog links can be removed on `/setup` ("This isn't the same question") and are not re-linked; a linked wording still has to pass the intent guards.
 
@@ -343,6 +345,22 @@ The agent loop on a `myworkdayjobs.com` tenant (`WorkdayActor` = `GenericActor` 
 - Still the user's: verification emails (without the "Verification inbox"), CAPTCHAs, the self-identify name/ID/date, street address (the profile stores none), a school or prompt value the tenant does not list, skills, languages, certifications and websites sections, uploaded-twice or wrong extra entries.
 
 Built against imitation markup (`data-automation-id` names, the `click_filter` overlay; `workday/fixtures.ts` for the whole flow); not yet run on a real Workday tenant. A social-first wall (Google / LinkedIn / "Sign in with email") counts as the sign-in wall (same `WORKDAY_ACCOUNT` card); `workday-auth.ts` clicks only the exact "Sign in with email" control, once, to show the form, never a social button.
+
+## Real failures: pop-ups, uploads, history questions
+
+- Welcome pop-ups (`clicks.ts isDismissControl`, kind `dismiss`): only the close control of an overlay covering the page with no field, CAPTCHA, or consent / privacy / terms / cookie / sign-in wording and no other real choice. At most 2 per page; the X-ray look may press it too.
+- A resume "automatically fill out / autofill / prefill" upload is left alone when a real resume upload exists (`isParserUpload`); a posting's "match your resume" upload is never the application.
+- Workday: yes/no and travel-percent / pay-range dropdowns go through the deterministic matcher; `generic.field` `NO_OPTION` logs `optionsSeen` / `optionsSample` (never for EEO or private questions).
+- Legal and government history (debarment, government service or retention, procurement, conflicts, outside work, lobbying, litigation, investigations, dismissal, violations) is `aiBlockReason` "HISTORY": never a model's or the intent classifier's; the user's own answer is learnable. /setup asks government (civilian) work, debarment and other paid work; unset is never "No".
+
+Live rerun:
+- A phone box holding only a dial code or under 7 digits is empty (all four readers); a ten-digit number keeps the widget's "+1". A star beside a label (or CSS) makes it required.
+- A rejected Next: each field with the site's message is written once more from the saved value, then named in the handoff. A final review never says "all filled" while a field shows an error, and offers no Submit.
+- `preferredCodingLanguage` is read as an ordered list (commas, slashes, and/or, &): the first that fits one option.
+- Grid comboboxes (Oracle `cx-select-input`, role=row/gridcell under aria-controls): longer wait, delayed write-back. A ZIP suggestion must start with the saved code and name the city (county on a tie). Address lists log only their shape in `optionsSample`. Built without real Oracle markup.
+- Travel: never an option above the saved percent, exactly one. "GED or high school diploma" is Yes only from a school / college entry. Computer Science has menu synonyms. "relative(s) at X" uses the saved fact.
+- A "(Day)" part required only by the question's mark, with "N/A" offered, is left blank.
+- Eyes stops asking for the run after 2 unanswered calls (`eyes.help_off`).
 
 ## AI step
 

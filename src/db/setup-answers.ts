@@ -248,7 +248,7 @@ export async function setPermission(
       // Off means unasked, not "No": a saved "No" from the profile stays.
       change = { futureOpportunities: on ? true : common.futureOpportunities === false ? false : null };
     }
-    // `demographics` lives in the grants alone.
+    // `demographics` and `privacyGate` live in the grants alone.
     if (change) await mergeProfile(tx, userId, ({ common: current }) => ({ common: { ...current, ...change } }));
     await tx.update(setupAnswers).set({ grants: permissionGrantsSchema.parse(next), updatedAt: new Date() }).where(eq(setupAnswers.userId, userId));
     return { ok: true };

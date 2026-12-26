@@ -1,4 +1,4 @@
-import { SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
+import { PRIVACY_GATE_MESSAGE, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
 import { DelayedError, type Job } from "bullmq";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import type { Redis } from "ioredis";
@@ -48,7 +48,7 @@ import { FAILURE_CODES, PREPARED_MESSAGE, type FailureCode } from "@/domain/appl
 import { isLive } from "@/domain/application-status";
 import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, type ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
-import { getAppliedCompanyKeys, getJobOrigin } from "@/db/screening-facts";
+import { getAppliedCompanyKeys, getJobOrigin, getJobOutsideUS } from "@/db/screening-facts";
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
 import { finishWorkdayMessage, needsYouMessage, preparedMessage, readyMessage, submittedMessage, type PushMessage } from "@/domain/push-messages";
 import type { SendPush } from "@/lib/push";
@@ -837,6 +837,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     // Without these the two questions they answer simply stay the user's.
     answers.employerName = app.company?.trim() || undefined;
     answers.jobOrigin = await getJobOrigin(d.db, app.userId, id).catch(() => undefined);
+    answers.jobOutsideUS = (await getJobOutsideUS(d.db, app.userId, id).catch(() => false)) || undefined;
     if (answers.noOutsideApplications) {
       answers.appliedCompanyKeys = await getAppliedCompanyKeys(d.db, app.userId, id).catch(() => {
         log.warn("could not load the earlier applications");
@@ -1112,6 +1113,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           ac.signal,
         );
       }
+
+      // Kept with the parked application, so its card says why nothing was filled.
+      gateNotes = step.code === "PRIVACY_NOTICE" ? [PRIVACY_GATE_MESSAGE] : gateNotes.filter((n) => n !== PRIVACY_GATE_MESSAGE);
 
       // The site refuses this browser: nothing here can change that, so it is set aside at once for the user's own.
       if (step.code === "SITE_BLOCKED") {

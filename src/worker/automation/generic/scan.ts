@@ -26,6 +26,8 @@ const fieldSchema = z.object({
   label: z.string().max(MAPPING_LABEL_MAX),
   required: z.boolean(),
   filled: z.boolean(),
+  /** Required only by a mark beside the question, not by the control itself. */
+  starOnly: z.boolean().optional(),
   options: z.array(z.string().max(400)).max(1000).optional(),
   optionSelectors: z.array(z.string().max(100)).max(500).optional(),
   multi: z.boolean().optional(),
@@ -65,6 +67,8 @@ const controlSchema = z.object({
   /** The form it belongs to has fields on screen: a submit control there is that form's submit. */
   inForm: z.boolean(),
   disabled: z.boolean(),
+  /** Set when the control sits in a pop-up that covers the page: what that pop-up holds (clicks.ts decides). */
+  overlay: z.object({ name: z.string().max(400), text: z.string().max(4000), blocked: z.boolean(), choices: z.array(z.string().max(400)).max(40) }).optional(),
   /** Part of a web component. */
   inShadow: z.boolean().optional(),
 });
@@ -90,6 +94,8 @@ export const pageScanSchema = z.object({
   /** Entry panels found on a site that is not Workday (refine.ts). */
   panels: z.object({ experience: z.number().int(), education: z.number().int() }).optional(),
   busy: z.boolean().optional(),
+  /** Countries the page's own JobPosting data gives for the job. */
+  jobCountries: z.array(z.string().max(80)).max(10).optional(),
   /** How many open shadow roots the page holds. */
   shadowHosts: z.number().int().optional(),
   /** The password boxes ask for a new password, not a sign-in. */
@@ -461,8 +467,20 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     }
     return "";
   };
+  /** A star drawn beside the question's words (a sibling, or CSS), not part of the label the box points at. */
+  const starBeside = (label: string, el: Element): boolean => {
+    const name = clean(label).toLowerCase();
+    if (name.length < 3) return false;
+    for (let box = up(el), i = 0; box && box !== document.body && i < 4; box = up(box), i += 1) {
+      const text = clean(textOf(box)).toLowerCase();
+      const at = text.indexOf(name);
+      if (at >= 0 && /^\s?[*\u2731]/.test(text.slice(at + name.length))) return true;
+      if (at >= 0) return dom.all("label, [class*=label i]", box).some((l) => clean(textOf(l)).toLowerCase() === name && /[*\u2731]/.test(window.getComputedStyle(l, "::after").content));
+    }
+    return false;
+  };
   const isRequired = (label: string, el: Element): boolean =>
-    el.hasAttribute("required") || attr(el, "aria-required") === "true" || closest(el, '[aria-required="true"]') !== null || starred(label, el) ||
+    el.hasAttribute("required") || attr(el, "aria-required") === "true" || closest(el, '[aria-required="true"]') !== null || starred(label, el) || starBeside(label, el) ||
     hostHas(el, (h) => (h.hasAttribute("required") && attr(h, "required") !== "false") || /\*/.test(attr(h, "label")));
 
   // ---- Workday: its widgets and its repeated "Work Experience N" panels ----
@@ -561,7 +579,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const current = [chosen, first, placeholder, ...singles, typeof value === "string" && el.tagName === "INPUT" && !/^(radio|checkbox|file)$/.test(attr(el, "type")) ? value : "", el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA" ? "" : clean(el.textContent)]
       .map((t) => clean(t).slice(0, 200)).filter(Boolean).slice(0, 6);
     const kind = String(field.kind);
-    fields.push({ ...field, ...(panel ? { panel } : {}), ...((kind === "select" || kind === "combobox" || kind === "unknown") && current.length > 0 ? { current } : {}), ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}) });
+    const starOnly = field.required === true && !el.hasAttribute("required") && attr(el, "aria-required") !== "true";
+    fields.push({ ...field, ...(starOnly ? { starOnly: true } : {}), ...(panel ? { panel } : {}), ...((kind === "select" || kind === "combobox" || kind === "unknown") && current.length > 0 ? { current } : {}), ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}) });
   };
 
   // With one clear application form on the page, job-alert and search widgets beside it are not part of it.
@@ -572,6 +591,19 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     if (!applicationForm || dom.contains(applicationForm, el)) return false;
     if (closest(el, "form")) return true;
     for (let box: Element | null = el; box && box !== document.body; box = up(box)) if (WIDGET.test(`${attr(box, "class")} ${box.id}`)) return true;
+    return false;
+  };
+
+  // "See how well you match": a posting's own matching tool, not the application. Only where no contact box exists.
+  const MATCH_TOOL = /how (well )?you(r (resume|skills|experience))? match|\b(ai|resume|job) match(ing)?\b|match score|jobs that match|see if you('re| are) a (match|good fit)/i;
+  const noContactBoxes = all('input[type="email"], input[type="tel"], textarea').length === 0;
+  const matchTool = (el: Element): boolean => {
+    if (!noContactBoxes) return false;
+    let box = up(el);
+    for (let i = 0; box && box !== document.body && i < 5; i += 1, box = up(box)) {
+      if (dom.all("input:not([type=hidden]):not([type=file]), select, textarea", box).length > 0) return false;
+      if (MATCH_TOOL.test(clean(box.textContent).slice(0, 600))) return true;
+    }
     return false;
   };
 
@@ -586,6 +618,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     // A password box shown as text ("show password") is still a password: its value is never read.
     if (tag === "INPUT" && /password/i.test(`${attr(el, "autocomplete")} ${attr(el, "name")} ${el.id} ${attr(el, "data-automation-id")}`)) continue;
     // Upload components often mark their own hidden file input aria-hidden.
+    if (type === "file" && matchTool(el)) continue;
     const concealed = type === "file" && hiddenResume(el);
     const outer = type === "file" ? up(el) : el;
     if ((outer && !concealed && closest(outer, '[aria-hidden="true"]')) || inCookieBanner(el) || inChrome(el) || elsewhere(el)) continue;
@@ -855,7 +888,10 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
         push(el, { ...base, kind: "textarea", filled: tag === "TEXTAREA" ? value !== "" : clean(el.textContent) !== "" });
       } else if (tag === "INPUT") {
         const kind = type === "email" || type === "tel" || type === "url" ? type : type === "text" || type === "number" ? "text" : "unknown";
-        push(el, { ...base, kind, filled: value !== "" });
+        // A box holding only the dial code the widget put there ("+1") is empty.
+        const phoneBox = type === "tel" || /\b(phone|telephone)\b|\bmobile (number|no)\b|^mobile\b\s*\*?$/i.test(label);
+        const stub = phoneBox && !/extension|how many|years/i.test(label) && /^[+\d\s().-]+$/.test(value) && value.replace(/\D/g, "").length < 7;
+        push(el, { ...base, kind, filled: value !== "" && !stub });
       } else {
         // Custom widgets (div comboboxes, ARIA radios and checkboxes) are never driven: the human's.
         push(el, { ...base, kind: "unknown", filled: el.querySelector('[aria-checked="true"], [aria-selected="true"]') !== null || attr(el, "aria-checked") === "true" });
@@ -881,8 +917,57 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const h = dom.host(el);
     return h ? attr(h, "type").toLowerCase() : "";
   };
+  /** The highest dialog or overlay around a control, when it lies over the whole viewport. */
+  const POPUP = /modal|overlay|popup|pop-up|lightbox|backdrop|interstitial/i;
+  const coveringBox = (el: Element): Element | null => {
+    let box: Element | null = null;
+    let fixed = false;
+    for (let e: Element | null = el; e && e !== document.body && e !== document.documentElement; e = up(e)) {
+      if (window.getComputedStyle(e).position === "fixed") fixed = true;
+      if (/^(dialog|alertdialog)$/.test(attr(e, "role")) || e.tagName === "DIALOG" || attr(e, "aria-modal") === "true" || POPUP.test(`${e.id} ${attr(e, "class")}`)) box = fixed ? e : box;
+    }
+    if (!box) return null;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const at = (x: number, y: number): Element | null => {
+      let hit = document.elementFromPoint(x, y);
+      while (hit?.shadowRoot) {
+        const inner: Element | null = hit.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      return hit;
+    };
+    const centre = at(w / 2, h / 2);
+    // The corners may be a backdrop drawn beside the dialog rather than around it.
+    const covers = centre !== null && dom.contains(box, centre) && [[0.03, 0.03], [0.97, 0.03], [0.03, 0.97], [0.97, 0.97]].every(([x = 0, y = 0]) => {
+      const hit = at(w * x, h * y);
+      return hit !== null && (dom.contains(box!, hit) || (/backdrop|overlay|scrim|mask/i.test(`${hit.id} ${attr(hit, "class")}`) && window.getComputedStyle(hit).position === "fixed"));
+    });
+    return covers ? box : null;
+  };
+  const overlayOf = (el: Element): Record<string, unknown> | null => {
+    const box = coveringBox(el);
+    if (!box) return null;
+    // As drawn: slotted and shadow content included, styles and scripts left out.
+    const drawn = (n: Node, depth: number): string =>
+      n.nodeType === 3 ? n.textContent || "" : n.nodeType === 1 && depth < 20 && !/^(STYLE|SCRIPT|SVG|NOSCRIPT)$/i.test((n as Element).tagName) ? dom.nodes(n).map((c) => drawn(c, depth + 1)).join(" ") : "";
+    const text = clean(drawn(box, 0));
+    const others = dom.all('a, button, [role="button"], input[type="button"], input[type="submit"]', box).filter((c) => c !== el && shown(c));
+    return {
+      name: clean(attr(el, "aria-label") || attr(el, "title")).slice(0, 400),
+      text: text.slice(0, 4000),
+      // A field, a check, or more words than can be read: not a notice to close.
+      blocked:
+        text.length > 4000 || others.length > 40 ||
+        dom.all('input:not([type=hidden]), select, textarea, iframe, [contenteditable="true"], [role="combobox"], [role="checkbox"], [role="radio"], [data-applyos-captcha], .g-recaptcha, .h-captcha, .cf-turnstile', box).length > 0,
+      choices: others.slice(0, 40).map((c) => (clean(drawn(c, 0)) || clean(`${(c as HTMLInputElement).value || attr(c, "aria-label")}`)).slice(0, 400)).filter(Boolean),
+    };
+  };
   const controls: Record<string, unknown>[] = [];
-  const clickables = all('a, button, [role="button"], [role="tab"], input[type="button"], input[type="submit"]')
+  // A component drawn as a button with no real one inside (<sdf-button>) is still one, in a pop-up over the page.
+  const bareButtons = FLAT.filter((e) => /-button$/i.test(e.tagName) && !e.matches('[role="button"]') && !dom.first('button, a, [role="button"], input', e) && coveringBox(e) !== null);
+  const clickables = [...all('a, button, [role="button"], [role="tab"], input[type="button"], input[type="submit"]'), ...bareButtons]
     // A component with a button's role around its real button is listed once, through the button.
     .filter((el) => !done.has(el) && !el.hasAttribute("aria-pressed") && shown(el) && !offScreen(el) && !(el.shadowRoot && dom.first("button, a", el)));
   // Workday's Back / Save and Continue / Submit bar is a footer, but it is the application's own.
@@ -909,7 +994,9 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const anchor = el.tagName === "A" ? (el as HTMLAnchorElement) : null;
     const leaves = anchor !== null && /^https?:/i.test(anchor.href) && !(attr(el, "href") || "#").startsWith("#");
     const aid = aidOf(el);
+    const overlay = overlayOf(el);
     controls.push({
+      ...(overlay ? { overlay } : {}),
       aid,
       selector: selectorOf(aid),
       role: attr(el, "role") === "tab" ? "tab" : anchor ? "link" : "button",
@@ -972,7 +1059,29 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     return "other";
   };
 
+  const jobCountries: string[] = [];
+  const countriesOf = (node: unknown, depth: number): void => {
+    if (!node || typeof node !== "object" || depth > 6 || jobCountries.length >= 10) return;
+    const o = node as Record<string, unknown>;
+    const country = o.addressCountry;
+    const name = typeof country === "string" ? country : (country as { name?: unknown } | undefined)?.name;
+    if (typeof name === "string" && name.trim()) jobCountries.push(clean(name).slice(0, 80));
+    for (const [key, value] of Object.entries(o)) if (key !== "hiringOrganization") countriesOf(value, depth + 1);
+  };
+  for (const script of Array.from(document.querySelectorAll('script[type="application/ld+json"]'))) {
+    try {
+      const data: unknown = JSON.parse(script.textContent || "");
+      for (const item of Array.isArray(data) ? data : [data]) {
+        const posting = item as { "@type"?: unknown; jobLocation?: unknown } | null;
+        if (posting && posting["@type"] === "JobPosting") countriesOf(posting.jobLocation, 0);
+      }
+    } catch {
+      /* not readable: says nothing */
+    }
+  }
+
   return {
+    ...(jobCountries.length > 0 ? { jobCountries } : {}),
     ...(wd
       ? {
           step: stepName(),
