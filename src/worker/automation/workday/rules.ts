@@ -1,7 +1,7 @@
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import { employerDetailAnswer } from "@/domain/employer-details";
 import { mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
-import { chooseSchoolOption, degreeHints, isEeoLabel, normalizeLabel, normalizeOptionText, schoolCandidates, type MappingResult, disciplineAlternates } from "@/domain/form-field-mapping";
+import { chooseSchoolOption, degreeCandidates, degreeHints, isEeoLabel, normalizeLabel, normalizeOptionText, schoolCandidates, type MappingResult, disciplineAlternates } from "@/domain/form-field-mapping";
 import { findRegion } from "@/domain/regions";
 import type { GenericField, PageScan } from "../generic/scan";
 import { mayAcceptTerms } from "../workday-auth";
@@ -118,7 +118,7 @@ function entryField(f: GenericField, saved: number | undefined, history: History
     return value(first, f, { alt: rest });
   }
   if (/^degree/.test(n)) {
-    const hints = school.degree ? [...(degreeHints(school.degree) ?? []), school.degree] : [];
+    const hints = school.degree ? [...(degreeCandidates(school.degree) ?? []), school.degree] : [];
     return value(hints[0], f, { alt: hints.slice(1), match: "contains" });
   }
   if (/field of study|area of study|^major|^discipline/.test(n)) {

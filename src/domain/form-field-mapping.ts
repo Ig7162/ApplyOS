@@ -773,11 +773,42 @@ function mapEeo(field: FieldDescriptor, eeo: EeoAnswers | null | undefined): Map
   return unanswered(field, "EEO");
 }
 
+const DEGREE_ABBREVIATIONS: readonly (readonly [RegExp, string])[] = [
+  [/^(mba|m b a)\b/, "Master of Business Administration"],
+  [/^(b s|bs|bsc|b sc)\b/, "Bachelor of Science"],
+  [/^(b a|ba)\b/, "Bachelor of Arts"],
+  [/^(m s|ms|msc|m sc)\b/, "Master of Science"],
+  [/^(m a|ma)\b/, "Master of Arts"],
+  [/^(a a s|aas)\b/, "Associate of Applied Science"],
+  [/^(a a|aa)\b/, "Associate of Arts"],
+  [/^(a s|as)\b/, "Associate of Science"],
+  [/\b(phd|ph d)\b/, "Doctor of Philosophy"],
+];
+const DEGREE_OF_RE = /\b(bachelor|master|associate|doctor)(?: s)?(?: degree)? of (applied science|fine arts|business administration|science|arts|philosophy|engineering|education)\b/;
+
+/** Which degree the words name ("B.S. in Computer Science" -> "Bachelor of Science"); undefined when only a level. */
+export function degreeName(text: string): string | undefined {
+  const n = normalizeLabel(text);
+  const spelled = DEGREE_OF_RE.exec(n);
+  if (spelled) return `${spelled[1]} of ${spelled[2]}`.replace(/\b(?!of\b)\w/g, (c) => c.toUpperCase());
+  return DEGREE_ABBREVIATIONS.find(([re]) => re.test(n))?.[1];
+}
+
+/** What to try in a list not yet read: the degree's own name, then level wordings that cannot name another degree. */
+export function degreeCandidates(degree: string): string[] | undefined {
+  const hints = degreeHints(degree);
+  if (!hints) return undefined;
+  const name = degreeName(degree);
+  if (!name) return hints;
+  return [name, ...hints.filter((h) => h !== name && !/^(bachelor|master|associate)$/i.test(h))];
+}
+
 /** Option texts to try for a degree, most specific first. Undefined when the degree is not recognized. */
 export function degreeHints(degree: string): string[] | undefined {
   const n = normalizeLabel(degree);
   if (/\b(phd|ph d|doctor\w*)\b/.test(n)) return ["Doctor of Philosophy (Ph.D.)", "Doctor of Philosophy (Ph.D)", "Doctorate", "Ph.D"];
-  if (/^(mba|m b a)\b|\bbusiness administration\b/.test(n)) return ["Master of Business Administration (M.B.A.)", "Master's Degree", "Masters", "Master"];
+  // "BS in Business Administration" is a bachelor's, not an MBA.
+  if (/^(mba|m b a)\b|\bbusiness administration\b/.test(n) && !/\b(bachelor\w*|associate\w*)\b|^(b s|bs|b a|ba|bsc|b sc|a s|as|a a|aa)\b/.test(n)) return ["Master of Business Administration (M.B.A.)", "Master's Degree", "Masters", "Master"];
   if (/\bmaster\w*\b/.test(n) || /^(m s|ms|m a|ma|mba|m b a|msc|m sc)\b/.test(n)) return ["Master's Degree", "Masters", "Master"];
   if (/\bbachelor\w*\b/.test(n) || /^(b s|bs|b a|ba|bsc|b sc)\b/.test(n)) return ["Bachelor's Degree", "Bachelors", "Bachelor"];
   if (/\bassociate\w*\b/.test(n) || /^(a s|as|a a|aa|aas|a a s)\b/.test(n)) return ["Associate's Degree", "Associate"];
@@ -1437,9 +1468,12 @@ const RULES: Rule[] = [
   {
     name: "degree",
     test: (n) => /\bdegree\b/.test(n),
-    answer: (_n, _f, a) => {
-      const hints = a.degree ? degreeHints(a.degree) : undefined;
-      return hints ? { text: hints[0], alt: hints.slice(1), match: "contains" } : undefined;
+    answer: (_n, f, a) => {
+      const hints = a.degree ? degreeCandidates(a.degree) : undefined;
+      if (!a.degree || !hints) return undefined;
+      // A list that is known: the exact degree, or the one option of its level. Two that differ are the user's.
+      if (f.options?.length && degreeName(a.degree)) return { text: degreeLevelOption(a.degree, f.options) ?? hints[0] };
+      return { text: hints[0], alt: hints.slice(1), match: "contains" };
     },
   },
   {
@@ -1857,7 +1891,12 @@ const DEGREE_LEVEL_OPTION: Record<DegreeLevel, RegExp> = {
 export function degreeLevelOption(degree: string, options: readonly string[]): string | null {
   const hint = degreeHints(degree)?.[0];
   if (!hint) return null;
-  const only = (level: DegreeLevel) => uniqueOrNull(options.filter((o) => DEGREE_LEVEL_OPTION[level].test(normalizeOptionText(o))));
+  const name = degreeName(degree);
+  const exact = name ? options.filter((o) => degreeName(o) === name) : [];
+  if (exact.length > 0) return uniqueOrNull(exact);
+  // An option naming another degree of the same level is not this one.
+  const same = name ? options.filter((o) => degreeName(o) === undefined) : options;
+  const only = (level: DegreeLevel) => uniqueOrNull(same.filter((o) => DEGREE_LEVEL_OPTION[level].test(normalizeOptionText(o))));
   if (hint.startsWith("Doctor")) return only("phd");
   if (hint.startsWith("Master of Business")) return only("mba") ?? only("master");
   if (hint.startsWith("Master")) return only("master");
