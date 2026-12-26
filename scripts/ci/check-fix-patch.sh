@@ -22,6 +22,8 @@ protected() {
     src/db/setup-answers* | src/db/question-bank* | src/app/setup/* | src/components/setup/*) return 0 ;;
     # What may be shown to a vision model, and what it may make the filler do.
     src/worker/automation/eyes/* | src/domain/visual-check*) return 0 ;;
+    # What a saved copy of a form may keep, and the library of copies a fix is tested against.
+    *form-cop* | src/app/api/system/* | src/worker/automation/real-forms*) return 0 ;;
     docs/self-improving.md) return 0 ;;
     *) return 1 ;;
   esac

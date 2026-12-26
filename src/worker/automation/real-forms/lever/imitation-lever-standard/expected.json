@@ -1,0 +1,40 @@
+{
+  "reviewed": true,
+  "source": "imitation",
+  "ats": "lever",
+  "url": "https://jobs.lever.co/example/00000000-0000-0000-0000-000000000000",
+  "capturedAt": "imitation",
+  "fields": [
+    {
+      "label": "Resume/CV ✱",
+      "kind": "file",
+      "required": true
+    },
+    {
+      "label": "Full name ✱",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "label": "Email ✱",
+      "kind": "email",
+      "required": true
+    },
+    {
+      "label": "Phone",
+      "kind": "tel",
+      "required": false
+    },
+    {
+      "label": "LinkedIn URL",
+      "kind": "url",
+      "required": false
+    },
+    {
+      "label": "Disability status",
+      "kind": "select",
+      "required": false
+    }
+  ],
+  "wrong": []
+}

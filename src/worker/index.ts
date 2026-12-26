@@ -81,6 +81,8 @@ import { recoverLostRuns } from "./processors/recover-startup";
 import { deleteOldXrays } from "@/db/xray";
 import { createLookTurns } from "@/domain/look-turns";
 import { processXrayLook, removeLeftoverLooks, sweepXrays } from "./xray/processor";
+import { createFormKeeper } from "./xray/form-copy";
+import { deleteOldFormCopies } from "@/db/form-copies";
 import { enqueueApplicationRun, enqueueOrWakeRun } from "@/queue/enqueue";
 import { Queue } from "bullmq";
 
@@ -246,6 +248,7 @@ async function main() {
         dailyLimit: env.XRAY_DAILY_LIMIT, log: logger, push, draining: () => drain.draining(), shutdown: stopSignal.signal,
         wakeRun: (id, attempt) => enqueueOrWakeRun(runQueue, db, id, attempt),
         turns: lookTurns,
+        keepForm: env.FORM_LIBRARY ? createFormKeeper({ db, keyring: reportKeyring(), log: logger }) : undefined,
       }),
     { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 3, lockDuration: 3 * 60_000, maxStalledCount: 1 },
   );
@@ -273,6 +276,7 @@ async function main() {
       await runHandoffKillerPush({ db, redis, push, keyring: reportKeyring() }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "handoff killer reminder failed"));
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));
       await deleteOldQuestions(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "question bank retention failed"));
+      await deleteOldFormCopies(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form copy retention failed"));
       await deleteOldFailureSnapshots(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "failure snapshot retention failed"));
       await expirePreparedAnswers(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "prepared answer retention failed"));
       await sweepQuestionCrops(db, storage).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "question crop retention failed"));

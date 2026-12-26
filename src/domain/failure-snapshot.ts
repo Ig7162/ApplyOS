@@ -67,7 +67,8 @@ function knownPattern(values: readonly string[]): RegExp | null {
   return parts.length > 0 ? new RegExp(parts.join("|"), "giu") : null;
 }
 
-function scrubber(known: KnownValues) {
+/** Also used by form-copy.ts, so both kinds of stored page structure are scrubbed the same way. */
+export function scrubber(known: KnownValues) {
   const identity = knownPattern(known.identity);
   const everything = knownPattern([...known.identity, ...known.place]);
   const phones = known.identity.map((v) => v.replace(/\D/g, "")).filter((d) => d.length >= 7).map((d) => d.slice(-7));

@@ -395,4 +395,15 @@ describe("why a look failed", () => {
     expect(failureClass(new Error("page.goto: net::ERR_ABORTED at https://x.test/"))).toBe("NAV_ABORTED");
     expect(failureClass(new Error("something else"))).toBe("OTHER");
   });
+
+  it("offers the page it read for a form copy, and a failing copy changes nothing", async () => {
+    const { app, user } = await queued();
+    const keepForm = vi.fn(async () => {
+      throw new Error("disk full");
+    });
+    const { d } = deps({ keepForm });
+    await processXrayLook(job(app.id), "t", d);
+    expect(keepForm).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: app.id, userId: user.id }), expect.objectContaining({ coverage: "complete" }));
+    expect((await getXray(db, user.id, app.id))!).toMatchObject({ state: "DONE", coverage: "complete" });
+  });
 });

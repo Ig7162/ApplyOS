@@ -217,6 +217,7 @@ services:
       STARTUP_DISCOVERY_ENABLED: ${STARTUP_DISCOVERY_ENABLED:-false}
       RUN_SNAPSHOTS: ${RUN_SNAPSHOTS:-false}
       FAILURE_SNAPSHOTS: ${FAILURE_SNAPSHOTS:-true}
+      FORM_LIBRARY: ${FORM_LIBRARY:-true}
       STARTUP_REQUEST_BUDGET: ${STARTUP_REQUEST_BUDGET:-}
     # So an Ollama server on the host is reachable on Linux too (Docker Desktop has this name already).
     extra_hosts:

@@ -29,6 +29,7 @@ import { loadBoardHint } from "../processors/board-hint";
 import type { BrowserHandle } from "../processors/application-run";
 import { claimIfFree, hasFreeSlot } from "../processors/run-capacity";
 import { buildLookContainerSpec, lookContainerName } from "./container";
+import type { KeepForm } from "./form-copy";
 import { failureClass, type LookStage } from "./failure";
 import { lookAtForm, type LookResult } from "./look";
 
@@ -60,6 +61,8 @@ export interface XrayDeps {
   published?: typeof fetchGreenhouseQuestions;
   /** Shared with the run processor. Absent = reads only ever use idle runners. */
   turns?: LookTurns | undefined;
+  /** Saves a copy of the blank form just read, for the test library (form-copy.ts). Absent = off. */
+  keepForm?: KeepForm | undefined;
 }
 
 /** Sites that only ever show a sign-in first: no runner is spent on them. */
@@ -195,7 +198,10 @@ async function visit(d: XrayDeps, app: App): Promise<LookResult | "no_slot" | "t
     };
     const read = work();
     read.catch(() => {});
-    return await Promise.race([read, aborted(ac.signal)]);
+    const result = await Promise.race([read, aborted(ac.signal)]);
+    // After the read is safe in hand, and never able to change it.
+    if (d.keepForm && browser) await quietly(browser.page().then((page) => d.keepForm!(page, app, result)));
+    return result;
   } catch (e) {
     if (ac.signal.aborted) return ac.signal.reason === "yield" ? "yield" : "timeout";
     // A stage and a class only: never the message or the address.

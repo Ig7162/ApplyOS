@@ -1,0 +1,30 @@
+{
+  "reviewed": true,
+  "source": "imitation",
+  "ats": "other",
+  "url": "https://careers.example.test/apply",
+  "capturedAt": "imitation",
+  "fields": [
+    {
+      "label": "First name *",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "label": "Which shift can you cover? *",
+      "kind": "select",
+      "required": true
+    },
+    {
+      "label": "Are you legally authorized to work in the United States? *",
+      "kind": "radio",
+      "required": true
+    },
+    {
+      "label": "Resume *",
+      "kind": "file",
+      "required": true
+    }
+  ],
+  "wrong": []
+}
