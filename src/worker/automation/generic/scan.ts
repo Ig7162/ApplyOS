@@ -1,4 +1,5 @@
 import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
+import { heldSchema, settleFilled } from "@/domain/empty-value";
 import { z } from "zod";
 import type { DomWindow } from "./dom";
 
@@ -50,7 +51,9 @@ const fieldSchema = z.object({
   panel: z.object({ section: z.enum(["experience", "education"]), heading: z.number().int(), number: z.number().int().positive().optional(), at: z.number().int().nonnegative().optional() }).optional(),
   /** The "Work Experience N" / "Education N" panel the field is in (N counted from 1): the employer's or school's, not the candidate's. */
   entry: z.object({ section: z.enum(["experience", "education"]), index: z.number().int().positive() }).optional(),
-});
+  /** What the box shows, judged by domain/empty-value.ts and then dropped. Never log. */
+  held: heldSchema.optional(),
+}).transform(settleFilled);
 export type GenericField = z.infer<typeof fieldSchema>;
 
 const controlSchema = z.object({
@@ -566,6 +569,13 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
 
   const fields: Record<string, unknown>[] = [];
   const done = new Set<Element>();
+  /** What a box shows, for the worker to tell a real value from a prompt or a mask. */
+  const heldOf = (el: Element, shownValue?: string): Record<string, unknown> => {
+    const box = el as HTMLInputElement;
+    const placeholders = ["placeholder", "data-placeholder", "aria-placeholder"].map((n) => attr(el, n).slice(0, 200)).filter(Boolean);
+    const value = shownValue ?? (typeof box.value === "string" ? box.value : el.textContent || "");
+    return { value: value.slice(0, 400), placeholders, ...(typeof box.defaultValue === "string" ? { untouched: box.value === box.defaultValue } : {}) };
+  };
   const push = (el: Element, field: Record<string, unknown>) => {
     const aid = aidOf(el);
     const entry = wd ? entryOf(el) : null;
@@ -670,7 +680,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
         if (!shown(el) || offScreen(el) || (el as HTMLButtonElement).type === "submit" && el.closest("form") !== null) continue;
         const label = wdLabel(el);
         const value = clean(el.textContent);
-        push(el, { kind: "combobox", widget: "dropdown", label, required: isRequired(label, el) || /\brequired\b/i.test(attr(el, "aria-label")), filled: value !== "" && !/^(select|choose)( one)?$/i.test(value) });
+        push(el, { kind: "combobox", widget: "dropdown", label, required: isRequired(label, el) || /\brequired\b/i.test(attr(el, "aria-label")), filled: value !== "" && !/^(select|choose)( one)?$/i.test(value), held: heldOf(el, value) });
         continue;
       }
     }
@@ -837,7 +847,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
         push(el, { ...base, kind: "unknown", filled: false });
       } else if (boxed) {
         const shownText = clean(textOf(dom.first(".rw-input", el) || el));
-        push(el, { ...base, widget: "menu", kind: "combobox", filled: shownText !== "" && !/^(-+|\u2014+|(please )?(select|choose)\b.*)$/i.test(shownText) });
+        push(el, { ...base, widget: "menu", kind: "combobox", filled: shownText !== "" && !/^(-+|\u2014+|(please )?(select|choose)\b.*)$/i.test(shownText), held: heldOf(el, shownText) });
       } else if (isCombo(el) || opener || (suggests && tag === "INPUT" && /^(text)?$/i.test(type))) {
         let single = false;
         for (let box = up(el), i = 0; box && i < 6; box = up(box), i += 1) {
@@ -848,7 +858,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
         const pickOnly = opener || (tag === "INPUT" && (el as HTMLInputElement).readOnly && (menu || dom.host(el) !== null));
         const widget = pickOnly ? "menu" : suggests || dom.host(el) !== null ? "autocomplete" : undefined;
         const held = opener ? !generic(clean(el.textContent)) && clean(el.textContent) !== "" : value !== "";
-        push(el, { ...base, ...(widget ? { widget } : {}), kind: "combobox", filled: held || single, ...(multi ? { multi: true } : {}) });
+        push(el, { ...base, ...(widget ? { widget } : {}), kind: "combobox", filled: held || single, ...(multi ? { multi: true } : {}), ...(held && !single ? { held: heldOf(el, opener ? clean(el.textContent) : value) } : {}) });
       } else if (tag === "SELECT") {
         const select = el as HTMLSelectElement;
         const placeholder = (o: HTMLOptionElement) => o.value === "" || /^(select\b|choose\b|please\b|--|\u2014)/i.test(clean(o.textContent));
@@ -857,6 +867,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
           ...base,
           kind: select.multiple ? "unknown" : "select",
           filled: chosen !== undefined && !placeholder(chosen),
+          ...(chosen ? { held: { value: clean(chosen.textContent).slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled, first: select.selectedIndex === 0 } } } : {}),
           options: Array.from(select.options).filter((o) => !placeholder(o) && !o.disabled).map((o) => clean(o.textContent)).slice(0, 1000),
         });
       } else if (type === "file") {
@@ -887,15 +898,15 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
           ...(options ? { options } : {}),
         });
       } else if (type === "date" || isDateBox(el, label)) {
-        push(el, { ...base, kind: "text", widget: "datepicker", filled: value !== "" });
+        push(el, { ...base, kind: "text", widget: "datepicker", filled: value !== "", held: heldOf(el) });
       } else if (tag === "TEXTAREA" || el.isContentEditable) {
-        push(el, { ...base, kind: "textarea", filled: tag === "TEXTAREA" ? value !== "" : clean(el.textContent) !== "" });
+        push(el, { ...base, kind: "textarea", filled: tag === "TEXTAREA" ? value !== "" : clean(el.textContent) !== "", held: heldOf(el, tag === "TEXTAREA" ? value : clean(el.textContent)) });
       } else if (tag === "INPUT") {
         const kind = type === "email" || type === "tel" || type === "url" ? type : type === "text" || type === "number" ? "text" : "unknown";
         // A box holding only the dial code the widget put there ("+1") is empty.
         const phoneBox = type === "tel" || /\b(phone|telephone)\b|\bmobile (number|no)\b|^mobile\b\s*\*?$/i.test(label);
         const stub = phoneBox && !/extension|how many|years/i.test(label) && /^[+\d\s().-]+$/.test(value) && value.replace(/\D/g, "").length < 7;
-        push(el, { ...base, kind, filled: value !== "" && !stub });
+        push(el, { ...base, kind, filled: value !== "" && !stub, held: heldOf(el) });
       } else {
         // Custom widgets (div comboboxes, ARIA radios and checkboxes) are never driven: the human's.
         push(el, { ...base, kind: "unknown", filled: el.querySelector('[aria-checked="true"], [aria-selected="true"]') !== null || attr(el, "aria-checked") === "true" });

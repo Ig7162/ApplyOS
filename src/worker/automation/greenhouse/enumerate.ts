@@ -1,5 +1,6 @@
 import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
+import { heldSchema, settleFilled } from "@/domain/empty-value";
 
 /**
  * In-page field discovery for Greenhouse application forms. The functions here run INSIDE the browser page
@@ -27,7 +28,8 @@ export const rawFieldSchema = z.object({
   multi: z.boolean().optional(),
   maxLength: z.number().int().positive().optional(),
   placeholder: z.string().max(100).optional(),
-});
+  held: heldSchema.optional(),
+}).transform(settleFilled);
 export type RawField = z.infer<typeof rawFieldSchema>;
 export const rawFieldsSchema = z.array(rawFieldSchema).max(300);
 
@@ -166,6 +168,13 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
     return false;
   };
 
+  // What the box shows, for the worker to tell a real value from a prompt or a mask (domain/empty-value.ts).
+  const heldOf = (el: Element): Record<string, unknown> => {
+    const box = el as HTMLInputElement;
+    const placeholders = ["placeholder", "data-placeholder", "aria-placeholder"].map((n) => (el.getAttribute(n) || "").slice(0, 200)).filter(Boolean);
+    return { value: box.value.slice(0, 400), placeholders, untouched: box.value === box.defaultValue };
+  };
+
   const out: unknown[] = [];
   const seenRadioGroups: string[] = [];
   const seenBoxGroups: string[] = [];
@@ -207,6 +216,7 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
     let multi = false;
     let selector: string | null = null;
     let groupRequired = false;
+    let held: Record<string, unknown> | undefined;
 
     // Several boxes under one name inside a <fieldset> with a <legend> are ONE "check all that apply" question.
     const boxSet = tag === "input" && type === "checkbox" && name ? el.closest("fieldset") : null;
@@ -236,6 +246,7 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
       kind = "textarea";
       selector = selectorFor(el);
       filled = (el as HTMLTextAreaElement).value.trim() !== "";
+      held = heldOf(el);
     } else if (tag === "select") {
       kind = "select";
       selector = selectorFor(el);
@@ -245,6 +256,8 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
         .filter((o: HTMLOptionElement) => o.value !== "")
         .map((o: HTMLOptionElement) => (o.textContent || "").replace(/\s+/g, " ").trim());
       filled = sel.value !== "";
+      const chosen = sel.options && sel.options[sel.selectedIndex];
+      if (chosen) held = { value: (chosen.textContent || "").slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled === true, first: sel.selectedIndex === 0 } };
     } else if (isFile) {
       kind = "file";
       selector = selectorFor(el);
@@ -273,20 +286,22 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
       kind = "email";
       selector = selectorFor(el);
       filled = (el as HTMLInputElement).value.trim() !== "";
+      held = heldOf(el);
     } else if (type === "tel") {
       kind = "tel";
       selector = selectorFor(el);
-      // A box holding only the dial code the widget put there ("+1") is empty.
-      const held = (el as HTMLInputElement).value.trim();
-      filled = held !== "" && !(/^[+\d\s().-]+$/.test(held) && held.replace(/\D/g, "").length < 7);
+      filled = (el as HTMLInputElement).value.trim() !== "";
+      held = heldOf(el);
     } else if (type === "url") {
       kind = "url";
       selector = selectorFor(el);
       filled = (el as HTMLInputElement).value.trim() !== "";
+      held = heldOf(el);
     } else if (["text", "number", "search"].indexOf(type) >= 0) {
       kind = "text";
       selector = selectorFor(el);
       filled = (el as HTMLInputElement).value.trim() !== "";
+      held = heldOf(el);
     } else {
       kind = "unknown";
       selector = selectorFor(el);
@@ -301,6 +316,7 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
       filled,
       eeoSection,
     };
+    if (held) field.held = held;
     if (multi) field.multi = true;
     const placeholder = (el.getAttribute("placeholder") || "").slice(0, 100);
     if (kind === "text" && placeholder) field.placeholder = placeholder;

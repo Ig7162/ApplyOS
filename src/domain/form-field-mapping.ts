@@ -1001,6 +1001,35 @@ const HOME_RULES: ReadonlySet<string> = new Set([
   "addressLine1", "addressLine2", "county", "residenceState",
 ]);
 
+/** Rules that write a contact detail: an email, a number, a name, an address or a link. */
+const PERSON_RULES: ReadonlySet<string> = new Set([
+  "firstAndLastName", "firstName", "lastName", "fullName", "email", "phone", "linkedin", "githubOrPortfolio", "github", "portfolio", "website",
+]);
+const PLACE_RULES: ReadonlySet<string> = new Set(["cityCountry", "city", "location", "addressLine1", "addressLine2", "county", "postalCode"]);
+
+const ASKING_RE = /^(if (so|yes) )?(are|is|do|does|did|have|has|had|were|was|may|can|could|would|will|should) (you|we|your|this|there|i)\b|\b(whether|do you|are you|have you|did you)\b/;
+const REQUESTING_RE = /\b(provide|share|enter|list|add|include|give|tell|type|drop|paste|leave|send|write)\b/;
+/** "Do you have an @acme.com address?" asks about ties to a company; "name@domain.com" only shows the shape. */
+const COMPANY_ADDRESS_RE = /(^|[^\w.+-])@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}/i;
+
+/**
+ * A question ABOUT contact details is not a box FOR them, whatever words it holds: a yes/no, a tick or a pick is never
+ * one (a city or location picker is), and neither is a text box whose label asks "do you ...?" without asking for it.
+ */
+export function isContactQuestion(rule: string, f: { label: string; kind: string }): boolean {
+  const person = PERSON_RULES.has(rule);
+  if (!person && !PLACE_RULES.has(rule)) return false;
+  if (f.kind === "radio" || f.kind === "checkbox" || f.kind === "checkboxes" || f.kind === "yesno") return true;
+  const picker = f.kind === "select" || f.kind === "combobox";
+  if (picker && person) return true;
+  if (COMPANY_ADDRESS_RE.test(f.label)) return true;
+  if (f.kind !== "text" && f.kind !== "textarea" && !picker) return false;
+  const n = normalizeLabel(f.label);
+  return ASKING_RE.test(n) && !REQUESTING_RE.test(n);
+}
+
+const ruleFor = (n: string, f: FieldDescriptor): Rule | undefined => RULES.find((r) => r.test(n, f) && !isContactQuestion(r.name, f));
+
 const notTheirs = (rule: string, f: { label: string; section?: string }): boolean =>
   (OWN_DETAIL_RULES.has(rule) && isAboutAnotherParty(f.label)) || (HOME_RULES.has(rule) && isHistorySection(f.section));
 
@@ -1671,7 +1700,7 @@ function mapWholeLabel(field: FieldDescriptor, answers: CandidateAnswers, eeo?: 
 
   if (mootFollowUp(field.label, answers)) return { kind: "SKIP" };
 
-  const rule = RULES.find((r) => r.test(n, field));
+  const rule = ruleFor(n, field);
   if (!rule || notTheirs(rule.name, field)) return unanswered(field, "UNKNOWN_QUESTION");
   const ans = rule.answer(n, field, answers, now ?? new Date());
   if (!ans) return unanswered(field, "NO_ANSWER");
@@ -1709,7 +1738,7 @@ export function rulesRecognize(f: { label: string; kind: string; required: boole
 export function ruleNameFor(f: { label: string; kind: string; required: boolean }): string | null {
   const field: FieldDescriptor = { key: "", label: f.label, kind: f.kind as FieldKind, required: f.required };
   if (isSpokenLanguageLabel(f.label)) return "spokenLanguages";
-  return RULES.find((r) => r.test(normalizeLabel(f.label), field))?.name ?? null;
+  return ruleFor(normalizeLabel(f.label), field)?.name ?? null;
 }
 
 export interface RuleChoice {
@@ -1740,7 +1769,7 @@ export function ruleChoice(field: FieldDescriptor, answers: CandidateAnswers, no
   }
   const setup = setupYesNo(field, answers);
   if (setup !== undefined) return { rule: "setup", values: [setup ? "Yes" : "No"], yesNo: setup };
-  const rule = RULES.find((r) => r.test(n, field));
+  const rule = ruleFor(n, field);
   const ans = rule?.answer(n, field, answers, now);
   if (!rule || !ans || notTheirs(rule.name, field)) return null;
   // The rules picked an option: whatever failed was not the wording.

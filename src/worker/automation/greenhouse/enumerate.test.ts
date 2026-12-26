@@ -66,6 +66,20 @@ describe("enumerateFormFields (fake DOM)", () => {
     expect(parsed).toEqual([{ selector: "#first_name", label: "First Name *", kind: "text", required: true, filled: false, eeoSection: false }]);
   });
 
+  it.each([["MM/DD/YYYY", false], ["Select...", false], ["https://", false], ["Jane", true]] as const)("a box showing %s is filled: %s", (value, filled) => {
+    const input = el("input", { id: "q", type: "text" }, { value });
+    const label = el("label", {}, { textContent: "Start" });
+    const form = el("form", { id: "application-form" }, { querySelectorAll: () => [input] } as Partial<FakeEl>);
+    const doc = {
+      querySelector: (sel: string) => (sel.includes("application-form") ? form : sel.startsWith('label[for="q"') ? label : null),
+      querySelectorAll: () => [input],
+      getElementById: () => null,
+    };
+    const out = rawFieldsSchema.parse(run(enumerateFormFields, doc, [{ tag: false }]));
+    expect(out[0]?.filled).toBe(filled);
+    expect(out[0]).not.toHaveProperty("held");
+  });
+
   it("returns [] when there is no application form", () => {
     expect(run(enumerateFormFields, { querySelector: () => null }, [{ tag: true }])).toEqual([]);
   });

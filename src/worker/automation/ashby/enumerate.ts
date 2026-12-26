@@ -1,5 +1,6 @@
 import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
+import { heldSchema, settleFilled } from "@/domain/empty-value";
 
 /**
  * In-page field discovery for Ashby application forms (jobs.ashbyhq.com). The functions here run INSIDE the browser page
@@ -22,7 +23,8 @@ export const ashbyFieldSchema = z.object({
   filled: z.boolean(),
   eeoSection: z.boolean(),
   maxLength: z.number().int().positive().optional(),
-});
+  held: heldSchema.optional(),
+}).transform(settleFilled);
 export type AshbyField = z.infer<typeof ashbyFieldSchema>;
 export const ashbyFieldsSchema = z.array(ashbyFieldSchema).max(300);
 
@@ -37,6 +39,13 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
 
   let next = 0;
   for (const e of all(document, "[data-applyos-ashby]")) next = Math.max(next, Number((e.getAttribute("data-applyos-ashby") || "e0").slice(1)) || 0);
+
+  // What the box shows, for the worker to tell a real value from a prompt or a mask (domain/empty-value.ts).
+  const heldOf = (el: Element): Record<string, unknown> => {
+    const box = el as HTMLInputElement;
+    const placeholders = ["placeholder", "data-placeholder", "aria-placeholder"].map((n) => (el.getAttribute(n) || "").slice(0, 200)).filter(Boolean);
+    return { value: box.value.slice(0, 400), placeholders, untouched: box.value === box.defaultValue };
+  };
 
   const seen: Record<string, number> = {};
   const out: unknown[] = [];
@@ -75,6 +84,7 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
     let options: string[] | undefined;
     let control: Element | null = null;
     let choiceEls: Element[] = [];
+    let held: Record<string, unknown> | undefined;
 
     if (yesno) {
       kind = "yesno";
@@ -98,12 +108,13 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
       kind = "textarea";
       control = textarea;
       filled = textarea.value.trim() !== "";
+      held = heldOf(textarea);
     } else if (textInput) {
       control = textInput;
       const value = textInput.value.trim();
       const type = typeOf(textInput);
-      // A phone box holding only the widget's dial code ("+1") is empty.
-      filled = value !== "" && !(type === "tel" && /^[+\d\s().-]+$/.test(value) && value.replace(/\D/g, "").length < 7);
+      filled = value !== "";
+      held = heldOf(textInput);
       if (textInput.getAttribute("role") === "combobox") {
         kind = "combobox";
         // Typed text with the menu still open is not a chosen suggestion.
@@ -140,6 +151,7 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
       filled,
       eeoSection,
     };
+    if (held) field.held = held;
     if (options) field.options = options.slice(0, 10000);
     const limit = Number(control?.getAttribute("maxlength"));
     if ((kind === "text" || kind === "textarea") && Number.isInteger(limit) && limit > 0) field.maxLength = limit;

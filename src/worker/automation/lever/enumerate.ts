@@ -1,5 +1,6 @@
 import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
+import { heldSchema, settleFilled } from "@/domain/empty-value";
 
 /**
  * In-page functions for Lever apply pages. Each runs INSIDE the page (page.evaluate), so it must be self-contained: no
@@ -19,7 +20,8 @@ export const leverFieldSchema = z.object({
   options: z.array(z.string().max(300)).max(10000).optional(),
   optionSelectors: z.array(z.string().min(1).max(300)).max(500).optional(),
   maxLength: z.number().int().positive().optional(),
-});
+  held: heldSchema.optional(),
+}).transform(settleFilled);
 export type LeverField = z.infer<typeof leverFieldSchema>;
 export const leverFieldsSchema = z.array(leverFieldSchema).max(300);
 
@@ -95,6 +97,7 @@ export function enumerateLeverFields(arg: { tag: boolean }): unknown[] {
     let options: string[] | undefined;
     let optionSelectors: string[] | undefined;
     let selector: string | null = null;
+    let held: Record<string, unknown> | undefined;
 
     if (type === "radio" || type === "checkbox") {
       const group = (name ? all.filter((c) => c.getAttribute("name") === name && (c.getAttribute("type") || "").toLowerCase() === type) : [el]) as HTMLInputElement[];
@@ -124,6 +127,7 @@ export function enumerateLeverFields(arg: { tag: boolean }): unknown[] {
       options = opts.filter((o) => o.value !== "" && !PLACEHOLDER.test(textOf(o))).map((o) => textOf(o).slice(0, 300));
       const chosen = opts[sel.selectedIndex];
       filled = sel.value !== "" && chosen !== undefined && !PLACEHOLDER.test(textOf(chosen));
+      if (chosen) held = { value: textOf(chosen).slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled === true, first: sel.selectedIndex === 0 } };
     } else {
       selector = selectorFor(el);
       if (tag === "textarea") kind = "textarea";
@@ -134,12 +138,16 @@ export function enumerateLeverFields(arg: { tag: boolean }): unknown[] {
         const shown = question ? textOf(question.querySelector(".filename, .resume-upload-success-filename")) : "";
         filled = ((el as HTMLInputElement).files || { length: 0 }).length > 0 || shown !== "";
       } else {
-        const held = (el as HTMLInputElement).value.trim();
-        // A phone box holding only the widget's dial code ("+1") is empty.
-        filled = held !== "" && !(type === "tel" && /^[+\d\s().-]+$/.test(held) && held.replace(/\D/g, "").length < 7);
+        const box = el as HTMLInputElement;
+        filled = box.value.trim() !== "";
+        const placeholders = ["placeholder", "data-placeholder", "aria-placeholder"].map((n) => (el.getAttribute(n) || "").slice(0, 200)).filter(Boolean);
+        held = { value: box.value.slice(0, 400), placeholders, untouched: box.value === box.defaultValue };
       }
       const hidden = name === "location" ? (root.querySelector('input[name="selectedLocation"]') as HTMLInputElement | null) : null;
-      if (hidden) filled = hidden.value.trim() !== "";
+      if (hidden) {
+        filled = hidden.value.trim() !== "";
+        held = undefined; // the visible text does not decide
+      }
     }
 
     // The disability form's own name and date are only needed once that question is answered, unless the box demands it.
@@ -152,6 +160,7 @@ export function enumerateLeverFields(arg: { tag: boolean }): unknown[] {
     if (selector === null) continue;
     label = label.slice(0, 2000); // MAPPING_LABEL_MAX
     const field: Record<string, unknown> = { selector, name: name.slice(0, 200), label, kind, required, filled };
+    if (held) field.held = held;
     if (options) field.options = options.slice(0, 10000);
     const limit = Number(el.getAttribute("maxlength"));
     if ((kind === "text" || kind === "textarea") && Number.isInteger(limit) && limit > 0) field.maxLength = limit;
