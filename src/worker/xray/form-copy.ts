@@ -10,7 +10,7 @@ import { applications, candidateProfiles } from "@/db/schema";
 import { loadSetupInput } from "@/db/setup-answers";
 import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
-import type { KnownValues } from "@/domain/failure-snapshot";
+import { scrubber, type KnownValues } from "@/domain/failure-snapshot";
 import { knownValues } from "@/domain/failure-snapshot-known";
 import { atsOfHost, formCopyFields, hostFamily, sanitizeFormCopy, type FormCopyField } from "@/domain/form-copy";
 import { isSignInHost } from "@/domain/sign-in-page";
@@ -74,7 +74,9 @@ export function createFormKeeper(d: { db: Db; keyring: EeoKeyring | null; log: {
       if (!known) return;
       const copy = await copyFormPage(page, known);
       if (!copy) return;
-      const fields = formCopyFields(result.questions);
+      // The wording is kept beside the page, so it is scrubbed like the page.
+      const scrub = scrubber(known);
+      const fields = formCopyFields(result.questions).map((f) => ({ ...f, label: scrub(f.label, 2000) }));
       const ats = atsOfHost(copy.host);
       await saveFormCopy(d.db, app.userId, { ats, host: copy.host, hostFamily: hostFamily(copy.host), signature: signatureOf(fields), fields, html: copy.html });
       // Counts only: never the page, its address or its wording.
