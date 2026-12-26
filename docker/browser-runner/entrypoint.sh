@@ -6,7 +6,12 @@ set -euo pipefail
 : "${CDP_GUARD_SECRET:?CDP_GUARD_SECRET is required}"
 : "${RUNNER_MAX_SECONDS:=3600}"
 
-mkdir -p /tmp/home /tmp/profile /tmp/.X11-unix
+mkdir -p /tmp/home /tmp/profile/Default /tmp/.X11-unix
+
+# No "Save password?" or autofill prompts: they cover the page, and nothing typed here may be remembered by the browser.
+cat > /tmp/profile/Default/Preferences <<'PREFS'
+{"credentials_enable_service":false,"credentials_enable_autosignin":false,"profile":{"password_manager_enabled":false,"password_manager_leak_detection":false},"autofill":{"profile_enabled":false,"credit_card_enabled":false}}
+PREFS
 
 # websockify token file: <token>: <host>:<port>. Only the per-runner secret opens the VNC bridge.
 umask 077
@@ -52,6 +57,7 @@ DISPLAY=:99 "$CHROMIUM" \
   --remote-debugging-port=9222 \
   --user-data-dir=/tmp/profile \
   --no-first-run --no-default-browser-check --password-store=basic \
+  --disable-features=PasswordManagerOnboarding,AutofillServerCommunication \
   --window-position=0,0 --window-size=1280,800 --start-maximized \
   "${EXTRA_FLAGS[@]}" about:blank &
 

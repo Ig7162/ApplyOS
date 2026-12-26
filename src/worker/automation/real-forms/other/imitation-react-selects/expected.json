@@ -1,0 +1,46 @@
+{
+  "reviewed": true,
+  "source": "imitation",
+  "ats": "other",
+  "url": "https://careers.example.test/apply",
+  "capturedAt": "imitation",
+  "fields": [
+    {
+      "label": "First name *",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "label": "Last name *",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "label": "Email *",
+      "kind": "email",
+      "required": true
+    },
+    {
+      "label": "How did you hear about this job?",
+      "kind": "combobox",
+      "required": false,
+      "readOnly": true
+    },
+    {
+      "label": "Please indicate your most recent or expected graduation year/date (Day)",
+      "kind": "select",
+      "required": false
+    },
+    {
+      "label": "Please indicate your most recent or expected graduation year/date (Month)",
+      "kind": "select",
+      "required": false
+    },
+    {
+      "label": "Please indicate your most recent or expected graduation year/date (Year)",
+      "kind": "select",
+      "required": false
+    }
+  ],
+  "wrong": []
+}

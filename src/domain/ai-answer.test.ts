@@ -144,8 +144,8 @@ describe("parseWriteReply", () => {
   const write = (answer: unknown, confidence = "high", extra: object = {}) => JSON.stringify({ answer, confidence, usedFacts: ["Built CI"], ...extra });
 
   it("accepts a grounded draft and flattens it for a one-line input", () => {
-    expect(parseWriteReply(write("I built CI.\nIt was fun."), essay, context)).toEqual({ kind: "DRAFT", text: "I built CI.\nIt was fun." });
-    expect(parseWriteReply(write("a\nb"), { ...essay, kind: "text" }, context)).toEqual({ kind: "DRAFT", text: "a b" });
+    expect(parseWriteReply(write("I built CI.\nIt was fun."), essay, context)).toEqual({ kind: "DRAFT", text: "I built CI.\nIt was fun.", confidence: "high" });
+    expect(parseWriteReply(write("a\nb"), { ...essay, kind: "text" }, context)).toEqual({ kind: "DRAFT", text: "a b", confidence: "high" });
     expect(parseWriteReply(write("See https://github.com/zq."), essay, context).kind).toBe("DRAFT");
   });
 
@@ -172,4 +172,10 @@ describe("parseWriteReply", () => {
   it("honours maxlength", () => {
     expect(parseWriteReply(write("123456"), { ...essay, maxLength: 5 }, context).kind).toBe("INVALID");
   });
+});
+
+it("never asks the model which office the candidate prefers", () => {
+  const facts = { workAuthorization: true, sponsorship: true, relocation: true, previouslyEmployed: true };
+  const q = { label: "Which Sierra office would you prefer to work from?", kind: "radio" as const, options: ["San Francisco office", "No preference"] };
+  expect(aiBlockReason(q, facts)).toBe("NOT_ESTABLISHED");
 });

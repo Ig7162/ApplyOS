@@ -55,8 +55,12 @@ interface RunOptions {
   adapters?: FormFiller[];
   ai?: AiSession;
   eeo?: typeof eeo;
+  answers?: typeof answers;
+  prepared?: FillerContext["prepared"];
   /** What the "human" does at each handoff. */
   onHuman?: (step: Human, n: number) => void;
+  /** Stop watching here (a final review always stops). */
+  stop?: (step: Human) => boolean;
 }
 
 async function run(site: ReturnType<typeof createFakeSite>, jobUrl: string, opts: RunOptions = {}) {
@@ -66,17 +70,18 @@ async function run(site: ReturnType<typeof createFakeSite>, jobUrl: string, opts
     page: site.page,
     jobUrl,
     signal: new AbortController().signal,
-    profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers, resume },
+    profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers: opts.answers ?? answers, resume },
     log: (event, data) => void events.push(JSON.stringify({ event, ...data })),
     report: (entry) => void report.push(entry),
     ...(opts.ai ? { ai: opts.ai } : {}),
     ...(opts.eeo ? { eeo: opts.eeo } : {}),
+    ...(opts.prepared ? { prepared: opts.prepared } : {}),
   };
   const handoffs: Human[] = [];
   for await (const step of createGenericFiller({ ...fast, adapters: opts.adapters ?? [] }).run(ctx)) {
     if (step.kind !== "NEEDS_HUMAN") continue;
     handoffs.push(step);
-    if (step.reason === "FINAL_REVIEW") break;
+    if (step.reason === "FINAL_REVIEW" || opts.stop?.(step)) break;
     opts.onHuman?.(step, handoffs.length);
   }
   return { handoffs, reasons: handoffs.map((h) => h.reason), events, logged: events.join("\n"), report };
@@ -86,6 +91,12 @@ const fieldLog = (events: string[], label: string) =>
   events.map((e) => JSON.parse(e) as Record<string, unknown>).find((e) => e.event === "generic.field" && e.label === label);
 
 describe("generic filler", () => {
+  it("falls back to the rule's answer when a replayed value will not go in", async () => {
+    const site = createFakeSite({ [JOB]: { fields: [{ ...basics[0]!, rejects: "Zed" }, ...basics.slice(1)] } });
+    await run(site, JOB, { prepared: (q) => (/first name/i.test(q.label) ? { id: "a", values: ["Zed"], origin: "you" } as never : null) });
+    expect(site.values.get("g1")).toBe("Zelda");
+  });
+
   it("fills every kind of control, uploads the resume and stops at final review", async () => {
     const site = createFakeSite({
       [JOB]: {
@@ -194,8 +205,9 @@ describe("generic filler", () => {
     const at = (i: number) => `https://careers.example.test/p${i}`;
     for (let i = 0; i < 50; i++) sites[at(i)] = { fields: [{ id: `a${i}`, kind: "text", label: "First name" }, { id: `b${i}`, kind: "text", label: "Last name" }], next: { text: "Next", to: at(i + 1) } };
     const site = createFakeSite(sites);
-    const { handoffs, reasons } = await run(site, at(0));
-    expect(reasons).toEqual(["FINAL_REVIEW"]);
+    const { handoffs, reasons } = await run(site, at(0), { stop: () => true });
+    // Nothing to send on screen, so it is not called ready.
+    expect(reasons).toEqual(["UNKNOWN_FIELD"]);
     expect(site.clicks()).toHaveLength(40);
     expect(handoffs[0]?.detail).toContain("too many steps");
   });
@@ -235,8 +247,9 @@ describe("generic filler", () => {
       [FORM]: { fields: [...basics, { id: "g3", kind: "textarea", label: "Why join?" }], next: { text: "Next", to: `${FORM}/2` }, rejects: ["Why join is required"] },
     });
     const { ai, sent } = makeAi(() => reply([]));
-    const { reasons } = await run(site, FORM, { ai });
-    expect(reasons).toEqual(["UNKNOWN_FIELD", "FINAL_REVIEW"]);
+    const { reasons } = await run(site, FORM, { ai, stop: (step) => step.detail?.includes("did not accept") !== true });
+    // The page was never accepted: the last handoff is not a "ready".
+    expect(reasons).toEqual(["UNKNOWN_FIELD", "UNKNOWN_FIELD"]);
     expect(sent).toHaveLength(2);
     expect(JSON.stringify(sent[1]?.body)).toContain("Why join is required");
     expect(site.clicks().length).toBeLessThanOrEqual(3);
@@ -430,6 +443,38 @@ describe("generic filler", () => {
     expect(bad.values.has("g4")).toBe(false);
   });
 
+  it("asks once more for drafts that claim too much, then leaves them to the user", async () => {
+    const fields: FakeField[] = [...basics, { id: "g4", kind: "textarea", label: "Why do you want to join?", required: true }];
+    const claim = "I ran workloads on AWS.";
+    for (const [second, filled] of [["I built CI at Acme Widgets.", true], [claim, false]] as const) {
+      const site = createFakeSite({ [JOB]: { fields } });
+      let calls = 0;
+      const { ai, sent } = makeAi((req) => model("", calls++ === 0 ? claim : second)(req));
+      const res = await run(site, JOB, { ai });
+      expect(sent).toHaveLength(2);
+      expect(sent[1]?.body.messages[0]?.content).toContain("was rejected");
+      expect(site.values.get("g4")).toBe(filled ? second : undefined);
+      expect(res.reasons).toEqual(filled ? ["FINAL_REVIEW"] : ["UNKNOWN_FIELD", "FINAL_REVIEW"]);
+      if (!filled) expect(res.logged).toContain("UNSUPPORTED_TECH");
+    }
+  });
+
+  it("never gives the candidate's address to a history section without panels", async () => {
+    const work = "Work Experience";
+    const home: FakeField[] = [
+      { id: "h1", kind: "text", label: "City", section: "Personal Information" },
+      { id: "h2", kind: "tel", label: "Company Phone Number", section: work },
+      { id: "h3", kind: "text", label: "City", section: work },
+      { id: "h4", kind: "text", label: "Address Line 1", section: work },
+      { id: "h5", kind: "text", label: "Address Line 1", section: "Contact" },
+    ];
+    const site = createFakeSite({ [JOB]: { fields: [...basics, ...home] } });
+    await run(site, JOB, { answers: { ...answers, addressLine1: "1 Sentinel Way" } });
+    expect(site.values.get("h1")).toBe("Wilmington");
+    expect(site.values.get("h5")).toBe("1 Sentinel Way");
+    for (const id of ["h2", "h3", "h4"]) expect(site.values.has(id)).toBe(false);
+  });
+
   it("never sends EEO questions or answers to the model, and leaves them blank without consent", async () => {
     const fields: FakeField[] = [
       ...basics,
@@ -505,8 +550,41 @@ describe("generic filler: no-form diagnostics", () => {
     expect(reasons).toEqual(["UNKNOWN_FIELD", "FINAL_REVIEW"]);
     const found = events.filter((e) => e.includes('"agent.no_form"'));
     expect(found.map((e) => JSON.parse(e) as unknown)).toEqual([
-      { event: "agent.no_form", url: "https://acme.example/careers/42", fields: 0, controls: 0, iframes: ["widgets.example/embed/panel", "srcdoc"], cookieBanner: true },
+      { event: "agent.no_form", code: "NO_FORM", shadowHosts: 0, url: "https://acme.example/careers/42", fields: 0, controls: 0, iframes: ["widgets.example/embed/panel", "srcdoc"], cookieBanner: true },
     ]);
     expect(found.join("")).not.toMatch(/SECRETQUERY|\?|#/);
+  });
+});
+
+describe("demographic-data consent", () => {
+  const label = "I consent to Acme processing my demographic survey responses";
+  const form = () => createFakeSite({ [FORM]: { fields: [...basics, { id: "d1", kind: "checkbox", label, required: true, eeoSection: true }], buttons: [{ aid: "s", text: "Submit application", type: "submit" }] } });
+
+  it("is ticked in the EEO section only under its own switch", async () => {
+    const off = await run(form(), FORM, { answers: { ...answers, autoAcknowledge: true } });
+    expect(off.report.find((e) => e.label === label)).toMatchObject({ outcome: "NEEDS_YOU" });
+    const ticked = await run(form(), FORM, { answers: { ...answers, autoDemographicConsent: true } });
+    expect(ticked.report.find((e) => e.label === label)).toMatchObject({ outcome: "AUTO_ACK" });
+  });
+});
+
+describe("done tapped before the form is sent", () => {
+  it("asks for the final review again every time and touches nothing", async () => {
+    const site = createFakeSite({ [JOB]: { fields: basics } });
+    const gen = createGenericFiller({ ...fast, adapters: [] }).run({
+      page: site.page,
+      jobUrl: JOB,
+      signal: new AbortController().signal,
+      profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers, resume },
+      log: () => undefined,
+    });
+    let filled = -1;
+    for (let reviews = 0; reviews < 11; ) {
+      const next = await gen.next();
+      expect(next.done).toBeFalsy();
+      if (next.value?.kind !== "NEEDS_HUMAN" || next.value.reason !== "FINAL_REVIEW") continue;
+      if (reviews++ === 0) filled = site.actions.length;
+    }
+    expect(site.actions.length).toBe(filled);
   });
 });

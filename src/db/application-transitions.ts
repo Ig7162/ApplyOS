@@ -1,9 +1,9 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { applicationEvents, applications, type Application, type ApplicationStatus } from "./schema";
+import { applicationEvents, applications, preparedApplications, submissions, type Application, type ApplicationStatus } from "./schema";
 import type * as schemaNs from "./schema";
 import { eventMetadataSchema } from "./types";
-import { buildTransitionPatch, type TransitionInput } from "@/domain/application-transition";
+import { buildTransitionPatch, SUBMIT_UNKNOWN_MESSAGE, type TransitionInput } from "@/domain/application-transition";
 import { LIVE_STATUSES } from "@/domain/application-status";
 
 export type Db = PgDatabase<PgQueryResultHKT, typeof schemaNs>;
@@ -42,6 +42,20 @@ export async function transitionApplication(db: Db, p: TransitionParams): Promis
     if (patch.startedAtIfNull) set.startedAt = sql`coalesce(${applications.startedAt}, now())`;
     if (patch.incrementAttempt) set.attemptCount = sql`${applications.attemptCount} + 1`;
 
+    // Anything the user queues again themselves (retry, "Open & finish") runs now, not tonight.
+    if (p.to === "QUEUED" && p.actor === "USER") {
+      set.overnightHold = false;
+      set.overnightNight = null;
+      set.autoReturn = false;
+      set.returnUrgentUntil = null;
+    }
+    // A run that came back by itself stays one through restarts and retries of it.
+    if (p.to === "QUEUED" && metadata.autoReturn === true) {
+      set.autoReturn = true;
+      set.overnightHold = false;
+      set.overnightNight = null;
+    }
+
     const conditions = [eq(applications.id, p.id), eq(applications.status, p.from)];
     if (p.expectedAttempt !== undefined) conditions.push(eq(applications.attemptCount, p.expectedAttempt));
 
@@ -51,6 +65,30 @@ export async function transitionApplication(db: Db, p: TransitionParams): Promis
       .where(and(...conditions))
       .returning();
     if (rows.length === 0) throw new TransitionConflictError(p.id, p.from, p.to);
+    let row = rows[0];
+
+    // The double-submit guard, for every path at once. Read after the UPDATE: the row lock orders it behind a Submit
+    // claim in progress (claimSubmit locks the same row).
+    if (p.to === "FAILED" || (p.to === "QUEUED" && p.actor !== "USER")) {
+      const [pressed] = await tx
+        .select({ id: submissions.id })
+        .from(submissions)
+        .where(eq(submissions.applicationId, p.id))
+        .limit(1);
+      if (pressed) {
+        // Only the user may queue it again (retryApplication asks them to check first).
+        if (p.to === "QUEUED") throw new TransitionConflictError(p.id, p.from, p.to);
+        const [marked] = await tx
+          .update(applications)
+          .set({ failureCode: "SUBMIT_UNKNOWN", failureReason: SUBMIT_UNKNOWN_MESSAGE })
+          .where(eq(applications.id, p.id))
+          .returning();
+        row = marked;
+      }
+    }
+
+    // A submitted application has no use for its saved answers.
+    if (p.to === "SUBMITTED") await tx.delete(preparedApplications).where(eq(preparedApplications.applicationId, p.id));
 
     await tx.insert(applicationEvents).values({
       applicationId: p.id,
@@ -60,7 +98,7 @@ export async function transitionApplication(db: Db, p: TransitionParams): Promis
       message: p.message,
       metadata,
     });
-    return rows[0];
+    return row;
   });
 
   if (p.onCommitted) {

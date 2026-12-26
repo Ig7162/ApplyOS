@@ -56,6 +56,10 @@ export interface GatewayDeps {
   /** Live status pushes (Redis pub/sub in production). The DB poll is the fallback. */
   statusEvents: { subscribe(cb: (e: StatusEvent) => void): () => void };
   log: Logger;
+  /** A CONTROL session sent input (at most every few seconds per session). The worker reads it before parking a wait. */
+  onControlInput?: (applicationId: string, at: number) => void;
+  /** A live view is connected (said on open and on every ping), so the run keeps its browser for a while. */
+  onViewer?: (applicationId: string) => void;
   upstreamUrl?: (applicationId: string, secret: string) => string;
   limiter?: RateLimiter;
   limits?: Partial<GatewayLimits>;
@@ -72,6 +76,7 @@ interface Session {
   close(code: number, reason: string): void;
 }
 
+const CONTROL_INPUT_REPORT_MS = 5000;
 const PATH = /^\/live\/([0-9a-f-]{36})$/i;
 const TOKEN_PREFIX = "applyos.token.";
 
@@ -212,10 +217,17 @@ export function createGateway(deps: GatewayDeps) {
     if (!sessions.has(appId)) sessions.set(appId, new Set());
     sessions.get(appId)!.add(session);
     deps.log.info({ applicationId: appId, scope }, "live view opened");
+    deps.onViewer?.(appId);
 
+    let reportedAt = 0;
     const filter = new RfbClientFilter({
       getMode: () => effectiveMode(session),
-      onInputForwarded: () => { session.lastInputAt = Date.now(); },
+      onInputForwarded: () => {
+        session.lastInputAt = Date.now();
+        if (session.lastInputAt - reportedAt < CONTROL_INPUT_REPORT_MS) return;
+        reportedAt = session.lastInputAt;
+        deps.onControlInput?.(appId, reportedAt);
+      },
       onViolation: (err) => session.close(err.code, err.message),
     });
     const c = createWebSocketStream(client);
@@ -236,6 +248,7 @@ export function createGateway(deps: GatewayDeps) {
     let slowSince = 0;
     timers.push(setInterval(() => {
       if (!alive) return session.close(1001, "ping timeout");
+      deps.onViewer?.(appId);
       alive = false;
       client.ping();
       if (client.bufferedAmount > limits.slowClientBytes) {

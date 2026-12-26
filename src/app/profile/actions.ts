@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { db } from "@/db";
 import { EeoKeyMissingError } from "@/db/eeo-storage";
 import { saveDefaultProfile, setBaseResumeKey } from "@/db/profiles";
+import { StaleProfileError } from "@/db/setup-answers";
 import { parseProfileForm } from "@/domain/profile-form";
 import { verifySession } from "@/lib/session";
 import { getStorage } from "@/lib/storage-server";
@@ -22,10 +23,13 @@ export async function saveProfileAction(_prev: ProfileFormState, formData: FormD
   const parsed = parseProfileForm(formData);
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors, error: "Please fix the highlighted fields." };
   try {
-    await saveDefaultProfile(db, userId, parsed.value);
+    await saveDefaultProfile(db, userId, parsed.value, new Date(), { setupVersion: Number(formData.get("setupVersion") ?? 0) });
   } catch (err) {
+    if (err instanceof StaleProfileError) {
+      return { error: "Answers changed on the setup page since you opened this form. Reload the page, then save again. Nothing was saved." };
+    }
     if (err instanceof EeoKeyMissingError) {
-      return { error: "Saving EEO answers needs EEO_ENCRYPTION_KEY. Add it to .env (generate one with: openssl rand -hex 32) and restart the app." };
+      return { error: "Self-identification answers can't be saved: encryption isn't set up on this server. Nothing was saved." };
     }
     throw err;
   }

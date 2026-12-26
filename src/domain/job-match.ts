@@ -1,5 +1,6 @@
 import type { JobCriteria } from "@/db/types";
 import { classifyLocation, type LocationTier } from "./job-location";
+import { extractTech, type JobSignals } from "./job-signals";
 import { hasWord } from "./job-text";
 
 export interface PostingForMatch {
@@ -43,4 +44,130 @@ export function matchPosting(posting: PostingForMatch, criteria: JobCriteria, no
   if (posting.minYears === null || posting.minYears <= 1) score += 5;
   if (posting.postedAt && now.getTime() - posting.postedAt.getTime() <= 14 * DAY_MS) score += 5;
   return { ok: true, score: Math.min(100, score), tier: loc.tier };
+}
+
+/* -------------------------------- fit score ------------------------------- */
+
+/** What the fit score knows about the user. Built from the default profile and the saved search; never EEO data. */
+export interface FitProfile {
+  /** Months of work experience on the resume (overlapping jobs counted once). */
+  readonly experienceMonths: number;
+  readonly skills: readonly string[];
+  readonly needsSponsorship: boolean;
+  readonly willingToRelocate: boolean;
+}
+
+export interface FitPosting {
+  readonly title: string;
+  readonly location: string;
+  readonly country: string | null;
+  readonly remote: boolean | null;
+  readonly minYears: number | null;
+  /** Null when the posting text was never available. */
+  readonly signals: JobSignals | null;
+}
+
+export interface FitReason {
+  readonly text: string;
+  readonly tone: "good" | "bad";
+}
+
+export interface FitResult {
+  readonly score: number;
+  /** Most important first, at most three. */
+  readonly reasons: readonly FitReason[];
+}
+
+export const POOR_FIT_BELOW = 40;
+
+const TOO_SENIOR = ["senior", "sr", "staff", "principal", "lead", "manager", "director", "head of", "architect", "ii", "iii", "iv", "level 2", "level 3"];
+const ENTRY_TITLE = [...EARLY_CAREER, "university grad", "apprentice"];
+const ENGINEERING = ["software", "developer", "engineer", "swe", "programmer", "full stack", "fullstack", "backend", "back end", "frontend", "front end", "salesforce"];
+
+const LOCATION_REASON: Readonly<Record<LocationTier, string>> = {
+  PREFERRED_CITY: "Preferred city",
+  PREFERRED_STATE: "Preferred state",
+  REMOTE_US: "Remote",
+  US: "Outside your areas",
+  OTHER: "Outside the US",
+};
+
+/**
+ * Explainable 0-100 fit of one posting for one user. Unlike matchPosting (which decides what enters the list), this is
+ * computed when the page is shown, so it follows profile and search edits at once. Free: no model call.
+ */
+export function scoreFit(posting: FitPosting, criteria: JobCriteria, profile: FitProfile): FitResult {
+  const reasons: (FitReason & { weight: number })[] = [];
+  let score = 50;
+  let cap = 100;
+  const add = (points: number, text?: string, weight = Math.abs(points)) => {
+    score += points;
+    if (text) reasons.push({ text, tone: points >= 0 ? "good" : "bad", weight });
+  };
+  const has = (words: readonly string[]) => words.some((w) => hasWord(posting.title, w));
+
+  // "Member of Technical Staff" is an ordinary title, not a staff-level one.
+  const senior = TOO_SENIOR.some((w) => hasWord(posting.title.replace(/member of (the )?technical staff/i, "engineer"), w));
+  if (senior) {
+    add(-45, "Senior-level title", 90);
+    cap = Math.min(cap, 30);
+  } else if (has(ENTRY_TITLE)) {
+    add(20, "Early-career title");
+  }
+  if (has(ENGINEERING) || has(["member of technical staff"])) add(10, senior ? undefined : "Engineering title", 5);
+  else add(-25, "Not an engineering title");
+  if (has(["intern", "internship"])) add(-20, "Internship");
+
+  const years = posting.minYears;
+  if (years !== null && years >= 2 && profile.experienceMonths < years * 12) {
+    add(years >= 3 ? -45 : -35, `Requires ${years}+ yrs`, 100);
+    if (years >= 3) cap = Math.min(cap, 35);
+  } else if (!senior && (posting.signals?.entryLevel === true || (years !== null && years <= 1))) {
+    add(10, "Entry level", 12);
+  }
+
+  const { tier } = classifyLocation(
+    { text: posting.location, country: posting.country, remoteFlag: posting.remote },
+    { cities: criteria.cities, states: criteria.states },
+  );
+  if (tier === "PREFERRED_CITY") add(15, LOCATION_REASON[tier], 14);
+  else if (tier === "PREFERRED_STATE") add(12, LOCATION_REASON[tier], 11);
+  else if (tier === "REMOTE_US") {
+    if (criteria.includeRemote) add(10, LOCATION_REASON[tier]);
+    else add(-10, "Remote (you excluded it)");
+  } else if (tier === "US") {
+    if (!profile.willingToRelocate) add(-10, LOCATION_REASON[tier]);
+  } else if (posting.location.trim()) {
+    add(criteria.usOnly ? -30 : -5, LOCATION_REASON[tier]);
+  }
+
+  if (profile.needsSponsorship && posting.signals?.noSponsorship) {
+    add(-50, "No visa sponsorship", 95);
+    cap = Math.min(cap, 25);
+  }
+
+  const wanted = posting.signals?.tech ?? [];
+  if (wanted.length > 0 && profile.skills.length > 0) {
+    const mine = new Set(extractTech(profile.skills.join("\n")));
+    const shared = wanted.filter((t) => mine.has(t));
+    if (shared.length > 0) add(Math.min(15, shared.length * 4), `Skills: ${shared.slice(0, 3).join(", ")}`, 13);
+    else if (wanted.length >= 3) add(-10, "No skill overlap");
+  }
+
+  return {
+    score: Math.max(0, Math.min(cap, score)),
+    reasons: reasons.sort((a, b) => b.weight - a.weight).slice(0, 3).map(({ text, tone }) => ({ text, tone })),
+  };
+}
+
+/** Months covered by the resume's jobs; overlapping ones count once, an open end runs to `now`. */
+export function experienceMonths(work: readonly { startDate: string; endDate: string | null }[], now: Date): number {
+  const index = (ym: string) => Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1;
+  const current = now.getUTCFullYear() * 12 + now.getUTCMonth();
+  const months = new Set<number>();
+  for (const job of work) {
+    const end = Math.min(current, job.endDate ? index(job.endDate) : current);
+    for (let m = index(job.startDate); m <= end; m++) months.add(m);
+  }
+  return months.size;
 }

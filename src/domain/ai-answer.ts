@@ -1,10 +1,32 @@
+import { isHomeAddressLabel } from "./home-address";
+import { isEmployerDetailLabel } from "./employer-details";
+import { isCodingLanguagePreference, isGraduationDateLabel } from "./form-field-mapping";
+import { isExperienceYearsLabel, isHighestEducationLabel } from "./experience-answers";
+import { isEmployeeReferralQuestion } from "./form-field-mapping";
 import { ackCategories } from "./acknowledgments";
 import { z } from "zod";
 import type { CommonAnswers, ResumeData } from "@/db/types";
 import type { CandidateAnswers } from "./candidate-answers";
 import { isComplianceTopic } from "./compliance-answers";
 import { DECLINE_RE } from "./eeo-mapping";
-import { isEeoLabel, isOfficeAttendanceLabel, isStartDateLabel, normalizeLabel } from "./form-field-mapping";
+import { isScreenOut, screenedQuestion } from "./preamble";
+import { isTextingQuestion } from "./texting";
+import { offerDeadlineText } from "./saved-answers";
+import { draftEvidence, unsupportedClaim, type DraftClaim, type DraftEvidence } from "./draft-claims";
+import { workKey, type ResumeFacts } from "./resume-facts";
+import {
+  isCurrentEmployeeQuestion,
+  isEeoLabel,
+  isOfficeAttendanceLabel,
+  isOfficeChoiceLabel,
+  isPreviouslyAppliedQuestion,
+  isRankedPreferenceLabel,
+  isRelocationQuestion,
+  isStartDateLabel,
+  isWorkModelQuestion,
+  normalizeLabel,
+} from "./form-field-mapping";
+import { isOneTimeCodeLabel, isUnlabelledField } from "./label-safety";
 
 /**
  * Pure rules of the AI step: what may be asked, what is sent, and what of the reply is believed. No I/O, no logging.
@@ -51,7 +73,7 @@ export function knownFacts(a: CandidateAnswers): KnownFacts {
 
 // ---------- blocklist ----------
 
-export type AiBlockReason = "EEO" | "ATTESTATION" | "CLEARANCE" | "COMPENSATION" | "PERSONAL" | "LEGAL_STATUS" | "DATE" | "NOT_ESTABLISHED" | "CHECKBOX";
+export type AiBlockReason = "EEO" | "ATTESTATION" | "CLEARANCE" | "COMPENSATION" | "PERSONAL" | "LEGAL_STATUS" | "DATE" | "NOT_ESTABLISHED" | "CHECKBOX" | "COMMITMENT" | "JOB_TERMS" | "EMPLOYER" | "HISTORY";
 
 const EEO_EXTRA_RE =
   /\b(gender|sex|age|date of birth|birth ?date|how old|18 years|(at least|over|under) (18|eighteen)|(18|eighteen) (or|and) (older|over)|religio\w*|marital|pregnan\w*|lgbt\w*|sexual\w*|transgender|neurodiver\w*|first generation|socio ?economic|national origin|indigenous|tribal|military|veteran|disab\w*|accommodations?|pronouns?|race|ethnic\w*|demographic\w*)\b/;
@@ -61,9 +83,11 @@ const CLEARANCE_RE = /\bclearance\b|\bpolygraph\b/;
 const COMPENSATION_RE =
   /\b(salary|salaries|compensation|remuneration|pay (expectations?|range|rate|requirements?|band)|(expected|desired|current|target) (pay|rate)|hourly (rate|pay)|wages?|ote|on target earnings|equity|bonus|rate expectations?|ctc)\b/;
 const PERSONAL_RE =
-  /\b(e ?mail|phone|telephone|(mobile|cell) (number|phone)|(home|street|mailing|current|residential) address|zip|postal|postcode|ssn|social security|passport|driver ?s? licen[sc]e|password|referred|referrer|references? (name|contact|email|phone)|professional references?)\b|^address\b|^(your )?(middle )?name$|\b(first|last|full|legal|middle|preferred) name\b/;
+  /\b(e ?mail|phone|telephone|(mobile|cell) (number|phone)|(home|street|mailing|current|residential) address|zip(code)?|postal|postcode|ssn|social security|passport|driver ?s? licen[sc]e|password|referred|referrer|references? (name|contact|email|phone)|professional references?)\b|^address\b|^(your )?(middle )?name$|\b(first|last|full|legal|middle|preferred) name\b/;
 const LINK_RE = /\b(linkedin|github|gitlab|portfolio|website|url)\b/;
 const ALWAYS_LEGAL_RE = /\b(citizen\w*|export control\w*|itar|u s person|sanction\w*|embargo\w*|immigration status)\b/;
+/** Answered only by rules from one-time saved answers (saved-screening.ts). */
+const SAVED_ONLY_RE = /\bh ?1 ?b\b|\bnon ?compet\w*|\b(citizens?|nationals?|residents?) (of|in)\b|\btalent (community|pool|network)\b|\bfuture (job )?(opportunit\w+|openings)\b/;
 const SPONSORSHIP_RE = /\bsponsor\w*\b|\bvisa\b/;
 const AUTHORIZATION_RE = /\b(authori[sz]ed to work|authori[sz]ation to work|work authori[sz]ation|eligible to work|right to work|legally (eligible|entitled|authori[sz]ed))\b/;
 const PREVIOUS_EMPLOYER_RE = /\b(previously|ever|formerly) (been )?(employed|worked)\b|\bworked (here|for|at) .*before\b|\bformer employee\b/;
@@ -71,13 +95,63 @@ const PREVIOUS_EMPLOYER_RE = /\b(previously|ever|formerly) (been )?(employed|wor
 const ATTESTATION_OPTION_RE = /^(i (agree|acknowledge|consent|certify|understand|accept|have read|confirm)\b|(agree|acknowledge|acknowledged|accept|accepted|consent|confirm|confirmed)\b)|\bi (agree|acknowledge|consent|certify)\b/i;
 const EEO_OPTION_RE = /^(male|female|non ?binary|man|woman)$|\b(veteran|disability|hispanic|latino|heterosexual|asian)\b/i;
 
+/** Whether a job is still held is in the dated history; how well a language is known is only the user's to say. */
+const CURRENT_JOB_RE = /\b(is (this )?(your |a |the )?current (position|job|role|employer)|currently work(ing)? (here|there|in this)|i (currently )?work here)\b/;
+const PROFICIENCY_RE = /^(written|spoken|reading|writing|speaking|verbal|oral)( (level|proficiency|fluency|skills?))*$|\b(proficiency|fluency) level\b|\blanguage (level|proficiency)\b|\blevel of (proficiency|fluency)\b/;
+
+/** Where the user lives: from the profile or the user. */
+const HOME_PLACE_RE = /^(town|city|town city|city town|town or city|city or town)$|\b(your )?(current )?city (state (province )?(region )?)?and country\b/;
+const SCHEDULE_RE = /\b(overtime|weekends?|holidays?|night ?shifts?|on call)\b/;
+const ASKED_OF_YOU_RE = /\b(are you|can you|will you|would you|able|willing|available)\b/;
+const MINIMUM_RE = /\b(meet|satisfy|possess|have)\b.*\b(minimum|basic|required)\b.*\b(qualifications?|requirements?)\b/;
+const SELF_RATING_RE = /\brate (your|yourself)\b|\bself rat\w+|\bon a scale (of|from) \d/;
+const HOUSEHOLD_RE = /\b(immediate family|household)\b/;
+
+/**
+ * Legal and government history: debarment, public or military service, procurement, later restrictions, other work,
+ * lobbying, court cases, inquiries, dismissals and past violations. The model has no evidence for any of them; the user
+ * answers once and it is remembered.
+ */
+const HISTORY_RES: readonly RegExp[] = [
+  /\bdebar\w*|\bsuspended (or (debarred|excluded) )?from (participat\w*|doing business|government|federal|contract\w*)|\bexcluded (from|by) .{0,40}\b(government|federal)\b/,
+  /\b(have you|are you|were you|did you|have any)\b.{0,80}\b(work\w*|employ\w*|serv\w+|retain\w*|position|official)\b.{0,60}\b(government|military|armed forces|federal|civil service|department of|public (sector|office))\b/,
+  /\b(have you|are you|were you|did you)\b.{0,60}\b(government|federal|military|public) (employee|official|service|contractor employee)\b/,
+  /\bretained by\b.{0,30}\bgovernment\b|\bprocurement\b|\bpost (government )?employment\b|\brevolving door\b|\bgovernment (laws|ethics|employment restrictions?)\b|\bemployment history will need to be reviewed\b/,
+  /\b(work|employment|job|business)\b.{0,40}\bfor any other (company|employer|entity|organi[sz]ation)\b|\b(outside|other|secondary) (paid )?(employment|work activit\w+|business (activit\w+|interests?))\b|\bmoonlight\w*|\bpaid or unpaid\b/,
+  /\blobby(ing|ist)?\b|\blitigation\b|\blawsuits?\b|\bparty to (a|an|any) (legal )?(proceeding|action|suit)\b/,
+  /\b(subject of|under|named in)\b.{0,30}\binvestigation\b|\b(been|ever) investigated\b/,
+  /\b(been|ever|were you)\b.{0,30}\b(terminated|dismissed|fired|discharged|asked to resign)\b|\b(termination|dismissal) (for cause|from)\b/,
+  /\b(have you|been)\b.{0,60}\bviolat(ed|ion|ions)\b|\bprior violations?\b/,
+];
+export const isHistoryQuestion = (label: string): boolean => {
+  const n = normalizeLabel(label);
+  return HISTORY_RES.some((re) => re.test(n));
+};
+
 /** Why this question must never reach the model; null when it may. */
 export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" | "eeoSection">, facts: KnownFacts): AiBlockReason | null {
   const n = normalizeLabel(q.label);
   const options = q.options ?? [];
   if (q.eeoSection || isEeoLabel(q.label) || EEO_EXTRA_RE.test(n) || options.some((o) => DECLINE_RE.test(o) || EEO_OPTION_RE.test(normalizeLabel(o)))) return "EEO";
   if (isComplianceTopic(n)) return "ATTESTATION";
+  if (isOneTimeCodeLabel(q.label) || isUnlabelledField(q.label)) return "PERSONAL";
+  // A screen-out notice without its question cannot be answered by anyone here, or remembered.
+  if (isScreenOut(q.label) && !screenedQuestion(q.label)) return "PERSONAL";
+  if (isTextingQuestion(q.label)) return "ATTESTATION";
   if (ATTESTATION_RE.test(n) || options.some((o) => ATTESTATION_OPTION_RE.test(o.trim()))) return "ATTESTATION";
+  if (isHistoryQuestion(q.label)) return "HISTORY";
+  if (isEmployerDetailLabel(q.label) || HOME_PLACE_RE.test(n)) return "PERSONAL";
+  if (isGraduationDateLabel(q.label)) return "DATE";
+  // Promises about the candidate's time, their standing against the job's minimum, and how good they say they are.
+  if (SCHEDULE_RE.test(n) && ASKED_OF_YOU_RE.test(n)) return "COMMITMENT";
+  if (MINIMUM_RE.test(n) || SELF_RATING_RE.test(n) || (!isTextKind(q.kind) && isCodingLanguagePreference(q.label))) return "NOT_ESTABLISHED";
+  if (HOUSEHOLD_RE.test(n)) return "EMPLOYER";
+  // Worked out from the dated history (experience-answers.ts) or left to the user.
+  if (isExperienceYearsLabel(q.label) || isHighestEducationLabel(q.label)) return "NOT_ESTABLISHED";
+  // A repeated panel's suffix ("(Languages 2)") is not part of the question.
+  if (CURRENT_JOB_RE.test(n) || PROFICIENCY_RE.test(n.replace(/ (languages?|work experience|education) \d+$/, ""))) return "NOT_ESTABLISHED";
+  // Who at that company mentioned the job is the user's to say.
+  if (isEmployeeReferralQuestion(q.label)) return "EMPLOYER";
   // A GPA comes from the profile (by rule) or from the human, never from the model.
   if (/\bgpa\b|grade point average/.test(n)) return "NOT_ESTABLISHED";
   // A lone checkbox is a consent or acknowledgement far more often than a question.
@@ -86,16 +160,23 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (ackCategories({ label: q.label, options: q.options }).length > 0) return "ATTESTATION";
   if (CLEARANCE_RE.test(n)) return "CLEARANCE";
   if (COMPENSATION_RE.test(n) || /[$£€]\s?\d/.test(q.label)) return "COMPENSATION";
-  if (PERSONAL_RE.test(n) || (LINK_RE.test(n) && n.split(" ").length <= 8)) return "PERSONAL";
+  if (PERSONAL_RE.test(n) || isHomeAddressLabel(q.label) || (LINK_RE.test(n) && n.split(" ").length <= 8)) return "PERSONAL";
   if (isStartDateLabel(n)) return "DATE";
-  if (ALWAYS_LEGAL_RE.test(n)) return "LEGAL_STATUS";
+  if (ALWAYS_LEGAL_RE.test(n) || SAVED_ONLY_RE.test(n)) return "LEGAL_STATUS";
   if (SPONSORSHIP_RE.test(n) && !facts.sponsorship) return "LEGAL_STATUS";
   if (AUTHORIZATION_RE.test(n) && !facts.workAuthorization) return "LEGAL_STATUS";
   if (/\brelocat/.test(n) && !facts.relocation) return "NOT_ESTABLISHED";
-  if (PREVIOUS_EMPLOYER_RE.test(n) && !facts.previouslyEmployed) return "NOT_ESTABLISHED";
+  if ((PREVIOUS_EMPLOYER_RE.test(n) || /\b(worked|been employed) (with|for|at|by) us\b/.test(n)) && !facts.previouslyEmployed) return "NOT_ESTABLISHED";
+  // Ranked choices must not repeat each other: the saved ranking (through the rules) or the human.
+  if (!isTextKind(q.kind) && (isRankedPreferenceLabel(q.label) || isOfficeChoiceLabel(q.label))) return "NOT_ESTABLISHED";
   // Office attendance is a commitment: only the saved answer (through the rules) speaks for the candidate.
   if (!isTextKind(q.kind) && isOfficeAttendanceLabel(n)) return "NOT_ESTABLISHED";
-  return null;
+  // The last three are never the model's; the user may still type them (inline fix).
+  if (isWorkModelQuestion(n)) return "JOB_TERMS";
+  if (isRelocationQuestion(n)) return "COMMITMENT";
+  if (isCurrentEmployeeQuestion(n) || isPreviouslyAppliedQuestion(n)) return "EMPLOYER";
+  // An answer that screens the application out is the rules' or the user's.
+  return isScreenOut(q.label) ? "COMMITMENT" : null;
 }
 
 // ---------- context ----------
@@ -107,9 +188,11 @@ export interface AiContext {
     state?: string;
     summary?: string;
     education: Array<Record<string, string>>;
-    experience: Array<{ company: string; title: string; start: string; end: string; highlights: string[] }>;
+    experience: Array<{ company: string; title: string; start: string; end: string; highlights: string[]; measuredImpacts?: string[] }>;
     skills: Array<{ name: string; keywords: string[] }>;
-    projects: Array<{ name: string; description?: string; highlights: string[] }>;
+    projects: Array<{ name: string; description?: string; highlights: string[]; technologies?: string[] }>;
+    /** Technologies the candidate lists for their work, not tied to any one bullet. */
+    otherTechnologies?: string[];
     certifications: string[];
     links: string[];
     commonAnswers: Record<string, string | boolean>;
@@ -125,18 +208,45 @@ export function scrubContact(text: string, max = 600): string {
   return text.replace(EMAIL_RE, "[removed]").replace(PHONE_RE, "[removed]").slice(0, max);
 }
 
+/** The full data a context was cut from, for checking drafts. Never serialized, so never sent. */
+const EVIDENCE = new WeakMap<AiContext["candidate"], DraftEvidence>();
+
+/** A context made by hand (tests) is checked against what it holds. */
+function evidenceOf(context: AiContext): DraftEvidence {
+  const known = EVIDENCE.get(context.candidate);
+  if (known) return known;
+  const c = context.candidate;
+  const roles = c.experience.map((e) => ({ company: e.company, title: e.title, backing: [...e.highlights, ...(e.measuredImpacts ?? [])].join("\n") }));
+  return {
+    all: [
+      c.summary ?? "",
+      ...c.education.flatMap((e) => Object.entries(e).map(([k, v]) => (k === "start" || k === "end" ? v.slice(0, 4) : v))),
+      ...c.experience.flatMap((e) => [e.company, e.title, e.start.slice(0, 4), e.end.slice(0, 4)]),
+      ...roles.map((r) => r.backing),
+      ...c.skills.flatMap((s) => [s.name, ...s.keywords]),
+      ...c.projects.flatMap((p) => [p.name, p.description ?? "", ...p.highlights, ...(p.technologies ?? [])]),
+      ...c.certifications,
+      ...(c.otherTechnologies ?? []),
+      ...Object.values(c.commonAnswers).filter((v): v is string => typeof v === "string"),
+    ].join("\n"),
+    roles,
+  };
+}
+
 /** Built from the resume and non-EEO answers only. Email, phone, street, postal code and salary are never copied. */
 export function buildAiContext(input: {
   resume: ResumeData;
   answers: CandidateAnswers;
   common?: CommonAnswers;
+  /** The user's facts for tailored resumes: more of their own technologies, projects and impacts. */
+  facts?: ResumeFacts;
   job: { company: string; title: string; posting?: string };
 }): AiContext {
-  const { resume, answers, common, job } = input;
+  const { resume, answers, common, facts, job } = input;
   const t = (v: string, max?: number) => scrubContact(v, max);
   const commonAnswers: Record<string, string | boolean> = {};
   const put = (k: string, v: string | boolean | undefined) => {
-    if (v !== undefined) commonAnswers[k] = typeof v === "string" ? t(v, 100) : v;
+    if (v !== undefined) commonAnswers[k] = typeof v === "string" ? t(v, 300) : v;
   };
   put("authorizedToWorkInUS", answers.authorizedToWorkInUS);
   put("needsSponsorshipNow", answers.requiresSponsorship);
@@ -148,8 +258,20 @@ export function buildAiContext(input: {
   put("previouslyEmployedAtThisCompany", answers.previouslyEmployedAtEmployer);
   put("willingToRelocate", answers.willingToRelocate);
   put("earliestStartDate", answers.earliestStartDate);
+  put("offerOrRecruitingDeadline", answers.offerDeadline ? offerDeadlineText(answers.offerDeadline) : undefined);
+  put("officeLocationPreferencesInOrder", answers.locationPreferences?.join(", "));
+  put("openToAnyOfficeLocation", answers.openToAnyLocation);
+  put("engineeringInterestsInOrder", answers.engineeringInterests?.join(", "));
 
-  return {
+  const factProjects = facts?.projects ?? [];
+  const projects = [
+    ...resume.projects,
+    ...factProjects
+      .filter((f) => !resume.projects.some((p) => p.name.toLowerCase() === f.name.toLowerCase()))
+      .map((f) => ({ name: f.name, description: undefined, highlights: f.bullets.map((b) => b.text) })),
+  ];
+  const otherTechnologies = [...new Set((facts?.work ?? []).filter((f) => resume.work.some((w) => workKey(w) === f.key)).flatMap((f) => f.technologies))];
+  const context: AiContext = {
     candidate: {
       name: t(resume.basics.fullName, 100),
       ...(resume.basics.location.city ? { city: t(resume.basics.location.city, 80) } : {}),
@@ -168,19 +290,35 @@ export function buildAiContext(input: {
         start: w.startDate,
         end: w.endDate ?? "present",
         highlights: w.highlights.slice(0, 4).map((h) => t(h, 250)),
+        ...impactsOf(facts?.work.find((f) => f.key === workKey(w)), w.highlights.slice(0, 4), t),
       })),
       skills: resume.skills.slice(0, 12).map((s) => ({ name: t(s.name, 60), keywords: s.keywords.slice(0, 15).map((k) => t(k, 40)) })),
-      projects: resume.projects.slice(0, 5).map((p) => ({
-        name: t(p.name, 100),
-        ...(p.description ? { description: t(p.description, 300) } : {}),
-        highlights: p.highlights.slice(0, 3).map((h) => t(h, 250)),
-      })),
+      projects: projects.slice(0, 5).map((p) => {
+        const technologies = factProjects.find((f) => f.name.toLowerCase() === p.name.toLowerCase())?.technologies ?? [];
+        return {
+          name: t(p.name, 100),
+          ...(p.description ? { description: t(p.description, 300) } : {}),
+          highlights: p.highlights.slice(0, 3).map((h) => t(h, 250)),
+          ...(technologies.length > 0 ? { technologies: technologies.map((k) => t(k, 40)) } : {}),
+        };
+      }),
+      ...(otherTechnologies.length > 0 ? { otherTechnologies: otherTechnologies.slice(0, 40).map((k) => t(k, 40)) } : {}),
       certifications: resume.certifications.slice(0, 8).map((c) => t(c.name, 100)),
       links: resume.basics.links.filter((l) => /^https?:\/\//i.test(l.url)).slice(0, 6).map((l) => l.url.slice(0, 200)),
       commonAnswers,
     },
     job: { company: t(job.company, 200), title: t(job.title, 200), ...(job.posting ? { posting: t(job.posting, MAX_POSTING_CHARS) } : {}) },
   };
+  EVIDENCE.set(context.candidate, draftEvidence(resume, facts, Object.values(commonAnswers).filter((v): v is string => typeof v === "string")));
+  return context;
+}
+
+function impactsOf(fact: ResumeFacts["work"][number] | undefined, highlights: readonly string[], t: (v: string, max: number) => string): { measuredImpacts?: string[] } {
+  const impacts = highlights.flatMap((h) => {
+    const impact = fact?.impacts.find((i) => i.bullet === h)?.impact;
+    return impact ? [t(impact, 250)] : [];
+  });
+  return impacts.length > 0 ? { measuredImpacts: impacts } : {};
 }
 
 /** The context with the job description added (contact details cut, length capped); unchanged without one. */
@@ -228,17 +366,18 @@ export function buildChoiceMessages(context: AiContext, questions: AiQuestion[])
   ];
 }
 
-export function buildWriteMessages(context: AiContext, q: AiQuestion): ChatMessage[] {
+/** The drafting rules, shared by the one-question and the batch prompt. */
+function writeRules(context: AiContext, shape: string, length: string): string {
   return [
-    {
-      role: "system",
-      content: [
         ...BASE_RULES,
         "Draft the candidate's answer from DATA.candidate. Never invent facts about the candidate (employers, titles, dates, numbers, skills, credentials, projects): use only what DATA.candidate contains.",
+        "Use only facts stated in DATA.candidate. Never name a technology, tool, platform or number that DATA.candidate does not contain, not even one the job asks for.",
+        "Write no digit, percentage, count, team size or duration unless that exact figure is in DATA.candidate. A question asking how success was measured is answered in words when DATA.candidate has no figure.",
+        "Never attribute a technology to a job or internship unless that role's own highlights name it. Skills and otherTechnologies are not tied to any role: mention them without saying where they were used.",
         "Motivation and fit questions (why this company or role, what interests you, why you are a good fit) ARE answerable: connect the candidate's real background, skills and projects in DATA.candidate to what the company and role do. Give these confidence \"medium\" or \"high\".",
         "Answer null only when the question asks for a specific fact DATA.candidate does not contain (e.g. a list of tools they have used that is not in DATA, a number, a date, a credential).",
-        'Shape: {"answer":"<text>" | null,"confidence":"high"|"medium"|"low","usedFacts":["<short fact from DATA>"]}',
-        `Write in the first person, plain text, at most ${MAX_DRAFT_WORDS - 30} words${q.maxLength ? ` and at most ${q.maxLength} characters` : ""}.`,
+        shape,
+        `Write in the first person, plain text, at most ${MAX_DRAFT_WORDS - 30} words${length}.`,
         "No placeholders, no contact details, no salary figures, no links that are not in DATA. A human reviews this draft before sending.",
         ...(context.job.posting
           ? [
@@ -246,10 +385,68 @@ export function buildWriteMessages(context: AiContext, q: AiQuestion): ChatMessa
               "It describes the employer, never the candidate: facts about the candidate come only from DATA.candidate, so never claim a skill, experience or interest because the posting asks for it.",
             ]
           : []),
-      ].join("\n"),
-    },
+      ].join("\n");
+}
+
+export function buildWriteMessages(context: AiContext, q: AiQuestion): ChatMessage[] {
+  const shape = 'Shape: {"answer":"<text>" | null,"confidence":"high"|"medium"|"low","usedFacts":["<short fact from DATA>"]}';
+  return [
+    { role: "system", content: writeRules(context, shape, q.maxLength ? ` and at most ${q.maxLength} characters` : "") },
     { role: "user", content: `DATA:\n${JSON.stringify({ ...context, question: { label: q.label, required: q.required } })}` },
   ];
+}
+
+/** Every essay question in one request; the context and job description are sent once. */
+export function buildDraftBatchMessages(context: AiContext, questions: AiQuestion[]): ChatMessage[] {
+  const shape = [
+    'Shape: {"answers":[{"id":"<question id>","answer":"<text>" | null,"confidence":"high"|"medium"|"low","usedFacts":["<short fact from DATA>"]}]}',
+    "One entry per question in DATA.questions, each judged on its own. Keep the answers consistent with each other without repeating the same text.",
+  ].join("\n");
+  return [
+    { role: "system", content: writeRules(context, shape, " per answer, and within that question's maxLength (characters) when given") },
+    {
+      role: "user",
+      content: `DATA:\n${JSON.stringify({
+        ...context,
+        questions: questions.map((q) => ({ id: q.id, label: q.label, required: q.required, ...(q.maxLength ? { maxLength: q.maxLength } : {}) })),
+      })}`,
+    },
+  ];
+}
+
+const CORRECTIONS: Record<DraftClaim, string> = {
+  UNSUPPORTED_NUMBER: "it stated a number that DATA.candidate does not contain. Write it again with no numbers at all, as digits or words.",
+  UNSUPPORTED_TECH: "it named a technology that DATA.candidate does not list. Write it again naming only technologies DATA.candidate lists.",
+  UNSUPPORTED_ATTRIBUTION: "it tied a technology to a job or internship whose highlights do not show it. Write it again naming a technology for a role only when that role's own highlights name it.",
+};
+
+/** The same request again, saying which check the earlier drafts failed. The same checks apply to the reply. */
+export function withCorrection(messages: ChatMessage[], rejected: ReadonlyArray<{ id: string; code: DraftClaim }>): ChatMessage[] {
+  const note = rejected.map((r) => `Your earlier draft for question ${r.id} was rejected: ${CORRECTIONS[r.code]}`).join("\n");
+  return messages.map((m) => (m.role === "system" ? { ...m, content: `${m.content}\n${note}` } : m));
+}
+
+// ---------- batching ----------
+
+/**
+ * The fewest consecutive chunks of at most `maxItems` whose estimated `cost` (tokens) fits `budget`. An item too big on
+ * its own goes alone. When not even the smallest item fits (the context alone is over budget), splitting cannot help,
+ * so only `maxItems` applies.
+ */
+export function chunkByBudget<T>(items: readonly T[], opts: { maxItems: number; budget?: number | undefined; cost: (chunk: T[]) => number }): T[][] {
+  const { maxItems, cost } = opts;
+  const budget = opts.budget !== undefined && items.some((i) => cost([i]) <= (opts.budget ?? 0)) ? opts.budget : undefined;
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  for (const item of items) {
+    if (current.length > 0 && (current.length >= maxItems || (budget !== undefined && cost([...current, item]) > budget))) {
+      chunks.push(current);
+      current = [];
+    }
+    current.push(item);
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
 }
 
 // ---------- reply validation ----------
@@ -261,14 +458,16 @@ const choiceItemSchema = z.strictObject({
   confidence,
   reason: z.string().max(2000),
 });
-const choiceReplySchema = z.strictObject({ answers: z.array(z.unknown()).max(100) });
+const batchReplySchema = z.strictObject({ answers: z.array(z.unknown()).max(100) });
+const batchItemSchema = z.looseObject({ id: z.string() });
 const writeReplySchema = z.strictObject({
   answer: z.string().max(5000).nullable(),
   confidence,
   usedFacts: z.array(z.string().max(1000)).max(50),
 });
 
-function parseJson(raw: string): unknown {
+/** The JSON of a model reply, a code fence tolerated; undefined when unreadable. */
+export function parseModelJson(raw: string): unknown {
   const body = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   try {
     const value: unknown = JSON.parse(body);
@@ -279,27 +478,40 @@ function parseJson(raw: string): unknown {
   }
 }
 
-/** Accepted option texts per question id. A question missing from the map goes to the human. Null = unreadable reply. */
-export function parseChoiceReply(raw: string, questions: AiQuestion[]): Map<string, string[]> | null {
-  const reply = choiceReplySchema.safeParse(parseJson(raw));
+/** The items of a batch reply by question id; null for an id answered twice (trust neither). Null = unreadable reply. */
+function batchItems(raw: string): Map<string, Record<string, unknown> | null> | null {
+  const reply = batchReplySchema.safeParse(parseModelJson(raw));
   if (!reply.success) return null;
-  const accepted = new Map<string, string[]>();
-  const seen = new Set<string>();
+  const items = new Map<string, Record<string, unknown> | null>();
   for (const item of reply.data.answers) {
-    const parsed = choiceItemSchema.safeParse(item);
+    const parsed = batchItemSchema.safeParse(item);
+    if (parsed.success) items.set(parsed.data.id, items.has(parsed.data.id) ? null : parsed.data);
+  }
+  return items;
+}
+
+/** Accepted option texts per question id. A question missing from the map goes to the human. Null = unreadable reply. */
+export function parseChoiceReply(
+  raw: string,
+  questions: AiQuestion[],
+  /** Filled with the confidence of each accepted answer. */
+  confidences?: Map<string, "high" | "medium" | "low">,
+): Map<string, string[]> | null {
+  const items = batchItems(raw);
+  if (!items) return null;
+  const accepted = new Map<string, string[]>();
+  for (const q of questions) {
+    const parsed = choiceItemSchema.safeParse(items.get(q.id));
     if (!parsed.success) continue;
-    const { id, answer, confidence: c } = parsed.data;
-    const q = questions.find((x) => x.id === id);
-    if (!q || seen.has(id)) {
-      accepted.delete(id); // two answers for one question: trust neither
-      continue;
-    }
-    seen.add(id);
+    const { answer, confidence: c } = parsed.data;
     if (answer === null || c === "low") continue;
     const wanted = [...new Set((Array.isArray(answer) ? answer : [answer]).map((a) => a.trim()))];
     if (!q.multi && wanted.length !== 1) continue;
     const chosen = wanted.map((w) => q.options?.find((o) => o.trim() === w));
-    if (chosen.every((o): o is string => o !== undefined)) accepted.set(id, chosen);
+    if (chosen.every((o): o is string => o !== undefined)) {
+      accepted.set(q.id, chosen);
+      confidences?.set(q.id, c);
+    }
   }
   return accepted;
 }
@@ -307,10 +519,29 @@ export function parseChoiceReply(raw: string, questions: AiQuestion[]): Map<stri
 const PLACEHOLDER_RE = /\[[^\]]*\]|\{\{|\}\}|<[^>]+>|\blorem ipsum\b|\bTODO\b/;
 const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
 
-export type WriteReply = { kind: "DRAFT"; text: string } | { kind: "DECLINED" } | { kind: "INVALID" };
+export type WriteReply = { kind: "DRAFT"; text: string; confidence: "high" | "medium" } | { kind: "UNSUPPORTED"; code: DraftClaim } | { kind: "DECLINED" } | { kind: "INVALID" };
 
 export function parseWriteReply(raw: string, q: AiQuestion, context: AiContext): WriteReply {
-  const parsed = writeReplySchema.safeParse(parseJson(raw));
+  return checkDraft(parseModelJson(raw), q, context);
+}
+
+/** One verdict per question, each draft judged on its own; a question left out is declined. Null = unreadable reply. */
+export function parseDraftBatch(raw: string, questions: AiQuestion[], context: AiContext): Map<string, WriteReply> | null {
+  const items = batchItems(raw);
+  if (!items) return null;
+  return new Map(
+    questions.map((q): [string, WriteReply] => {
+      const item = items.get(q.id);
+      if (item === undefined) return [q.id, { kind: "DECLINED" }];
+      if (item === null) return [q.id, { kind: "INVALID" }];
+      const draft = Object.fromEntries(Object.entries(item).filter(([k]) => k !== "id"));
+      return [q.id, checkDraft(draft, q, context)];
+    }),
+  );
+}
+
+function checkDraft(value: unknown, q: AiQuestion, context: AiContext): WriteReply {
+  const parsed = writeReplySchema.safeParse(value);
   if (!parsed.success) return { kind: "INVALID" };
   const { answer, confidence: c } = parsed.data;
   if (answer === null || answer.trim() === "" || c === "low") return { kind: "DECLINED" };
@@ -329,5 +560,6 @@ export function parseWriteReply(raw: string, q: AiQuestion, context: AiContext):
   ) {
     return { kind: "INVALID" };
   }
-  return { kind: "DRAFT", text };
+  const claim = unsupportedClaim(text, evidenceOf(context), context.job);
+  return claim ? { kind: "UNSUPPORTED", code: claim } : { kind: "DRAFT", text, confidence: c };
 }

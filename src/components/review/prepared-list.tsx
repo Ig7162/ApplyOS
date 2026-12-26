@@ -1,0 +1,121 @@
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { discardPreparedAction, openPreparedAction } from "@/app/review/actions";
+import { Button, buttonClass } from "@/components/ui/button";
+import { ConfirmButton } from "@/components/ui/confirm-button";
+import { MoreList } from "@/components/ui/more-list";
+import type { PreparedItem } from "@/db/prepared";
+import { isSiteBlockedNotes } from "@/domain/block-page";
+import { ENDING_ORDER, ENDING_TITLES, preparedEnding } from "@/domain/ending";
+import { emptyParkReason } from "@/domain/stop-reason";
+import { formatWait } from "@/domain/wait-time";
+import { SummaryBox } from "./summary-box";
+
+const muted = "text-sm text-muted";
+
+/** The "Open & finish" button on its own, for the phone action bar on the live page. */
+export function OpenPreparedForm({ id, variant = "primary" }: { id: string; variant?: "primary" | "secondary" }) {
+  return (
+    <form action={openPreparedAction} className="flex">
+      <input type="hidden" name="id" value={id} />
+      <Button type="submit" variant={variant} className="w-full">Open &amp; finish</Button>
+    </form>
+  );
+}
+
+const DISCARD_CONFIRM = "Discard this prepared application? The filled form is thrown away and this cannot be undone.";
+
+/** "Discard" as an overflow menu entry. */
+export function DiscardPreparedItem({ id, className }: { id: string; className: string }) {
+  return (
+    <form action={discardPreparedAction}>
+      <input type="hidden" name="id" value={id} />
+      <ConfirmButton message={DISCARD_CONFIRM} className={className}>Discard</ConfirmButton>
+    </form>
+  );
+}
+
+/** For a site that blocks automated browsers: the posting, in the user's own. */
+export function OpenPostingLink({ href, variant = "primary" }: { href: string; variant?: "primary" | "secondary" }) {
+  return <a href={href} target="_blank" rel="noopener noreferrer" className={buttonClass(variant)}>Open the job posting</a>;
+}
+
+export function PreparedActions({ id, variant = "primary", postingUrl }: { id: string; variant?: "primary" | "secondary"; postingUrl?: string | undefined }) {
+  return (
+    <div className="flex items-center gap-3">
+      {postingUrl ? <OpenPostingLink href={postingUrl} variant={variant} /> : null}
+      <form action={openPreparedAction}>
+        <input type="hidden" name="id" value={id} />
+        <Button type="submit" variant={postingUrl ? "secondary" : variant}>Open &amp; finish</Button>
+      </form>
+      <form action={discardPreparedAction}>
+        <input type="hidden" name="id" value={id} />
+        <ConfirmButton message={DISCARD_CONFIRM} className={buttonClass("danger")}>Discard</ConfirmButton>
+      </form>
+    </div>
+  );
+}
+
+function needsLine(item: PreparedItem): string {
+  const empty = emptyParkReason({ reason: item.reason, filled: item.filled, needs: item.needs.length, notes: item.notes });
+  if (empty) return item.needs.length > 0 ? `${empty}. Needs: ${item.needs.join(", ")}` : empty;
+  if (item.needs.length > 0) return `Needs: ${item.needs.join(", ")}`;
+  if (item.reason === "CAPTCHA") return "Needs: a CAPTCHA solved";
+  if (item.reason === "LOGIN_REQUIRED") return "Needs: you to sign in";
+  if (item.reason === "WORKDAY_ACCOUNT") return "Needs: a Workday account";
+  return "Needs: your review";
+}
+
+/** What one prepared application is waiting for. Labels and reasons only. */
+export function PreparedDetails({ item, now }: { item: PreparedItem; now: Date }) {
+  return (
+    <div className="flex min-w-0 flex-col">
+      <span className="text-sm font-medium">{preparedEnding(item).sentence} {preparedEnding(item).action === "Open it when you're ready" ? "Open it when you're ready." : ""}</span>
+      <span className={muted}>{needsLine(item)}</span>
+      {item.notes.map((note) => (
+        <span key={note} className="text-xs text-muted">{note}</span>
+      ))}
+      <span className="text-xs text-muted">
+        Prepared {formatWait(item.preparedAt, now)} ago{item.tailored ? " · tailored resume" : ""}
+        {item.saved ? "" : " · will be filled again from your profile"}
+      </span>
+      {item.postingClosed ? <span className="text-xs font-medium text-danger-ink">Posting closed</span> : null}
+      {item.humanTouched ? <span className="text-xs text-muted">If you pressed Submit yourself, check your email first.</span> : null}
+    </div>
+  );
+}
+
+export function PreparedList({ items, now, prompts, defaultOpen }: {
+  items: readonly PreparedItem[];
+  now: Date;
+  /** Shown inside a row: the Workday account question. */
+  prompts?: ReadonlyMap<string, ReactNode>;
+  defaultOpen?: boolean;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <SummaryBox title="Prepared" hint="Applications parked for you" count={items.length} defaultOpen={defaultOpen}>
+      {ENDING_ORDER.map((ending) => ({ ending, rows: items.filter((i) => preparedEnding(i).ending === ending) }))
+        .filter((g) => g.rows.length > 0)
+        .map((g) => (
+      <section key={g.ending}>
+      <h3 className="pt-3 text-xs font-medium text-muted">{ENDING_TITLES[g.ending]} ({g.rows.length})</h3>
+      <MoreList
+        className="flex flex-col divide-y divide-line"
+        items={g.rows.map((item) => (
+          <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+            <div className="flex min-w-0 flex-col">
+              <span className="text-sm"><span className="font-medium">{item.company}</span> <span className="text-muted">{item.role}</span></span>
+              <PreparedDetails item={item} now={now} />
+            </div>
+            {item.needs.length > 0 ? <Link href={`/applications/${item.id}/ask`} className={buttonClass("secondary")}>Answer</Link> : null}
+            <PreparedActions id={item.id} variant="secondary" postingUrl={isSiteBlockedNotes(item.notes) ? item.jobUrl : undefined} />
+            {prompts?.get(item.id) ? <div className="w-full">{prompts.get(item.id)}</div> : null}
+          </li>
+        ))}
+      />
+      </section>
+        ))}
+    </SummaryBox>
+  );
+}

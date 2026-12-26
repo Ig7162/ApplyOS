@@ -54,3 +54,12 @@ describe("RUNNER_HEALTH_TIMEOUT_MS", () => {
     expect(() => loadWorkerEnv({ ...base, NODE_ENV: "development" as const, RUNNER_HEALTH_TIMEOUT_MS: "abc" })).toThrow();
   });
 });
+
+describe("optional features are off by default", () => {
+  it("startup discovery and run snapshots need an explicit true", () => {
+    const env = loadWorkerEnv({ ...base, NODE_ENV: "development" });
+    expect(env.STARTUP_DISCOVERY_ENABLED).toBe(false);
+    expect(env.RUN_SNAPSHOTS).toBe(false);
+    expect(loadWorkerEnv({ ...base, NODE_ENV: "development" as const, STARTUP_DISCOVERY_ENABLED: "true" }).STARTUP_DISCOVERY_ENABLED).toBe(true);
+  });
+});

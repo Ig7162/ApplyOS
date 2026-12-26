@@ -5,10 +5,10 @@ const base: AutoConnectInput = { status: "RUNNING", conn: "idle", busy: false, u
 
 describe("reconnectDelayMs", () => {
   it("follows the backoff schedule", () => {
-    expect([0, 1, 2, 3, 4].map(reconnectDelayMs)).toEqual([1500, 3000, 6000, 10000, 10000]);
+    expect([0, 1, 2, 3, 4, 5].map(reconnectDelayMs)).toEqual([1000, 2000, 5000, 10000, 10000, 10000]);
   });
   it("is null once the budget is exhausted or the input is invalid", () => {
-    expect(reconnectDelayMs(5)).toBeNull();
+    expect(reconnectDelayMs(6)).toBeNull();
     expect(reconnectDelayMs(99)).toBeNull();
     expect(reconnectDelayMs(-1)).toBeNull();
     expect(reconnectDelayMs(1.5)).toBeNull();
@@ -35,7 +35,7 @@ describe("shouldAutoConnect", () => {
     expect(shouldAutoConnect({ ...base, userDisconnected: true })).toBe(false);
   });
   it("stops when the retry budget is used up", () => {
-    expect(shouldAutoConnect({ ...base, conn: "closed", attempts: 4 })).toBe(true);
-    expect(shouldAutoConnect({ ...base, conn: "closed", attempts: 5 })).toBe(false);
+    expect(shouldAutoConnect({ ...base, conn: "closed", attempts: 5 })).toBe(true);
+    expect(shouldAutoConnect({ ...base, conn: "closed", attempts: 6 })).toBe(false);
   });
 });

@@ -1,35 +1,222 @@
-import { Suspense } from "react";
-import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
+import { Presence } from "@/components/presence/presence";
+import { FINISHING } from "@/domain/ending";
+import { Suspense, type ReactNode } from "react";
+import { PageSkeleton } from "@/components/page-skeleton";
+import { PhoneAsk } from "@/components/ask/phone-ask";
 import { notFound } from "next/navigation";
+import { XrayQueuedNote } from "@/components/xray/notices";
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
+import { loadDemo } from "@/db/demo-mode";
+import { getSubmitState, noButtonMessage } from "@/db/ready";
 import { getRunReport } from "@/db/run-reports";
+import { loadForecasts } from "@/db/question-forecast";
+import { UpcomingQuestions } from "@/components/live/upcoming-questions";
+import { listPrepared } from "@/db/prepared";
+import { getRunTimeline } from "@/db/run-timeline";
+import { RunStepsProvider } from "@/components/live/run-steps";
+import { buttonClass } from "@/components/ui/button";
+import { FeatureCard } from "@/components/ui/feature-card";
+import { formatReportCounts } from "@/domain/fill-report";
+import { pageClass } from "@/components/ui/page";
+import { signStorageKey } from "@/lib/storage";
+import { storageSigningSecret } from "@/lib/storage-server";
+import { OutcomeSection } from "@/components/applications/outcome-section";
+import { DiscardPreparedItem, OpenPostingLink, OpenPreparedForm, PreparedDetails } from "@/components/review/prepared-list";
+import { retryApplicationAction } from "@/app/applications/actions";
+import { menuItemClass } from "@/components/ui/row-menu";
+import { getTailorSubject } from "@/db/tailored-resumes";
+import { reviewSections } from "@/domain/fill-report";
+import { inlineFix } from "@/domain/inline-fix";
+import { atsName } from "@/lib/ats-name";
+import { CopyDiagnostics } from "@/components/live/copy-diagnostics";
 import { ReviewPanel } from "@/components/live/review-panel";
 import { reportKeyring } from "@/lib/report-keyring";
+import { WorkdayCard } from "@/components/workday/workday-card";
+import { getPreparedWorkdayPrompt, getWorkdayPrompt } from "@/db/workday-accounts";
+import { usableVaultKeyring } from "@/lib/workday-crypto";
 import { LiveViewer } from "@/components/live/live-viewer";
+import { SubmissionEvidence } from "@/components/live/submission-evidence";
+import { CoverLetterSection } from "@/components/cover-letter/cover-letter-section";
+import { TailoredResumeCard } from "@/components/resume/tailored-section";
+import { ScreeningCard } from "@/components/screening/screening-card";
+import { JobFitPanel } from "@/components/job-fit/job-fit-panel";
+import { ReferralPanel } from "@/components/network/referral-panel";
+import { CompanyBriefCard } from "@/components/company-brief/company-brief-card";
+import { HiringManagerCard } from "@/components/hiring-manager/hiring-manager-card";
 import { verifySession } from "@/lib/session";
+import { isPrivacyGateNotes, isSiteBlockedNotes, PRIVACY_GATE_MESSAGE, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
+import { emptyParkReason } from "@/domain/stop-reason";
+import { listClearanceWarnings } from "@/db/posting-warnings";
+import { CLEARANCE_WARNING } from "@/domain/posting-requirements";
+
+/** Retry for a failed run. After a press of Submit nobody knows about, it needs the "I checked" box. */
+function RetryForm({ id, unknown }: { id: string; unknown: boolean }) {
+  return (
+    <form action={retryApplicationAction} className="flex flex-wrap items-center gap-3">
+      <input type="hidden" name="id" value={id} />
+      {unknown ? (
+        <>
+          <Link href="#submission-title" className="tap text-sm text-link underline">View screenshots</Link>
+          <label className="flex min-h-11 items-center gap-2 text-sm">
+            <input type="checkbox" name="checkedNotSubmitted" value="yes" required />
+            I checked: it did not go through
+          </label>
+        </>
+      ) : null}
+      <button type="submit" className={buttonClass(unknown ? "secondary" : "primary", "max-sm:w-full")}>Retry</button>
+    </form>
+  );
+}
+
+/** A labelled group of secondary cards. */
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="mt-4 flex flex-col gap-3">
+      <p aria-hidden className="text-sm font-semibold uppercase tracking-wide text-muted">{title}</p>
+      {children}
+    </section>
+  );
+}
 
 async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const { userId } = await verifySession();
   const parsed = z.string().uuid().safeParse((await params).id);
   if (!parsed.success) notFound();
-  const app = await getOwnedLiveSummary(db, userId, parsed.data);
-  if (!app) notFound();
-  const report = await getRunReport(db, userId, app.id, reportKeyring());
+  const found = await getOwnedLiveSummary(db, userId, parsed.data);
+  if (!found) notFound();
+  const demo = await loadDemo(db, userId);
+  const app = demo.mask(found);
+  const report = demo.mask(await getRunReport(db, userId, app.id, reportKeyring()));
+  const prepared = demo.mask(app.failureCode === "PREPARED" ? (await listPrepared(db, userId, app.id))[0] : undefined);
+  const timeline = await getRunTimeline(db, userId, app.id);
+  const workday = demo.mask((await getWorkdayPrompt(db, userId, app.id)) ?? (prepared ? await getPreparedWorkdayPrompt(db, userId, app.id) : null));
+  // The viewer refreshes this page on every status change, so it is current at the first handoff.
+  const upcoming = prepared || (app.status !== "SUBMITTED" && app.status !== "FAILED")
+    ? (await loadForecasts(db, userId, [app.id], reportKeyring())).get(app.id)
+    : undefined;
+  const steps = (timeline?.steps ?? []).map((s) => ({
+    attempt: timeline!.attempt, seq: s.seq, at: s.at.toISOString(), kind: s.kind, label: demo.mask(s.label), counts: s.counts,
+  }));
+  // Screenshot keys stay on the server: the browser only gets signed links that expire.
+  const snapshots: Record<number, string> = {};
+  // Screenshots show the filled form, so demo mode leaves them out.
+  for (const s of demo.on ? [] : (timeline?.steps ?? [])) {
+    if (s.snapshotKey) snapshots[s.seq] = `/api/files/${signStorageKey(storageSigningSecret(), s.snapshotKey, 300)}`;
+  }
+
+  const subject = await getTailorSubject(db, userId, app.id);
+  const noButton = app.humanActionReason === "FINAL_REVIEW" ? (await getSubmitState(db, userId, app.id))?.noButton : null;
+  const submitBlocked = noButton ? noButtonMessage(noButton) : null;
+  const clearanceAsked = (await listClearanceWarnings(db, userId, [app.id], reportKeyring())).has(app.id);
+  const needsNow = app.status === "AWAITING_HUMAN" || prepared !== undefined;
+  const fix = !demo.on && needsNow ? { applicationId: app.id, prepared: prepared !== undefined } : undefined;
+  const panel = (only?: "needs" | "rest") => (
+    <ReviewPanel
+      report={report}
+      awaiting={app.status === "AWAITING_HUMAN"}
+      submitted={app.status === "SUBMITTED"}
+      bare={needsNow || report !== null}
+      fix={fix}
+      {...(only ? { only } : {})}
+    />
+  );
+  const view = report?.readable ? report.view : null;
+  const all = view ? [...view.needsYou, ...view.ai, ...view.filled, ...view.autoAck, ...view.skipped] : [];
+  const sections = view ? reviewSections(view) : null;
+  const needsCount = sections?.needsYou.length ?? 0;
+  const inline = fix !== undefined && sections !== null && sections.needsYou.some((e) => inlineFix(e, all) !== null);
+  const answered = view ? view.ai.length + view.filled.length + view.autoAck.length + (sections?.skipped.length ?? 0) : 0;
+  const workdayCard = workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat /> : null;
+  const counts = report ? formatReportCounts(report.readable ? report.view.counts : report.counts, app.status === "SUBMITTED") : null;
+  // An unreadable report says so in the task card.
+  const showTaskPanel = needsNow && report !== null && (view === null || needsCount > 0);
 
   return (
-    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-8">
-      <header className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">{app.role} at {app.company}</h1>
-        <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
-      </header>
-      <LiveViewer
+    <main className={`${pageClass} max-w-[76rem]! max-sm:pb-28`}>
+      <PhoneAsk applicationId={app.id} needsUser={needsNow} />
+      {needsNow ? (
+        <Link href={`/applications/${app.id}/ask`} className="tap mb-2 inline-flex min-h-11 items-center text-sm text-link underline">Answer one question at a time</Link>
+      ) : null}
+      <Presence applicationId={app.id} />
+      {app.autoReturn && (app.status === "QUEUED" || app.status === "RUNNING") ? <p role="status" className="mb-3 rounded-lg bg-inset p-3 text-sm">{FINISHING}</p> : null}
+      {app.status === "QUEUED" ? <XrayQueuedNote userId={userId} applicationId={app.id} /> : null}
+      {clearanceAsked ? <p role="alert" className="mb-3 rounded-lg bg-warn p-3 text-sm text-warn-ink">{CLEARANCE_WARNING}.</p> : null}
+      <RunStepsProvider
+        key={app.attemptCount}
         applicationId={app.id}
-        initial={{ status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
-      />
-      <ReviewPanel report={report} awaiting={app.status === "AWAITING_HUMAN"} />
+        initial={steps}
+        snapshots={snapshots}
+        live={app.status !== "SUBMITTED" && app.status !== "FAILED"}
+      >
+        <LiveViewer
+          applicationId={app.id}
+          demo={demo.on}
+          header={{ company: app.company, role: app.role, ats: atsName(subject?.jobUrl) }}
+          task={showTaskPanel || workdayCard ? (
+            <>
+              {workdayCard}
+              {showTaskPanel ? panel("needs") : null}
+            </>
+          ) : null}
+          inline={inline}
+          {...(prepared
+            ? {
+                prepared: <PreparedDetails item={prepared} now={new Date()} />,
+                preparedEmpty: emptyParkReason({ reason: prepared.reason, filled: prepared.filled, needs: prepared.needs.length, notes: prepared.notes }) ?? undefined,
+                preparedNote: isSiteBlockedNotes(prepared.notes) ? SITE_BLOCKED_MESSAGE : isPrivacyGateNotes(prepared.notes) ? PRIVACY_GATE_MESSAGE : undefined,
+                // One filled button: beside an account card that offers to create it, that one leads.
+                preparedAction: isSiteBlockedNotes(prepared.notes) && subject?.jobUrl ? (
+                  <div className="flex flex-wrap gap-2">
+                    <OpenPostingLink href={subject.jobUrl} />
+                    <OpenPreparedForm id={app.id} variant="secondary" />
+                  </div>
+                ) : <OpenPreparedForm id={app.id} variant={workday && usableVaultKeyring() !== null ? "secondary" : "primary"} />,
+                preparedMenu: <DiscardPreparedItem id={app.id} className={`${menuItemClass} text-danger-ink`} />,
+              }
+            : {})}
+          evidence={demo.on ? null : <SubmissionEvidence userId={userId} applicationId={app.id} />}
+          retry={<RetryForm id={app.id} unknown={app.failureCode === "SUBMIT_UNKNOWN"} />}
+          submitted={app.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={app.id} /> : null}
+          support={<CopyDiagnostics applicationId={app.id} />}
+          initial={{ submitBlocked, needs: app.status === "AWAITING_HUMAN" ? (sections?.needsYou.map((e) => e.label) ?? []) : [], status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
+        />
+      </RunStepsProvider>
+      {needsNow ? (
+        answered > 0 ? (
+          <FeatureCard
+            collapsible
+            // AI answers are read before anything is submitted.
+            defaultOpen={(view?.ai.length ?? 0) > 0 || all.some((e) => e.flag)}
+            title="What was filled"
+            status={counts}
+          >
+            {panel("rest")}
+          </FeatureCard>
+        ) : null
+      ) : report ? (
+        <FeatureCard collapsible title="What was filled" status={counts}>
+          {panel()}
+        </FeatureCard>
+      ) : null}
+      <Group title="Resume and letter">
+        <TailoredResumeCard userId={userId} applicationId={app.id} />
+        <CoverLetterSection userId={userId} applicationId={app.id} />
+      </Group>
+      <Group title="Prepare and research">
+        {upcoming ? (
+          <FeatureCard collapsible id="upcoming" title="Questions coming up" status={`${upcoming.length} ${upcoming.length === 1 ? "question" : "questions"} this site may ask later`}>
+            <UpcomingQuestions applicationId={app.id} questions={upcoming} />
+          </FeatureCard>
+        ) : null}
+        <CompanyBriefCard userId={userId} applicationId={app.id} />
+        <JobFitPanel userId={userId} applicationId={app.id} />
+        <ScreeningCard userId={userId} applicationId={app.id} />
+        <HiringManagerCard userId={userId} applicationId={app.id} role={app.role} />
+        <ReferralPanel userId={userId} company={app.company} role={app.role} />
+      </Group>
     </main>
   );
 }

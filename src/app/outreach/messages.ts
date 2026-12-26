@@ -38,7 +38,7 @@ export function generationErrorState(err: unknown): OutreachActionState | null {
   if (!(err instanceof GenerationError)) return null;
   switch (err.code) {
     case "NOT_CONFIGURED":
-      return { error: "Draft writing isn't set up yet. Add ANTHROPIC_API_KEY to .env and restart the app." };
+      return { error: "AI drafting is not set up on this server. You can still write one yourself." };
     case "RATE_LIMITED":
       return { error: "You've reached the hourly limit for generated drafts. Try again later." };
     case "NOT_FOUND":

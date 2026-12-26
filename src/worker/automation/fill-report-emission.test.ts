@@ -107,7 +107,7 @@ describe("review entries from the fillers", () => {
     expect(got.get("Email")?.value).toBe("z***@example.test");
     expect(got.get("Resume")?.value).toBe("r.pdf");
     expect(got.get(WHY)).toMatchObject({ outcome: "AI_DRAFT", value: DRAFT });
-    expect(got.get("Favorite color")).toMatchObject({ outcome: "SKIPPED" });
+    expect(got.get("Favorite color")).toMatchObject({ outcome: "AI_DRAFT" });
     expect(got.get("Gender")).toMatchObject({ source: "eeo" });
     expect(got.get("Gender")).not.toHaveProperty("value");
   });

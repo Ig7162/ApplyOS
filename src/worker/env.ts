@@ -1,3 +1,4 @@
+import { DRAIN_MAX_MS, DRAIN_RUNNING_GRACE_MS } from "@/domain/drain-plan";
 import { z } from "zod";
 
 const bool = z.enum(["true", "false"]).default("false").transform((v) => v === "true");
@@ -18,8 +19,16 @@ const schema = z.object({
   RUNNER_SECRET_KEY: z.string().min(32),
   RUNNER_SECCOMP_PATH: z.string().default("docker/browser-runner/seccomp-chromium.json"),
   RUNNER_CHROMIUM_NO_SANDBOX: bool,
-  MAX_RUNNERS: z.coerce.number().int().positive().default(2),
+  /** Look-only form reads per user per UTC day (worker/xray). */
+  XRAY_DAILY_LIMIT: positive(40),
+  /** Hard cap on live runner containers, including runs waiting for the user. Also the run queue's concurrency. */
+  MAX_RUNNERS: positive(6),
+  /** Runs automating at once (RUNNING). Runs waiting for the user do not count, so queued ones can start meanwhile. */
+  MAX_ACTIVE_RUNS: positive(2),
   RUN_TIMEOUT_MS: z.coerce.number().int().positive().default(15 * 60_000),
+  /** Drain on restart (domain/drain-plan.ts): how long a running application may go on, and the whole drain. */
+  DRAIN_RUNNING_GRACE_MS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().default(DRAIN_RUNNING_GRACE_MS)),
+  DRAIN_MAX_MS: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().default(DRAIN_MAX_MS)),
   HUMAN_WAIT_TIMEOUT_MS: z.coerce.number().int().positive().default(30 * 60_000),
   RUNNER_MAX_LIFETIME_MS: z.coerce.number().int().positive().default(60 * 60_000),
   /** How long a new runner container gets to answer its health check before the start attempt fails. */
@@ -27,6 +36,14 @@ const schema = z.object({
   WORKER_HOST_ID: z.string().default("local"),
   /** Set by scripts/apply-patch.sh. The logger stamps it on every line ("dev" when unset). */
   BUILD_ID: blankAsUnset(z.string().trim().optional()),
+  /** Key-moment screenshots of a run (personal data, 30-day retention). Off unless set to true. */
+  RUN_SNAPSHOTS: bool,
+  /** Keep the structure (never values) of fields that could not be filled, for test fixtures. */
+  FAILURE_SNAPSHOTS: blankAsUnset(boolDefaultTrue),
+  /** Keep sanitized copies of blank forms the look-only visit reads, for replaying in tests. */
+  FORM_LIBRARY: blankAsUnset(boolDefaultTrue),
+  /** Eyes: ask a vision model (Gemini only, so it needs that key) which element is a control the filler cannot make out. */
+  VISION_HELP: blankAsUnset(boolDefaultTrue),
   /** Proxy that every runner browser must use. Required in production; the runner network has no other way out. */
   RUNNER_EGRESS_PROXY: z.string().url().optional(),
   /** Hosts Chromium may reach directly, `;` separated (dev: the fixture site). Must stay empty in production. */
@@ -54,6 +71,27 @@ const schema = z.object({
   /** An open posting not seen for this many days is closed (Workday lists are never complete; dead sources stop reporting). */
   JOB_POSTING_STALE_DAYS: z.coerce.number().int().min(1).default(21),
 
+  /** Real-time feed: watchlist boards are polled this often (minutes, at least 5). */
+  JOB_FEED_ENABLED: boolDefaultTrue,
+  JOB_FEED_INTERVAL_MIN: blankAsUnset(z.coerce.number().int().min(5).default(10)),
+  /** Most board requests one poll may make; the rest wait for the next poll. */
+  FEED_REQUEST_BUDGET: positive(150),
+  /** Fit score from which a new posting alerts, and from which it is queued when the user opted in. */
+  FEED_ALERT_SCORE: blankAsUnset(z.coerce.number().int().min(0).max(100).default(70)),
+  AUTO_QUEUE_SCORE: blankAsUnset(z.coerce.number().int().min(0).max(100).default(80)),
+  /** Weekly suggestions of companies from a public new-grad list on GitHub. */
+  FEED_DISCOVERY_ENABLED: boolDefaultTrue,
+  /** The SimplifyJobs new-grad list: new rows are matched and alerted within minutes. */
+  SIMPLIFY_FEED_ENABLED: boolDefaultTrue,
+  SIMPLIFY_FEED_INTERVAL_MIN: blankAsUnset(z.coerce.number().int().min(3).default(5)),
+  /** Optional read-only token for public repositories; only raises the rate limit. */
+  GITHUB_FEED_TOKEN: secret,
+
+  /** Startup discovery: public startup lists (the unofficial yc-oss list), resolved to job boards a batch at a time. Off by default. */
+  STARTUP_DISCOVERY_ENABLED: bool,
+  /** Most job-board requests one discovery run may make. */
+  STARTUP_REQUEST_BUDGET: positive(800),
+
   /** AI step (server-only keys; never log them). No key and no OLLAMA_MODEL = the step is off. */
   GROQ_API_KEY: secret,
   GEMINI_API_KEY: secret,
@@ -68,6 +106,12 @@ const schema = z.object({
   GEMINI_RPM: positive(10),
   AI_MAX_CALLS_PER_RUN: positive(25),
   AI_DAILY_CALL_CAP: positive(300),
+
+  /** Resume tailoring by button, with no captured description: the job link is read through Jina Reader. */
+  JINA_API_KEY: secret,
+  JOB_POSTING_FETCH: boolDefaultTrue,
+  /** "Tailor and use automatically": how long a run waits for the tailored resume before using the normal one. */
+  TAILOR_INLINE_TIMEOUT_MS: positive(60_000),
 });
 
 export type WorkerEnv = z.infer<typeof schema>;

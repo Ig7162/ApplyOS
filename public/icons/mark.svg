@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#4f46e5"/>
+  <!-- Monogram "A", kept inside the maskable safe zone. -->
+  <path fill="#ffffff" fill-rule="evenodd" d="M226 120h60l108 272h-62l-22-60H202l-22 60h-62L226 120Zm30 72-35 90h70l-35-90Z"/>
+</svg>

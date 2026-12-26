@@ -1,5 +1,5 @@
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -20,6 +20,32 @@ export function isValidResumeKey(key: string): boolean {
 
 export const resumeKeyOwner = (key: string): string | null => (isValidResumeKey(key) ? key.split("/")[1] : null);
 
+const SUBMISSION_KEY_RE = /^submissions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-(before|after)\.jpg$/;
+
+const RUN_SNAPSHOT_KEY_RE = /^runs\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-\d\.jpg$/;
+
+/** A picture of one field left to the user (domain/question-crops.ts). */
+const CROP_KEY_RE = /^crops\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-[0-9a-f]{16}\.jpg$/;
+
+export const isValidStorageKey = (key: string): boolean =>
+  isValidResumeKey(key) || SUBMISSION_KEY_RE.test(key) || RUN_SNAPSHOT_KEY_RE.test(key) || CROP_KEY_RE.test(key);
+
+/** Derived from the report label, so the page finds a field's picture without a table. */
+export function newCropKey(userId: string, applicationId: string, attempt: number, label: string): string {
+  return `crops/${userId}/${applicationId}/${attempt}-${createHash("sha256").update(label).digest("hex").slice(0, 16)}.jpg`;
+}
+
+export function newRunSnapshotKey(userId: string, applicationId: string, attempt: number, n: number): string {
+  return `runs/${userId}/${applicationId}/${attempt}-${n}.jpg`;
+}
+
+/** The user a file belongs to; null for anything that is not a server-made key. */
+export const storageKeyOwner = (key: string): string | null => (isValidStorageKey(key) ? key.split("/")[1] : null);
+
+export function newSubmissionKey(userId: string, applicationId: string, attempt: number, when: "before" | "after"): string {
+  return `submissions/${userId}/${applicationId}/${attempt}-${when}.jpg`;
+}
+
 export function newResumeKey(userId: string, ext: "pdf" | "docx"): string {
   return `resumes/${userId}/${randomUUID()}.${ext}`;
 }
@@ -29,7 +55,7 @@ export class LocalDiskStorage implements ObjectStorage {
   constructor(private readonly root: string) {}
 
   private resolve(key: string): string {
-    if (!isValidResumeKey(key)) throw new Error("Invalid storage key");
+    if (!isValidStorageKey(key)) throw new Error("Invalid storage key");
     const full = path.resolve(this.root, key);
     if (!full.startsWith(path.resolve(this.root) + path.sep)) throw new Error("Invalid storage key");
     return full;
@@ -52,6 +78,23 @@ export class LocalDiskStorage implements ObjectStorage {
 
   async delete(key: string): Promise<void> {
     await rm(this.resolve(key), { force: true });
+  }
+
+  /** Every stored field picture with when it was written: the retention sweep has no table to go by. */
+  async listCrops(): Promise<{ key: string; modifiedAt: Date }[]> {
+    const under = (dir: string) => readdir(path.resolve(this.root, dir)).catch(() => []);
+    const found: { key: string; modifiedAt: Date }[] = [];
+    for (const user of await under("crops")) {
+      for (const app of await under(`crops/${user}`)) {
+        for (const file of await under(`crops/${user}/${app}`)) {
+          const key = `crops/${user}/${app}/${file}`;
+          if (!CROP_KEY_RE.test(key)) continue;
+          const info = await stat(this.resolve(key)).catch(() => null);
+          if (info) found.push({ key, modifiedAt: info.mtime });
+        }
+      }
+    }
+    return found;
   }
 }
 
@@ -98,5 +141,5 @@ export function verifyStorageToken(secret: string, token: string, now: Date = ne
   const a = Buffer.from(sig);
   const b = Buffer.from(mac(secret, key, exp));
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
-  return isValidResumeKey(key) ? key : null;
+  return isValidStorageKey(key) ? key : null;
 }

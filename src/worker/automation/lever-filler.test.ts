@@ -6,7 +6,8 @@ import { createFakeLeverPage, HIDDEN, HOSTILE_BUTTONS, LOCATION, type FakeLeverO
 import { createLeverFiller, isLeverUrl, planLeverField, leverApplyUrl, leverConfirmationShown } from "./lever-filler";
 import { LeverActor } from "./lever/actions";
 import { enumerateLeverFields } from "./lever/enumerate";
-import { chooseLocation, locationQuery } from "./lever/location";
+import { findPrepared } from "@/domain/prepared";
+import { locationQueries, matchLocations } from "@/domain/location-suggestions";
 import type { FileUpload, FillerContext, StepResult } from "./types";
 
 type Human = Extract<StepResult, { kind: "NEEDS_HUMAN" }>;
@@ -24,7 +25,7 @@ const resumeData: ResumeData = {
 };
 const common: CommonAnswers = {
   authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: false,
-  residenceState: null, referralSource: "LinkedIn", pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+  residenceState: null, referralSource: "LinkedIn", pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], residencyAfterCitizenship: null, heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
 };
 const answers = buildCandidateAnswers(resumeData, {}, common);
 const resume: FileUpload = { name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 test") };
@@ -97,6 +98,25 @@ async function run(ctx: FillerContext, fake: ReturnType<typeof createFakeLeverPa
   return { handoffs, steps, reasons: handoffs.map((h) => h.reason) };
 }
 
+describe("a reopened (prepared) run", () => {
+  const prepared = (values: Record<string, string>): FillerContext["prepared"] => (q) =>
+    findPrepared(q, Object.entries(values).map(([labelKey, value]) => ({ labelKey, kind: q.kind === "email" ? "email" : "text", values: [value], origin: "you" })));
+  const filled = async (values: Record<string, string>, specs = fields()) => {
+    const { fake, ctx } = setup(specs, { suggestions: SUGGESTIONS }, { prepared: prepared(values) });
+    await run(ctx, fake);
+    return fake.values;
+  };
+
+  it("replays an email answer", async () => {
+    expect((await filled({ email: "other@example.test" })).get('input[name="email"]')).toBe("other@example.test");
+  });
+
+  it("falls back to the rule's answer when a replayed value will not go in", async () => {
+    const specs = fields().map((f) => (f.name === "name" ? { ...f, rejects: "Zed" } : f));
+    expect((await filled({ "full name": "Zed" }, specs)).get('input[name="name"]')).toBe("Zelda Quimby");
+  });
+});
+
 describe("urls", () => {
   it.each([
     ["https://jobs.lever.co/acme/1", true],
@@ -114,12 +134,70 @@ describe("urls", () => {
 
 describe("location suggestions", () => {
   const place = { city: "Wilmington", region: "NC" };
-  it("types the state name and picks the suggestion starting with city + state", () => {
-    expect(locationQuery(place)).toBe("Wilmington, North Carolina");
-    expect(chooseLocation(SUGGESTIONS, place)).toBe(1);
-    expect(chooseLocation(["Wilmington, North Carolina, United States"], place)).toBe(0);
-    expect(chooseLocation(["Wilmington, DE, USA"], place)).toBeNull();
-    expect(chooseLocation(SUGGESTIONS, { city: "Wilmington" })).toBeNull();
+  const indexes = (texts: string[], p: { city: string; region?: string } = place) => matchLocations(texts, p).map((h) => h.index);
+  it("searches by state code first, then the state name, then the city", () => {
+    expect(locationQueries(place)).toEqual(["Wilmington, NC", "Wilmington, North Carolina", "Wilmington"]);
+    expect(locationQueries({ city: "Washington", region: "North Carolina" })[0]).toBe("Washington, NC");
+    expect(locationQueries({ city: "Toronto", region: "ON" })).toEqual(["Toronto, Ontario"]);
+    expect(locationQueries({ city: "London", region: "England" })).toEqual(["London, England"]);
+    expect(locationQueries({ city: "Wilmington" })).toEqual(["Wilmington"]);
+  });
+
+  it("matches city + state name or code, ignoring case and punctuation", () => {
+    expect(indexes(SUGGESTIONS)).toEqual([1]);
+    expect(indexes(["wilmington north carolina, United States"])).toEqual([0]);
+    expect(indexes(["Washington, D.C., USA"], { city: "Washington", region: "District of Columbia" })).toEqual([0]);
+    expect(indexes(["Wilmington, DE, USA"])).toEqual([]);
+    expect(indexes(SUGGESTIONS, { city: "Wilmington" })).toEqual([0, 1]);
+  });
+
+  it("counts identical suggestions once and different ones separately", () => {
+    expect(indexes(["Washington, NC, USA", "Washington, NC, USA"], { city: "Washington", region: "North Carolina" })).toEqual([0]);
+    expect(indexes(["Wilmington, NC, USA", "Wilmington, North Carolina, USA"])).toEqual([0, 1]);
+  });
+
+  const typed = (fake: ReturnType<typeof createFakeLeverPage>) => fake.actions.filter((a) => a.type === "type").map((a) => a.detail);
+  const pick = (suggestions: FakeLeverOptions["suggestions"]) => {
+    const fake = createFakeLeverPage(fields(), { suggestions });
+    const actor = new LeverActor(fake.page, { fieldTimeoutMs: 100, optionWaitMs: 10, sleep: async () => undefined });
+    return { fake, done: actor.pickLocation(LOCATION, { city: "Washington", region: "North Carolina" }, HIDDEN) };
+  };
+  const TWINS = ["Washington, NC, USA", "Washington, NC, USA"];
+
+  it("types the code and picks the first of two identical suggestions", async () => {
+    const { fake, done } = pick((q) => (q === "Washington, NC" ? TWINS : []));
+    await done;
+    expect(typed(fake)).toEqual(["Washington, NC"]);
+    expect(fake.actions.filter((a) => a.type === "click").map((a) => a.selector)).toEqual([LOCATION, '[data-applyos-loc="0"]']);
+    expect(fake.hidden()).toContain("Washington, NC, USA");
+  });
+
+  it("falls back to the city alone when neither longer query returns anything", async () => {
+    const { fake, done } = pick((q) => (q === "Washington" ? ["Washington, DC, USA", "Washington, NC, USA"] : []));
+    await done;
+    expect(typed(fake)).toEqual(["Washington, NC", "Washington, North Carolina", "Washington"]);
+    expect(fake.values.get(LOCATION)).toBe("Washington, NC, USA");
+    expect(fake.hidden()).not.toBe("");
+  });
+
+  it("refuses two different matches without trying a broader search", async () => {
+    const { fake, done } = pick(["Washington, NC, USA", "Washington, North Carolina, USA"]);
+    await expect(done).rejects.toMatchObject({ code: "NO_OPTION" });
+    expect(typed(fake)).toEqual(["Washington, NC"]);
+    expect(fake.hidden()).toBe("");
+  });
+
+  it("the filler sets selectedLocation from a profile with the full state name", async () => {
+    const full = buildCandidateAnswers(
+      { ...resumeData, basics: { ...resumeData.basics, location: { city: "Washington", region: "North Carolina", country: "US" } } },
+      {},
+      common,
+    );
+    const { fake, ctx } = setup(fields(), { suggestions: (q) => (q === "Washington, NC" ? TWINS : []) });
+    const { reasons } = await run({ ...ctx, profile: { ...ctx.profile, answers: full } }, fake);
+    expect(reasons).toEqual(["FINAL_REVIEW"]);
+    expect(typed(fake)).toEqual(["Washington, NC"]);
+    expect(fake.hidden()).toContain("Washington, NC, USA");
   });
 });
 
@@ -256,8 +334,29 @@ describe("acknowledgments", () => {
   const box = { selector: "#c", name: "cards[c][field0]", label: "I acknowledge the Job Applicant Privacy Notice", kind: "checkbox" as const, required: true, filled: false };
   const profile = { fullName: "Zelda Quimby", email: "zelda.q@example.test", resume: null, answers };
 
+  it("ticks the demographic-data consent among the EEO fields only under its own switch", () => {
+    const consent = { name: "surveysResponses[x][consent]", selector: "#d", label: "I consent to Acme processing my demographic survey responses", kind: "checkbox" as const, required: true, filled: false };
+    expect(planLeverField(consent, { ...profile, answers: { ...answers, autoAcknowledge: true } }, null)).toEqual({ kind: "HUMAN" });
+    expect(planLeverField(consent, { ...profile, answers: { ...answers, autoDemographicConsent: true } }, null)).toEqual({ kind: "CHECK", selectors: ["#d"], ack: ["DEMOGRAPHIC_CONSENT"] });
+  });
+
   it("ticks a checkbox only when switched on", () => {
     expect(planLeverField(box, profile, null)).toEqual({ kind: "HUMAN" });
     expect(planLeverField(box, { ...profile, answers: { ...answers, autoAcknowledge: true } }, null)).toEqual({ kind: "CHECK", selectors: ["#c"], ack: ["PRIVACY_NOTICE"] });
+  });
+});
+
+describe("done tapped before the form is sent", () => {
+  it("asks for the final review again every time and touches nothing", async () => {
+    const { fake, ctx } = setup();
+    const gen = createLeverFiller(fast).run(ctx);
+    let filled = -1;
+    for (let reviews = 0; reviews < 11; ) {
+      const next = await gen.next();
+      expect(next.done).toBeFalsy();
+      if (next.value?.kind !== "NEEDS_HUMAN" || next.value.reason !== "FINAL_REVIEW") continue;
+      if (reviews++ === 0) filled = fake.actions.length;
+    }
+    expect(fake.actions.length).toBe(filled);
   });
 });

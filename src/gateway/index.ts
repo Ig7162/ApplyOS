@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { logger } from "@/lib/logger";
-import { APP_STATUS_CHANNEL, createRedis } from "@/lib/redis";
+import { APP_STATUS_CHANNEL, CONTROL_INPUT_TTL_S, controlInputKey, createRedis, noteViewer } from "@/lib/redis";
 import { createAuth } from "@/lib/auth-factory";
 import { loadGatewayEnv } from "./env";
 import { createSessionAuthenticator } from "./session-auth";
@@ -9,6 +9,8 @@ import { createGateway, type StatusEvent } from "./server";
 async function main() {
   const env = loadGatewayEnv();
   const sub = createRedis(env.REDIS_URL, { blocking: true });
+  // A subscriber connection cannot write.
+  const redis = createRedis(env.REDIS_URL);
   const listeners = new Set<(e: StatusEvent) => void>();
 
   await sub.subscribe(APP_STATUS_CHANNEL);
@@ -34,10 +36,13 @@ async function main() {
       : undefined,
     statusEvents: { subscribe: (cb) => (listeners.add(cb), () => void listeners.delete(cb)) },
     log: logger,
+    onViewer: (id) => void noteViewer(redis, id).catch(() => logger.warn("could not record the viewer")),
+    onControlInput: (id, at) =>
+      void redis.set(controlInputKey(id), String(at), "EX", CONTROL_INPUT_TTL_S).catch(() => logger.warn("could not record control input")),
   });
   gateway.server.listen(env.GATEWAY_PORT, () => logger.info({ port: env.GATEWAY_PORT }, "gateway listening"));
 
-  const stop = () => { gateway.close(); sub.disconnect(); process.exit(0); };
+  const stop = () => { gateway.close(); sub.disconnect(); redis.disconnect(); process.exit(0); };
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
 }

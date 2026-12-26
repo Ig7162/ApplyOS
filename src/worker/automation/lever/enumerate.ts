@@ -1,3 +1,4 @@
+import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
 
 /**
@@ -10,7 +11,7 @@ export const leverFieldSchema = z.object({
   selector: z.string().min(1).max(300),
   /** The control's `name` attribute: Lever's names are stable and drive the mapping. */
   name: z.string().max(200),
-  label: z.string().max(400),
+  label: z.string().max(MAPPING_LABEL_MAX),
   kind: z.enum(["text", "textarea", "email", "tel", "url", "select", "radio", "checkbox", "checkboxes", "file", "unknown"]),
   required: z.boolean(),
   /** For `location`: true only once a suggestion was chosen (hidden `selectedLocation`), whatever text is typed. */
@@ -133,14 +134,23 @@ export function enumerateLeverFields(arg: { tag: boolean }): unknown[] {
         const shown = question ? textOf(question.querySelector(".filename, .resume-upload-success-filename")) : "";
         filled = ((el as HTMLInputElement).files || { length: 0 }).length > 0 || shown !== "";
       } else {
-        filled = (el as HTMLInputElement).value.trim() !== "";
+        const held = (el as HTMLInputElement).value.trim();
+        // A phone box holding only the widget's dial code ("+1") is empty.
+        filled = held !== "" && !(type === "tel" && /^[+\d\s().-]+$/.test(held) && held.replace(/\D/g, "").length < 7);
       }
       const hidden = name === "location" ? (root.querySelector('input[name="selectedLocation"]') as HTMLInputElement | null) : null;
       if (hidden) filled = hidden.value.trim() !== "";
     }
 
+    // The disability form's own name and date are only needed once that question is answered, unless the box demands it.
+    if (/^eeo\[disabilitySignature(Date)?\]$/.test(name) && !(el as HTMLInputElement).required && el.getAttribute("aria-required") !== "true") {
+      const choice = root.querySelector('select[name="eeo[disability]"]') as HTMLSelectElement | null;
+      const chosen = choice ? textOf(choice.options[choice.selectedIndex] || null) : "";
+      if (choice && (choice.value === "" || /do ?n.?t (wish|want)|do not (wish|want)|decline|prefer not|choose not/i.test(chosen))) required = false;
+    }
+
     if (selector === null) continue;
-    label = label.slice(0, 400);
+    label = label.slice(0, 2000); // MAPPING_LABEL_MAX
     const field: Record<string, unknown> = { selector, name: name.slice(0, 200), label, kind, required, filled };
     if (options) field.options = options.slice(0, 10000);
     const limit = Number(el.getAttribute("maxlength"));

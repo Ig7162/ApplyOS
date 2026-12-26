@@ -1,77 +1,138 @@
 import { Suspense } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
+import { z } from "zod";
+import { ApplicationRow } from "@/components/applications/application-row";
+import { EmptyState } from "@/components/ui/empty-state";
+import { MoreList } from "@/components/ui/more-list";
+import { PageHeader } from "@/components/ui/page-header";
+import { pageClass, pillClass } from "@/components/ui/page";
+import { countStages, GROUP_LABELS, groupOf, PIPELINE_GROUPS, PIPELINE_STAGES, pipelineStage } from "@/domain/pipeline";
 import { db } from "@/db";
+import { countContactsByCompany } from "@/db/contacts";
+import { loadDemo } from "@/db/demo-mode";
+import { HeldGroups, XrayLineView, xrayLines } from "@/components/xray/notices";
 import { listApplications } from "@/db/applications";
+import { estimateForApplications } from "@/db/closing-soon";
+import { getOvernightSettings } from "@/db/overnight";
 import { listReportCounts } from "@/db/run-reports";
-import { formatReportCounts } from "@/domain/fill-report";
+import { listPrepared } from "@/db/prepared";
+import { loadForecasts } from "@/db/question-forecast";
+import { reportKeyring } from "@/lib/report-keyring";
+import { listSubmissions } from "@/db/submissions";
+import { listAutoTailored } from "@/db/tailored-resumes";
+import { listClearanceWarnings } from "@/db/posting-warnings";
+import { CLEARANCE_WARNING } from "@/domain/posting-requirements";
+import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
 import { AddApplicationForm } from "@/components/applications/add-application-form";
+import { NudgeCard } from "@/components/applications/nudge-card";
+import { outcomeSummary } from "@/components/applications/outcome-section";
+import { listOutcomes, speedForApplications } from "@/db/outcomes";
+import { movesFastTag } from "@/domain/fast-loop";
 import { verifySession } from "@/lib/session";
-import { cancelApplicationAction, retryApplicationAction } from "./actions";
 
-const small = "text-sm underline";
+// Older links filter by a single stage; the chips filter by group.
+const statusParam = z.enum(["all", "in-progress", "done", ...PIPELINE_STAGES]).catch("all");
 
-function IdForm({ id, action, children, danger }: { id: string; action: (f: FormData) => Promise<void>; children: string; danger?: boolean }) {
-  return (
-    <form action={action}>
-      <input type="hidden" name="id" value={id} />
-      <button type="submit" className={`${small} ${danger ? "text-red-600" : ""}`}>{children}</button>
-    </form>
-  );
-}
-
-async function ApplicationsContent() {
+async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"/applications">["searchParams"] }) {
   const { userId } = await verifySession();
+  const query = await searchParams;
+  const capHit = query.limit !== undefined;
+  const filter = statusParam.parse(query.status);
+  const cap = capHit ? await getDailyRunCap(db, userId) : 0;
   const rows = await listApplications(db, userId);
+  const overnight = (await getOvernightSettings(db, userId)).enabled;
   const reports = await listReportCounts(db, userId, rows.map((r) => r.id));
+  const parked = new Map((await listPrepared(db, userId)).map((p) => [p.id, p]));
+  const submitted = await listSubmissions(db, userId, rows.map((r) => r.id));
+  const autoTailored = await listAutoTailored(db, userId, rows.map((r) => r.id));
+  const clearance = await listClearanceWarnings(db, userId, rows.map((r) => r.id), reportKeyring());
+  const known = await countContactsByCompany(db, userId, rows.map((r) => r.company));
+  const counts = countStages(rows);
+  const outcomes = await listOutcomes(db, userId, rows.map((r) => r.id));
+  const demo = await loadDemo(db, userId);
+  const speeds = await speedForApplications(db, userId, rows.map((r) => r.id));
+  const waitingIds = rows.filter((r) => ["queued", "prepared"].includes(pipelineStage(r))).map((r) => r.id);
+  const closing = await estimateForApplications(db, userId, waitingIds, new Date());
+  const upcoming = await loadForecasts(db, userId, waitingIds, reportKeyring());
+  const formLines = await xrayLines(userId, rows.filter((r) => r.status === "QUEUED").map((r) => r.id));
+  const grouped = PIPELINE_GROUPS.map((group) => ({
+    group,
+    total: PIPELINE_STAGES.filter((st) => groupOf(st) === group).reduce((n, st) => n + counts[st], 0),
+    rows: rows.filter((r) => {
+      const at = pipelineStage(r);
+      return groupOf(at) === group && (filter === "all" || filter === group || filter === at);
+    }),
+  }));
+  const activeGroup = filter === "all" ? null : filter === "in-progress" || filter === "done" ? filter : groupOf(filter);
+  const row = (r: (typeof rows)[number]) => {
+    const speed = speeds.get(r.id);
+    return (
+      <ApplicationRow
+        key={r.id}
+        row={r}
+        report={reports.get(r.id)}
+              parked={parked.get(r.id)}
+        submission={submitted.get(r.id)}
+        resumeId={autoTailored.get(r.id)}
+        known={known.get(r.company)}
+        warning={clearance.has(r.id) ? CLEARANCE_WARNING : undefined}
+        closing={closing.get(r.id)}
+        fast={speed ? movesFastTag(speed) : null}
+        upcoming={upcoming.has(r.id)}
+        formLine={formLines.has(r.id) ? <XrayLineView applicationId={r.id} line={formLines.get(r.id)!} /> : null}
+        overnight={overnight}
+        outcome={r.status === "SUBMITTED" ? demo.mask(outcomeSummary(outcomes.get(r.id) ?? [])) : null}
+      />
+    );
+  };
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-8">
-      <header className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Applications</h1>
-        <Link href="/dashboard" className="text-sm underline">Dashboard</Link>
-      </header>
-      <AddApplicationForm />
-      {rows.length === 0 ? (
-        <p className="text-sm text-zinc-600 dark:text-zinc-400">Nothing queued yet.</p>
+    <main className={pageClass}>
+      <PageHeader title="Applications" subtitle={rows.length >= 100 ? "Your 100 most recent applications" : undefined} />
+      {capHit ? <p role="alert" className="text-sm text-danger-ink">{dailyCapMessage(cap)}</p> : null}
+      <AddApplicationForm overnight={overnight} compact />
+      <NudgeCard userId={userId} />
+      <HeldGroups userId={userId} />
+      {rows.length > 0 ? (
+        <nav aria-label="Filter applications" className="flex gap-1.5 overflow-x-auto">
+          {grouped.map((g) => (
+            <Link
+              key={g.group}
+              href={activeGroup === g.group ? "/applications" : `/applications?status=${g.group}`}
+              scroll={false}
+              aria-current={activeGroup === g.group ? "true" : undefined}
+              className={`${pillClass} shrink-0`}
+            >
+              {GROUP_LABELS[g.group]}
+              <span className={`font-mono ${g.group === "needs-you" && g.total > 0 ? "text-warn-ink" : ""}`}>{g.total}</span>
+            </Link>
+          ))}
+        </nav>
+      ) : null}
+      {grouped.every((g) => g.rows.length === 0) ? (
+        <EmptyState title={rows.length === 0 ? "Nothing queued yet." : "Nothing here."}>
+          Pick roles on the <Link href="/jobs" className="underline">Jobs</Link> page, or paste a link above.
+        </EmptyState>
       ) : (
-        <ul className="flex flex-col divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
-          {rows.map((r) => {
-            const counts = reports.get(r.id);
-            return (
-            <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
-              <div className="flex min-w-0 flex-col">
-                <span className="font-medium">{r.role} at {r.company}</span>
-                <a href={r.jobUrl} target="_blank" rel="noopener noreferrer" className="truncate text-xs text-zinc-500 underline">{r.jobUrl}</a>
+        grouped
+          .filter((g) => g.rows.length > 0)
+          .map((g) => (
+            <section key={g.group} aria-label={GROUP_LABELS[g.group]} className="flex flex-col gap-2">
+              <h2 className="text-xs font-medium uppercase tracking-wider text-faint">{GROUP_LABELS[g.group]}</h2>
+              <div className="rounded-xl border border-line bg-card">
+                <MoreList className="flex flex-col divide-y divide-line" limit={g.group === "done" && filter === "all" ? 10 : g.rows.length} items={g.rows.map(row)} />
               </div>
-              <div className="flex items-center gap-4">
-                {counts ? (
-                  <Link href={`/applications/${r.id}/live`} className={`text-xs underline ${counts.needsYou > 0 ? "text-red-600" : "text-zinc-500"}`}>
-                    {formatReportCounts(counts)}
-                  </Link>
-                ) : null}
-                <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-medium dark:bg-zinc-800">
-                  {r.status === "AWAITING_HUMAN" ? "NEEDS YOU" : r.status}
-                  {r.status === "FAILED" && r.failureCode ? ` · ${r.failureCode}` : ""}
-                </span>
-                {r.status === "RUNNING" || r.status === "AWAITING_HUMAN" ? (
-                  <Link href={`/applications/${r.id}/live`} className={small}>{r.status === "AWAITING_HUMAN" ? "Take over" : "Watch"}</Link>
-                ) : null}
-                {r.status === "QUEUED" ? <IdForm id={r.id} action={cancelApplicationAction} danger>Cancel</IdForm> : null}
-                {r.status === "FAILED" ? <IdForm id={r.id} action={retryApplicationAction}>Retry</IdForm> : null}
-              </div>
-            </li>
-            );
-          })}
-        </ul>
+            </section>
+          ))
       )}
     </main>
   );
 }
 
-export default function ApplicationsPage() {
+export default function ApplicationsPage({ searchParams }: PageProps<"/applications">) {
   return (
     <Suspense fallback={<PageSkeleton />}>
-      <ApplicationsContent />
+      <ApplicationsContent searchParams={searchParams} />
     </Suspense>
   );
 }

@@ -3,6 +3,8 @@
  * confirmed for them. Pure. Only the user's saved toggles ever decide these; the model never does.
  */
 
+import { MAPPING_LABEL_MAX } from "./label-cap";
+
 export type AckCategory =
   | "PRIVACY_NOTICE"
   | "DATA_CONSENT"
@@ -11,7 +13,8 @@ export type AckCategory =
   | "ARBITRATION"
   | "BACKGROUND_CHECK_CONSENT"
   | "MARKETING_OPT_IN"
-  | "ESIGNATURE";
+  | "ESIGNATURE"
+  | "DEMOGRAPHIC_CONSENT";
 export type AckClass = AckCategory | "OTHER";
 
 export const ACK_DESCRIPTIONS: Readonly<Record<AckCategory, string>> = {
@@ -23,10 +26,11 @@ export const ACK_DESCRIPTIONS: Readonly<Record<AckCategory, string>> = {
   BACKGROUND_CHECK_CONSENT: "Background check consent",
   MARKETING_OPT_IN: "Marketing opt-in",
   ESIGNATURE: "Electronic signature",
+  DEMOGRAPHIC_CONSENT: "Demographic survey data consent",
 };
 
 /** Labels at least this long may have been cut off by the page reader, hiding an arbitration clause. */
-const TRUNCATED_AT = 390;
+const TRUNCATED_AT = MAPPING_LABEL_MAX - 10;
 
 const words = (text: string): string =>
   text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
@@ -41,7 +45,10 @@ const MARKETING_RE =
   /\b(newsletters?|job alerts?|marketing|promotional|talent (community|network|pool)|keep (me|you) (informed|updated|posted)|subscribe)\b|\b(receiv\w*|send\w*|opt\w*|consent\w*|agree\w*)\b.*\b(sms|text messages?)\b|\b(sms|text messages?)\b.*\b(updates|alerts|opt)\b|\b(future|other) (job )?(opportunit\w*|openings?|roles?|positions?)\b.*\b(contact|email|notify|consider)\b|\b(contact|email|notify|consider)\w*\b.*\b(future|other) (job )?(opportunit\w*|openings?|roles?|positions?)\b/;
 const BACKGROUND_RE = /\b(background (check|screen\w*|investigation|verification)s?|drug (test|screen)\w*|consumer report)\b/;
 const ARBITRATION_RE = /\barbitrat\w*\b/;
-const PRIVACY_RE = /\bprivacy (notice|policy|statement)\b|\b(applicant|candidate) privacy\b/;
+const PRIVACY_RE = /\bprivacy (notice|policy|statement)\b|\b(applicant|candidate) privacy\b|\b(important )?privacy information\b/;
+/** "Allow us to process your personal information" and nothing more: no sharing, marketing or other roles. */
+const LIMITED_PROCESSING_RE =
+  /^(required )?(i )?(allow|permit) (us|\w+) to (process|use) (my|your) (personal )?(data|information)( (to|for) (process(ing)?|review(ing)?|evaluat\w+|consider\w*) (this|my|your) (job )?application)?( required)?$/;
 const DATA_RE =
   /\b(processing|retention|collection|storage|use|process|retain|store|collect) (of )?(my|your) (personal )?(data|information)\b|\b(my|your) (personal )?(data|information) (to be |being |will be )?(processed|retained|stored|collected)\b|\bdata (processing|protection|retention|privacy consent)\b|\bgdpr\b/;
 const ACCURACY_RE =
@@ -49,6 +56,33 @@ const ACCURACY_RE =
 const NOTETAKER_RE = /\bnote ?takers?\b|\btranscri\w*\b/;
 const AI_RE =
   /\b(may|might|will|we) (also )?uses?\b.*\b(ai|artificial intelligence|automated)\b|\buse of (ai|artificial intelligence|automated)\b|\b(ai|artificial intelligence) (notice|policy|disclosure|guidelines|tools? to (assist|support)|note ?takers?)\b/;
+
+/*
+ * Consent to processing the answers of a demographic / self-identification survey. Matched as the WHOLE label, so a
+ * demographic question, a refusal, or a sentence that also asks for anything else never fits.
+ */
+const COMPANY_WORD =
+  "(?!(?:and|or|not|no|never|nor|sell\\w*|shar\\w*|disclos\\w*|transfer\\w*|market\\w*|third|part(?:y|ies)|partners?|vendors?|affiliates?|subsidiaries|collect\\w*|stor\\w*|process\\w*|us(?:e|es|ed|ing)|retain\\w*|my|the|to)\\b)[\\p{L}\\p{N}]+";
+const COMPANY = `(?:(?:the )?(?:${COMPANY_WORD} ){1,4}?(?:and (?:its )?(?:affiliates|subsidiaries) )?)?`;
+const CONSENT =
+  "(?:(?:please )?(?:(?:by )?(?:checking|ticking|selecting|clicking)|check|tick|select) (?:this|the) (?:box|checkbox) (?:(?:to|if you) )?)?(?:(?:i|you) )?(?:(?:hereby|voluntarily|expressly|freely|also) )?(?:consent|agree|give (?:my )?consent|authori[sz]e|allow|permit|acknowledge and (?:consent|agree))(?: and (?:consent|agree|acknowledge))?(?: to)? ";
+const VERB = "(?:collect(?:s|ing)?|collection|stor(?:e|es|ing|age)|process(?:es|ing)?|us(?:e|es|ing)|retain(?:s|ing)?|retention)";
+const DONE = "(?:collected|stored|processed|used|retained)";
+const TOPIC =
+  "(?:diversity and demographics?|demographics?|(?:voluntary )?self identification|self id|diversity(?: equity)?(?: and)? inclusion|diversity|dei|eeoc?|equal (?:employment )?opportunity)";
+const NOUN = "(?:responses?|answers?|information|data)";
+const SUBMITTED = "(?: i (?:have )?(?:provided?|submit(?:ted)?|gave|give|given))?";
+const SURVEY_ANSWERS = `(?:my|the) (?:(?:voluntary|personal) )?(?:${NOUN}${SUBMITTED}(?: in response)?(?: (?:to|in|on|for|within))? (?:(?:the|this|these|any|your|our) )?(?:voluntary )?${TOPIC}(?: (?:data|information))? (?:surveys?|questions?|questionnaires?|forms?|sections?)|(?:voluntary )?${TOPIC} (?:(?:survey|questionnaire) )?${NOUN})`;
+const WHERE = `${SUBMITTED}(?: (?:above|below|on this (?:page|application|form)))?`;
+const PURPOSE = `(?: by (?:${COMPANY_WORD} ){0,3}${COMPANY_WORD})?(?: (?:for|to support) (?:the purposes? of )?(?:(?:monitoring|measuring|improving|reporting on) )?(?:(?:our|its) )?(?:diversity(?: and inclusion)?|equal (?:employment )?opportunity|eeo)(?: (?:purposes|reporting|monitoring|efforts|initiatives))+)?(?: as (?:described|set out|outlined|explained) (?:above|below))?`;
+const DEMOGRAPHIC_CONSENT_RE = new RegExp(
+  `^(?:required )?${CONSENT}${COMPANY}(?:to )?(?:(?:the )?${VERB}(?: (?:and )?${VERB})* (?:of )?${SURVEY_ANSWERS}${WHERE}|${SURVEY_ANSWERS}${WHERE} being ${DONE}(?: (?:and )?${DONE})*)${PURPOSE}(?: required)?$`,
+  "u",
+);
+
+export function isDemographicConsentLabel(label: string): boolean {
+  return DEMOGRAPHIC_CONSENT_RE.test(words(label));
+}
 
 export const SIGNATURE_LABEL_RE =
   /^(please )?(your |applicant |candidate )?((electronic|digital|e) )?signature( of (applicant|candidate))?$|\b(electronic|digital|e) ?signature\b|\btype (your )?(full )?(legal )?name\b.*\b(sign\w*)\b|\bsign\b.*\b(typing|type)\b.*\bname\b|^(please )?sign (here|your (full )?name)/;
@@ -99,10 +133,12 @@ const GENERIC_LABEL_RE = /^(i )?(acknowledge|agree|consent|confirm|accept|certif
 
 /** Every kind of agreement the question asks for; empty when it is not an acknowledgment. */
 export function ackCategories(q: AckQuestion): AckCategory[] {
+  if (isDemographicConsentLabel(q.label)) return ["DEMOGRAPHIC_CONSENT"];
   const own = words(q.label);
   if (isSignatureLabel(q.label) && !MARKETING_RE.test(own) && !BACKGROUND_RE.test(own) && !BLOCKED_RE.test(own)) {
     return ARBITRATION_RE.test(own) ? ["ARBITRATION", "ESIGNATURE"] : ["ESIGNATURE"];
   }
+  if (LIMITED_PROCESSING_RE.test(own)) return ["DATA_CONSENT"];
   const n = GENERIC_LABEL_RE.test(own) && q.nearbyText ? `${own} ${words(q.nearbyText)}` : own;
   if (MARKETING_RE.test(n)) return ["MARKETING_OPT_IN"];
   if (BACKGROUND_RE.test(n)) return ["BACKGROUND_CHECK_CONSENT"];
@@ -133,8 +169,12 @@ export function classifyAcknowledgment(q: AckQuestion): AckClass {
 
 export interface AckSettings {
   autoAcknowledge?: boolean | undefined;
+  /** The "true and complete" certification on its own; unset = autoAcknowledge covers it, as it always did. */
+  autoCertify?: boolean | undefined;
   autoAcceptArbitration?: boolean | undefined;
   autoESign?: boolean | undefined;
+  /** Its own /setup permission only: no other setting implies it. */
+  autoDemographicConsent?: boolean | undefined;
   eSignatureName?: string | undefined;
 }
 
@@ -146,9 +186,13 @@ export function ackAllowed(label: string, categories: readonly AckCategory[], s:
         return s.autoAcceptArbitration === true;
       case "ESIGNATURE":
         return s.autoESign === true && Boolean(s.eSignatureName);
+      case "DEMOGRAPHIC_CONSENT":
+        return s.autoDemographicConsent === true;
       case "BACKGROUND_CHECK_CONSENT":
       case "MARKETING_OPT_IN":
         return false;
+      case "ACCURACY_CERTIFICATION":
+        return (s.autoCertify ?? s.autoAcknowledge) === true;
       default:
         return s.autoAcknowledge === true;
     }
@@ -157,9 +201,9 @@ export function ackAllowed(label: string, categories: readonly AckCategory[], s:
   return categories.length > 0 && categories.every(on);
 }
 
-/** Today in America/New_York, in the format the hint shows ("DD/MM/YYYY", "yyyy-mm-dd"), else MM/DD/YYYY. */
-export function formatSignatureDate(hint: string | undefined, now: Date): string {
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
+/** Today in the user's time zone (America/New_York when none is given), in the format the hint shows ("DD/MM/YYYY", "yyyy-mm-dd"), else MM/DD/YYYY. */
+export function formatSignatureDate(hint: string | undefined, now: Date, timeZone = "America/New_York"): string {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
   const get = (type: Intl.DateTimeFormatPartTypes): string => parts.find((p) => p.type === type)?.value ?? "";
   const shape = /\b(yyyy|yy|mm|dd)([/\-.])(mm|dd)([/\-.])(yyyy|yy|dd|mm)\b/i.exec(hint ?? "");
   const tokens = shape ? [shape[1], shape[3], shape[5]] : ["mm", "dd", "yyyy"];

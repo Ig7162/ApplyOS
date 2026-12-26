@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AI_USAGE_LEVELS } from "@/domain/compliance-answers";
+import { COUNTRIES } from "@/domain/countries";
 
 /**
  * Zod schemas for every jsonb column. Drizzle's `$type<>()` is compile-time only,
@@ -126,6 +127,17 @@ export const commonAnswersSchema = z.object({
   is18OrOlder: z.boolean().nullable().default(null),
   /** e.g. "Python"; answers "preferred coding language" questions. */
   preferredCodingLanguage: optionalText(40),
+  /** A pending offer or recruiting-process deadline. Null = not set (a human answers). */
+  offerDeadline: z
+    .object({ hasDeadline: z.boolean(), date: z.string().date().optional(), note: z.string().trim().max(200).optional() })
+    .nullable()
+    .default(null),
+  /** Preferred office cities (or "Remote"), best first. */
+  locationPreferences: z.array(z.string().trim().min(1).max(60)).max(5).default([]),
+  /** May further office choices be filled with any remaining office? */
+  openToAnyLocation: z.boolean().default(false),
+  /** Kinds of engineering work, best first, e.g. ["Full-stack", "Backend"]. */
+  engineeringInterests: z.array(z.string().trim().min(1).max(40)).max(6).default([]),
   // Compliance attestations: set only by the user, never inferred, never answered by the model.
   /** A government official now or in the past 5 years. */
   governmentOfficial: z.boolean().nullable().default(null),
@@ -139,9 +151,114 @@ export const commonAnswersSchema = z.object({
   autoAcceptArbitration: z.boolean().default(false),
   eSignatureName: optionalText(120),
   autoESign: z.boolean().default(false),
+  // One-time screening answers, used by rules only (domain/saved-screening.ts): never sent to the AI or logged.
+  usCitizen: z.boolean().nullable().default(null),
+  citizenshipCountries: z.array(z.string().refine((c) => COUNTRIES.includes(c), "Choose a country from the list")).max(3).default([]),
+  /** Became a permanent resident of another country after the most recent citizenship. */
+  residencyAfterCitizenship: z.boolean().nullable().default(null),
+  /** Ever held H-1B status or had a petition approved. */
+  heldH1B: z.boolean().nullable().default(null),
+  /** Bound by a non-compete or similar agreement. */
+  nonCompete: z.boolean().nullable().default(null),
+  /** Opt-in: consider me for future openings / talent community. */
+  futureOpportunities: z.boolean().nullable().default(null),
+  /** "I only apply through ApplyOS". */
+  noOutsideApplications: z.boolean().nullable().default(null),
 });
 export type CommonAnswers = z.infer<typeof commonAnswersSchema>;
 export const EMPTY_COMMON_ANSWERS: CommonAnswers = commonAnswersSchema.parse({});
+
+// ---------- Setup answers ("Never ask me again", /setup) ----------
+
+export const CLEARANCE_LEVELS = ["none", "public_trust", "secret", "top_secret", "ts_sci"] as const;
+export const EDUCATION_LEVELS = ["high_school", "associate", "bachelor", "master", "doctorate"] as const;
+export const TRAVEL_PERCENTS = [0, 10, 25, 50, 75, 100] as const;
+
+/** Where a past employer is and why the user left (domain/employer-details.ts). `key` names the job. */
+export const employerDetailsSchema = z.object({
+  key: z.string().min(1).max(200),
+  addressLine1: z.string().trim().max(120).optional(),
+  city: z.string().trim().max(80).optional(),
+  state: z.string().trim().max(60).optional(),
+  zip: z.string().trim().max(20).optional(),
+  county: z.string().trim().max(60).optional(),
+  country: z.string().trim().max(60).optional(),
+  reasonForLeaving: z.string().trim().max(300).optional(),
+});
+export type EmployerDetails = z.infer<typeof employerDetailsSchema> & { addressLine2?: string };
+export const MAX_EMPLOYERS = 40;
+
+const flag = z.boolean().nullable().default(null);
+const link = z.string().trim().url().regex(/^https:\/\//i).max(200).nullable().default(null);
+
+/**
+ * Facts only /setup asks for, kept apart from the profile form (which replaces the whole profile on save). `null` = not
+ * set, which is never the same as "No". Never an ID number, birth date, health, criminal or salary history.
+ */
+export const setupFactsSchema = z.object({
+  preferredName: optionalText(60),
+  travelPercent: z.union([z.literal(0), z.literal(10), z.literal(25), z.literal(50), z.literal(75), z.literal(100)]).nullable().default(null),
+  nightShifts: flag,
+  weekends: flag,
+  holidays: flag,
+  overtime: flag,
+  onCall: flag,
+  driversLicense: flag,
+  reliableTransport: flag,
+  reliableInternet: flag,
+  needsRelocationAssistance: flag,
+  openToContract: flag,
+  openToPartTime: flag,
+  openToInternship: flag,
+  currentlyEmployed: flag,
+  contactCurrentEmployer: flag,
+  currentlyEnrolled: flag,
+  relativesAtEmployers: flag,
+  /** Civilian work for the U.S. government. */
+  workedForGovernment: flag,
+  /** Debarred or suspended from government contracting. */
+  debarred: flag,
+  /** Other paid work kept after starting. */
+  otherPaidWork: flag,
+  /** May employers text about an application? */
+  textsOk: flag,
+  /** Household or immediate family at a trading firm, hedge fund or brokerage. */
+  relativeAtFinancialFirm: flag,
+  /** Picked when the saved referral source is not on a form's list. */
+  referralSecondChoice: optionalText(80),
+  employers: z.array(employerDetailsSchema).max(MAX_EMPLOYERS).default([]),
+  highestCompletedEducation: z.enum(EDUCATION_LEVELS).nullable().default(null),
+  certifications: z.array(z.string().trim().min(1).max(80)).max(20).default([]),
+  /** Years of work or internship experience with a technology the user typed; 0 = none, 0.5 = under a year. */
+  technologies: z.array(z.object({ name: z.string().trim().min(1).max(40), years: z.number().min(0).max(40) })).max(30).default([]),
+  linkedinUrl: link,
+  githubUrl: link,
+  portfolioUrl: link,
+});
+export type SetupFacts = z.infer<typeof setupFactsSchema>;
+export const EMPTY_SETUP_FACTS: SetupFacts = setupFactsSchema.parse({});
+
+/** Private screening answers: encrypted at rest (lib/setup-crypto.ts), rules only. */
+export const setupPrivateSchema = z.object({
+  clearanceLevel: z.enum(CLEARANCE_LEVELS).nullable().default(null),
+  addressLine1: z.string().trim().max(120).nullable().optional(),
+  addressLine2: z.string().trim().max(120).nullable().optional(),
+  county: z.string().trim().max(60).nullable().optional(),
+});
+export type SetupPrivate = z.infer<typeof setupPrivateSchema>;
+
+/** When each permission on /setup/permissions was last switched, stamped by the server. */
+const grantSchema = z.object({ on: z.boolean(), at: z.string().datetime() });
+export const permissionGrantsSchema = z.object({
+  terms: grantSchema.optional(),
+  accuracy: grantSchema.optional(),
+  esign: grantSchema.optional(),
+  talent: grantSchema.optional(),
+  demographics: grantSchema.optional(),
+  privacyGate: grantSchema.optional(),
+  arbitration: grantSchema.optional(),
+});
+export type PermissionGrants = z.infer<typeof permissionGrantsSchema>;
 
 // ---------- Audit log metadata ----------
 

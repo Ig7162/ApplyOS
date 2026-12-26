@@ -47,5 +47,7 @@ next-env.d.ts
 /.data/
 .pnpm-store/
 
-# written by scripts/apply-patch.sh
+# written by scripts/apply-patch.sh and the auto-updater
 .build-id
+.reload-hold
+.ops-reload-hold

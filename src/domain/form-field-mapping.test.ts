@@ -88,7 +88,7 @@ describe("mapField: screening questions", () => {
   it("relocation, start date and salary are answered only when the matching preference is set", () => {
     expect(value(mapField(f("Are you willing to relocate?", yn), answers))).toBe("Yes");
     expect(mapField(f("Are you willing to relocate?", yn), bare).kind).toBe("NEEDS_HUMAN");
-    expect(value(mapField(f("Earliest start date"), answers))).toBe("2027-01-04");
+    expect(value(mapField(f("Earliest start date"), answers))).toBe("January 4, 2027");
     expect(mapField(f("Earliest start date"), bare).kind).toBe("NEEDS_HUMAN");
     expect(value(mapField(f("Salary expectations"), answers))).toBe("80000");
     expect(mapField(f("Desired salary"), bare).kind).toBe("NEEDS_HUMAN");
@@ -96,12 +96,15 @@ describe("mapField: screening questions", () => {
     expect(mapField(f("Desired salary", { kind: "select", options: ["$50k", "$80k"] }), answers).kind).toBe("NEEDS_HUMAN");
   });
 
-  it("how did you hear: job board, else other, else website; none -> human; unknown options -> human", () => {
+  it("how did you hear with nothing saved: only where ApplyOS found the job, never Other", () => {
     const label = "How did you hear about this job?";
-    expect(value(mapField(f(label, { kind: "select", options: ["LinkedIn", "Job Board", "Other"] }), answers))).toBe("Job Board");
-    expect(value(mapField(f(label, { kind: "select", options: ["LinkedIn", "Other"] }), answers))).toBe("Other");
-    expect(value(mapField(f(label, { kind: "select", options: ["LinkedIn", "Company website"] }), answers))).toBe("Company website");
-    expect(mapField(f(label, { kind: "select", options: ["LinkedIn", "Referral"] }), answers)).toEqual({ kind: "NEEDS_HUMAN", reason: "NO_ANSWER" });
+    const sel = (options: string[]) => f(label, { kind: "select", options });
+    const site = { ...answers, jobOrigin: "company_site" as const };
+    const list = { ...answers, jobOrigin: "job_board" as const };
+    expect(value(mapField(sel(["LinkedIn", "Company website", "Other"]), site))).toBe("Company website");
+    expect(value(mapField(sel(["Company Job Board", "Online Job Board", "Other"]), list))).toBe("Online Job Board");
+    expect(mapField(sel(["LinkedIn", "Other"]), site).kind).toBe("NEEDS_HUMAN");
+    expect(mapField(sel(["Job Board", "Other"]), answers).kind).toBe("NEEDS_HUMAN");
     expect(mapField(f(label, { kind: "combobox" }), answers).kind).toBe("NEEDS_HUMAN");
   });
 
@@ -186,7 +189,7 @@ describe("country, education and city rules", () => {
     expect(mapField(f("End date year*"), { ...edu, educationEnd: undefined })).toEqual({ kind: "NEEDS_HUMAN", reason: "NO_ANSWER" });
     expect(mapField(combo("School*"), edu)).toMatchObject({ value: "University of North Carolina Wilmington" });
     // the availability question is still the availability question
-    expect(mapField(f("Earliest start date"), edu)).toMatchObject({ value: "2027-01-04" });
+    expect(mapField(f("Earliest start date"), edu)).toMatchObject({ value: "January 4, 2027" });
   });
 
   it.each([
@@ -207,7 +210,7 @@ describe("country, education and city rules", () => {
   });
 
   it("discipline uses the field, plus Computer Science for computing fields", () => {
-    expect(mapField(combo("Discipline*"), edu)).toMatchObject({ value: "Computer Science", alt: ["Computer Science"] });
+    expect(mapField(combo("Discipline*"), edu)).toMatchObject({ value: "Computer Science", alt: ["Computer and Information Science", "Computer Sciences"] });
     const bio = mapField(combo("Discipline*"), { ...edu, educationField: "Biology" });
     expect(bio).toMatchObject({ value: "Biology" });
     expect(bio).not.toHaveProperty("alt");
@@ -297,10 +300,10 @@ describe("mapField: common application answers", () => {
   it("referral source: saved value, then synonyms in order, Other last; unset combobox -> human", () => {
     const q = "How did you first learn about Acme as an employer?";
     expect(mapField(f(q, combo), common)).toEqual({
-      kind: "VALUE", value: "LinkedIn", alt: ["Job Board", "Job Site", "Other"], match: "contains",
+      kind: "VALUE", value: "LinkedIn", alt: ["Job Board", "Online Job Board", "Job Posting Site", "Other"], match: "contains",
     });
     expect(mapField(f(q, combo), { ...common, referralSource: "Company website" })).toMatchObject({
-      value: "Company website", alt: ["Careers Page", "Company Career Site", "Corporate Website", "Website", "Other"],
+      value: "Company website", alt: ["Careers Page", "Company Careers Page", "Careers Site", "Career Site", "Company Career Site", "Careers Website", "Corporate Website", "Company Careers Site", "Website", "Other"],
     });
     // select: the saved spelling wins over looser synonyms, even if a looser one is listed first
     expect(value(mapField(f(q, sel(["Other", "Job Board", "LinkedIn"])), common))).toBe("LinkedIn");
@@ -435,5 +438,76 @@ describe("salary rule never answers a comfort question", () => {
   const t = (label: string): FieldDescriptor => ({ key: "#s", label, kind: "textarea", required: true, filled: false } as FieldDescriptor);
   it("leaves 'comfortable with the compensation range' alone", () => {
     expect(mapField(t("Are you comfortable with the compensation range advertised on the role posting?"), { salaryMin: 90000 } as CandidateAnswers).kind).not.toBe("TEXT");
+  });
+});
+
+describe("first and last name asked together", () => {
+  const who = { ...answers, firstName: "Ada", lastName: "Lovelace", fullName: "Ada Lovelace" };
+  const text = (label: string) => mapField({ key: "#n", label, kind: "text", required: true }, who);
+
+  it.each(["First & Last Name", "First and Last Name", "Preferred First & Last Name*", "First/Last Name", "Preferred first and last name"])(
+    "answers the full name for %s",
+    (label) => expect(text(label)).toEqual({ kind: "VALUE", value: "Ada Lovelace" }),
+  );
+
+  it("leaves the single-name questions alone", () => {
+    expect(text("Preferred First Name")).toEqual({ kind: "VALUE", value: "Ada" });
+    expect(text("Last Name")).toEqual({ kind: "VALUE", value: "Lovelace" });
+  });
+});
+
+describe("a school list without the saved school", () => {
+  const who = { ...answers, school: "UNC Wilmington" };
+  const curated = ["Dartmouth College", "Northeastern University", "Georgia Institute of Technology", "Other"];
+  const radio = (options: string[], label = "What University do you currently attend?") =>
+    mapField({ key: "#s", label, kind: "radio", required: true, options }, who);
+
+  it("chooses Other", () => {
+    expect(radio(curated)).toEqual({ kind: "VALUE", value: "Other" });
+    expect(radio(["Dartmouth College", "My school is not listed"])).toEqual({ kind: "VALUE", value: "My school is not listed" });
+  });
+
+  it("prefers the real school, and never chooses Other over a near miss", () => {
+    expect(radio([...curated, "University of North Carolina Wilmington"])).toEqual({ kind: "VALUE", value: "University of North Carolina Wilmington" });
+    expect(radio([...curated, "UNCW"]).kind).toBe("NEEDS_HUMAN");
+    expect(radio([...curated, "Wilmington University"]).kind).toBe("NEEDS_HUMAN");
+  });
+
+  it("is only for the school rule", () => {
+    expect(radio(["Master's Degree", "Other"], "Degree").kind).toBe("NEEDS_HUMAN");
+  });
+
+  it("adds Other as the last target and the last search of a combobox", () => {
+    const r = mapField({ key: "#s", label: "School", kind: "combobox", required: true }, who);
+    if (r.kind !== "VALUE" || typeof r.value !== "string") throw new Error("expected a value");
+    const targets = [r.value, ...(r.alt ?? [])];
+    const queries = searchQueries(r.value, r.alt);
+    expect(queries.slice(-2)).toEqual(["Other", "Not listed"]);
+    const list = ["Other", "University of North Carolina Wilmington"];
+    const pick = (texts: string[]) => targets.map((t) => chooseComboboxOption(texts, t)).find((i) => i !== null);
+    expect(pick(list)).toBe(1);
+    expect(pick(curated)).toBe(3);
+  });
+});
+
+describe("one preferred office", () => {
+  const who = { ...answers, locationPreferences: ["Raleigh, NC", "New York, NY"], openToAnyLocation: true };
+  const radio = (label: string, options: string[], a = who) => mapField({ key: "#o", label, kind: "radio", required: true, options }, a);
+  const sierra = "Which Sierra office would you prefer to work from?";
+  const offices = ["San Francisco office", "New York office", "No preference"];
+
+  it("picks the first saved city on offer", () => {
+    expect(radio(sierra, offices)).toEqual({ kind: "VALUE", value: "New York office" });
+    expect(radio("Which one of the following IXL office locations would you prefer?", ["San Mateo, CA", "Raleigh, NC"])).toEqual({
+      kind: "VALUE",
+      value: "Raleigh, NC",
+    });
+  });
+
+  it("takes No preference only when open to any office, else leaves it", () => {
+    const elsewhere = { ...who, locationPreferences: ["Austin, TX"] };
+    expect(radio(sierra, offices, elsewhere)).toEqual({ kind: "VALUE", value: "No preference" });
+    expect(radio(sierra, offices, { ...elsewhere, openToAnyLocation: false }).kind).toBe("NEEDS_HUMAN");
+    expect(radio(sierra, offices.slice(0, 2), elsewhere).kind).toBe("NEEDS_HUMAN");
   });
 });

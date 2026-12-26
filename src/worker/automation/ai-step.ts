@@ -1,17 +1,28 @@
+import { isSetupFactQuestion } from "@/domain/setup-questions";
 import {
   aiBlockReason,
   buildChoiceMessages,
+  buildDraftBatchMessages,
   buildWriteMessages,
+  chunkByBudget,
   isTextKind,
   MAX_AI_OPTIONS,
   parseChoiceReply,
+  parseDraftBatch,
   parseWriteReply,
   type AiQuestion,
+  type ChatMessage,
+  type WriteReply,
+  withCorrection,
   withPosting,
 } from "@/domain/ai-answer";
+import type { DraftClaim } from "@/domain/draft-claims";
 import { reportEntry, type FillReportEntry } from "@/domain/fill-report";
+import { normalizeLabel } from "@/domain/form-field-mapping";
+import { isAboutAnotherParty } from "@/domain/other-party";
+import { estimateTokens } from "@/domain/ai-pacing";
 import type { AiSession } from "../ai/session";
-import type { ProviderName } from "../ai/providers";
+import type { AiTask, ProviderName } from "../ai/providers";
 import { ActionError } from "./greenhouse/actions";
 import type { AutomationLog } from "./types";
 
@@ -19,6 +30,19 @@ import type { AutomationLog } from "./types";
  * The AI pass every filler runs after its rules. It never touches the page itself: each candidate brings its own guarded
  * actions. Logs carry labels, kinds, outcomes and provider names only, never prompts or answers.
  */
+
+/** Questions about somebody else: nothing about the candidate belongs there. */
+const ABOUT_OTHERS = /\b(references?|referrer|referred by|emergency|supervisor|manager|recruiter)\b/;
+
+/** A box with no question in it: there is nothing to answer, so an optional one stays blank. */
+const OPEN_BOX = /\b(anything else|additional (information|comments?|details|notes)|other (comments?|information)|comments?)\b/;
+
+/**
+ * An optional field the rules had nothing for. The AI may answer it too (an adapter's required ones go to the user when
+ * it cannot; these are simply left blank). What may be asked at all is still aiBlockReason's.
+ */
+export const optionalForAi = (field: { required: boolean; label: string }, outcome: string | undefined): boolean =>
+  !field.required && (outcome === "SKIPPED" || outcome === "DEGRADED:NO_OPTION") && !ABOUT_OTHERS.test(normalizeLabel(field.label)) && !isAboutAnotherParty(field.label) && !OPEN_BOX.test(normalizeLabel(field.label));
 
 export interface AiCandidate {
   question: AiQuestion;
@@ -33,12 +57,49 @@ export interface AiStepResult {
   answered: Set<string>;
   /** Their labels, for the review message. */
   labels: string[];
+  /** What was written per answered id, so the last check before the handoff can compare and write it once more. */
+  written: Map<string, { expected: string[]; write(): Promise<void> }>;
 }
 
 type Outcome = "AI_FILLED" | "AI_DRAFT" | "AI_DECLINED" | "AI_BLOCKED" | "AI_ERROR";
 
 const labelForLog = (label: string): string => label.replace(/\s+/g, " ").trim().slice(0, 90);
 const WRITE_MAX_TOKENS = 1500;
+const TOKENS_PER_EXTRA_DRAFT = 500;
+export const MAX_BATCH_CHOICES = 20;
+/** Fewer than choices: each draft is long, and one reply has to arrive inside the request timeout. */
+export const MAX_BATCH_DRAFTS = 10;
+
+const choiceMaxTokens = (n: number): number => Math.min(2000, 600 + 120 * n);
+const draftMaxTokens = (n: number): number => WRITE_MAX_TOKENS + TOKENS_PER_EXTRA_DRAFT * Math.max(0, n - 1);
+
+type Confidence = "high" | "medium" | "low";
+/** What the model's reply says about one field. */
+type Verdict =
+  | { kind: "ANSWER"; values: string[]; confidence?: Confidence; check?: boolean }
+  | { kind: "UNSUPPORTED"; code: DraftClaim }
+  | { kind: "DECLINED" }
+  | { kind: "INVALID" };
+/** A field with the short id it has in the prompt. */
+interface Item {
+  candidate: AiCandidate;
+  question: AiQuestion;
+}
+
+/** How one kind of field is asked in a batch. */
+interface Batch {
+  task: AiTask;
+  maxItems: number;
+  maxTokens: (n: number) => number;
+  messages: (questions: AiQuestion[]) => ChatMessage[];
+  /** By prompt id; null = the whole reply is unreadable. */
+  read: (text: string, questions: AiQuestion[]) => Map<string, Verdict> | null;
+  /** Takes a reply the honesty checks refused, instead of reporting it: it is asked for once more. */
+  blocked?: (item: Item, code: DraftClaim, provider: ProviderName | null) => void;
+}
+
+// A draft's confidence only decides the "Check this" mark: the gate's own confidence test is about choices.
+const draftVerdict = (r: WriteReply): Verdict => (r.kind === "DRAFT" ? { kind: "ANSWER", values: [r.text], ...(r.confidence !== "high" ? { check: true } : {}) } : r);
 
 /** Which part failed: the model call, or one of the page actions around it. */
 type Stage = "model" | "options" | "apply" | "refill";
@@ -60,6 +121,7 @@ export async function runAiStep(
   const { signal, log } = opts;
   const answered = new Set<string>();
   const labels: string[] = [];
+  const written: AiStepResult["written"] = new Map();
   const counts = { filled: 0, drafted: 0, declined: 0 };
   const report = (q: AiQuestion, outcome: Outcome, provider: ProviderName | null, code?: string, at?: { stage: Stage; step?: string }) => {
     if (outcome === "AI_DECLINED") counts.declined += 1;
@@ -79,11 +141,11 @@ export async function runAiStep(
   const pageError = (q: AiQuestion, provider: ProviderName | null, e: ActionError, stage: Stage) =>
     report(q, "AI_ERROR", provider, e.code === "TIMEOUT" ? "APPLY_TIMEOUT" : e.code, { stage, ...(e.step ? { step: e.step } : {}) });
 
-  const applied: Array<{ candidate: AiCandidate; answer: string[]; provider: ProviderName }> = [];
-  const tryApply = async (candidate: AiCandidate, answer: string[], provider: ProviderName) => {
+  const applied: Array<{ candidate: AiCandidate; answer: string[]; provider: ProviderName; confidence?: "high" | "medium" | "low"; check: boolean }> = [];
+  const tryApply = async (candidate: AiCandidate, answer: string[], provider: ProviderName, confidence?: "high" | "medium" | "low", check = false) => {
     try {
       await candidate.apply(answer);
-      applied.push({ candidate, answer, provider });
+      applied.push({ candidate, answer, provider, ...(confidence ? { confidence } : {}), check: check || (confidence !== undefined && confidence !== "high") });
     } catch (e) {
       signal.throwIfAborted();
       if (!(e instanceof ActionError)) throw e;
@@ -96,7 +158,7 @@ export async function runAiStep(
   for (const c of candidates) {
     signal.throwIfAborted();
     let q = c.question;
-    if (aiBlockReason(q, ai.facts) !== null) {
+    if (aiBlockReason(q, ai.facts) !== null || isSetupFactQuestion(q.label)) {
       report(q, "AI_BLOCKED", null);
       continue;
     }
@@ -114,7 +176,7 @@ export async function runAiStep(
         continue;
       }
       // The options themselves can reveal a consent or self-ID question.
-      if (aiBlockReason(q, ai.facts) !== null) {
+      if (aiBlockReason(q, ai.facts) !== null || isSetupFactQuestion(q.label)) {
         report(q, "AI_BLOCKED", null);
         continue;
       }
@@ -127,35 +189,130 @@ export async function runAiStep(
     choices.push({ ...c, question: q });
   }
 
-  if (choices.length > 0) {
-    // Short ids: selectors are meaningless to the model and waste tokens.
-    const questions = choices.map((c, i) => ({ ...c.question, id: `q${i + 1}` }));
-    const res = await ai.ask("FAST", buildChoiceMessages(ai.context, questions), Math.min(2000, 600 + 120 * questions.length), signal);
-    const accepted = res.ok ? parseChoiceReply(res.text, questions) : null;
-    for (const [i, c] of choices.entries()) {
+  /** One model call about these fields; accepted answers are written. False = nothing usable came back. */
+  const askChunk = async (batch: Batch, chunk: Item[], onFailure: "report" | "leave") => {
+    const questions = chunk.map((i) => i.question);
+    const res = await ai.ask(batch.task, batch.messages(questions), batch.maxTokens(chunk.length), signal);
+    const verdicts = res.ok ? batch.read(res.text, questions) : null;
+    if (!verdicts) {
+      const code = res.ok ? "INVALID_REPLY" : res.code;
+      if (onFailure === "report") {
+        for (const { candidate } of chunk) {
+          if (res.ok) report(candidate.question, "AI_ERROR", res.provider, code);
+          else modelError(candidate.question, res.provider, code);
+        }
+      }
+      return { ok: false, code, provider: res.provider };
+    }
+    for (const { candidate, question } of chunk) {
       signal.throwIfAborted();
-      if (!res.ok) modelError(c.question, res.provider, res.code);
-      else if (!accepted) report(c.question, "AI_ERROR", res.provider, "INVALID_REPLY");
-      else {
-        const answer = accepted.get(`q${i + 1}`);
-        if (answer) await tryApply(c, answer, res.provider);
-        else report(c.question, "AI_DECLINED", res.provider);
+      const verdict = verdicts.get(question.id) ?? { kind: "DECLINED" };
+      if (verdict.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check);
+      else if (verdict.kind === "DECLINED") report(candidate.question, "AI_DECLINED", res.provider);
+      else if (verdict.kind === "UNSUPPORTED" && batch.blocked) batch.blocked({ candidate, question }, verdict.code, res.provider);
+      else if (verdict.kind === "UNSUPPORTED") report(candidate.question, "AI_BLOCKED", res.provider, verdict.code);
+      else report(candidate.question, "AI_ERROR", res.provider, "INVALID_REPLY");
+    }
+    return { ok: true, code: null, provider: res.provider };
+  };
+
+  /**
+   * All fields of one kind in as few calls as the token budget allows. A chunk that fails as a whole is asked again
+   * field by field while the call caps allow; a lone field has no smaller request to fall back to.
+   */
+  const runBatch = async (batch: Batch, fields: AiCandidate[], prefix: string) => {
+    if (fields.length === 0) return;
+    // Short ids: selectors are meaningless to the model and waste tokens.
+    const items = fields.map((candidate, i): Item => ({ candidate, question: { ...candidate.question, id: `${prefix}${i + 1}` } }));
+    const chunks = chunkByBudget(items, {
+      maxItems: batch.maxItems,
+      budget: ai.tokenBudget?.(batch.task),
+      cost: (chunk) =>
+        estimateTokens(
+          batch.messages(chunk.map((i) => i.question)).reduce((sum, m) => sum + m.content.length, 0),
+          batch.maxTokens(chunk.length),
+        ),
+    });
+    let provider: ProviderName | null = null;
+    let outcome: "OK" | "FALLBACK" | "FAILED" = "OK";
+    let capped = false;
+    for (const chunk of chunks) {
+      signal.throwIfAborted();
+      const single = chunk.length === 1;
+      const res = await askChunk(batch, chunk, single ? "report" : "leave");
+      provider = res.provider ?? provider;
+      if (res.ok) continue;
+      if (single) {
+        outcome = "FAILED";
+        continue;
+      }
+      outcome = "FALLBACK";
+      capped ||= res.code === "CAP";
+      for (const item of chunk) {
+        signal.throwIfAborted();
+        if (capped) report(item.candidate.question, "AI_ERROR", res.provider, "CAP", { stage: "model" });
+        else capped = (await askChunk(batch, [item], "report")).code === "CAP";
       }
     }
-  }
+    log("ai.batch", { fields: items.length, chunks: chunks.length, provider: provider ?? "none", outcome });
+  };
+
+  await runBatch(
+    {
+      task: "FAST",
+      maxItems: MAX_BATCH_CHOICES,
+      maxTokens: choiceMaxTokens,
+      messages: (qs) => buildChoiceMessages(ai.context, qs),
+      read: (text, qs) => {
+        const confidences = new Map<string, Confidence>();
+        const accepted = parseChoiceReply(text, qs, confidences);
+        if (!accepted) return null;
+        return new Map(
+          qs.map((q): [string, Verdict] => {
+            const values = accepted.get(q.id);
+            const confidence = confidences.get(q.id);
+            return [q.id, values ? { kind: "ANSWER", values, ...(confidence ? { confidence } : {}) } : { kind: "DECLINED" }];
+          }),
+        );
+      },
+    },
+    choices,
+    "q",
+  );
 
   const writeContext = withPosting(ai.context, opts.posting);
-  for (const c of texts) {
+  const refused: Array<Item & { code: DraftClaim; provider: ProviderName | null }> = [];
+  const essays: Batch = {
+      task: "WRITE",
+      maxItems: MAX_BATCH_DRAFTS,
+      maxTokens: draftMaxTokens,
+      // One essay keeps the one-question prompt: the same request, a simpler reply to get right.
+      messages: ([first, ...rest]) =>
+        first && rest.length === 0 ? buildWriteMessages(writeContext, first) : buildDraftBatchMessages(writeContext, first ? [first, ...rest] : []),
+      read: (text, qs) => {
+        const [first, ...rest] = qs;
+        if (first && rest.length === 0) {
+          const reply = parseWriteReply(text, first, ai.context);
+          return new Map([[first.id, draftVerdict(reply)]]);
+        }
+        const replies = parseDraftBatch(text, qs, ai.context);
+        return replies ? new Map([...replies].map(([id, r]): [string, Verdict] => [id, draftVerdict(r)])) : null;
+      },
+  };
+  await runBatch({ ...essays, blocked: (item, code, provider) => refused.push({ ...item, code, provider }) }, texts, "d");
+
+  // One more try for the drafts the honesty checks refused, all in one call. The checks are the same; no third try.
+  if (refused.length > 0) {
     signal.throwIfAborted();
-    const res = await ai.ask("WRITE", buildWriteMessages(writeContext, c.question), WRITE_MAX_TOKENS, signal);
-    if (!res.ok) {
-      modelError(c.question, res.provider, res.code);
-      continue;
+    const questions = refused.map((r) => r.question);
+    const res = await ai.ask(essays.task, withCorrection(essays.messages(questions), refused.map((r) => ({ id: r.question.id, code: r.code }))), essays.maxTokens(refused.length), signal);
+    const verdicts = res.ok ? essays.read(res.text, questions) : null;
+    for (const { candidate, question, code, provider } of refused) {
+      signal.throwIfAborted();
+      const verdict = verdicts?.get(question.id);
+      if (res.ok && verdict?.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check);
+      else report(candidate.question, "AI_BLOCKED", res.provider ?? provider, verdict?.kind === "UNSUPPORTED" ? verdict.code : code);
     }
-    const reply = parseWriteReply(res.text, c.question, ai.context);
-    if (reply.kind === "DRAFT") await tryApply(c, [reply.text], res.provider);
-    else if (reply.kind === "DECLINED") report(c.question, "AI_DECLINED", res.provider);
-    else report(c.question, "AI_ERROR", res.provider, "INVALID_REPLY");
   }
 
   // Same verification as the rule fills: read back, refill a lost value once, read again.
@@ -174,26 +331,26 @@ export async function runAiStep(
       }
     }
     if (lost.length > 0) now = await opts.filled(ids);
-    for (const { candidate, answer, provider } of applied) {
+    for (const { candidate, answer, provider, confidence, check } of applied) {
       const q = candidate.question;
       if (!now.has(q.id)) {
         report(q, "AI_ERROR", provider, "NOT_STUCK");
         continue;
       }
       answered.add(q.id);
+      written.set(q.id, { expected: answer, write: () => candidate.apply(answer) });
       labels.push(labelForLog(q.label));
       const draft = isTextKind(q.kind);
       counts[draft ? "drafted" : "filled"] += 1;
       report(q, draft ? "AI_DRAFT" : "AI_FILLED", provider);
-      opts.report?.(
-        reportEntry({ label: q.label, kind: q.kind, required: q.required, outcome: draft ? "AI_DRAFT" : "AI_FILLED", source: "ai", value: answer }),
-      );
+      const entry = reportEntry({ label: q.label, kind: q.kind, required: q.required, outcome: draft ? "AI_DRAFT" : "AI_FILLED", source: "ai", value: answer, ...(check ? { flag: "check" as const } : {}) });
+      opts.report?.(confidence ? { ...entry, confidence } : entry);
     }
   }
 
   const usage = ai.usage();
   log("ai.summary", { calls: usage.calls, ...counts, byProvider: Object.entries(usage.byProvider).map(([p, n]) => `${p}:${n}`) });
-  return { answered, labels };
+  return { answered, labels, written };
 }
 
 const DETAIL_MAX_CHARS = 1500;

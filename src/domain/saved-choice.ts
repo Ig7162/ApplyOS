@@ -6,7 +6,7 @@
 import { chooseAffirmativeOption } from "./acknowledgments";
 import { chooseAiUsage, chooseAttestation } from "./compliance-answers";
 
-export type SavedChoiceKind = "gpa" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge";
+export type SavedChoiceKind = "gpa" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation";
 
 export const MAX_GPA = 5;
 const GPA_RE = /^\d(\.\d{1,2})?$/;
@@ -78,6 +78,43 @@ function languageWords(text: string): string {
 
 const dropVersion = (words: string): string => words.replace(/( \d+)+$/, "");
 
+/** Version parts of "python 3 12", compared number by number. */
+const versionOf = (words: string): number[] => words.slice(dropVersion(words).length).trim().split(" ").map(Number);
+const newer = (a: number[], b: number[]): boolean => {
+  const i = Array.from({ length: Math.max(a.length, b.length) }, (_, n) => n).find((n) => (a[n] ?? 0) !== (b[n] ?? 0));
+  return i !== undefined && (a[i] ?? 0) > (b[i] ?? 0);
+};
+
+/** The one highest of several versions of one language; null when they are not that. */
+function latestVersion(hits: readonly number[], words: readonly string[]): number | null {
+  if (new Set(hits.map((i) => dropVersion(words[i] ?? ""))).size !== 1) return null;
+  const sorted = [...hits].sort((a, b) => (newer(versionOf(words[a] ?? ""), versionOf(words[b] ?? "")) ? -1 : 1));
+  const [first, second] = sorted;
+  if (first === undefined || second === undefined) return first ?? null;
+  return newer(versionOf(words[first] ?? ""), versionOf(words[second] ?? "")) ? first : null;
+}
+
+/** The saved preference read as an ordered list: "Python, Java", "C/C++", "Go or Rust". */
+export function codingLanguages(value: string): string[] {
+  return value
+    .replace(/\bpl\s*\/\s*sql\b/gi, "PL SQL")
+    .split(/\s*(?:,|;|\/|&|\band\b|\bor\b)\s*/i)
+    .map((v) => v.trim())
+    .filter((v) => v !== "");
+}
+
+/** The whole saved text as one name ("C/C++" offered as such), else the first of its languages that fits one option. */
+function chooseFromLanguages(options: readonly string[], value: string): number | null {
+  for (const wanted of [value, ...codingLanguages(value)]) {
+    const hit = chooseCodingLanguage(options, wanted);
+    if (hit !== null) return hit;
+  }
+  return null;
+}
+
+/** What to type into a searching dropdown: one language, never the whole list. */
+export const searchTextFor = (kind: SavedChoiceKind, value: string): string => (kind === "codingLanguage" ? (codingLanguages(value)[0] ?? value) : value);
+
 /** Exact name first; else the only option holding the name as whole words ("Python" and "Python 3", either way). */
 function chooseCodingLanguage(options: readonly string[], value: string): number | null {
   const wanted = languageWords(value);
@@ -90,9 +127,47 @@ function chooseCodingLanguage(options: readonly string[], value: string): number
   ];
   for (const test of tests) {
     const hits = words.flatMap((o, i) => (test(o) ? [i] : []));
-    if (hits.length > 0) return hits.length === 1 ? (hits[0] ?? null) : null;
+    if (hits.length === 1) return hits[0] ?? null;
+    // Several: only versions of one language, for a saved name that names none.
+    if (hits.length > 0) return wanted === dropVersion(wanted) ? latestVersion(hits, words) : null;
   }
   return null;
+}
+
+const LIVES_THERE_RE = /\b(already|currently (live|located|reside|based)|local|i live)\b/;
+/** "I live there or am willing to move", "No, but I am open to relocating": willing, whatever else it says. */
+const WILLING_ANYWAY_RE = /\b(or|but)( i)?( am| im| would| will)?( be)? (willing|open|able|planning|happy) to (relocat\w*|move)\b/;
+
+const ABROAD = "(?:internationally|international|abroad|overseas|outside (?:of )?(?:the )?(?:us|usa|united states|country)|non ?(?:us|usa|domestic))";
+const NOT_ABROAD_RE = new RegExp(`\\b(?:not|no|excluding|except)\\b(?: \\w+){0,3}? ${ABROAD}\\b`, "g");
+const ABROAD_RE = new RegExp(`\\b(?:${ABROAD}|world ?wide|global(?:ly)?|in the world|any country|other countr(?:y|ies))\\b`);
+const US_ONLY_RE = /\b(domestic(?:ally)?|(?:with)?in the (?:us|usa|united states)|us (?:only|based|locations?)|united states only|(?:us|usa) domestic)\b/;
+const plain = (text: string): string =>
+  text.toLowerCase().replace(/u\.s\.(a\.)?/g, "us").replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+
+/**
+ * Whether an option (or a question) reaches beyond the United States. A saved plain "willing to relocate" never agreed
+ * to that, so such a choice is left to the user.
+ */
+export const coversAbroad = (text: string): boolean => ABROAD_RE.test(plain(text).replace(NOT_ABROAD_RE, " "));
+
+/** "Yes, I am open to relocation", "I'm willing to relocate", "No, I'm not open to ...": the one clear option. */
+function chooseRelocation(options: readonly string[], yes: boolean): number | null {
+  const words = options.map(plain);
+  const hits = words.flatMap((o, i) => {
+    if (yes && coversAbroad(options[i] ?? "")) return [];
+    if (/\bno preference\b/.test(o)) return [];
+    if (WILLING_ANYWAY_RE.test(o) && !/\b(not|unable|unwilling|cannot|cant|wont) (be )?(willing|open|able|planning)\b/.test(o)) return yes ? [i] : [];
+    if (LIVES_THERE_RE.test(o)) return [];
+    const negative = /^no\b|\b(not|unable|unwilling|cannot|cant|dont|wont)\b/.test(o);
+    const positive = !negative && /^yes\b|^(?:(?:i (?:am|would|will|can)(?: be)?|im) )?(?:open|willing|able|happy)\b|^i (?:would|will|can) relocate\b/.test(o);
+    return (yes ? positive : negative && !/\bbut (i am |im )?(willing|open)\b/.test(o)) ? [i] : [];
+  });
+  if (hits.length <= 1) return hits[0] ?? null;
+  const domestic = yes && options.some(coversAbroad) ? hits.filter((i) => US_ONLY_RE.test(words[i] ?? "")) : [];
+  if (domestic.length === 1) return domestic[0] ?? null;
+  const moving = hits.filter((i) => /\b(relocat\w*|move|moving)\b/.test(words[i] ?? ""));
+  return moving.length === 1 ? (moving[0] ?? null) : null;
 }
 
 export function chooseSavedOption(kind: SavedChoiceKind, options: readonly string[], value: string): number | null {
@@ -100,12 +175,14 @@ export function chooseSavedOption(kind: SavedChoiceKind, options: readonly strin
     case "gpa":
       return chooseGpa(options, value);
     case "codingLanguage":
-      return chooseCodingLanguage(options, value);
+      return chooseFromLanguages(options, value);
     case "attestation":
       return chooseAttestation(options, value === "Yes");
     case "aiUsage":
       return chooseAiUsage(options, value);
     case "acknowledge":
       return chooseAffirmativeOption(options);
+    case "relocation":
+      return chooseRelocation(options, value === "Yes");
   }
 }

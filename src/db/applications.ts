@@ -1,6 +1,8 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { transitionApplication, type Db } from "@/db/application-transitions";
-import { applications, candidateProfiles, type ApplicationStatus } from "@/db/schema";
+import type { HumanReason } from "@/domain/application-transition";
+import { getAutoSubmitAttempt } from "@/db/submissions";
+import { applications, candidateProfiles, jobMatches, type ApplicationStatus } from "@/db/schema";
 import { isBlockedSite } from "@/domain/job-posting";
 import { normalizeJobUrl } from "@/domain/job-url";
 import { z } from "zod";
@@ -18,7 +20,12 @@ export type CreateResult =
   | { kind: "no_profile" };
 
 /** Queue a new application for the user's default profile. Duplicate job URLs return the existing row. */
-export async function createApplication(db: Db, userId: string, raw: z.infer<typeof newApplicationInput>): Promise<CreateResult> {
+export async function createApplication(
+  db: Db,
+  userId: string,
+  raw: z.infer<typeof newApplicationInput>,
+  opts: { fastLane?: boolean; overnightHold?: boolean } = {},
+): Promise<CreateResult> {
   const input = newApplicationInput.parse(raw);
   const url = normalizeJobUrl(input.jobUrl);
   if (!url.ok) return { kind: "invalid", error: url.error };
@@ -47,6 +54,8 @@ export async function createApplication(db: Db, userId: string, raw: z.infer<typ
       company: input.company,
       role: input.role,
       atsProvider: url.ats,
+      fastLane: opts.fastLane ?? false,
+      overnightHold: opts.overnightHold ?? false,
     })
     .onConflictDoNothing({ target: [applications.userId, applications.jobUrlNormalized] })
     .returning({ id: applications.id, attemptCount: applications.attemptCount });
@@ -66,14 +75,20 @@ export interface ApplicationRow {
   role: string;
   jobUrl: string;
   status: ApplicationStatus;
-  humanActionReason: string | null;
+  humanActionReason: HumanReason | null;
   failureCode: string | null;
   attemptCount: number;
   queuedAt: Date;
+  /** Held for the overnight window. */
+  overnightHold: boolean;
+  /** Queued again by itself (domain/auto-return.ts). */
+  autoReturn: boolean;
+  /** Queued by first-hour mode. */
+  firstHour: boolean;
 }
 
 export async function listApplications(db: Db, userId: string, limit = 100): Promise<ApplicationRow[]> {
-  return db
+  const rows = await db
     .select({
       id: applications.id,
       company: applications.company,
@@ -84,11 +99,20 @@ export async function listApplications(db: Db, userId: string, limit = 100): Pro
       failureCode: applications.failureCode,
       attemptCount: applications.attemptCount,
       queuedAt: applications.queuedAt,
+      overnightHold: applications.overnightHold,
+      autoReturn: applications.autoReturn,
     })
     .from(applications)
     .where(eq(applications.userId, userId))
     .orderBy(desc(applications.queuedAt))
     .limit(limit);
+  // Asked separately: a correlated subquery here would lose the table names on its columns.
+  const tagged = await db
+    .select({ applicationId: jobMatches.applicationId })
+    .from(jobMatches)
+    .where(and(eq(jobMatches.userId, userId), isNotNull(jobMatches.firstHourQueuedAt)));
+  const firstHour = new Set(tagged.map((t) => t.applicationId));
+  return rows.map((r) => ({ ...r, firstHour: firstHour.has(r.id) }));
 }
 
 async function ownedStatus(db: Db, userId: string, id: string) {
@@ -113,8 +137,17 @@ export async function cancelQueuedApplication(db: Db, userId: string, id: string
   });
 }
 
+/** Retrying an application ApplyOS may already have submitted needs the user to say they checked. */
+export class SubmitUnknownError extends Error {
+  constructor() {
+    super("This application may already have been submitted");
+    this.name = "SubmitUnknownError";
+  }
+}
+
 /** FAILED -> QUEUED (attempt_count + 1). Null if not yours. Throws TransitionConflictError if it is no longer failed. */
-export async function retryApplication(db: Db, userId: string, id: string) {
+export async function retryApplication(db: Db, userId: string, id: string, opts: { checkedNotSubmitted?: boolean } = {}) {
   if (!(await ownedStatus(db, userId, id))) return null;
+  if (!opts.checkedNotSubmitted && (await getAutoSubmitAttempt(db, id))) throw new SubmitUnknownError();
   return transitionApplication(db, { id, from: "FAILED", to: "QUEUED", actor: "USER" });
 }

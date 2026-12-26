@@ -1,13 +1,23 @@
-import { FormNotFoundError } from "./form-not-found";
+import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
+import { findDisabilityBoxes } from "./disability-form";
+import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { gotoWithRetry } from "./navigation";
-import { isBesideSignature } from "@/domain/acknowledgments";
-import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, matchLanguageOptions, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
+import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
+import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, matchLanguageOptions, ruleChoice, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
 import type { EeoPick } from "@/domain/eeo-mapping";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
-import { chooseSavedOption } from "@/domain/saved-choice";
-import { aiReviewDetail, runAiStep, type AiCandidate } from "./ai-step";
+import { exactOptionIndex, findLearned, type LearnedHit } from "@/domain/learned-answers";
+import { pickSavedAnswer } from "@/domain/saved-answers";
+import { chooseSavedOption, searchTextFor } from "@/domain/saved-choice";
+import { aiReviewDetail, optionalForAi, runAiStep, type AiCandidate } from "./ai-step";
+import { actorWrite, fixField, withFieldFix } from "./field-fix";
+import { focusField } from "./field-focus";
 import { detectCaptcha } from "./detect";
-import { ActionError, GuardedActor, type MenuDiag, type MenuVia } from "./greenhouse/actions";
+import { intentLabels } from "../ai/intent";
+import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
+import { isCoverLetterField } from "@/domain/cover-letter";
+import { withCoverLetter, type CoverSlot } from "./cover-letter";
+import { ActionError, GuardedActor, RESUME_FILE_GROUP, type ActorConfig, type MenuDiag, type MenuVia } from "./greenhouse/actions";
 import { boardFromHtml, boardFromIframeSrc, embedFormUrl, ghJobId, type EmbedBoard } from "./greenhouse/embed";
 import {
   APPLICATION_FORM_SELECTOR,
@@ -20,7 +30,10 @@ import {
 import { boundedWait } from "./greenhouse/settle";
 import { GREENHOUSE_DESCRIPTION, readJobDescription } from "./job-description";
 import { withValues } from "./recheck";
+import { expectedOf, finalCheck, type Redo } from "./self-check";
+import { withResumeSwap, type ResumeSlot } from "./resume-swap";
 import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } from "./types";
+import { bindReadSignal, steadyRead } from "./steady-read";
 
 /**
  * Greenhouse hosted boards (job-boards / boards, US and EU, including /embed/job_app) and company career pages that
@@ -34,7 +47,12 @@ import type { AutomationLog, FillerContext, FormFiller, PageLike, StepResult } f
 
 const HOSTS = new Set(["job-boards.greenhouse.io", "boards.greenhouse.io", "job-boards.eu.greenhouse.io", "boards.eu.greenhouse.io"]);
 
-function isGreenhouseHost(url: string): boolean {
+/** In-page: brings the embed's box into view. Changes nothing. */
+function revealEmbed(): void {
+  document.querySelector("#grnhse_app")?.scrollIntoView({ block: "center" });
+}
+
+export function isGreenhouseHost(url: string): boolean {
   if (!URL.canParse(url)) return false;
   const u = new URL(url);
   return u.protocol === "https:" && HOSTS.has(u.hostname.toLowerCase());
@@ -75,34 +93,50 @@ export function installNameShim(): void {
   if (typeof g.__name !== "function") g.__name = (f: unknown) => f;
 }
 
+/** Marks the page's own "Apply" control, if it has one. */
+function offersApply(page: PageLike): Promise<unknown> {
+  return steadyRead(page, async () => {
+    await page.evaluate(installNameShim, undefined);
+    return page.evaluate(tagApplyControl, undefined);
+  });
+}
+
 export async function readFormFields(page: PageLike, tag: boolean): Promise<RawField[]> {
-  await page.evaluate(installNameShim, undefined);
-  const raw = await page.evaluate(enumerateFormFields, { tag });
-  const parsed = rawFieldsSchema.safeParse(raw);
-  if (!parsed.success) throw new Error("Greenhouse form enumeration returned an unexpected shape");
-  return parsed.data;
+  return steadyRead(page, async () => {
+    await page.evaluate(installNameShim, undefined);
+    const raw = await page.evaluate(enumerateFormFields, { tag });
+    const parsed = rawFieldsSchema.safeParse(raw);
+    if (!parsed.success) throw new Error("Greenhouse form enumeration returned an unexpected shape");
+    return parsed.data;
+  });
 }
 
 export async function challengeShowing(page: PageLike): Promise<boolean> {
-  // detectCaptcha also matches Greenhouse's invisible reCAPTCHA badge frame, which is always present, so a hit only
-  // counts when a challenge is actually visible or the page says so.
-  if (!(await detectCaptcha(page))) return false;
-  if ((await page.locator("[data-applyos-captcha]").count()) > 0) return true;
-  if ((await page.content()).toLowerCase().includes("verify you are human")) return true;
-  await page.evaluate(installNameShim, undefined);
-  return page.evaluate(visibleChallenge, undefined);
+  return steadyRead(page, async () => {
+    // detectCaptcha also matches Greenhouse's invisible reCAPTCHA badge frame, which is always present, so a hit only
+    // counts when a challenge is actually visible or the page says so.
+    if (!(await detectCaptcha(page))) return false;
+    if ((await page.locator("[data-applyos-captcha]").count()) > 0) return true;
+    if ((await page.content()).toLowerCase().includes("verify you are human")) return true;
+    await page.evaluate(installNameShim, undefined);
+    return page.evaluate(visibleChallenge, undefined);
+  });
 }
 
 export async function loginWall(page: PageLike): Promise<boolean> {
-  if (/\/(login|sign_in|users\/sign_in)(\/|\?|$)/.test(new URL(page.url()).pathname)) return true;
-  return (await page.locator('input[type="password"]').count()) > 0;
+  return steadyRead(page, async () => {
+    if (/\/(login|sign_in|users\/sign_in)(\/|\?|$)/.test(new URL(page.url()).pathname)) return true;
+    return (await page.locator('input[type="password"]').count()) > 0;
+  });
 }
 
 /** Read-only: a Greenhouse confirmation is on screen. */
 export async function confirmationShown(page: PageLike): Promise<boolean> {
-  if (page.url().includes("/confirmation")) return true;
-  const html = (await page.content()).toLowerCase();
-  return html.includes("thank you for applying") || html.includes("application has been submitted");
+  return steadyRead(page, async () => {
+    if (page.url().includes("/confirmation")) return true;
+    const html = (await page.content()).toLowerCase();
+    return html.includes("thank you for applying") || html.includes("application has been submitted");
+  });
 }
 
 type Handoff = Extract<StepResult, { kind: "NEEDS_HUMAN" }>;
@@ -127,6 +161,8 @@ function mapCheckboxGroup(f: RawField, answers: FillerContext["profile"]["answer
   if (graduation) return graduation;
   const acknowledgment = mapAcknowledgment({ ...f, kind: "checkboxes" }, answers);
   if (acknowledgment) return acknowledgment;
+  const ranked = f.eeoSection ? null : mapRankedCheckboxes(f, answers);
+  if (ranked) return ranked;
   const hits = !f.eeoSection && isSpokenLanguageLabel(f.label) && !isEeoLabel(f.label) ? matchLanguageOptions(f.options ?? [], languages) : [];
   if (hits.length > 0) return { kind: "VALUE", value: hits };
   return f.required ? { kind: "NEEDS_HUMAN", reason: "UNSUPPORTED_FIELD" } : { kind: "SKIP" };
@@ -168,27 +204,53 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
   const settleLoadMs = opts.settleLoadMs ?? 8_000;
   const settleIdleMs = opts.settleIdleMs ?? 6_000;
   const settlePauseMs = opts.settlePauseMs ?? 1_000;
-  const embedWaitMs = opts.embedWaitMs ?? 10_000;
+  // The page's own embed script can be very late (a slow server, a consent banner).
+  const embedWaitMs = opts.embedWaitMs ?? 25_000;
 
   /** The embed board named by the page: the injected iframe first, else any Greenhouse embed URL in the document. */
   async function findBoard(page: PageLike): Promise<EmbedBoard | null> {
-    const frame = page.locator(EMBED_IFRAME_SELECTOR);
-    if ((await frame.count()) > 0) {
-      const found = boardFromIframeSrc((await frame.nth(0).getAttribute("src")) ?? "");
-      if (found) return found;
-    }
-    return boardFromHtml(await page.content());
+    // A lazy embed only loads once its box is on screen.
+    await page.evaluate(revealEmbed, undefined).catch(() => undefined);
+    return steadyRead(page, async () => {
+      const frame = page.locator(EMBED_IFRAME_SELECTOR);
+      if ((await frame.count()) > 0) {
+        const found = boardFromIframeSrc((await frame.nth(0).getAttribute("src")) ?? "");
+        if (found) return found;
+      }
+      return boardFromHtml(await page.content());
+    });
   }
 
   /** On a company page: read it, use its own "Apply" control at most once, and return the Greenhouse embed URL. */
-  async function resolveEmbedUrl(page: PageLike, actor: GuardedActor, jobId: string, signal: AbortSignal, log: AutomationLog): Promise<string> {
+  async function resolveEmbedUrl(page: PageLike, actor: GuardedActor, jobId: string, signal: AbortSignal, log: AutomationLog, hint: EmbedBoard | undefined): Promise<string> {
     await boundedWait(() => page.waitForLoadState("load"), settleLoadMs);
     await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
     let found = await findBoard(page);
     let via = "document";
+    if (!found && hint && /^[a-z0-9_-]+$/i.test(hint.board)) {
+      found = hint;
+      via = "posting";
+    }
+    /** Reads until the board shows or the time is up. */
+    const waitForBoard = async (ms: number) => {
+      const polls = Math.max(1, Math.ceil(ms / pollMs));
+      for (let i = 0; i <= polls && !found; i++) {
+        signal.throwIfAborted();
+        try {
+          found = await findBoard(page);
+        } catch (e) {
+          // The page may still be navigating (Stripe opens its separate apply page): read again next poll.
+          signal.throwIfAborted();
+          if (!(e instanceof Error)) throw e;
+          found = null;
+        }
+        if (!found) await sleep(pollMs);
+      }
+    };
+    // A late script gets a few seconds before anything is clicked.
+    if (!found) await waitForBoard(Math.min(5_000, embedWaitMs));
     if (!found) {
-      await page.evaluate(installNameShim, undefined);
-      if (await page.evaluate(tagApplyControl, undefined)) {
+      if (await offersApply(page)) {
         signal.throwIfAborted();
         try {
           await actor.clickApply();
@@ -197,20 +259,8 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           log("greenhouse.apply_control_failed", { code: e instanceof ActionError ? e.code : "UNKNOWN" });
         }
         via = "apply";
-        const polls = Math.max(1, Math.ceil(embedWaitMs / pollMs));
-        for (let i = 0; i <= polls && !found; i++) {
-          signal.throwIfAborted();
-          try {
-            found = await findBoard(page);
-          } catch (e) {
-            // The Apply click may still be navigating (Stripe opens its separate apply page): read again next poll.
-            signal.throwIfAborted();
-            if (!(e instanceof Error)) throw e;
-            found = null;
-          }
-          if (!found) await sleep(pollMs);
-        }
       }
+      await waitForBoard(embedWaitMs);
     }
     if (!found) throw new FormNotFoundError("Couldn't find the Greenhouse form on this company page");
     log("greenhouse.embed_found", { via, eu: found.eu });
@@ -221,9 +271,26 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     matches: isGreenhouseUrl,
     recheck: async (page) => withValues(page, await readFormFields(page, false)),
 
-    async *run({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report }): AsyncGenerator<StepResult> {
+    run: (ctx) => {
+      const actor = new GuardedActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
+      const targets = async () =>
+        (await readFormFields(ctx.page, false)).map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection, multi: f.multi, selector: f.selector, optionSelectors: f.optionSelectors, write: actorWrite(actor, f) }));
+      return withFieldFix(withCoverLetter(ctx, sleep, (cover) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot, cover))), (request) =>
+        fixField(request, {
+          sleep,
+          read: async () => withValues(ctx.page, await readFormFields(ctx.page, false)),
+          targets,
+        }),
+        (label) => focusField(label, { page: ctx.page, targets }),
+      );
+    },
+  };
+
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot, boardHint, eyes, timeZone }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+    bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
-      const actor = new GuardedActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") });
+      const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
+      const actor = new GuardedActor(page, actorConfig);
 
       // Human handoffs for CAPTCHA / login, repeated (bounded) until the page is clear.
       async function* clearBlockers(): AsyncGenerator<StepResult> {
@@ -239,14 +306,15 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           }
           return;
         }
-        throw new Error("Greenhouse page still blocked after repeated human handoffs");
+        throw new HandoffCapError("Greenhouse page still blocked after repeated human handoffs");
       }
 
       signal.throwIfAborted();
       await gotoWithRetry(page, jobUrl, { sleep, signal, log });
       await page.waitForLoadState("domcontentloaded");
       // A company page (directly, or because the hosted board redirected there): find the embedded form's own URL first.
-      const jobId = isGreenhouseHost(page.url()) ? null : ghJobId(page.url());
+      // Sites redirect to their own job path and drop gh_jid on the way: the queued link still has it.
+      const jobId = isGreenhouseHost(page.url()) ? null : (ghJobId(page.url()) ?? ghJobId(jobUrl));
       let posting: string | null = null;
       if (jobId !== null) {
         for (let i = 0; i < maxHandoffs && (await challengeShowing(page)); i++) {
@@ -258,8 +326,9 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           await boundedWait(() => page.waitForLoadState("load"), settleLoadMs);
           await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
           posting = await readJobDescription(page, { selectors: GREENHOUSE_DESCRIPTION, bodyFallback: true }, { ats: "greenhouse", signal, log });
+          if (posting) await onDescription?.(posting);
         }
-        const embedUrl = await resolveEmbedUrl(page, actor, jobId, signal, log);
+        const embedUrl = await resolveEmbedUrl(page, actor, jobId, signal, log, boardHint);
         await gotoWithRetry(page, embedUrl, { sleep, signal, log });
         await page.waitForLoadState("domcontentloaded");
       }
@@ -270,11 +339,10 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       const polls = Math.max(1, Math.ceil(formWaitMs / pollMs));
       for (let i = 0; ; i++) {
         signal.throwIfAborted();
-        if ((await page.locator(APPLICATION_FORM_SELECTOR).count()) > 0) break;
+        if ((await steadyRead(page, () => page.locator(APPLICATION_FORM_SELECTOR).count())) > 0) break;
         if (!applyTried) {
           applyTried = true;
-          await page.evaluate(installNameShim, undefined);
-          if (await page.evaluate(tagApplyControl, undefined)) {
+          if (await offersApply(page)) {
             try {
               await actor.clickApply();
             } catch (e) {
@@ -297,11 +365,14 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       // A hosted board shows the description above the form. The bare embed page has none, so no whole-page fallback.
       if (ai && jobId === null) {
         posting = await readJobDescription(page, { selectors: GREENHOUSE_DESCRIPTION, bodyFallback: false }, { ats: "greenhouse", signal, log });
+        if (posting) await onDescription?.(posting);
       }
 
       // ---- discovery ----
       // Voluntary self-ID sections are only touched with consented, readable EEO answers; otherwise they stay blank.
-      const fields = (await readFormFields(page, true)).filter((f) => !f.eeoSection || (eeo !== undefined && eeo !== null));
+      // The one exception: the survey's data-consent box, under its own permission.
+      const consent = (f: RawField) => profile.answers.autoDemographicConsent === true && isDemographicConsentLabel(f.label);
+      const fields = (await readFormFields(page, true)).filter((f) => !f.eeoSection || (eeo !== undefined && eeo !== null) || consent(f));
       log("greenhouse.fields_found", { count: fields.length });
       if (fields.length === 0) throw new FormNotFoundError("Greenhouse form has no recognizable fields");
       yield { kind: "CONTINUE" };
@@ -313,8 +384,14 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       };
       const filledNow = new Map<string, { field: RawField; result: MappingResult }>();
       const resumeFields: RawField[] = [];
+      const coverFields: RawField[] = [];
       // Per-field diagnostics, keyed by selector: label, kind and outcome only, never any value.
       const outcomes = new Map<string, FieldOutcome>();
+
+      /** Fields filled (or being filled) from the user's past answer, by selector -> answer id. */
+      const fromPast = new Map<string, string>();
+      const pastAnswer = (f: RawField): LearnedHit | null =>
+        f.eeoSection ? null : findLearned(f, learned?.answers ?? []);
 
       /** Fields answered from EEO data: their diagnostics never carry option texts. */
       const eeoFields = new Set<string>();
@@ -387,6 +464,14 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         }
         if (result.kind !== "VALUE") throw new ActionError("REFUSED");
         const v = result.value;
+        // A past answer picks exactly the option it names, never a near match.
+        if (f.kind === "combobox" && fromPast.has(f.selector)) {
+          for (const value of Array.isArray(v) ? v : [v]) {
+            if (typeof value !== "string") throw new ActionError("REFUSED");
+            await actor.pickComboboxBy(f.selector, value, (texts) => exactOptionIndex(texts, value), f.multi);
+          }
+          return;
+        }
         if (Array.isArray(v)) {
           await applySeveral(f, v);
           return;
@@ -416,9 +501,24 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             break;
           }
           case "combobox": {
-            const { choose } = result;
-            if (choose) await actor.pickComboboxBy(f.selector, v, (texts) => chooseSavedOption(choose, texts, v), f.multi);
-            else await actor.pickComboboxOption(f.selector, v, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi });
+            const { choose, pick } = result;
+            if (pick) {
+              const choosePick = (texts: string[]) => {
+                const i = pickSavedAnswer(pick, texts);
+                // The review shows what was actually picked.
+                if (i !== null) result.value = texts[i] ?? v;
+                return i;
+              };
+              await actor.pickComboboxBy(f.selector, v, choosePick, f.multi, false);
+            } else if (choose) await actor.pickComboboxBy(f.selector, searchTextFor(choose, v), (texts) => chooseSavedOption(choose, texts, v), f.multi);
+            else {
+              const picked = (target: string, option: string) => {
+                if (!result.checkIf?.includes(target)) return;
+                result.flag = "check";
+                result.value = option;
+              };
+              await actor.pickComboboxOption(f.selector, v, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi, picked });
+            }
             break;
           }
           default:
@@ -426,17 +526,65 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         }
       }
 
+      // Wordings no rule knows: the model may name which rule's question they ask (never the answer).
+      const via = await intentLabels(
+        ai,
+        profile.answers,
+        fields.filter((f) => !f.filled && !f.eeoSection).map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options })),
+        { signal, log },
+      );
+      const viaIntent = new Set<string>();
+
       const labels = fields.map((f) => f.label);
+      const replayFallback = new Map<string, MappingResult>();
+      /** What each field should hold, for the vision help (eyes/) if it will not go in. */
+      const wanted = new Map<string, MappingResult>();
+      // The disability form's name and date are its signature: left out of everything below, signed at the end or not at all.
+      const signatureBoxes = await findDisabilityBoxes(page, fields);
+      await eyes?.before(fields.filter((f) => !f.filled && f.kind !== "file").map((f) => f.selector));
       for (const [index, f] of fields.entries()) {
         signal.throwIfAborted();
         if (f.filled) {
           outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
           continue; // never overwrite something already there
         }
-        const result: MappingResult = hasKind(f)
-          ? mapField({ ...toDescriptor(f), besideSignature: isBesideSignature(labels, index) }, profile.answers, eeo ?? null)
-          : mapCheckboxGroup(f, profile.answers);
+        if (signatureBoxes.has(f.selector)) {
+          outcomes.set(f.selector, { outcome: f.required ? "NEEDS_HUMAN_MAPPER" : "SKIPPED" });
+          flagHuman(f);
+          continue;
+        }
+        if (cover.on && !f.eeoSection && isCoverLetterField(f)) {
+          coverFields.push(f);
+          continue;
+        }
+        const byRules = (g: RawField): MappingResult =>
+          hasKind(g)
+            ? mapField({ ...toDescriptor(g), besideSignature: isBesideSignature(labels, index) }, profile.answers, eeo ?? null)
+            : mapCheckboxGroup(g, profile.answers);
+        let result = byRules(f);
+        const canonical = via.get(f.selector);
+        if (result.kind === "NEEDS_HUMAN" && canonical) {
+          const again = byRules({ ...f, label: canonical });
+          if (again.kind === "VALUE") {
+            result = again;
+            viaIntent.add(f.selector);
+          }
+        }
         if (f.eeoSection || isEeoLabel(f.label)) eeoFields.add(f.selector);
+        // What this form held when it was parked beats the rules; the rule answer is the fallback if it will not go in.
+        const ruled = result;
+        const saved = result.kind === "FILE" || f.eeoSection ? null : (prepared?.(f) ?? null);
+        if (saved && ruled.kind === "VALUE") replayFallback.set(f.selector, ruled);
+        if (saved) {
+          fromPast.set(f.selector, saved.id);
+          result = { kind: "VALUE", value: saved.value };
+        } else if (result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") {
+          const hit = pastAnswer(f);
+          if (hit) {
+            fromPast.set(f.selector, hit.id);
+            result = { kind: "VALUE", value: hit.value };
+          }
+        }
         if (result.kind === "SKIP") {
           outcomes.set(f.selector, { outcome: "SKIPPED" });
           continue;
@@ -450,6 +598,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           resumeFields.push(f);
           continue;
         }
+        wanted.set(f.selector, result);
         try {
           await applyValue(f, result);
           outcomes.set(f.selector, { outcome: "FILLED" });
@@ -457,10 +606,70 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         } catch (e) {
           signal.throwIfAborted();
           if (!(e instanceof ActionError)) throw e;
+          replayFallback.delete(f.selector);
+          if (saved && ruled.kind === "VALUE") {
+            fromPast.delete(f.selector);
+            try {
+              await applyValue(f, ruled);
+              outcomes.set(f.selector, { outcome: "FILLED" });
+              filledNow.set(f.selector, { field: f, result: ruled });
+              continue;
+            } catch (again) {
+              signal.throwIfAborted();
+              if (!(again instanceof ActionError)) throw again;
+            }
+          }
+          // The saved preference is not on this list: the user's past answer to this question may be.
+          const hit = e.code === "NO_OPTION" && !fromPast.has(f.selector) ? pastAnswer(f) : null;
+          if (hit) {
+            fromPast.set(f.selector, hit.id);
+            const retry: MappingResult = { kind: "VALUE", value: hit.value };
+            try {
+              await applyValue(f, retry);
+              outcomes.set(f.selector, { outcome: "FILLED" });
+              filledNow.set(f.selector, { field: f, result: retry });
+              continue;
+            } catch (again) {
+              signal.throwIfAborted();
+              if (!(again instanceof ActionError)) throw again;
+            }
+          }
+          fromPast.delete(f.selector);
           log("greenhouse.field_degraded", { code: e.code, kind: f.kind, required: f.required });
           outcomes.set(f.selector, eeoFields.has(f.selector) ? { outcome: `DEGRADED:${e.code}` } : degraded(e));
           flagHuman(f);
         }
+      }
+
+      // ---- the saved answer is worded unlike every option ----
+      const equivalents: EquivalenceItem[] = fields.flatMap((f): EquivalenceItem[] => {
+        const outcome = outcomes.get(f.selector)?.outcome;
+        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || eeoFields.has(f.selector) || !hasKind(f)) return [];
+        if (f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
+        const rule = ruleChoice({ ...toDescriptor(f), label: via.get(f.selector) ?? f.label }, profile.answers);
+        const past = rule ? null : pastAnswer(f);
+        const choice = rule ?? (past && typeof past.value === "string" ? { rule: "past", values: [past.value] } : null);
+        if (!choice) return [];
+        return [
+          {
+            key: f.selector,
+            choice,
+            options: f.options,
+            ...(f.kind === "combobox" ? { loadOptions: () => actor.listComboboxOptions(f.selector) } : {}),
+            model: past === null,
+            apply: async (option) => {
+              if (f.kind === "combobox") await actor.pickComboboxBy(f.selector, option, (texts) => exactOptionIndex(texts, option), f.multi);
+              else await applyValue(f, { kind: "VALUE", value: option });
+              if (past) fromPast.set(f.selector, past.id);
+              filledNow.set(f.selector, { field: f, result: { kind: "VALUE", value: option } });
+            },
+          },
+        ];
+      });
+      const matched = await runEquivalenceStep(ai, equivalents, { signal, log });
+      for (const selector of matched.keys()) {
+        outcomes.set(selector, { outcome: "FILLED" });
+        needHuman.delete(selector);
       }
 
       // ---- verify and refill ONCE: a value the page wiped after we set it (hydration, controlled inputs) is set again ----
@@ -479,8 +688,10 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         const refilled: RawField[] = [];
         for (const { field, result } of lost) {
           signal.throwIfAborted();
+          const fallback = replayFallback.get(field.selector);
+          if (fallback) fromPast.delete(field.selector);
           try {
-            await applyValue(field, result);
+            await applyValue(field, fallback ?? result);
             refilled.push(field);
           } catch (e) {
             signal.throwIfAborted();
@@ -501,6 +712,13 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       // ---- resume ----
       for (const f of resumeFields) {
         signal.throwIfAborted();
+        slot.use({
+          label: f.label,
+          inputSelector: f.selector,
+          present: async () => (await readFormFields(page, false)).some((r) => r.selector === f.selector && r.kind === "file"),
+          upload: (file) => actor.uploadResume(f.selector, file),
+          ...(f.group === RESUME_FILE_GROUP ? { restore: actorConfig, group: f.group } : {}),
+        });
         if (!profile.resume) {
           outcomes.set(f.selector, { outcome: "RESUME_MISSING" });
           flagHuman(f);
@@ -528,14 +746,39 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         }
       }
 
+      slot.done();
+
+      // ---- cover letter: only an approved one (cover-letter.ts) ----
+      for (const f of coverFields) {
+        signal.throwIfAborted();
+        const byField = async () => new Map((await readFormFields(page, false)).map((r) => [r.selector, r]));
+        const outcome = await cover.handle({
+          label: f.label,
+          kind: f.kind === "file" ? "file" : "textarea",
+          required: f.required,
+          present: async () => (await byField()).get(f.selector)?.kind === f.kind,
+          write: (letter) => (f.kind === "file" ? actor.uploadResume(f.selector, letter.file) : actor.fillText(f.selector, letter.text, "textarea")),
+          filled: async () => {
+            const now = await byField();
+            return now.get(f.selector)?.filled === true || (f.group !== undefined && now.get(f.group)?.filled === true);
+          },
+          parked: f.kind === "textarea" ? [prepared?.(f)?.value].flat()[0]?.toString() : undefined,
+        });
+        outcomes.set(f.selector, { outcome });
+        if (outcome === "COVER_MISSING" || outcome === "COVER_FAILED") flagHuman(f);
+      }
+      cover.done();
+
+      const aiRedo = new Map<string, Redo>();
       // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
       let aiDetail: string | undefined;
       if (ai) {
         const aiEligible = new Set(["NEEDS_HUMAN_MAPPER", "DEGRADED:NO_OPTION"]);
-        const candidates = [...needHuman.values()].flatMap((f): AiCandidate[] => {
-          if (!aiEligible.has(outcomes.get(f.selector)?.outcome ?? "")) return [];
+        const optional = fields.filter((f) => !f.filled && optionalForAi(f, outcomes.get(f.selector)?.outcome));
+        const candidates = [...needHuman.values(), ...optional].flatMap((f): AiCandidate[] => {
+          if (f.required && !aiEligible.has(outcomes.get(f.selector)?.outcome ?? "")) return [];
           if (f.kind !== "text" && f.kind !== "textarea" && f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
-          if (eeoFields.has(f.selector)) return [];
+          if (eeoFields.has(f.selector) || signatureBoxes.has(f.selector)) return [];
           const kind = f.kind;
           const candidate: AiCandidate = {
             question: {
@@ -573,9 +816,68 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             needHuman.delete(id);
             outcomes.set(id, { outcome: "AI_ANSWERED" });
           }
+          for (const [id, w] of result.written) aiRedo.set(id, w);
           aiDetail = aiReviewDetail(result.labels);
         }
         yield { kind: "CONTINUE" };
+      }
+
+      // ---- self-check: everything written still holds its answer, or it is the user's ----
+      const redo = new Map<string, Redo>(aiRedo);
+      for (const [key, { field, result }] of filledNow) {
+        if (outcomes.get(key)?.outcome !== "FILLED") continue;
+        // A suggestion or a ranked pick reads back worded the site's way: only "is it still there" can be checked.
+        const exact = result.kind === "VALUE" && !result.suggest && !result.pick && !result.choose;
+        redo.set(key, { expected: exact ? expectedOf(result.value) : undefined, write: () => applyValue(field, result) });
+      }
+      const unstuck = await finalCheck(redo, {
+        page,
+        signal,
+        log,
+        eyes,
+        read: async () => (await readFormFields(page, false)).map((r) => ({ ...r, key: r.selector })),
+      });
+      for (const selector of unstuck) {
+        const field = fields.find((f) => f.selector === selector);
+        if (!field) continue;
+        outcomes.set(selector, { outcome: "DEGRADED:NOT_STUCK" });
+        flagHuman(field);
+      }
+      // ---- vision help for a required field that would not go in; the answer is still the rules' ----
+      for (const [selector, result] of wanted) {
+        const field = fields.find((f) => f.selector === selector);
+        if (!field || result.kind !== "VALUE" || typeof result.value !== "string" || eeoFields.has(selector) || field.eeoSection) continue;
+        if (!/^DEGRADED:(NO_OPTION|NOT_STUCK|TIMEOUT|APPLY_TIMEOUT)$/.test(outcomes.get(selector)?.outcome ?? "")) continue;
+        if (!(await eyes?.rescue({ label: field.label, selector, kind: field.kind, required: field.required, values: [result.value] }))) continue;
+        outcomes.set(selector, { outcome: "FILLED" });
+        filledNow.set(selector, { field, result });
+        needHuman.delete(selector);
+      }
+
+      // ---- the disability form's own name and date (domain/disability-signature.ts) ----
+      const signed = new Set<string>();
+      if (signatureBoxes.size > 0 && maySignDisability(profile.answers, eeo)) {
+        const read = async () => new Map((await readFormFields(page, false)).map((r) => [r.selector, r]));
+        latest = await read();
+        const answered = [...filledNow.values()].some(({ field }) => eeoFields.has(field.selector) && isDisabilityQuestion(field.label, field.options) && !fromPast.has(field.selector) && outcomes.get(field.selector)?.outcome === "FILLED" && latest.get(field.selector)?.filled === true);
+        for (const f of answered ? fields : []) {
+          const box = signatureBoxes.get(f.selector);
+          if (!box || latest.get(f.selector)?.filled !== false) continue;
+          const result: MappingResult = { kind: "VALUE", value: disabilitySignatureValue(box, profile.answers, { now: new Date(), timeZone, native: (f.kind as string) === "date" }) };
+          try {
+            await applyValue(f, result);
+            outcomes.set(f.selector, { outcome: "FILLED" });
+            filledNow.set(f.selector, { field: f, result });
+            signed.add(f.selector);
+            needHuman.delete(f.selector);
+          } catch (e) {
+            signal.throwIfAborted();
+            if (!(e instanceof ActionError)) throw e;
+            outcomes.set(f.selector, { outcome: `DEGRADED:${e.code}` });
+            flagHuman(f);
+          }
+        }
+        if (signed.size > 0) latest = await read();
       }
 
       /** What the review screen says about one field. */
@@ -587,7 +889,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         if (outcome !== "FILLED" || !result) return [unfilledOutcome(f.required), "none", undefined];
         if (result.kind !== "VALUE") return ["FILLED", "eeo", undefined];
         const v = result.value;
-        return ["FILLED", ruleSource(f.label), typeof v === "string" || Array.isArray(v) ? v : undefined];
+        return ["FILLED", fromPast.has(f.selector) ? "past_answer" : ruleSource(f.label), typeof v === "string" || Array.isArray(v) ? v : undefined];
       }
 
       // ---- per-field diagnostics: one event per enumerated field, then a summary ----
@@ -608,13 +910,21 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         });
         // Structure-only: how the field's menu was (not) located. No option texts, no values.
         // AI answers were reported by the AI step itself.
-        if (report && o.outcome !== "AI_ANSWERED") {
+        if (report && o.outcome !== "AI_ANSWERED" && !o.outcome.startsWith("COVER_")) {
           const [outcome, source, value] = reviewOf(f, o.outcome);
-          report(reportEntry({ label: f.label, kind: f.kind, required: f.required, outcome, source: eeoFields.has(f.selector) || f.eeoSection ? "eeo" : source, value }));
+          report(reportEntry({
+            ...(signed.has(f.selector) ? { signed: true } : {}),
+            label: f.label, kind: f.kind, required: f.required, outcome, source: eeoFields.has(f.selector) || f.eeoSection ? "eeo" : source, value,
+            intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
+            matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
+            flag: o.outcome === "FILLED" && filledResult?.kind === "VALUE" ? filledResult.flag : undefined,
+          }));
         }
+        if (!eeoFields.has(f.selector) && !f.eeoSection) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });
         if (o.via !== undefined && o.diag !== undefined) log("greenhouse.menu_probe", { label: labelForLog(f.label), via: o.via, ...o.diag, expanded: o.diag.expanded ?? "absent" });
       }
       log("greenhouse.summary", counts);
+      for (const [selector, answerId] of fromPast) if (outcomes.get(selector)?.outcome === "FILLED") learned?.used(answerId);
       if (resumeFields.length > 0) yield { kind: "CONTINUE" };
 
       // ---- unknown / unfillable required fields: one handoff ----
@@ -636,17 +946,19 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       }
 
       // ---- final review: a human presses Submit. We only watch for the confirmation page. ----
-      for (let i = 0; i < maxHandoffs; i++) {
+      // No cap here: each turn takes a tap of the user's, and the wait clocks bound it. A finished form is never failed.
+      for (;;) {
         signal.throwIfAborted();
         if (await confirmationShown(page)) {
           yield { kind: "SUBMITTED" };
           return;
         }
-        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmationShown, ...(aiDetail ? { detail: aiDetail } : {}) };
+        yield {
+          kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: confirmationShown, ...(aiDetail ? { detail: aiDetail } : {}),
+          submit: { ats: "greenhouse", recheck: async (p) => withValues(p, await readFormFields(p, false)) },
+        };
       }
-      throw new Error("Greenhouse application was not submitted after repeated final-review handoffs");
-    },
-  };
+  }
 }
 
 export const greenhouseFiller = createGreenhouseFiller();

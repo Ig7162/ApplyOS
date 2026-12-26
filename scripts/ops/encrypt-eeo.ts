@@ -6,6 +6,7 @@
  */
 import { db } from "@/db";
 import { reencryptAllEeo } from "@/db/eeo-reencrypt";
+import { reencryptSetupAnswers } from "@/db/setup-answers";
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
 
 async function main() {
@@ -27,6 +28,8 @@ async function main() {
   for (const [reason, count] of Object.entries(report.failures)) {
     if (count > 0) console.error(`${count} row(s): ${hints[reason]}`);
   }
-  process.exit(report.failed > 0 ? 2 : 0);
+  const setup = await reencryptSetupAnswers(db, keyring, { dryRun });
+  console.log("setup answers:", JSON.stringify(setup));
+  process.exit(report.failed + setup.failed > 0 ? 2 : 0);
 }
 main();

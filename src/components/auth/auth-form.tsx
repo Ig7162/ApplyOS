@@ -1,60 +1,69 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
-import { useActionState } from "react";
+import { useActionState, useId } from "react";
 import type { AuthFormState } from "@/app/actions-auth";
+import { buttonClass } from "@/components/ui/button";
+import { cardClass } from "@/components/ui/card";
+import { fieldClass } from "@/components/ui/field";
 
 type Action = (prev: AuthFormState, formData: FormData) => Promise<AuthFormState>;
 
-const input =
-  "w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-black outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50";
+interface FieldProps {
+  label: string;
+  name: string;
+  type?: string;
+  autoComplete: string;
+  minLength?: number;
+  error?: string;
+}
+
+function Field({ label, error, ...input }: FieldProps) {
+  const id = useId();
+  const errorId = `${id}-error`;
+  return (
+    <div className="flex flex-col gap-1.5 text-sm">
+      <label htmlFor={id} className="font-medium">{label}</label>
+      <input id={id} required className={fieldClass} aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined} {...input} />
+      {error ? <span id={errorId} role="alert" className="text-danger-ink">{error}</span> : null}
+    </div>
+  );
+}
 
 export function AuthForm({ mode, action, next }: { mode: "login" | "signup"; action: Action; next?: string }) {
   const [state, formAction, pending] = useActionState(action, {});
   const isSignup = mode === "signup";
   return (
-    <form action={formAction} className="flex w-full max-w-sm flex-col gap-4">
-      <h1 className="text-2xl font-semibold">{isSignup ? "Create your account" : "Sign in"}</h1>
-      {next ? <input type="hidden" name="next" value={next} /> : null}
-      {isSignup ? (
-        <label className="flex flex-col gap-1 text-sm">
-          Name
-          <input name="name" autoComplete="name" required className={input} />
-          {state.fieldErrors?.name ? <span role="alert" className="text-red-600">{state.fieldErrors.name[0]}</span> : null}
-        </label>
-      ) : null}
-      <label className="flex flex-col gap-1 text-sm">
-        Email
-        <input name="email" type="email" autoComplete="email" required className={input} />
-        {state.fieldErrors?.email ? <span role="alert" className="text-red-600">Enter a valid email</span> : null}
-      </label>
-      <label className="flex flex-col gap-1 text-sm">
-        Password
-        <input
+    <div className={`${cardClass} flex w-full max-w-sm flex-col gap-6 sm:p-8`}>
+      <div className="flex flex-col items-center gap-3 text-center">
+        <Image src="/icons/mark.svg" alt="ApplyOS" width={56} height={56} unoptimized className="rounded-2xl" />
+        <h1 className="text-2xl font-semibold tracking-tight">{isSignup ? "Create your account" : "Sign in"}</h1>
+        <p className="text-sm text-muted">Your job applications, on autopilot — you stay in control.</p>
+      </div>
+      <form action={formAction} className="flex flex-col gap-4">
+        {next ? <input type="hidden" name="next" value={next} /> : null}
+        {isSignup ? <Field label="Name" name="name" autoComplete="name" error={state.fieldErrors?.name?.[0]} /> : null}
+        <Field label="Email" name="email" type="email" autoComplete="email" error={state.fieldErrors?.email ? "Enter a valid email" : undefined} />
+        <Field
+          label="Password"
           name="password"
           type="password"
           autoComplete={isSignup ? "new-password" : "current-password"}
-          required
           minLength={isSignup ? 12 : undefined}
-          className={input}
+          error={state.fieldErrors?.password?.[0]}
         />
-        {state.fieldErrors?.password ? <span role="alert" className="text-red-600">{state.fieldErrors.password[0]}</span> : null}
-      </label>
-      {state.error ? <p role="alert" className="text-sm text-red-600">{state.error}</p> : null}
-      <button
-        type="submit"
-        disabled={pending}
-        className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-60 dark:bg-zinc-50 dark:text-black"
-      >
-        {pending ? "Please wait…" : isSignup ? "Sign up" : "Sign in"}
-      </button>
-      <p className="text-sm text-zinc-600 dark:text-zinc-400">
-        {isSignup ? (
-          <>Already have an account? <Link href="/login" className="underline">Sign in</Link></>
-        ) : (
-          <>New here? <Link href="/signup" className="underline">Create an account</Link></>
-        )}
+        {state.error ? <p role="alert" className="rounded-[10px] bg-danger px-3 py-2 text-sm text-danger-ink">{state.error}</p> : null}
+        <button type="submit" disabled={pending} className={buttonClass("primary", "w-full")}>
+          {pending ? "Please wait…" : isSignup ? "Sign up" : "Sign in"}
+        </button>
+      </form>
+      <p className="flex flex-wrap items-center justify-center gap-x-1.5 text-sm text-muted">
+        {isSignup ? "Already have an account?" : "New here?"}
+        <Link href={isSignup ? "/login" : "/signup"} className="inline-flex min-h-11 items-center font-medium text-link underline">
+          {isSignup ? "Sign in" : "Create an account"}
+        </Link>
       </p>
-    </form>
+    </div>
   );
 }

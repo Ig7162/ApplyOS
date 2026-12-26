@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { extractMinYears } from "@/domain/job-experience";
+import { extractJobSignals, type JobSignals } from "@/domain/job-signals";
 import { htmlToText } from "@/domain/job-text";
 import { normalizeJobUrl } from "@/domain/job-url";
 import { parseWorkdaySlug } from "@/domain/job-sources";
@@ -21,7 +22,11 @@ export interface NormalizedPosting {
   readonly url: string;
   readonly urlNormalized: string;
   readonly postedAt: Date | null;
+  /** The board's "last updated" time (Greenhouse only). */
+  readonly atsUpdatedAt?: Date | null;
   readonly minYears: number | null;
+  /** Facts read from the posting text for the fit score; null or absent when there was no text. */
+  readonly signals?: JobSignals | null;
 }
 
 export type FetchErrorCode = "NOT_FOUND" | "HTTP_ERROR" | "RATE_LIMITED" | "TOO_LARGE" | "TIMEOUT" | "NETWORK" | "BAD_RESPONSE" | "BAD_SLUG";
@@ -57,7 +62,7 @@ class FetchFailure extends Error {
   }
 }
 
-async function readLimited(res: Response, maxBytes: number): Promise<string> {
+export async function readLimited(res: Response, maxBytes: number): Promise<string> {
   const declared = Number(res.headers.get("content-length") ?? "0");
   if (declared > maxBytes) throw new FetchFailure("TOO_LARGE");
   if (!res.body) return "";
@@ -120,7 +125,7 @@ function cleanUrl(raw: string): { url: string; normalized: string } | null {
 }
 
 function finish(
-  items: ReadonlyArray<{ id: string; title: string; location: string; country: string | null; remote: boolean | null; url: string; postedAt: Date | null; text: string }>,
+  items: ReadonlyArray<{ id: string; title: string; location: string; country: string | null; remote: boolean | null; url: string; postedAt: Date | null; atsUpdatedAt?: Date | null; text: string }>,
 ): NormalizedPosting[] {
   const out: NormalizedPosting[] = [];
   const seen = new Set<string>();
@@ -138,7 +143,9 @@ function finish(
       url: u.url,
       urlNormalized: u.normalized,
       postedAt: i.postedAt,
+      atsUpdatedAt: i.atsUpdatedAt ?? null,
       minYears: i.text ? extractMinYears(i.text) : null,
+      signals: i.text ? extractJobSignals(i.text) : null,
     });
   }
   return out;
@@ -152,6 +159,7 @@ const ghJob = z.object({
   title: z.string(),
   absolute_url: z.string(),
   updated_at: z.string().nullish(),
+  first_published: z.string().nullish(),
   location: z.object({ name: z.string().nullish() }).nullish(),
   content: z.string().nullish(),
 });
@@ -165,7 +173,8 @@ export async function fetchGreenhouse(slug: string, deps: FetcherDeps): Promise<
     const name = j.data.location?.name ?? "";
     return [{
       id: String(j.data.id), title: j.data.title, location: name, country: null,
-      remote: /\bremote\b/i.test(name) ? true : null, url: j.data.absolute_url, postedAt: toDate(j.data.updated_at),
+      remote: /\bremote\b/i.test(name) ? true : null, url: j.data.absolute_url, postedAt: toDate(j.data.first_published) ?? toDate(j.data.updated_at),
+      atsUpdatedAt: toDate(j.data.updated_at),
       text: j.data.content ? htmlToText(j.data.content) : "",
     }];
   });
@@ -230,7 +239,7 @@ const ashbyJob = z.object({
 
 export async function fetchAshby(slug: string, deps: FetcherDeps): Promise<FetchOutcome> {
   const body = z.object({ jobs: z.array(z.unknown()) }).safeParse(
-    await getJson(`https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(slug)}`, deps),
+    await getJson(`https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(slug)}?includeCompensation=true`, deps),
   );
   if (!body.success) throw new FetchFailure("BAD_RESPONSE");
   const items = body.data.jobs.flatMap((raw) => {
@@ -320,6 +329,8 @@ export async function fetchJobSource(ats: JobSourceAts, slug: string, deps: Fetc
       case "LEVER": return await fetchLever(slug, deps);
       case "ASHBY": return await fetchAshby(slug, deps);
       case "WORKDAY": return await fetchWorkday(slug, deps);
+      // A list of many companies, not a company board: read by the simplify-feed processor.
+      case "SIMPLIFY": return { ok: false, code: "BAD_SLUG" };
     }
   } catch (err) {
     if (err instanceof FetchFailure) return { ok: false, code: err.code };

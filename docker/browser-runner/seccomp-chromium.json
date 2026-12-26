@@ -1252,10 +1252,11 @@
         "clone",
         "clone3",
         "unshare",
-        "setns"
+        "setns",
+        "chroot"
       ],
       "action": "SCMP_ACT_ALLOW",
-      "comment": "Chromium's user-namespace sandbox. Everything else is Docker's default profile (moby/profiles seccomp/default.json)."
+      "comment": "Chromium's user-namespace sandbox (it also chroots to /proc/self/fdinfo inside its new user namespace). Everything else is Docker's default profile (moby/profiles seccomp/default.json)."
     }
   ]
 }

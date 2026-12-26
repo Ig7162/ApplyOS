@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { applicationEvents, applications } from "@/db/schema";
 
@@ -10,6 +10,7 @@ export interface LiveSummary {
   role: string;
   failureCode: string | null;
   humanActionReason: string | null;
+  autoReturn: boolean;
   /** The worker's note on the current handoff (e.g. which answers the AI wrote); only while waiting for a human. */
   humanActionDetail: string | null;
 }
@@ -25,6 +26,7 @@ export async function getOwnedLiveSummary(db: Db, userId: string, applicationId:
       role: applications.role,
       failureCode: applications.failureCode,
       humanActionReason: applications.humanActionReason,
+      autoReturn: applications.autoReturn,
     })
     .from(applications)
     .where(and(eq(applications.id, applicationId), eq(applications.userId, userId)))
@@ -35,7 +37,13 @@ export async function getOwnedLiveSummary(db: Db, userId: string, applicationId:
   const [event] = await db
     .select({ message: applicationEvents.message })
     .from(applicationEvents)
-    .where(and(eq(applicationEvents.applicationId, row.id), eq(applicationEvents.toStatus, "AWAITING_HUMAN")))
+    // Not the notes written during a wait (AWAITING_HUMAN -> AWAITING_HUMAN): this is the handoff's own message.
+    .where(and(
+      eq(applicationEvents.applicationId, row.id),
+      eq(applicationEvents.toStatus, "AWAITING_HUMAN"),
+      // Two notes do replace it: the verification inbox saying it found nothing, and "not submitted yet".
+      or(isNull(applicationEvents.fromStatus), ne(applicationEvents.fromStatus, "AWAITING_HUMAN"), sql`${applicationEvents.metadata}->>'mailLookup' is not null`, sql`${applicationEvents.metadata}->>'notSubmitted' is not null`),
+    ))
     .orderBy(desc(applicationEvents.createdAt))
     .limit(1);
   return { ...row, humanActionDetail: event?.message ?? null };

@@ -1,7 +1,7 @@
+import { locationQueries, matchLocations, type Place } from "@/domain/location-suggestions";
 import { abortablePage, ActionError, ActionQueue, runTimed, type ActorConfig } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { controlInfoSchema, inspectControl, probeLocationSuggestions, suggestionsSchema } from "./enumerate";
-import { chooseLocation, locationQuery, type Place } from "./location";
 
 /**
  * The ONLY code that touches a Lever page's controls: fill, selectOption, check, setInputFiles, typing into the location
@@ -82,34 +82,49 @@ export class LeverActor {
   }
 
   /**
-   * Types "City, State" with real key events, clicks the suggestion that starts with it, and requires the hidden
-   * `selectedLocation` to be set afterwards.
+   * Types each of `locationQueries` in turn with real key events until a suggestion starts with "City, State", clicks
+   * it, and requires the hidden `selectedLocation` to be set afterwards. Two different matches are left to the human.
    */
   pickLocation(selector: string, place: Place, hiddenSelector: string): Promise<void> {
-    const query = locationQuery(place);
+    const queries = locationQueries(place);
+    const budget = queries.reduce((ms, q) => ms + this.cfg.optionWaitMs + 4 * SUGGESTION_POLL_MS + TYPE_DELAY_MS * q.length, this.cfg.fieldTimeoutMs);
     return this.timed(async (page) => {
       const input = await this.target(page, selector);
       await input.click();
-      for (const key of CLEAR_KEYS) await input.press(key);
-      await input.pressSequentially(query, { delay: TYPE_DELAY_MS });
-      // Click only a list that stayed the same DOM nodes for two polls in a row: the dropdown re-renders while it loads.
-      const deadline = Date.now() + this.cfg.optionWaitMs;
-      let steady = 0;
-      let texts: string[] = [];
-      for (let polls = 1; ; polls++) {
-        const probe = await this.suggestions(page, selector);
-        steady = probe.same && JSON.stringify(probe.texts) === JSON.stringify(texts) ? steady + 1 : 0;
-        texts = probe.texts;
-        const idx = steady >= 2 ? chooseLocation(texts, place) : null;
-        if (idx !== null) {
-          await (await this.target(page, `[data-applyos-loc="${idx}"]`)).click();
+      let seen: string[] = [];
+      for (const query of queries) {
+        for (const key of CLEAR_KEYS) await input.press(key);
+        await input.pressSequentially(query, { delay: TYPE_DELAY_MS });
+        const { texts, index, ambiguous } = await this.awaitSuggestion(page, selector, place);
+        if (index !== null) {
+          await (await this.target(page, `[data-applyos-loc="${index}"]`)).click();
           if ((await page.locator(hiddenSelector).inputValue()).trim() === "") throw new ActionError("NOT_STUCK");
           return;
         }
-        if (polls >= 3 && Date.now() >= deadline) break;
-        await this.cfg.sleep(SUGGESTION_POLL_MS);
+        if (texts.length > 0) seen = texts;
+        if (ambiguous) break;
       }
-      throw new ActionError("NO_OPTION", { optionsSeen: texts.length, optionsSample: texts.slice(0, 4).map((t) => t.slice(0, 40)) });
-    }, this.cfg.fieldTimeoutMs + this.cfg.optionWaitMs + 4 * SUGGESTION_POLL_MS + TYPE_DELAY_MS * query.length);
+      throw new ActionError("NO_OPTION", { optionsSeen: seen.length, optionsSample: seen.slice(0, 4).map((t) => t.slice(0, 40)) });
+    }, budget);
+  }
+
+  /**
+   * Waits (bounded by optionWaitMs) for a list that stayed the same DOM nodes for two polls in a row (the dropdown
+   * re-renders while it loads) and matches the place.
+   */
+  private async awaitSuggestion(page: PageLike, selector: string, place: Place): Promise<{ texts: string[]; index: number | null; ambiguous: boolean }> {
+    const deadline = Date.now() + this.cfg.optionWaitMs;
+    let steady = 0;
+    let texts: string[] = [];
+    for (let polls = 1; ; polls++) {
+      const probe = await this.suggestions(page, selector);
+      steady = probe.same && JSON.stringify(probe.texts) === JSON.stringify(texts) ? steady + 1 : 0;
+      texts = probe.texts;
+      const hits = steady >= 2 ? matchLocations(texts, place) : [];
+      if (hits.length === 1) return { texts, index: hits[0]?.index ?? null, ambiguous: false };
+      if (hits.length > 1) return { texts, index: null, ambiguous: true };
+      if (polls >= 3 && Date.now() >= deadline) return { texts, index: null, ambiguous: false };
+      await this.cfg.sleep(SUGGESTION_POLL_MS);
+    }
   }
 }

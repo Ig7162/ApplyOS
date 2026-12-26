@@ -1,0 +1,92 @@
+"use client";
+
+import { useActionState } from "react";
+import { saveOnChange, submitKeeping } from "@/components/ui/settings-form";
+import type { JobsFormState } from "@/app/jobs/actions";
+import { addWatchAction, findStartupsNowAction, saveAutoWatchAction, saveFeedSettingsAction } from "@/app/jobs/watchlist/actions";
+import { Button } from "@/components/ui/button";
+import { fieldClass } from "@/components/ui/field";
+import { Switch } from "@/components/ui/switch";
+
+function Status({ state }: { state: JobsFormState }) {
+  return (
+    <>
+      {state.message ? <span role="status" className="text-sm text-muted">{state.message}</span> : null}
+      {state.error ? <span role="alert" className="text-sm text-danger-ink">{state.error}</span> : null}
+    </>
+  );
+}
+
+export function AddWatchForm() {
+  const [state, action, pending] = useActionState<JobsFormState, FormData>(addWatchAction, {});
+  return (
+    <form action={action} className="flex flex-col gap-2">
+      <label className="flex flex-col gap-1 text-sm">
+        Paste any job or board link
+        <input
+          name="link"
+          required
+          maxLength={500}
+          placeholder="https://jobs.ashbyhq.com/… or greenhouse:name"
+          className={fieldClass}
+        />
+        {state.fieldErrors?.link ? <span role="alert" className="text-danger-ink">{state.fieldErrors.link[0]}</span> : null}
+      </label>
+      <Button type="submit" variant="primary" className="self-start" disabled={pending}>{pending ? "Adding…" : "Watch"}</Button>
+      <Status state={state} />
+    </form>
+  );
+}
+
+/** Both switches save as they are flipped; turning auto-queue on asks first. */
+export function FeedSettingsForm({ emailAlerts, autoQueue }: { emailAlerts: boolean; autoQueue: boolean }) {
+  const [state, action, pending] = useActionState<JobsFormState, FormData>(saveFeedSettingsAction, {});
+  return (
+    <form onSubmit={submitKeeping(action)} className="flex flex-col gap-3">
+      <Switch
+        name="emailAlerts"
+        label="Email me new matches"
+        description="At most one email per 30 minutes."
+        defaultChecked={emailAlerts}
+        disabled={pending}
+        onChange={saveOnChange()}
+      />
+      <Switch
+        name="autoQueue"
+        label="Queue the best new matches"
+        description="Uses your daily limit. You review and submit each one, unless automatic submission is on."
+        defaultChecked={autoQueue}
+        disabled={pending}
+        onChange={saveOnChange("Queue the best new matches without asking each time? Each one uses your daily limit, and with automatic submission on it can be sent without you.")}
+      />
+      <Status state={state} />
+    </form>
+  );
+}
+
+export function AutoWatchForm({ on }: { on: boolean }) {
+  const [state, action, pending] = useActionState<JobsFormState, FormData>(saveAutoWatchAction, {});
+  return (
+    <form onSubmit={submitKeeping(action)} className="flex flex-col gap-2">
+      <Switch
+        name="autoWatch"
+        label="Watch matching startups automatically"
+        description="Off: startups with a matching role are only suggested. Companies you removed stay removed."
+        defaultChecked={on}
+        disabled={pending}
+        onChange={saveOnChange()}
+      />
+      <Status state={state} />
+    </form>
+  );
+}
+
+export function FindStartupsForm() {
+  const [state, action, pending] = useActionState<JobsFormState, FormData>(findStartupsNowAction, {});
+  return (
+    <form action={action} className="flex flex-col gap-2">
+      <Button type="submit" className="self-start" disabled={pending}>{pending ? "Asking…" : "Find startups now"}</Button>
+      <Status state={state} />
+    </form>
+  );
+}

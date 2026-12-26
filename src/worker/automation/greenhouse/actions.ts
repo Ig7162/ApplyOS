@@ -1,7 +1,9 @@
 import { z } from "zod";
-import { chooseComboboxOption, searchQueries, type ComboboxMatch } from "@/domain/form-field-mapping";
+import { chooseComboboxOption, searchQueries, type ComboboxMatch, normalizeOptionText } from "@/domain/form-field-mapping";
+import type { DomWindow } from "../generic/dom";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { APPLY_SELECTOR } from "./enumerate";
+import { movedIsDone } from "../steady-read";
 
 /**
  * The ONLY code that touches the page's controls. Everything the Greenhouse adapter is allowed to do is a method here:
@@ -20,8 +22,15 @@ export interface OptionsInfo {
   optionsSample: string[];
 }
 
-/** Two polls (stability) always run, so each wait may overrun optionWaitMs by about one poll interval. */
-const POLL_SLACK_MS = 300;
+const POLL_MS = 150;
+/** A non-empty list is stable once this many consecutive polls show the same texts. These polls always run. */
+const STABLE_POLLS = 3;
+/** Each wait may overrun optionWaitMs by the polls that always run. */
+const POLL_SLACK_MS = STABLE_POLLS * POLL_MS;
+/** A remote search shows a stale "No options" before "Loading...": only one that lasts this long is believed. */
+export const NO_OPTIONS_SETTLE_MS = 900;
+/** How long a settled list that matches nothing is given to be replaced by late results before the next query. */
+const STALE_RECHECK_MS = 450;
 const SAMPLE_MAX_OPTIONS = 4;
 const SAMPLE_MAX_CHARS = 40;
 
@@ -85,6 +94,10 @@ const menuProbeSchema = z.object({
   diag: menuDiagSchema,
   /** The field's own menu is open and shows a "No options" notice (no option elements). */
   noOptions: z.boolean().default(false),
+  /** The field's own menu shows a "Loading..." notice: a search is still running. */
+  loading: z.boolean().default(false),
+  /** A list the server fills after a delay (Oracle Recruiting's cx-select, or any grid). */
+  remote: z.boolean().default(false),
 });
 export type MenuProbe = z.infer<typeof menuProbeSchema>;
 
@@ -104,8 +117,16 @@ export interface ResolveMenuArg {
 export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
   const COMBO = 'input[role="combobox"], [aria-haspopup="listbox"] input, input[aria-autocomplete]';
   const emptyDiag = { expanded: null, hasControls: false, hasActiveDesc: false, inputId: "other", ancestorClasses: [] as string[] };
-  for (const old of Array.from(document.querySelectorAll("[data-applyos-opt]"))) old.removeAttribute("data-applyos-opt");
-  const input = document.querySelector(arg.inputSelector);
+  // Installed by the generic filler only (generic/dom.ts): the same reads, through open shadow roots.
+  const dom = (window as DomWindow).__applyosDom;
+  const find = (sel: string): Element[] => (dom ? dom.all(sel) : Array.from(document.querySelectorAll(sel)));
+  const up = (el: Element): Element | null => (dom ? dom.up(el) : el.parentElement);
+  const closest = (el: Element, sel: string): Element | null => (dom ? dom.closest(el, sel) : el.closest(sel));
+  const inside = (root: Element, sel: string): Element[] => (dom ? dom.all(sel, root) : Array.from(root.querySelectorAll(sel)));
+  const holds = (a: Element, b: Element): boolean => (dom ? dom.contains(a, b) : a.contains(b));
+  const textOf = (n: Node): string => (n.nodeType === 3 ? n.textContent || "" : dom ? dom.nodes(n).map(textOf).join("") : n.textContent || "");
+  for (const old of find("[data-applyos-opt]")) old.removeAttribute("data-applyos-opt");
+  const input = dom ? dom.first(arg.inputSelector) : document.querySelector(arg.inputSelector);
   if (!input) return { texts: [], via: "none", diag: emptyDiag };
 
   const isVisible = (el: Element): boolean => {
@@ -114,20 +135,22 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
     const st = window.getComputedStyle(el);
     return st.display !== "none" && st.visibility !== "hidden";
   };
-  const candidates = Array.from(document.querySelectorAll(arg.optionSelectors.join(", "))).filter(isVisible);
-  const within = (root: Element | null): Element[] => (root ? candidates.filter((c) => c !== root && root.contains(c)) : []);
+  const candidates = find(arg.optionSelectors.join(", ")).filter(isVisible);
+  const within = (root: Element | null): Element[] => (root ? candidates.filter((c) => c !== root && holds(root, c)) : []);
+  const byId = (id: string): Element | null => (dom ? dom.byId(input, id) : document.getElementById(id));
 
-  const controlsId = (input.getAttribute("aria-controls") || input.getAttribute("aria-owns") || "").trim();
+  const owner = closest(input, '[aria-haspopup="listbox"][aria-owns], [aria-haspopup="listbox"][aria-controls]');
+  const controlsId = (input.getAttribute("aria-controls") || input.getAttribute("aria-owns") || owner?.getAttribute("aria-owns") || owner?.getAttribute("aria-controls") || "").trim();
   const activeId = (input.getAttribute("aria-activedescendant") || "").trim();
   const idAttr = input.getAttribute("id") || "";
-  const shell = input.closest(".select-shell");
+  const shell = closest(input, ".select-shell");
 
   const ancestorClasses: string[] = [];
-  let up: Element | null = input.parentElement;
-  for (let i = 0; i < 8 && up; i += 1) {
-    const cls = (up.getAttribute("class") || "").split(/\s+/).filter((t) => t.length > 0).join(" ");
+  let box: Element | null = up(input);
+  for (let i = 0; i < 8 && box; i += 1) {
+    const cls = (box.getAttribute("class") || "").split(/\s+/).filter((t) => t.length > 0).join(" ");
     ancestorClasses.push(cls.slice(0, 60));
-    up = up.parentElement;
+    box = up(box);
   }
   const diag = {
     expanded: input.getAttribute("aria-expanded"),
@@ -140,13 +163,25 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
   let owned: Element[] = [];
   let via = "none";
   if (controlsId !== "") {
-    owned = within(document.getElementById(controlsId));
+    owned = within(byId(controlsId));
+    if (owned.length > 0) via = "controls";
+  }
+  // A grid-shaped list (Oracle): its rows or cells are the options, only inside the list the input names.
+  const controlled = controlsId !== "" ? byId(controlsId) : null;
+  const grid = controlled ? (controlled.matches('[role="grid"]') ? controlled : (inside(controlled, '[role="grid"]')[0] ?? null)) : null;
+  if (owned.length === 0 && controlled) {
+    const rows = inside(controlled, '[role="row"]').flatMap((row) => {
+      const cells = inside(row, '[role="gridcell"]').filter(isVisible);
+      const [only] = cells;
+      return cells.length === 0 ? [] : [cells.length === 1 && only ? only : row];
+    });
+    owned = (rows.length > 0 ? rows : inside(controlled, '[role="gridcell"]')).filter(isVisible);
     if (owned.length > 0) via = "controls";
   }
   if (owned.length === 0 && activeId !== "") {
-    const active = document.getElementById(activeId);
-    const box = active ? active.closest('[role="listbox"], [class*="menu"], [class*="listbox"]') : null;
-    owned = within(box);
+    const active = byId(activeId);
+    const list = active ? closest(active, '[role="listbox"], [class*="menu"], [class*="listbox"]') : null;
+    owned = within(list);
     if (owned.length > 0) via = "activedescendant";
   }
   if (owned.length === 0 && shell) {
@@ -154,51 +189,77 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
     owned = within(shell);
     if (owned.length > 0) via = "ancestor";
   } else if (owned.length === 0) {
-    let anc: Element | null = input.parentElement;
-    for (let i = 0; i < 8 && anc; i += 1) {
-      if (anc.querySelectorAll(COMBO).length > 1) break; // wider than this field: every higher ancestor is too
+    let anc: Element | null = up(input);
+    for (let i = 0; i < (dom ? 16 : 8) && anc; i += 1) {
+      const combos = inside(anc, COMBO).length;
+      if (combos > 1) break; // wider than this field: every higher ancestor is too
       const here = within(anc);
-      if (here.length > 0 && anc.querySelectorAll(COMBO).length === 1) {
+      // A component's box may carry no ARIA at all: then the ancestor must hold no other control.
+      const alone = dom !== undefined && combos === 0 && inside(anc, "input:not([type=hidden]), select, textarea").every((c) => c === input);
+      if (here.length > 0 && (combos === 1 || alone)) {
         owned = here;
         via = "ancestor";
         break;
       }
-      anc = anc.parentElement;
+      anc = up(anc);
     }
   }
   if (owned.length === 0 && idAttr !== "") {
     // react-select derives its option ids and listbox id from the input's id.
     const prefix = "react-select-" + idAttr + "-option-";
     owned = candidates.filter((c) => (c.getAttribute("id") || "").startsWith(prefix));
-    if (owned.length === 0) owned = within(document.getElementById("react-select-" + idAttr + "-listbox"));
+    if (owned.length === 0) owned = within(byId("react-select-" + idAttr + "-listbox"));
     if (owned.length > 0) via = "instance";
   }
 
   const texts: string[] = [];
   owned.forEach((el, i) => {
     el.setAttribute("data-applyos-opt", String(i));
-    texts.push((el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 400));
+    const cells = el.matches('[role="row"]') ? inside(el, '[role="gridcell"]') : [];
+    texts.push((cells.length > 0 ? cells.map(textOf).join(" ") : textOf(el)).replace(/\s+/g, " ").trim().slice(0, 400));
   });
-  const noticeRoot = shell ?? input.parentElement;
-  const noOptions = texts.length === 0 && noticeRoot !== null && Array.from(noticeRoot.querySelectorAll('[class*="menu-notice--no-options"]')).some(isVisible);
-  return { texts, via, diag, noOptions };
+  const noticeRoot = shell ?? up(input);
+  const noOptions = texts.length === 0 && noticeRoot !== null && inside(noticeRoot, '[class*="menu-notice--no-options"]').some(isVisible);
+  const menuRoots = [noticeRoot, controlsId !== "" ? byId(controlsId) : null];
+  const loading = menuRoots.some(
+    (root) =>
+      root !== null &&
+      inside(root, '[class*="menu-notice"]').some(
+        (el) => isVisible(el) && ((el.getAttribute("class") || "").includes("menu-notice--loading") || /^loading/i.test((el.textContent || "").trim())),
+      ),
+  );
+  const remote = grid !== null || input.classList.contains("cx-select-input");
+  return { texts, via, diag, noOptions, loading, remote };
 }
 
 /** After an option click: does this input's field now hold a value? Self-contained (runs in the page). */
 export function fieldShowsValue(arg: { inputSelector: string }): boolean {
   const COMBO = 'input[role="combobox"], [aria-haspopup="listbox"] input, input[aria-autocomplete]';
-  const input = document.querySelector(arg.inputSelector);
+  const dom = (window as DomWindow).__applyosDom;
+  const up0 = (el: Element): Element | null => (dom ? dom.up(el) : el.parentElement);
+  const inside = (root: Element, sel: string): number => (dom ? dom.all(sel, root).length : root.querySelectorAll(sel).length);
+  const input = dom ? dom.first(arg.inputSelector) : document.querySelector(arg.inputSelector);
   if (!input) return false;
   if (input.getAttribute("aria-expanded") === "false") return true;
   if (input instanceof HTMLInputElement && input.value.trim() !== "") return true;
-  let up: Element | null = input.parentElement;
+  let up: Element | null = up0(input);
   for (let i = 0; i < 8 && up; i += 1) {
-    if (up.querySelectorAll(COMBO).length > 1) return false;
-    if (up.querySelector('[class*="single-value"], [class*="singleValue"]')) return true;
-    up = up.parentElement;
+    if (inside(up, COMBO) > 1) return false;
+    if (inside(up, '[class*="single-value"], [class*="singleValue"]') > 0) return true;
+    up = up0(up);
   }
   return false;
 }
+
+/** Takes focus off a combobox so its open menu closes and stops covering the next field. Self-contained; no key, no click. */
+export function blurCombobox(): void {
+  const dom = (window as DomWindow).__applyosDom;
+  const el = dom ? dom.active() : document.activeElement;
+  // A drawn dropdown that is not an input (react-widgets) closes its list the same way.
+  if (el instanceof HTMLElement && (el.getAttribute("role") === "combobox" || (el instanceof HTMLInputElement && el.hasAttribute("aria-autocomplete")))) el.blur();
+}
+
+const sameTexts = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((t, i) => t === b[i]);
 
 /** The step a running action is in, so a timeout can name it. */
 interface Progress {
@@ -338,6 +399,14 @@ export interface ActorConfig {
   onStuck?: () => void;
 }
 
+export interface ComboboxExtra {
+  alt?: string[];
+  match?: ComboboxMatch;
+  keepSelected?: boolean;
+  /** Told which candidate matched, and the option's own text. */
+  picked?: (target: string, option: string) => void;
+}
+
 export class GuardedActor {
   private readonly queue: ActionQueue;
 
@@ -366,10 +435,25 @@ export class GuardedActor {
   fillText(selector: string, value: string, kind: "text" | "textarea" | "email" | "tel" | "url"): Promise<void> {
     return this.timed(async (page) => {
       const l = this.loc(page, selector);
-      await l.fill(value);
+      // A widget that starts the box with the North American dial code keeps it in front of a ten-digit number.
+      const before = kind === "tel" ? (await l.inputValue()).trim() : "";
+      const prefix = /^\+1$/.test(before) && !value.trim().startsWith("+") && value.replace(/\D/g, "").length === 10 ? before : "";
+      await l.fill(prefix ? `${prefix} ${value}` : value);
       const got = await l.inputValue();
+      if (kind === "tel") {
+        const digits = (v: string) => v.replace(/\D/g, "");
+        const all = digits(value);
+        const national = /^\s*\+?1\D/.test(value) || (all.length === 11 && all.startsWith("1")) ? all.slice(1) : all;
+        const holds = (v: string) => digits(v) !== "" && digits(v).endsWith(national);
+        if (holds(got)) return;
+        // A masked or country-picking input rejected the written form: type the national digits, once.
+        await l.fill(prefix ? `${prefix} ` : "");
+        await l.pressSequentially(national, { delay: 25 });
+        if (!holds(await l.inputValue())) throw new ActionError("NOT_STUCK");
+        return;
+      }
       const stuck =
-        kind === "tel" ? got.trim() !== "" : kind === "email" ? got.trim().toLowerCase() === value.trim().toLowerCase() : got.trim() === value.trim();
+        kind === "email" ? got.trim().toLowerCase() === value.trim().toLowerCase() : got.trim() === value.trim();
       if (!stuck) throw new ActionError("NOT_STUCK");
     });
   }
@@ -429,7 +513,7 @@ export class GuardedActor {
    * real key events. fill() would not open the menu. A menu that is open but still loading gets a second wait; one that
    * is still closed with no options is clicked once more (react-select opens on click) and re-polled.
    */
-  private async typeQuery(page: PageLike, input: LocatorLike, selector: string, query: string, keepSelected = false, at?: Progress): Promise<{ probe: MenuProbe; stable: boolean }> {
+  protected async typeQuery(page: PageLike, input: LocatorLike, selector: string, query: string, keepSelected = false, at?: Progress): Promise<{ probe: MenuProbe; stable: boolean }> {
     mark(at, "open");
     await input.click();
     await this.clearSearch(input, keepSelected);
@@ -438,13 +522,13 @@ export class GuardedActor {
     return this.settledMenu(page, input, selector, at);
   }
 
-  private async settledMenu(page: PageLike, input: LocatorLike, selector: string, at?: Progress): Promise<{ probe: MenuProbe; stable: boolean }> {
+  protected async settledMenu(page: PageLike, input: LocatorLike, selector: string, at?: Progress): Promise<{ probe: MenuProbe; stable: boolean }> {
     mark(at, "poll");
     const first = await this.stableMenu(page, selector);
     if (first.stable) return first;
     // Clicking an open menu would close it: only wait longer.
-    if (first.probe.diag.expanded === "true") return this.stableMenu(page, selector);
-    if (first.probe.texts.length > 0 || first.probe.noOptions) return first;
+    if (first.probe.diag.expanded === "true" || first.probe.remote) return this.stableMenu(page, selector);
+    if (first.probe.texts.length > 0 || first.probe.noOptions || first.probe.loading) return first;
     mark(at, "open");
     await input.click();
     mark(at, "poll");
@@ -453,7 +537,7 @@ export class GuardedActor {
 
   /** Time allowed for a combobox action that may type `queries` searches, each with two full menu waits. */
   private comboboxBudget(queries: number): number {
-    return this.cfg.fieldTimeoutMs + (2 * (this.cfg.optionWaitMs + POLL_SLACK_MS) + TYPE_DELAY_MS * 40) * queries;
+    return this.cfg.fieldTimeoutMs + (2 * (this.cfg.optionWaitMs + POLL_SLACK_MS) + NO_OPTIONS_SETTLE_MS + TYPE_DELAY_MS * 40) * queries;
   }
 
   /** Probes this input's own menu once (never page-global options) and tags its options for clicking. */
@@ -465,26 +549,38 @@ export class GuardedActor {
   }
 
   /**
-   * Polls (every 150 ms, bounded by optionWaitMs) until two consecutive polls return the same non-empty texts, so a menu
-   * that is still loading or changing is never acted on. At least two polls always run. `stable` is false on timeout.
+   * Polls (every POLL_MS, bounded by optionWaitMs) until the menu is stable, so one that is still loading or changing is
+   * never acted on: the same non-empty texts on STABLE_POLLS consecutive polls, or "No options" seen without a break for
+   * NO_OPTIONS_SETTLE_MS. A loading menu is never stable. At least STABLE_POLLS polls always run. `stable` is false on
+   * timeout.
    */
-  private async stableMenu(page: PageLike, selector: string): Promise<{ probe: MenuProbe; stable: boolean }> {
-    const deadline = Date.now() + this.cfg.optionWaitMs;
-    let prev: string[] | null = null;
-    let prevNoOptions = false;
+  protected async stableMenu(page: PageLike, selector: string): Promise<{ probe: MenuProbe; stable: boolean }> {
+    let deadline = Date.now() + this.cfg.optionWaitMs;
+    let extended = false;
+    let prev: string[] = [];
+    let repeats = 0;
+    let noOptionsSince: number | null = null;
     for (let polls = 1; ; polls += 1) {
       const probe = await this.probe(page, selector);
-      const same = prev !== null && prev.length === probe.texts.length && prev.every((t, i) => t === probe.texts[i]);
-      if (probe.texts.length > 0 && same) return { probe, stable: true };
-      if (probe.texts.length === 0 && probe.noOptions && prev !== null && prev.length === 0 && prevNoOptions) return { probe, stable: true };
-      prevNoOptions = probe.noOptions;
-      if (polls >= 2 && Date.now() >= deadline) return { probe, stable: false };
+      // A server-filled list gets half as long again.
+      if (probe.remote && !extended) {
+        extended = true;
+        deadline += this.cfg.optionWaitMs / 2;
+      }
+      const listed = !probe.loading && probe.texts.length > 0;
+      repeats = !listed ? 0 : repeats > 0 && sameTexts(prev, probe.texts) ? repeats + 1 : 1;
+      if (repeats >= STABLE_POLLS) return { probe, stable: true };
       prev = probe.texts;
-      await this.cfg.sleep(150);
+      if (!probe.loading && probe.texts.length === 0 && probe.noOptions) {
+        noOptionsSince ??= Date.now();
+        if (Date.now() - noOptionsSince >= NO_OPTIONS_SETTLE_MS) return { probe, stable: true };
+      } else noOptionsSince = null;
+      if (polls >= STABLE_POLLS && Date.now() >= deadline) return { probe, stable: false };
+      await this.cfg.sleep(POLL_MS);
     }
   }
 
-  private noOption(probe: MenuProbe): ActionError {
+  protected noOption(probe: MenuProbe): ActionError {
     return new ActionError("NO_OPTION", {
       optionsSeen: probe.texts.length,
       optionsSample: probe.texts.slice(0, SAMPLE_MAX_OPTIONS).map((t) => t.slice(0, SAMPLE_MAX_CHARS)),
@@ -494,55 +590,83 @@ export class GuardedActor {
   }
 
   /** Clicks the option tagged by the last probe, then checks the field shows a value. */
-  private async clickOption(page: PageLike, selector: string, idx: number): Promise<void> {
+  protected async clickOption(page: PageLike, selector: string, idx: number): Promise<void> {
     await page.locator(`[data-applyos-opt="${idx}"]`).click();
-    if (!(await page.evaluate(fieldShowsValue, { inputSelector: selector }))) throw new ActionError("NOT_STUCK");
+    // Some lists write the choice back a moment after the click.
+    for (let waited = 0; !(await page.evaluate(fieldShowsValue, { inputSelector: selector })); waited += POLL_MS) {
+      if (waited >= Math.min(this.cfg.optionWaitMs, 1500)) throw new ActionError("NOT_STUCK");
+      await this.cfg.sleep(POLL_MS);
+    }
   }
 
   /**
    * Types into a react-select input, then clicks the one matching role=option. react-select filters by a substring that
    * must really occur in the label, so `searchQueries` yields wanted, `extra.alt`, then shorter fallbacks; each is typed
    * in turn and the menu's options are scored against `wanted` (then the alternates), never against the query. A
-   * visible "No options" menu moves on at once.
+   * "No options" menu that has settled moves on; a settled list that matches nothing is read once more first.
    */
-  pickComboboxOption(selector: string, wanted: string, hints: string[], extra: { alt?: string[]; match?: ComboboxMatch; keepSelected?: boolean } = {}): Promise<void> {
+  pickComboboxOption(selector: string, wanted: string, hints: string[], extra: ComboboxExtra = {}): Promise<void> {
     const targets = [wanted, ...(extra.alt ?? [])];
     const queries = searchQueries(wanted, extra.alt ?? []);
     const at: Progress = { step: "open" };
+    const matchIn = (texts: string[]): number | null => {
+      // Identical suggestions (a location listed twice) are one choice: the first of them.
+      const norm = texts.map(normalizeOptionText);
+      const firsts = texts.flatMap((_, i) => (norm.indexOf(norm[i] ?? "") === i ? [i] : []));
+      const distinct = firsts.map((i) => texts[i] ?? "");
+      for (const target of targets) {
+        const found = chooseComboboxOption(distinct, target, hints, extra.match ?? "exact");
+        const idx = found === null ? undefined : firsts[found];
+        if (idx !== undefined && !SUBMIT_LIKE.test(texts[idx] ?? "")) {
+          extra.picked?.(target, texts[idx] ?? "");
+          return idx;
+        }
+      }
+      return null;
+    };
     return this.timed(async (page) => {
       const input = this.loc(page, selector);
+      await page.evaluate(blurCombobox, undefined);
       let last: MenuProbe | null = null;
       for (const query of queries) {
         const { probe, stable } = await this.typeQuery(page, input, selector, query, extra.keepSelected, at);
         last = probe;
         if (!stable || probe.texts.length === 0) continue;
-        for (const target of targets) {
-          const idx = chooseComboboxOption(probe.texts, target, hints, extra.match ?? "exact");
-          if (idx !== null && !SUBMIT_LIKE.test(probe.texts[idx] ?? "")) {
-            mark(at, "click");
-            await this.clickOption(page, selector, idx);
-            return;
-          }
+        let idx = matchIn(probe.texts);
+        if (idx === null) {
+          // The list may still be the previous search's: look once more before giving up on this query.
+          await this.cfg.sleep(STALE_RECHECK_MS);
+          const again = await this.probe(page, selector);
+          last = again;
+          if (!again.loading && !sameTexts(probe.texts, again.texts)) idx = matchIn(again.texts);
+        }
+        if (idx !== null) {
+          mark(at, "click");
+          await this.clickOption(page, selector, idx);
+          return;
         }
       }
       await this.clearSearch(input, extra.keepSelected); // leave the search box empty so nothing half-typed remains
+      await page.evaluate(blurCombobox, undefined); // and its list closed, so it covers nothing below
       throw this.noOption(last ?? (await this.probe(page, selector)));
-    }, this.comboboxBudget(queries.length), at);
+    }, this.comboboxBudget(queries.length) + STALE_RECHECK_MS * queries.length, at);
   }
 
   /**
    * Picks by the caller's rule over the menu's own texts (ranges, names a typed filter would hide): first from the list
    * as it opens, then after typing `value` for menus that only list on a search.
    */
-  pickComboboxBy(selector: string, value: string, choose: (texts: string[]) => number | null, keepSelected = false): Promise<void> {
+  pickComboboxBy(selector: string, value: string, choose: (texts: string[]) => number | null, keepSelected = false, search = true): Promise<void> {
     const at: Progress = { step: "open" };
     return this.timed(async (page) => {
       const input = this.loc(page, selector);
+      await page.evaluate(blurCombobox, undefined);
       await input.click();
       await this.clearSearch(input, keepSelected);
       let { probe, stable } = await this.settledMenu(page, input, selector, at);
       let idx = stable ? choose(probe.texts) : null;
-      if (idx === null) {
+      // A ranked rule needs the whole list: a filtered one would change which option is "second".
+      if (idx === null && search) {
         ({ probe, stable } = await this.typeQuery(page, input, selector, value, keepSelected, at));
         idx = stable ? choose(probe.texts) : null;
       }
@@ -555,18 +679,35 @@ export class GuardedActor {
     }, this.comboboxBudget(2), at);
   }
 
-  /** Opens a react-select and reads its own menu without choosing anything. Empty when it only lists after typing. */
+  /**
+   * Opens a react-select, reads its own menu without choosing anything, and closes it again. Empty when it only lists
+   * after typing. A timeout is retried once (the abandoned attempt has settled by then).
+   */
   async listComboboxOptions(selector: string): Promise<string[]> {
-    let texts: string[] = [];
+    try {
+      return await this.listOnce(selector);
+    } catch (e) {
+      if (!(e instanceof ActionError) || e.code !== "TIMEOUT") throw e;
+      try {
+        return await this.listOnce(selector);
+      } catch (again) {
+        // A stuck actor refuses the retry: the timeout is what happened to this field.
+        throw again instanceof ActionError && again.code === "ACTOR_STUCK" ? e : again;
+      }
+    }
+  }
+
+  private listOnce(selector: string): Promise<string[]> {
     const at: Progress = { step: "open" };
-    await this.timed(async (page) => {
+    return this.timed(async (page) => {
       const input = this.loc(page, selector);
+      await page.evaluate(blurCombobox, undefined);
       await input.click();
       await this.clearSearch(input);
       const { probe, stable } = await this.settledMenu(page, input, selector, at);
-      texts = stable ? probe.texts : [];
+      await page.evaluate(blurCombobox, undefined);
+      return stable ? probe.texts : [];
     }, this.comboboxBudget(1), at);
-    return texts;
   }
 
   /**
@@ -577,18 +718,77 @@ export class GuardedActor {
   fillTextWithSuggestion(selector: string, value: string, suggest: string[]): Promise<void> {
     return this.timed(async (page) => {
       const input = this.loc(page, selector);
+      await page.evaluate(blurCombobox, undefined);
       const { probe, stable } = await this.typeQuery(page, input, selector, value);
       const words = suggest.map((w) => w.toLowerCase()).filter(Boolean);
       const idx = probe.texts.findIndex((t) => words.every((w) => t.toLowerCase().includes(w)) && !SUBMIT_LIKE.test(t));
       if (!stable || words.length === 0 || idx < 0) throw this.noOption(probe);
       await this.clickOption(page, selector, idx);
-    }, this.cfg.fieldTimeoutMs + 2 * (this.cfg.optionWaitMs + POLL_SLACK_MS) + TYPE_DELAY_MS * value.length);
+    }, this.cfg.fieldTimeoutMs + 2 * (this.cfg.optionWaitMs + POLL_SLACK_MS) + NO_OPTIONS_SETTLE_MS + TYPE_DELAY_MS * value.length);
   }
 
   /** Clicks the page's own "Apply" control, which tagApplyControl() only tags when its text is exactly Apply / Apply Now / Apply for this job. */
   clickApply(): Promise<void> {
     return this.timed(async (page) => {
-      await page.locator(APPLY_SELECTOR).click();
+      await page.locator(APPLY_SELECTOR).click().catch(movedIsDone);
     });
   }
+}
+
+const RESUME_GROUP = '[role="group"][aria-labelledby="upload-label-resume"]';
+/** The `.file-upload` group selector enumeration reports for the resume field. */
+export const RESUME_FILE_GROUP = '.file-upload[aria-labelledby="upload-label-resume"]';
+export const RESUME_REMOVE_SELECTOR = `${RESUME_GROUP} button[type="button"][aria-label="Remove file"]`;
+export const RESUME_INPUT_SELECTOR = `${RESUME_GROUP} input[type="file"]`;
+
+/**
+ * ONE extra click, which exists by the user's explicit approval for resume swaps: Greenhouse's "Remove file" on the
+ * resume group, so a tailored resume the user approved can replace the uploaded one. Deliberately not part of
+ * GuardedActor, so normal filling cannot call it: construct it only in resume-swap.ts.
+ */
+export class ResumeSwapActor {
+  private readonly queue: ActionQueue;
+
+  constructor(
+    private readonly page: PageLike,
+    private readonly cfg: ActorConfig,
+  ) {
+    this.queue = new ActionQueue(cfg.stuckGraceMs, cfg.onStuck);
+  }
+
+  /** Removes the uploaded resume and waits for the group's file input to come back. */
+  removeUploadedResume(): Promise<void> {
+    return this.queue.run(async (signal) => {
+      const page = abortablePage(this.page, signal);
+      const button = page.locator(RESUME_REMOVE_SELECTOR);
+      if ((await button.count()) !== 1) throw new ActionError("REFUSED");
+      const texts = [...(await button.allTextContents()), (await button.getAttribute("aria-label")) ?? ""];
+      if ((await button.getAttribute("type")) !== "button" || texts.some((t) => SUBMIT_LIKE.test(t))) throw new ActionError("REFUSED");
+      await button.click();
+      const deadline = Date.now() + this.cfg.optionWaitMs;
+      for (let polls = 1; (await page.locator(RESUME_INPUT_SELECTOR).count()) === 0; polls += 1) {
+        if (polls >= STABLE_POLLS && Date.now() >= deadline) throw new ActionError("NOT_STUCK");
+        await this.cfg.sleep(POLL_MS);
+      }
+    }, this.cfg.fieldTimeoutMs + this.cfg.optionWaitMs + POLL_SLACK_MS);
+  }
+}
+
+/** The one Submit press of a form. Finding it is in submit-actors.ts. */
+export interface SubmitControl {
+  /** Single use: a second call is refused. */
+  press(): Promise<void>;
+}
+
+const SUBMIT_CLICK_TIMEOUT_MS = 15_000;
+
+export function singleUse(press: () => Promise<void>): SubmitControl {
+  let used = false;
+  return {
+    press: async () => {
+      if (used) throw new ActionError("REFUSED");
+      used = true;
+      await runTimed(press, SUBMIT_CLICK_TIMEOUT_MS);
+    },
+  };
 }

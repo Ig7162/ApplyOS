@@ -1,4 +1,7 @@
-import type { ApplicationPreferences, CommonAnswers, ResumeData } from "@/db/types";
+import type { ApplicationPreferences, CommonAnswers, EmployerDetails, PermissionGrants, ResumeData, SetupFacts, SetupPrivate } from "@/db/types";
+import { employerKey } from "./employer-details";
+import type { EducationLevel } from "./posting-requirements";
+import type { JobOrigin } from "./referral-source";
 import { normalizeGpa } from "./saved-choice";
 
 /**
@@ -16,6 +19,14 @@ export interface CandidateAnswers {
   region?: string;
   country?: string;
   postalCode?: string;
+  /** Street address and county, saved on /setup (sealed). Rules only: never in the AI context, a log or a report value. */
+  addressLine1?: string;
+  addressLine2?: string;
+  county?: string;
+  /** The company applied to; set by the worker. What "us" and "here" mean in "have you worked with us before?". */
+  employerName?: string;
+  /** Set when the posting or the page says the job is outside the United States. */
+  jobOutsideUS?: boolean;
   linkedinUrl?: string;
   githubUrl?: string;
   portfolioUrl?: string;
@@ -51,6 +62,13 @@ export interface CandidateAnswers {
   /** Spoken languages, most preferred first; absent when none are saved. */
   languages?: string[];
   willingToRelocate?: boolean;
+  /** Saved offer / recruiting-process deadline. */
+  offerDeadline?: NonNullable<CommonAnswers["offerDeadline"]>;
+  /** Preferred offices, best first. */
+  locationPreferences?: string[];
+  openToAnyLocation?: boolean;
+  /** Engineering interests, best first. */
+  engineeringInterests?: string[];
   /** Saved willingness to work in the office. */
   inOfficeOk?: NonNullable<CommonAnswers["inOfficeOk"]>;
   /** Saved compliance attestations (see commonAnswersSchema). */
@@ -63,10 +81,43 @@ export interface CandidateAnswers {
   autoAcknowledge?: boolean;
   autoAcceptArbitration?: boolean;
   autoESign?: boolean;
+  /** The /setup `demographics` permission. */
+  autoDemographicConsent?: boolean;
+  /** The /setup `privacyGate` permission. */
+  autoPrivacyGate?: boolean;
   eSignatureName?: string;
   /** ISO date (YYYY-MM-DD). */
   earliestStartDate?: string;
   salaryMin?: number;
+  // One-time saved screening answers (saved-screening.ts). Rules only: never in the AI context or a log.
+  usCitizen?: boolean;
+  citizenshipCountries?: string[];
+  residencyAfterCitizenship?: boolean;
+  heldH1B?: boolean;
+  nonCompete?: boolean;
+  futureOpportunities?: boolean;
+  /** The user applies only through ApplyOS, so its own history answers "have you applied before?". */
+  noOutsideApplications?: boolean;
+  /** companyKey()s of the user's OTHER applications; set by the worker when noOutsideApplications is on. */
+  appliedCompanyKeys?: ReadonlySet<string>;
+  /** Where ApplyOS found this job; set by the worker. Only used when no referral source is saved. */
+  jobOrigin?: JobOrigin;
+  /** Facts from /setup (setup-questions.ts). Absent = none saved. */
+  setup?: SetupFacts;
+  /** Private screening answer: rules only, never in the AI context, a log or a report value. */
+  clearanceLevel?: NonNullable<SetupPrivate["clearanceLevel"]>;
+  /** Certification names from the resume and /setup. */
+  certificationNames?: string[];
+  noticePeriodDays?: number;
+  remotePreference?: NonNullable<ApplicationPreferences["remotePreference"]>;
+  /** Set only when /setup/permissions split the certification from the other notices; else autoAcknowledge covers it. */
+  autoCertify?: boolean;
+  /** Normalized labels the user unlinked ("this isn't the same question"): no rule answers them. */
+  unlinked?: ReadonlySet<string>;
+  /** Every saved job and school, most recent first, for forms that ask for each (Workday). Absent when none. */
+  history?: { work: Array<ResumeData["work"][number] & { details?: EmployerDetails }>; education: ResumeData["education"] };
+  /** The education level the captured posting requires; set by the worker. */
+  requiredEducation?: EducationLevel;
 }
 
 const clean = (v: string | undefined | null): string | undefined => {
@@ -109,8 +160,22 @@ export function parseUsWorkAuthorization(text: string | undefined): boolean | un
   return undefined;
 }
 
+/** Adds what /setup saved about this employer; details of a job that is gone match nothing. */
+function withDetails(job: ResumeData["work"][number], saved: SetupFacts["employers"] | undefined) {
+  const details = saved?.find((e) => e.key === employerKey(job));
+  return details ? { ...job, details } : job;
+}
+
+/** What /setup saved (db/setup-answers.ts). */
+export interface SetupInput {
+  facts: SetupFacts;
+  private: SetupPrivate;
+  grants: PermissionGrants;
+  unlinked?: ReadonlySet<string>;
+}
+
 /** `common` (saved common application answers) is optional; a null/missing value never overrides anything. */
-export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPreferences, common?: CommonAnswers): CandidateAnswers {
+export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPreferences, common?: CommonAnswers, setup?: SetupInput): CandidateAnswers {
   const { basics } = resume;
   const parts = basics.fullName.trim().split(/\s+/).filter(Boolean);
   const firstName = parts.length > 0 ? parts[0] : undefined;
@@ -127,7 +192,24 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     return /^https?:\/\//i.test(l.url) && h !== null && !SOCIAL_HOSTS.some((x) => h === x || h.endsWith(`.${x}`));
   })?.url;
 
+  const certificationNames = [...new Set([...resume.certifications.map((c) => c.name.trim()), ...(setup?.facts.certifications ?? [])].filter(Boolean))];
+  // A link saved on /setup only fills what the resume lacks.
+  const links = setup?.facts;
+  const acknowledge = setup?.grants.terms?.on ?? common?.autoAcknowledge;
+
   return {
+    ...(setup ? { setup: setup.facts } : {}),
+    clearanceLevel: setup?.private.clearanceLevel ?? undefined,
+    addressLine1: clean(setup?.private.addressLine1),
+    addressLine2: clean(setup?.private.addressLine2),
+    county: clean(setup?.private.county),
+    certificationNames: certificationNames.length > 0 ? certificationNames : undefined,
+    noticePeriodDays: prefs.noticePeriodDays,
+    remotePreference: prefs.remotePreference,
+    ...(setup?.grants.accuracy ? { autoCertify: setup.grants.accuracy.on } : {}),
+    ...(setup?.grants.demographics?.on ? { autoDemographicConsent: true } : {}),
+    ...(setup?.grants.privacyGate?.on ? { autoPrivacyGate: true } : {}),
+    ...(setup?.unlinked && setup.unlinked.size > 0 ? { unlinked: setup.unlinked } : {}),
     firstName: clean(firstName),
     lastName: clean(lastName),
     fullName: basics.fullName.trim(),
@@ -137,9 +219,9 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     region: clean(basics.location.region),
     country: clean(basics.location.country),
     postalCode: clean(basics.location.postalCode),
-    linkedinUrl: findLink(basics.links, ["linkedin.com"], /linkedin/i),
-    githubUrl: findLink(basics.links, ["github.com"], /github/i),
-    portfolioUrl: findLink(basics.links, [], /portfolio/i) ?? otherSite,
+    linkedinUrl: findLink(basics.links, ["linkedin.com"], /linkedin/i) ?? links?.linkedinUrl ?? undefined,
+    githubUrl: findLink(basics.links, ["github.com"], /github/i) ?? links?.githubUrl ?? undefined,
+    portfolioUrl: findLink(basics.links, [], /portfolio/i) ?? otherSite ?? links?.portfolioUrl ?? undefined,
     websiteUrl: findLink(basics.links, [], /website|personal|site|blog/i) ?? otherSite,
     currentCompany: clean(job?.company),
     currentTitle: clean(job?.title),
@@ -160,17 +242,29 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     previouslyEmployedAtEmployer: common?.previouslyEmployedAtEmployer ?? undefined,
     languages: common && common.languages.length > 0 ? common.languages : undefined,
     willingToRelocate: prefs.willingToRelocate,
+    offerDeadline: common?.offerDeadline ?? undefined,
+    locationPreferences: common && common.locationPreferences.length > 0 ? common.locationPreferences : undefined,
+    openToAnyLocation: common?.openToAnyLocation || undefined,
+    engineeringInterests: common && common.engineeringInterests.length > 0 ? common.engineeringInterests : undefined,
     inOfficeOk: common?.inOfficeOk ?? undefined,
     governmentOfficial: common?.governmentOfficial ?? undefined,
     relativeOfGovernmentOfficial: common?.relativeOfGovernmentOfficial ?? undefined,
     conflictOfInterest: common?.conflictOfInterest ?? undefined,
     referredBySeniorLeader: common?.referredBySeniorLeader ?? undefined,
     aiToolsUsage: common?.aiToolsUsage ?? undefined,
-    autoAcknowledge: common?.autoAcknowledge || undefined,
+    autoAcknowledge: acknowledge || undefined,
     autoAcceptArbitration: common?.autoAcceptArbitration || undefined,
     autoESign: common?.autoESign || undefined,
     eSignatureName: clean(common?.eSignatureName),
     earliestStartDate: prefs.earliestStartDate,
     salaryMin: prefs.salaryExpectation?.min,
+    usCitizen: common?.usCitizen ?? undefined,
+    citizenshipCountries: common && common.citizenshipCountries.length > 0 ? common.citizenshipCountries : undefined,
+    residencyAfterCitizenship: common?.residencyAfterCitizenship ?? undefined,
+    heldH1B: common?.heldH1B ?? undefined,
+    nonCompete: common?.nonCompete ?? undefined,
+    futureOpportunities: common?.futureOpportunities ?? undefined,
+    noOutsideApplications: common?.noOutsideApplications || undefined,
+    ...(jobs.length > 0 || schools.length > 0 ? { history: { work: jobs.map((j) => withDetails(j, setup?.facts.employers)), education: schools } } : {}),
   };
 }

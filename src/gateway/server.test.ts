@@ -142,7 +142,8 @@ describe("gateway", () => {
   });
 
   it("CONTROL: forwards input only while AWAITING_HUMAN, and drops it again after the run resumes", async () => {
-    await start();
+    const inputs: string[] = [];
+    await start({ onControlInput: (id) => inputs.push(id) });
     const app = await liveApp(true);
     const { token } = await issueLiveViewToken(db, app.id, "CONTROL");
     const { ws } = await connect(app.id, token);
@@ -150,6 +151,7 @@ describe("gateway", () => {
     ws!.send(pointer);
     await sleep(200);
     expect(Buffer.concat(received).includes(pointer)).toBe(true);
+    expect(inputs).toEqual([app.id]);
 
     received.length = 0;
     emit({ id: app.id, status: "RUNNING", attempt: 0 }); // worker resumed: human must stop driving

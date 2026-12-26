@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
+import type { FillReportEntry } from "@/domain/fill-report";
+import { mapField } from "@/domain/form-field-mapping";
 import { z } from "zod";
-import { GuardedActor, MENU_OPTION_SELECTORS, resolveOwnMenu } from "./greenhouse/actions";
+import { GuardedActor, MENU_OPTION_SELECTORS, RESUME_FILE_GROUP, RESUME_REMOVE_SELECTOR, ResumeSwapActor, resolveOwnMenu } from "./greenhouse/actions";
 import { createFakeGreenhousePage, HIDDEN_COUNTRY_OPTIONS, isOptionClickSelector, type FakeFieldSpec } from "./fake-greenhouse-page";
 import { confirmationShown, createGreenhouseFiller, isGreenhouseUrl } from "./greenhouse-filler";
 import type { FileUpload, FillerContext, LocatorLike, StepResult } from "./types";
@@ -139,11 +141,21 @@ describe("happy path", () => {
     expect(fake.actions.length).toBe(before);
   });
 
-  it("re-prompts the final review if the human resumes before submitting, but not forever", async () => {
-    const { ctx } = setup();
-    const outcome = await drive(createGreenhouseFiller({ ...fast, maxHandoffs: 3 }).run(ctx)).then(() => null, (e: unknown) => e);
-    expect(outcome).toBeInstanceOf(Error);
-    expect((outcome as Error).message).toMatch(/not submitted/);
+  it("asks for the final review again however often the human resumes before submitting", async () => {
+    const { ctx, fake } = setup();
+    const gen = createGreenhouseFiller({ ...fast, maxHandoffs: 3 }).run(ctx);
+    let reviews = 0;
+    let filled = 0;
+    while (reviews < 11) {
+      const next = await gen.next();
+      if (next.done) break;
+      if (next.value.kind === "NEEDS_HUMAN" && next.value.reason === "FINAL_REVIEW") {
+        reviews += 1;
+        if (reviews === 1) filled = fake.actions.length;
+      }
+    }
+    expect(reviews).toBe(11);
+    expect(fake.actions.length).toBe(filled);
   });
 });
 
@@ -613,7 +625,7 @@ describe("option lookup is scoped to the combobox being filled", () => {
   const clicked = (fake: { actions: { type: string; detail?: string }[] }) => fake.actions.filter((a) => a.type === "click").map((a) => a.detail ?? "");
 
   it("Discipline picks from its own menu while the Degree menu is still visible", async () => {
-    const { fake, ctx } = setup([degree, disc], { answers: eduAnswers });
+    const { fake, ctx } = setup([{ ...degree, ignoresBlur: true }, disc], { answers: eduAnswers });
     await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
     expect(clicked(fake)).toEqual(["Bachelor's Degree", "Computer Science"]);
     expect(await fake.page.locator('[role="option"]').allTextContents()).toContain("Associate's Degree"); // the stale menu was really on screen
@@ -699,6 +711,42 @@ describe("option lookup is scoped to the combobox being filled", () => {
     expect(fake.actions.filter((a) => a.type === "click")).toEqual([{ type: "click", selector: '[data-applyos-opt="1"]', detail: "Bachelor's Degree" }]);
   });
 
+  /** Date.now() and the actor's sleep share one fake clock, so settle times are exact. */
+  async function onFakeClock(spec: FakeFieldSpec, work: (actor: GuardedActor, fake: ReturnType<typeof createFakeGreenhousePage>) => Promise<void>) {
+    let now = 0;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const fake = createFakeGreenhousePage([spec]);
+      await work(new GuardedActor(fake.page, { fieldTimeoutMs: 2000, optionWaitMs: 4000, sleep: async (ms) => void (now += ms) }), fake);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("waits through a remote search's stale 'No options' and 'Loading...' before judging the results", async () => {
+    const wilmington = ["Wilmington College", "University of North Carolina - Wilmington", "Wilmington University"];
+    const queries = new Set<string>();
+    const remoteMenu: FakeFieldSpec["remoteMenu"] = (query, poll) => {
+      queries.add(query);
+      if (query !== "Wilmington" || poll <= 2) return { noOptions: true };
+      return poll <= 4 ? { loading: true } : { texts: wilmington };
+    };
+    await onFakeClock({ ...school, remoteMenu }, async (actor, fake) => {
+      await actor.pickComboboxOption("#school", "UNC Wilmington", [], { alt: ["University of North Carolina Wilmington"] });
+      expect(clicked(fake)).toEqual(["University of North Carolina - Wilmington"]);
+    });
+    expect([...queries].filter((q) => q !== "")).toEqual(["UNC Wilmington", "University of North Carolina Wilmington", "Wilmington"]);
+  });
+
+  it("re-matches when a settled list that matched nothing is replaced on one more look", async () => {
+    const remoteMenu: FakeFieldSpec["remoteMenu"] = (_query, poll) => ({ texts: poll <= 3 ? ["Old Result College"] : ["Other College", "Duke University"] });
+    await onFakeClock({ ...school, remoteMenu }, async (actor, fake) => {
+      await actor.pickComboboxOption("#school", "Duke University", []);
+      expect(clicked(fake)).toEqual(["Duke University"]);
+      expect(fake.actions.filter((a) => a.type === "type")).toHaveLength(1);
+    });
+  });
+
   it("NO_OPTION emits menu_probe with structure only (no option texts, no values)", async () => {
     const { fake, ctx, events } = setup([degree, { ...disc, noAriaControls: true, noContainer: true }], { answers: eduAnswers });
     await drive(createGreenhouseFiller(fast).run(ctx), (h) => {
@@ -745,7 +793,7 @@ describe("common application answers", () => {
   ];
   const saved = buildCandidateAnswers(resumeData, { workAuthorization: "US citizen" }, {
     authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: false,
-    residenceState: "North Carolina", referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+    residenceState: "North Carolina", referralSource: null, pronouns: null, previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], residencyAfterCitizenship: null, heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
   });
 
   it("fills required sponsorship and state comboboxes when saved", async () => {
@@ -800,7 +848,7 @@ describe("real Greenhouse (Affirm) option lists: react-select substring filterin
   };
   const saved = buildCandidateAnswers(resumeEdu, { workAuthorization: "US citizen" }, {
     authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: false,
-    residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+    residenceState: "North Carolina", referralSource: "LinkedIn", pronouns: "he/him", previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], residencyAfterCitizenship: null, heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
   });
   const form = (): FakeFieldSpec[] => [
     combo("country", "Country *", COUNTRIES),
@@ -968,6 +1016,27 @@ describe("company page embedding Greenhouse (gh_jid)", () => {
     expect(fake.actions.filter((a) => a.selector === '[data-applyos-apply="1"]')).toHaveLength(1);
   });
 
+  it("keeps the queued link's gh_jid when the site redirects to its own job path", async () => {
+    const { fake, ctx, visited } = company();
+    const goto = fake.page.goto.bind(fake.page);
+    fake.page.goto = async (u) => {
+      const result = await goto(u);
+      if (u === COMPANY) fake.setUrl("https://careers.example.com/jobs/8072244");
+      return result;
+    };
+    fake.state.html = '<script src="https://boards.greenhouse.io/embed/job_board/js?for=acme"></script>';
+    await drive(createGreenhouseFiller(fast).run(ctx), finish(fake));
+    expect(visited).toEqual([COMPANY, EMBED]);
+  });
+
+  it("uses the board already known for the posting when the page shows none, without clicking", async () => {
+    const { fake, ctx, visited } = company();
+    fake.state.applyControl = true;
+    await drive(createGreenhouseFiller(fast).run({ ...ctx, boardHint: { board: "acme", eu: false } }), finish(fake));
+    expect(visited).toEqual([COMPANY, EMBED]);
+    expect(fake.actions.filter((a) => a.selector === '[data-applyos-apply="1"]')).toHaveLength(0);
+  });
+
   it("fails with a clear message when there is no Greenhouse form to find", async () => {
     const { fake, ctx, visited } = company();
     await expect(drive(createGreenhouseFiller({ ...fast, embedWaitMs: 10 }).run(ctx))).rejects.toThrow("Couldn't find the Greenhouse form on this company page");
@@ -1001,5 +1070,176 @@ describe("acknowledgments", () => {
       throw new Error("stop");
     }).catch(() => undefined);
     expect(fake.actions.filter((a) => a.type === "check")).toEqual([]);
+  });
+});
+
+describe("greenhouse: saved ranked preferences", () => {
+  it("picks distinct offices for the three location dropdowns", async () => {
+    const offices = ["Chicago", "New York", "Seattle", "Remote in the US"];
+    const labels = ["What is your first location preference?", "Second location preference", "Third location preference"];
+    const specs = labels.map((label, i): FakeFieldSpec => ({ selector: `#l${i}`, label, kind: "combobox", required: true, menu: offices }));
+    const { ctx, fake } = setup(specs, { answers: { ...answers, locationPreferences: ["Seattle", "NYC", "Remote"] } });
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    expect(fake.actions.filter((a) => a.type === "click" && OPT_CLICK.test(a.selector)).map((a) => a.detail)).toEqual(["Seattle", "New York", "Remote in the US"]);
+    expect(fake.actions.filter((a) => a.type === "type")).toEqual([]);
+  });
+});
+
+describe("swapping in a tailored resume during a handoff", () => {
+  const tailored: FileUpload = { name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 a longer tailored one") };
+  const untilFinalReview = async (gen: AsyncGenerator<StepResult>): Promise<Human> => {
+    for (;;) {
+      const next = await gen.next();
+      if (next.done) throw new Error("no handoff");
+      if (next.value.kind === "NEEDS_HUMAN") return next.value;
+    }
+  };
+
+  it("replaces the file through setInputFiles and nothing else", async () => {
+    const { fake, ctx } = setup();
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    const handoff = await untilFinalReview(gen);
+    const before = fake.actions.length;
+    expect(await handoff.replaceResume?.(tailored)).toEqual({ status: "REPLACED", label: "Resume/CV" });
+    expect(fake.actions.slice(before)).toEqual([{ type: "setInputFiles", selector: "#resume", detail: "resume.pdf" }]);
+    expect(fake.files.get("#resume")?.buffer).toBe(tailored.buffer);
+    await gen.return(undefined);
+  });
+
+  it("does nothing when Greenhouse has removed the input after the upload", async () => {
+    const specs = fields().map((f) => (f.selector === "#resume" ? { ...f, fileGroup: '.file-upload[aria-labelledby="r"]' } : f));
+    const { fake, ctx } = setup(specs);
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    const handoff = await untilFinalReview(gen);
+    const before = fake.actions.length;
+    expect(await handoff.replaceResume?.(tailored)).toEqual({ status: "UNAVAILABLE", label: "Resume/CV" });
+    expect(fake.actions.length).toBe(before);
+    await gen.return(undefined);
+  });
+
+  const attached = (removeButtons: number) => fields().map((f) => (f.selector === "#resume" ? { ...f, fileGroup: RESUME_FILE_GROUP, removeButtons } : f));
+
+  it("removes the uploaded file and uploads the approved one when the input is gone", async () => {
+    const { fake, ctx } = setup(attached(1));
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    const handoff = await untilFinalReview(gen);
+    const before = fake.actions.length;
+    expect(await handoff.replaceResume?.(tailored)).toEqual({ status: "REPLACED", label: "Resume/CV" });
+    expect(fake.actions.slice(before)).toEqual([
+      { type: "click", selector: RESUME_REMOVE_SELECTOR },
+      { type: "setInputFiles", selector: "#resume", detail: "resume.pdf" },
+    ]);
+    expect(fake.files.get("#resume")?.buffer).toBe(tailored.buffer);
+    await gen.return(undefined);
+  });
+
+  it("refuses when there are two remove buttons", async () => {
+    const { fake, ctx } = setup(attached(2));
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    const handoff = await untilFinalReview(gen);
+    const before = fake.actions.length;
+    expect(await handoff.replaceResume?.(tailored)).toEqual({ status: "UNAVAILABLE", label: "Resume/CV" });
+    expect(fake.actions.length).toBe(before);
+    expect(fake.files.get("#resume")?.buffer).toBe(resume.buffer);
+    await gen.return(undefined);
+  });
+
+  it("normal filling never removes a file", async () => {
+    const remove = vi.spyOn(ResumeSwapActor.prototype, "removeUploadedResume");
+    const { fake, ctx } = setup(attached(1));
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    await untilFinalReview(gen);
+    expect(remove).not.toHaveBeenCalled();
+    expect(fake.actions.filter((a) => a.selector === RESUME_REMOVE_SELECTOR)).toEqual([]);
+    await gen.return(undefined);
+    remove.mockRestore();
+  });
+
+  it("before the form is filled, the run uploads the new file later", async () => {
+    const { fake, ctx } = setup();
+    fake.state.recaptchaFrame = true;
+    fake.state.challengeVisible = true;
+    const gen = createGreenhouseFiller(fast).run(ctx);
+    const captcha = await untilFinalReview(gen);
+    expect(captcha.reason).toBe("CAPTCHA");
+    expect(await captcha.replaceResume?.(tailored)).toEqual({ status: "DEFERRED" });
+    expect(fake.actions.some((a) => a.type === "setInputFiles")).toBe(false);
+    fake.state.recaptchaFrame = false;
+    fake.state.challengeVisible = false;
+    await untilFinalReview(gen);
+    expect(fake.files.get("#resume")?.buffer).toBe(tailored.buffer);
+    await gen.return(undefined);
+  });
+});
+
+describe("job description before the resume upload", () => {
+  it("waits for onDescription, so a resume swapped in there is the one uploaded", async () => {
+    const { fake, ctx } = setup();
+    let seen = false;
+    ctx.ai = { context: { candidate: {} }, facts: {}, ask: async () => ({ ok: false, code: "CAP", provider: null }), usage: () => ({ calls: 0, byProvider: {} }) } as never;
+    ctx.onDescription = async () => {
+      seen = true;
+      await new Promise((r) => setTimeout(r, 20));
+      ctx.profile.resume = { ...resume, name: "tailored.pdf" };
+    };
+    const evaluate = fake.page.evaluate.bind(fake.page);
+    ctx.page.evaluate = (async (fn: unknown, arg: unknown) =>
+      (fn as { name?: string }).name === "extractJobDescription" ? "A real job description. ".repeat(20) : evaluate(fn as never, arg as never)) as never;
+    await drive(createGreenhouseFiller(fast).run(ctx), finishAt(fake));
+    expect(seen).toBe(true);
+    expect(fake.files.get("#resume")?.name).toBe("tailored.pdf");
+  });
+});
+
+describe("How did you hear about this opportunity?*", () => {
+  it("falls back to Other when neither the saved source nor a synonym is offered", async () => {
+    const answer = mapField({ key: "k", label: "How did you hear about this opportunity?*", kind: "combobox", required: true }, { fullName: "A B", email: "a@example.com", referralSource: "LinkedIn" });
+    if (answer.kind !== "VALUE" || typeof answer.value !== "string") throw new Error("no answer");
+    const fake = createFakeGreenhousePage([{ selector: "#heard", label: "How did you hear about this opportunity?*", kind: "combobox", required: true, menu: ["Friend", "Conference", "Other"] }]);
+    const actor = new GuardedActor(fake.page, { fieldTimeoutMs: 3000, optionWaitMs: 1500, sleep: async () => undefined });
+    await actor.pickComboboxOption("#heard", answer.value, [], { alt: answer.alt, match: answer.match });
+    expect(fake.actions.filter((a) => a.type === "click").map((a) => a.detail)).toEqual(["Other"]);
+  });
+});
+
+describe("a long legal preamble before the question", () => {
+  const PREAMBLE =
+    "Selecting 'Yes' to the question will result in your application being automatically screened out for this role. You may opt out of this automated processing or request information about how it was used with respect to you, including the logic, inputs, and outcome of the automated decision, by contacting privacy@pathward.com or (833) 898-0023. Pathward will not retaliate against you for exercising these rights. See our Applicant Privacy Notice for details. ";
+  const LABEL = `${PREAMBLE}Will you now or in the future require Pathward to sponsor you for an employment-based visa (e.g., H-1B, L-1, TN) or to participate as an employer in an employment-based work authorization program (e.g., STEM OPT)?*`;
+
+  it("is read whole, answered by rule, and cut short in logs and the report", async () => {
+    expect(LABEL.length).toBeGreaterThan(600);
+    const { fake, ctx, events } = setup([{ selector: "#question_9", label: LABEL, kind: "combobox", required: true, menu: ["Yes", "No"] }]);
+    const reported: string[] = [];
+    await drive(createGreenhouseFiller(fast).run({ ...ctx, report: (e) => void reported.push(`${e.label}|${e.value}|${e.outcome}`) }), (h) => {
+      if (h.reason === "FINAL_REVIEW") fake.setUrl("/confirmation");
+    });
+    expect(fake.actions).toContainEqual({ type: "click", selector: expect.stringMatching(OPT_CLICK), detail: "No" });
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toContain("|FILLED");
+    expect(reported[0]!.split("|")[0]!.length).toBeLessThanOrEqual(200);
+    expect(events.join("\n")).not.toContain("retaliate");
+  });
+});
+
+describe("demographic-data consent", () => {
+  const label = "By checking this box, I consent to MongoDB collecting, storing, and processing my responses to the demographic data surveys above.*";
+  const consent = (eeoSection: boolean): FakeFieldSpec => ({ selector: "#consent", label, kind: "checkbox", required: true, eeoSection });
+
+  it.each([false, true])("ticks the box with the permission on, leaving the survey alone (in the EEO section: %s)", async (eeoSection) => {
+    const { fake, ctx } = setup([...fields(), consent(eeoSection)], { answers: { ...answers, autoDemographicConsent: true } });
+    const report: FillReportEntry[] = [];
+    await drive(createGreenhouseFiller(fast).run({ ...ctx, report: (e) => void report.push(e) }), () => fake.setUrl("/confirmation"));
+    expect(fake.actions.some((a) => a.selector === "#consent")).toBe(true);
+    expect(fake.actions.some((a) => a.selector === "#question_4")).toBe(false);
+    expect(report.find((e) => e.label === label)).toMatchObject({ outcome: "AUTO_ACK" });
+  });
+
+  it("leaves it to the user with the permission off", async () => {
+    const { fake, ctx } = setup([...fields(), consent(false)], { answers: { ...answers, autoAcknowledge: true } });
+    const report: FillReportEntry[] = [];
+    await drive(createGreenhouseFiller(fast).run({ ...ctx, report: (e) => void report.push(e) }), () => fake.setUrl("/confirmation"));
+    expect(fake.actions.some((a) => a.selector === "#consent")).toBe(false);
+    expect(report.find((e) => e.label === label)).toMatchObject({ outcome: "NEEDS_YOU" });
   });
 });

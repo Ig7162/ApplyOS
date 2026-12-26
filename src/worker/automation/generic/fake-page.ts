@@ -1,5 +1,6 @@
 import { fieldShowsValue, resolveOwnMenu } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
+import { inspectWorkdaySession } from "../workday-auth";
 import { inspectTarget, type Target } from "./actions";
 import { scanPage, type GenericKind, type PageControl, type PageScan } from "./scan";
 
@@ -21,6 +22,10 @@ export interface FakeField {
   eeoSection?: boolean;
   multi?: boolean;
   maxLength?: number;
+  /** This one value is silently dropped. */
+  rejects?: string;
+  /** The heading above it. */
+  section?: string;
   /** Shown only once this field holds something. */
   revealedBy?: string;
 }
@@ -39,6 +44,8 @@ export interface FakeSite {
   iframes?: string[];
   password?: boolean;
   captcha?: boolean;
+  /** The page shows a signed-in Workday candidate. */
+  signedIn?: boolean;
   content?: string;
   /** Values the site's resume parser writes after an upload, by field id. */
   prefill?: Record<string, string>;
@@ -93,6 +100,8 @@ export function createFakeSite(sites: Record<string, FakeSite>, options: { redir
       ...(s.apply ? [make({ aid: "capply", text: s.apply.text, href: s.apply.href ?? null, ...(s.apply.href ? { role: "link" as const } : {}), ...(s.apply.to ? { to: s.apply.to } : {}) })] : []),
       ...(s.next ? [make({ aid: "cnext", text: s.next.text, to: s.next.to })] : []),
       ...(s.buttons ?? []).map(make),
+      // A form on a real page has a way to send it; without one the agent does not call it ready.
+      ...(!s.next && !s.password && visibleFields().length > 0 && !(s.buttons ?? []).some((b) => b.type === "submit") ? [make({ aid: "csubmit", text: "Submit application", type: "submit", inForm: true })] : []),
     ];
   };
 
@@ -113,6 +122,7 @@ export function createFakeSite(sites: Record<string, FakeSite>, options: { redir
           ...(f.accept ? { accept: f.accept } : {}),
           ...(f.hint ? { hint: f.hint } : {}),
           ...(f.eeoSection ? { eeoSection: true } : {}),
+          ...(f.section ? { section: f.section } : {}),
           ...(f.multi ? { multi: true } : {}),
           ...(f.maxLength ? { maxLength: f.maxLength } : {}),
         };
@@ -172,7 +182,7 @@ export function createFakeSite(sites: Record<string, FakeSite>, options: { redir
     const record = (type: FakeAction["type"], detail?: string) => actions.push({ type, target: nameOf(selector), ...(detail !== undefined ? { detail } : {}) });
     const set = (v: string) => {
       const hit = find(selector);
-      if (hit) values.set(hit.field.id, v);
+      if (hit && hit.field.rejects !== v) values.set(hit.field.id, v);
     };
     return {
       count: async () => (find(selector) ? 1 : 0),
@@ -252,6 +262,7 @@ export function createFakeSite(sites: Record<string, FakeSite>, options: { redir
     locator,
     evaluate: (async (fn: unknown, arg: unknown) => {
       if (fn === scanPage) return scan();
+      if (fn === inspectWorkdaySession) return site().signedIn ?? false;
       if (fn === inspectTarget) return inspect((arg as { selector: string }).selector);
       if (fn === resolveOwnMenu) {
         const field = find((arg as { inputSelector: string }).inputSelector)?.field;

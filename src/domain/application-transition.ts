@@ -11,10 +11,20 @@ export const FAILURE_CODES = [
   "RUNNER_LOST",
   "AUTOMATION_ERROR",
   "NETWORK_ERROR",
+  /** A run that pressed Submit ended without the submission being recorded. Never retried automatically. */
+  "SUBMIT_UNKNOWN",
+  /** Not a failure: the attempt was parked for the user (domain/prepared.ts). Shown as "Prepared". */
+  "PREPARED",
+  /** The posting closed a day or more before the run could start (domain/closing-soon.ts). */
+  "POSTING_CLOSED",
 ] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
-export type HumanReason = "CAPTCHA" | "LOGIN_REQUIRED" | "FINAL_REVIEW" | "UNKNOWN_FIELD";
+export const PREPARED_MESSAGE = "Prepared — ready for you";
+
+export const SUBMIT_UNKNOWN_MESSAGE = "ApplyOS may have submitted this — check your email before retrying.";
+
+export type HumanReason = "CAPTCHA" | "LOGIN_REQUIRED" | "FINAL_REVIEW" | "UNKNOWN_FIELD" | "WORKDAY_ACCOUNT";
 
 export interface TransitionInput {
   now?: Date;

@@ -151,8 +151,13 @@ export interface FakeAction {
 }
 
 export interface FakeAshbyOptions {
-  suggestions?: string[];
+  /** A function answers by the typed text. */
+  suggestions?: string[] | ((typed: string) => string[]);
+  /** Suggestions are filtered by the typed text (a curated list); without it they all show for any text. */
+  filterSuggestions?: boolean;
   /** A Yes/No button that ignores clicks. */
+  /** Values a box silently drops. */
+  rejects?: (value: string) => boolean;
   deadButtons?: boolean;
   /** The upload replaces the input with the file name (as a re-rendering page would). */
   replaceFileInput?: boolean;
@@ -185,7 +190,9 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
   const openMenu = (input: FakeEl) => {
     for (const c of [...listbox.children]) c.remove();
     const city = input.value.split(",")[0]?.toLowerCase() ?? "";
-    const hits = (opts.suggestions ?? []).length > 0 && city !== "" ? (opts.suggestions ?? []) : [];
+    const offered = typeof opts.suggestions === "function" ? opts.suggestions(input.value) : (opts.suggestions ?? []);
+    const all = city === "" ? [] : offered;
+    const hits = opts.filterSuggestions ? all.filter((s) => s.toLowerCase().includes(input.value.toLowerCase())) : all;
     input.setAttribute("aria-expanded", hits.length > 0 ? "true" : "false");
     input.setAttribute("aria-controls", ":r0:");
     hits.forEach((text, i) => listbox.append(h("div", { id: `:r${i + 3}:`, role: "option" }, text)));
@@ -225,7 +232,7 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
       isChecked: async () => one().checked,
       fill: async (v) => {
         record("fill", one());
-        one().value = v;
+        one().value = opts.rejects?.(v) ? "" : v;
       },
       click: async () => click(one()),
       press: async (key) => {
