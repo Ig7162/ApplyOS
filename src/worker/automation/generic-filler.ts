@@ -1,6 +1,6 @@
 import { disabilityBox, disabilitySignatureValue, isDisabilityQuestion, maySignDisability, type DisabilityBox } from "@/domain/disability-signature";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
-import { blocksThePage, dialogMessage, offersToSendCode, SEND_CODE_MESSAGE } from "@/domain/ready-check";
+import { asksToAgree, blocksThePage, coversTheForm, dialogMessage, offersToSendCode, SEND_CODE_MESSAGE } from "@/domain/ready-check";
 import { findDisabilityBoxes } from "./disability-form";
 import { isOneTimeCodeLabel } from "@/domain/label-safety";
 import { isIdentifierSignIn, isSignInHost, signInMessage } from "@/domain/sign-in-page";
@@ -32,7 +32,7 @@ import { refineScan } from "./generic/refine";
 import { findRegion } from "@/domain/regions";
 import { emailedCodePage, MAIL_WORDS, type MailSecret } from "@/domain/verification-mail";
 import { codeBoxes, codeEntry, enterCode, isCodeField, openVerificationLink, visibleText, type CodeOutcome } from "./mail-code";
-import { PRIVACY_GATE_MESSAGE } from "@/domain/block-page";
+import { CAPTCHA_NEXT_MESSAGE, greyedButtonMessage, noticeGateMessage, PRIVACY_GATE_MESSAGE } from "@/domain/block-page";
 import { classifyClick, isSubmitControl, addSection, privacyGate, type ClickKind, TYPE_MYSELF_TEXT } from "./generic/clicks";
 import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
 import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
@@ -441,7 +441,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const { page, jobUrl, signal, profile, ai, report } = ctx;
       const log: AutomationLog = ctx.log ?? (() => undefined);
       bindReadSignal(page, signal);
-      const actor = new WorkdayActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("generic.actor_stuck") });
+      const newActor = () => new WorkdayActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("generic.actor_stuck") });
+      let actor = newActor();
 
       const settle = async () => {
         await page.waitForLoadState("domcontentloaded");
@@ -963,6 +964,17 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           yield { ...human("UNKNOWN_FIELD", PRIVACY_GATE_MESSAGE, async (p) => privacyGate((await scan(p, true)).controls) === null), code: "PRIVACY_NOTICE" };
           continue;
         }
+        // A dialog over the form: nothing under it is filled, and nothing in it is pressed.
+        if (s.dialog && coversTheForm(s.dialog) && !asksForCode(s) && !s.password && !offersToSendCode(s.dialog) && !s.controls.some((c) => c.overlay && classify(s, c) !== null)) {
+          reachHandoff();
+          const agree = asksToAgree(s.dialog);
+          step("landing", 0, "none", "handoff");
+          log("agent.covered", { agreement: agree });
+          const asked = human("UNKNOWN_FIELD", agree ? noticeGateMessage(s.dialog.heading) : dialogMessage(s.dialog.heading), async (p) => !coversTheForm((await scan(p, false)).dialog));
+          yield agree ? { ...asked, code: "PRIVACY_NOTICE" as const } : asked;
+          nextFailed = false;
+          continue;
+        }
         sawCaptcha ||= s.captcha;
         if (handedOver && s.fields.some((f) => f.filled)) userFilled = true;
         // Pressing "Send" would message the user's phone or inbox: theirs. A code box that shows afterwards is read as usual.
@@ -1474,6 +1486,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         let current = await scan(page, true);
         // A pop-up that came up after the page was first read.
         if (await dismissPopup(current)) continue;
+        if (coversTheForm(current.dialog) && !current.controls.some((c) => c.overlay && classify(current, c) !== null)) continue;
         const emptyBefore = new Set(current.fields.filter((f) => !f.filled).map(keyOf));
         let uploaded = false;
         // "Fill out application with my resume": the site's parser would make up entries the user then has to repair.
@@ -1552,6 +1565,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           await sleep(pollMs);
           return new Set(await missing(first));
         };
+        /** Fields in a row that would not take their answer: something may have come up over the page. */
+        let inARow = 0;
+        let covered = false;
+        const failedUnder: string[] = [];
         // Up to two more rounds when the page swapped fields out from under the answers.
         for (let round = 0; round < 4; round++) {
           current = await scan(page, true);
@@ -1680,6 +1697,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 if (result.kind === "VALUE") for (const category of result.ack ?? []) log("generic.auto_ack", { category });
                 if (ctx.eeo && !fromPast.has(keyOf(f)) && (eeo || current.step === "self_identify") && isDisabilityQuestion(f.label, f.options)) onPage.disabilityAnswered = true;
                 record(f, "FILLED", source, result.kind === "VALUE" && typeof result.value !== "boolean" ? result.value : undefined);
+                inARow = 0;
               } catch (e) {
                 signal.throwIfAborted();
                 if (!(e instanceof ActionError)) throw e;
@@ -1696,6 +1714,15 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   }
                 }
                 record(f, `DEGRADED:${e.code}`, source);
+                failedUnder.push(keyOf(f));
+                if (++inARow >= 2) {
+                  const now = await scan(page, false);
+                  if (coversTheForm(now.dialog) && !now.controls.some((c) => c.overlay && classify(now, c) !== null)) {
+                    covered = true;
+                    break;
+                  }
+                  inARow = 0;
+                }
                 if (e.optionsSeen !== undefined) offered.set(keyOf(f), { optionsSeen: e.optionsSeen, optionsSample: (e.optionsSample ?? []).slice(0, 6).map((t) => t.slice(0, 60)) });
                 stuck.set(keyOf(f), result);
                 if (e.code === "NO_OPTION" && !eeo && !f.entry && !child) unanswered.set(keyOf(f), f);
@@ -1705,6 +1732,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               if (!eeo && !f.entry && !child) unanswered.set(keyOf(f), f);
             }
           }
+          if (covered) break;
           // A field that left the page is not the user's to fill: forget it, the next round reads what replaced it.
           const open = [...done].filter(([, d]) => !FILLED_OUTCOMES.has(d.outcome) && d.field.kind !== "file").map(([key]) => key);
           const gone = await goneNow(open);
@@ -1752,6 +1780,17 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             unanswered.delete(key);
           }
           if (fresh.length === 0 || (round >= 1 && gone.size === 0)) break;
+        }
+
+        if (covered) {
+          // Once the dialog is gone these are filled again like any other field.
+          for (const key of failedUnder) {
+            onPage.attempted.delete(key);
+            onPage.written.delete(key);
+          }
+          // A click held up by the dialog can leave the actor refusing everything after it.
+          actor = newActor();
+          continue;
         }
 
         // ---- verify and refill once ----
@@ -2157,6 +2196,30 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           const seen = await ctx.eyes.wayOn();
           if (seen && !isSubmitControl(seen) && classify(s, seen) === "next") next = seen;
           else if (seen) log("agent.refused", { type: "click" });
+        }
+        // A way on that is there but disabled, with nothing required left: say why, or wait for the user's tick.
+        const greyed = !next && !s.reviewPage && !s.password && !s.controls.some(isSubmitControl)
+          ? s.controls.find((c) => c.disabled && classify(s, { ...c, disabled: false }) === "next")
+          : undefined;
+        if (greyed && needHuman.size === 0 && requiredEmpty(s.fields).length === 0) {
+          let now = s;
+          // Some sites enable it a moment after the last field.
+          for (let i = 0; i < 4 && !find(now, "next"); i++) {
+            signal.throwIfAborted();
+            await sleep(pollMs);
+            now = await scan(page, false);
+          }
+          if (!find(now, "next")) {
+            reachHandoff();
+            const before = { url: here, keys: onPage.keys };
+            const onward = async (p: PageLike) => {
+              const later = await scan(p, false);
+              return movedOn(before, later, p.url()) || find(later, "next") !== undefined;
+            };
+            step(pageState, actions, "none", "handoff");
+            yield now.challenge ? human("CAPTCHA", CAPTCHA_NEXT_MESSAGE, onward) : human("UNKNOWN_FIELD", greyedButtonMessage(greyed.text), onward);
+          }
+          continue;
         }
         // The page to review (or a password box that will not go away): nothing more is clicked.
         // The model's "final review" does not stand against a Next with nothing to send beside it.

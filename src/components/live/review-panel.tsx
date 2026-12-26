@@ -53,7 +53,7 @@ function Section({ title, entries, children, danger, collapsed }: { title: strin
 
 /** What the run filled, to read before pressing Submit. Server-rendered from an owner-scoped load. */
 export function ReviewPanel({
-  report, awaiting, submitted = false, fix, bare = false, only,
+  report, awaiting, submitted = false, fix, finalReview, bare = false, only,
 }: {
   report: RunReport | null;
   awaiting: boolean;
@@ -62,6 +62,8 @@ export function ReviewPanel({
   fix?: { applicationId: string; prepared: boolean; saves?: Record<string, { gap: boolean }> } | undefined;
   /** Inside a card that already has the title and counts. */
   bare?: boolean;
+  /** The run waits at the final review: only then is "press Submit yourself" true. */
+  finalReview?: boolean;
   /** The live page splits the panel: what needs the user sits in the task card, the rest below. */
   only?: "needs" | "rest";
 }) {
@@ -69,7 +71,7 @@ export function ReviewPanel({
   // Saving for later needs the key; filling a live form does not.
   const offer = fix && report?.readable && (awaiting || (fix.prepared && report.valuesStored)) ? fix : null;
   const sections = report?.readable ? reviewSections(report.view) : null;
-  const done = awaiting && report?.readable === true && requiredLeft(report.view) === 0;
+  const done = finalReview === true && awaiting && report?.readable === true && requiredLeft(report.view) === 0;
   if (!report) return <p className="text-sm text-muted">What was filled appears here when automation pauses or finishes.</p>;
   return (
     <section aria-label="Review" className="flex flex-col gap-4">

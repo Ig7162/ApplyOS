@@ -209,7 +209,10 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     click: async () => {
       const item = index === null ? undefined : items()[index];
       actions.push({ type: "click", selector, detail: item?.text });
-      if (item?.owner && !bySelector(item.owner)?.clickDoesNotStick) (comboChosen.add(item.owner), lastPicked.set(item.owner, item.text));
+      if (item?.owner && !bySelector(item.owner)?.clickDoesNotStick) {
+        comboChosen.add(item.owner);
+        lastPicked.set(item.owner, item.text);
+      }
     },
     inputValue: async () => "",
     isChecked: async () => false,

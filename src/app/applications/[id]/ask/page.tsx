@@ -66,7 +66,7 @@ async function AskContent({ params, searchParams }: { params: Promise<{ id: stri
   const workday = state === "waiting" || isPrepared
     ? demo.mask((await getWorkdayPrompt(db, userId, app.id)) ?? (isPrepared ? await getPreparedWorkdayPrompt(db, userId, app.id) : null))
     : null;
-  const gate = report && !view ? "The answers can't be shown here." : reason && reason !== "FINAL_REVIEW" ? (GATES[reason] ?? null) : null;
+  const gate = report && !view ? "The answers can't be shown here." : reason && reason !== "FINAL_REVIEW" ? (isNoticeGate(app.humanActionDetail) || isGreyedButton(app.humanActionDetail) ? app.humanActionDetail : (GATES[reason] ?? null)) : null;
   const q = (await searchParams).q;
   const total = questions.length;
 

@@ -1,5 +1,5 @@
 /** Why an application stopped, in the words the lists show. Pure, client safe. */
-import { isPrivacyGateNotes, isSiteBlockedNotes } from "./block-page";
+import { isGreyedButton, isNoticeGate, isPrivacyGateNotes, isSiteBlockedNotes, NOTICE_GATE_PREFIX, noticeGateNote, PRIVACY_GATE_MESSAGE } from "./block-page";
 import { endingOf, ENDING_TITLES, FINISHING } from "./ending";
 import type { HumanReason } from "./application-transition";
 import { failureWording } from "./failure-wording";
@@ -11,11 +11,15 @@ export interface StopFacts {
   needsYou?: number;
   /** Their labels, where the page already has them. */
   labels?: readonly string[];
+  /** The handoff's own words, where the page has them. */
+  detail?: string | null;
 }
 
 const questions = (n: number) => (n === 1 ? "1 question" : n > 1 ? `${n} questions` : "Questions for you");
 
-export function stopReason({ reason, needsYou, labels = [] }: StopFacts): string {
+export function stopReason({ reason, needsYou, labels = [], detail }: StopFacts): string {
+  if (isNoticeGate(detail)) return "Agree to the site's notice";
+  if (isGreyedButton(detail)) return "Button greyed out";
   switch (reason) {
     case "FINAL_REVIEW":
       return "Ready to submit";
@@ -46,7 +50,8 @@ export function stopAction(reason: HumanReason | null): "Review" | "Answer" | "O
 export function emptyParkReason({ reason, filled, needs, notes }: { reason: HumanReason | null; filled?: number | undefined; needs: number; notes?: readonly string[] | undefined }): string | null {
   if ((filled ?? 0) > 0) return null;
   if (isSiteBlockedNotes(notes)) return "Blocked by the site";
-  if (isPrivacyGateNotes(notes)) return "Agree to the site's privacy notice first";
+  const notice = noticeGateNote(notes);
+  if (notice) return notice === PRIVACY_GATE_MESSAGE ? "Agree to the site's privacy notice first" : NOTICE_GATE_PREFIX;
   switch (reason) {
     case "LOGIN_REQUIRED":
       return "Needs you to sign in";
@@ -94,7 +99,7 @@ export function statusLine(f: StatusFacts): { text: string; tone: StatusTone } {
       const p = f.parked;
       const { ending, sentence } = endingOf({
         status: "FAILED", failureCode: "PREPARED", reason: p?.reason ?? null, needs: p?.needs ?? f.needsYou ?? 0, filled: p?.filled,
-        blocked: isSiteBlockedNotes(p?.notes), ...(f.postingClosed ? { postingClosed: true } : {}),
+        blocked: isSiteBlockedNotes(p?.notes), notice: isPrivacyGateNotes(p?.notes), ...(f.postingClosed ? { postingClosed: true } : {}),
       })!;
       if (ending === "CANT") return { text: `${ENDING_TITLES.CANT} · ${sentence}`, tone: "prepared" };
       const empty = p ? emptyParkReason(p) : null;

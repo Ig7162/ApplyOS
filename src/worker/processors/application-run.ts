@@ -1,4 +1,4 @@
-import { PRIVACY_GATE_MESSAGE, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
+import { isNoticeGate, PRIVACY_GATE_MESSAGE, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
 import { DelayedError, type Job } from "bullmq";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import type { Redis } from "ioredis";
@@ -1134,7 +1134,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
 
       // Kept with the parked application, so its card says why nothing was filled.
-      gateNotes = step.code === "PRIVACY_NOTICE" ? [PRIVACY_GATE_MESSAGE] : gateNotes.filter((n) => n !== PRIVACY_GATE_MESSAGE);
+      gateNotes = step.code === "PRIVACY_NOTICE" ? [step.detail && isNoticeGate(step.detail) ? step.detail : PRIVACY_GATE_MESSAGE] : gateNotes.filter((n) => !isNoticeGate(n));
 
       // The site refuses this browser: nothing here can change that, so it is set aside at once for the user's own.
       if (step.code === "SITE_BLOCKED") {

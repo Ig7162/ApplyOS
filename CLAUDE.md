@@ -475,6 +475,13 @@ A run never waits on an absent user: it saves its place, closes, and the next jo
 - **Contact boxes** (`isContactQuestion`): a choice or checkbox question, or a sentence asking whether / do you / have you, is never filled as a name, email, phone, address or link; "@company" addresses ask about affiliation. Phone device type, country code and state / country selects are unaffected.
 - **Save for next time** (pure `domain/profile-save.ts`, `db/profile-save.ts`): an unticked box on inline fixes, `/ask` and grouped answers. Nothing is remembered without the tick; replacing a different saved value asks first; hidden in demo mode. The server picks the store from its own report (profile, common answers, preferences, setup facts or sealed) and offers a setup answer only when the mapper reads it back as typed. A Yes to "sponsorship now or in the future" saves nothing (it does not say which). Never EEO, IDs, birth date, health, criminal or legal history, salary history, consents, signatures, passwords or employer-specific questions. Saving calls `returnAnswered`.
 
+## Things in the way of a form
+
+- **A dialog over the form** (`coversTheForm`, `scan.ts` `covers`; also a large fixed layer over several fields): looked for before filling and when 2 field actions in a row fail. Nothing is filled or pressed under it. One that asks for agreement = `PRIVACY_NOTICE` "Agree to the site's notice first: <heading>" (the X-ray look stops the same way); the `privacyGate` switch still covers only a plain privacy notice. Once it is gone the same run fills the page, with a fresh actor.
+- **A disabled Next with nothing required left**: with a visible CAPTCHA = `CAPTCHA` "Tick I'm not a robot", resolved when the button is enabled, then the loop presses it; without one the handoff names the greyed-out button. The CAPTCHA is never touched.
+- "Press Submit yourself" is said only at `FINAL_REVIEW`.
+- **Degree names** (`degreeName`): BS is "Bachelor of Science", never "Bachelor of Arts"; a level alone ("Bachelor's") with both listed is the user's.
+
 ## Just the question
 
 `/applications/<id>/ask`: one question per screen (phone first), the same view waiting or prepared. A phone opening the live page of a waiting or prepared application lands there (`PhoneAsk`, decided once on load; `?view=browser` keeps the full page). Entry points: Review rows (`UNKNOWN_FIELD`), Prepared "Answer", the "needs you" push when something is answerable there.

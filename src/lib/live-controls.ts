@@ -1,4 +1,5 @@
 /** Pure button logic for the live viewer. */
+import { isGreyedButton, isNoticeGate } from "@/domain/block-page";
 import { isLiveStatus, type LiveConn } from "./live-reconnect";
 
 /** Disconnect is offered whenever there is something to stop. It never depends on a pending server call. */
@@ -39,7 +40,9 @@ export function handoffLine(input: { reason: string | null; detail: string | nul
   // The worker's own word after a "done" tap names what is missing: it is not summed up.
   if (input.detail?.startsWith(NOT_SUBMITTED)) return input.detail;
   const formWork = input.reason === "UNKNOWN_FIELD" || input.reason === "FINAL_REVIEW";
-  if (!formWork || input.requiredLeft === null) return base;
+  if (!formWork || input.requiredLeft === null || isNoticeGate(input.detail) || isGreyedButton(input.detail)) return base;
+  // Only a final review has anything to press Submit on.
+  if (input.requiredLeft === 0 && input.reason !== "FINAL_REVIEW") return base;
   if (input.requiredLeft === 0) return "All required fields are filled — review and press Submit yourself.";
   const count = `${input.requiredLeft} required ${input.requiredLeft === 1 ? "field still needs" : "fields still need"} you.`;
   return input.detail ? `${count} ${input.detail}` : count;
@@ -60,12 +63,15 @@ export function leadAction(input: {
   submitBlocked?: boolean;
   /** At the final review: ApplyOS can press Submit for this form right now. */
   canSubmit?: boolean;
+  /** The handoff's own words: some can only be dealt with on the page. */
+  detail?: string | null;
 }): { action: LeadAction; primary: boolean } {
   if (input.controlling && input.reason === "FINAL_REVIEW") return input.canSubmit ? { action: "submit-now", primary: true } : { action: "press", primary: false };
   if (input.controlling) return { action: "resume", primary: true };
   // The Workday card brings its own two buttons.
   if (input.reason === "WORKDAY_ACCOUNT") return { action: "none", primary: false };
   if (input.reason === "FINAL_REVIEW") return { action: input.submitBlocked ? "control" : "submit", primary: true };
+  if (isNoticeGate(input.detail) || isGreyedButton(input.detail)) return { action: "control", primary: true };
   if (input.reason === "UNKNOWN_FIELD") {
     if (input.requiredLeft === 0) return { action: "resume", primary: true };
     // Answering here is the main action; the browser is the fallback.

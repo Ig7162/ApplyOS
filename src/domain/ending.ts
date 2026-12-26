@@ -3,7 +3,7 @@
  * screen. Statuses and failure codes underneath are unchanged. Pure.
  */
 import type { HumanReason } from "./application-transition";
-import { isSiteBlockedNotes } from "./block-page";
+import { isPrivacyGateNotes, isSiteBlockedNotes } from "./block-page";
 
 export type Ending = "READY" | "ANSWER" | "SIGN_IN" | "CANT";
 
@@ -28,6 +28,8 @@ export interface EndingInput {
   filled?: number | undefined;
   /** The site refuses this browser. */
   blocked?: boolean;
+  /** A notice on the site that only the user can agree to. */
+  notice?: boolean;
   postingClosed?: boolean;
   /** Queued again by itself. */
   autoReturn?: boolean;
@@ -44,7 +46,7 @@ const view = (ending: Ending, sentence: string, action: string): EndingView => (
 /** A prepared application's ending, from its row. */
 export const preparedEnding = (p: { reason: HumanReason | null; needs: readonly string[]; notes: readonly string[]; postingClosed?: boolean; filled?: number | undefined }): EndingView =>
   endingOf({
-    status: "FAILED", failureCode: "PREPARED", reason: p.reason, needs: p.needs.length, filled: p.filled, blocked: isSiteBlockedNotes(p.notes),
+    status: "FAILED", failureCode: "PREPARED", reason: p.reason, needs: p.needs.length, filled: p.filled, blocked: isSiteBlockedNotes(p.notes), notice: isPrivacyGateNotes(p.notes),
     ...(p.postingClosed ? { postingClosed: true } : {}),
   })!;
 
@@ -67,6 +69,7 @@ export function endingOf(i: EndingInput): EndingView | null {
   if (i.blocked) return view("CANT", "The site blocks automated browsers.", "Open the posting");
   if (i.status === "FAILED" && i.postingClosed) return view("CANT", "The posting has closed.", "View posting");
   const parked = i.status === "FAILED";
+  if (i.notice) return view("SIGN_IN", "The site asks you to agree to its notice first.", parked ? "Open it when you're ready" : "Open live view");
   if (i.reason === "LOGIN_REQUIRED" || i.reason === "WORKDAY_ACCOUNT" || i.reason === "CAPTCHA") {
     const what = i.reason === "CAPTCHA" ? "The site asks for a human check." : "The site needs you to sign in.";
     return view("SIGN_IN", what, parked ? "Open it when you're ready" : "Open live view");

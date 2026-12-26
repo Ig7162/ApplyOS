@@ -30,6 +30,7 @@ import { buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { menuItemClass, RowMenu } from "@/components/ui/row-menu";
 import { TabSection, Tabs } from "@/components/ui/tabs";
+import { isGreyedButton, isNoticeGate } from "@/domain/block-page";
 import { canDisconnect, cancelButton, dropConnection, handoffLine, leadAction, NOT_SUBMITTED } from "@/lib/live-controls";
 import { isLiveStatus, reconnectDelayMs, shouldAutoConnect, type LiveConn } from "@/lib/live-reconnect";
 import { connectionPill, INITIAL_VIEW, viewReducer, zoomSettings } from "@/lib/live-view-state";
@@ -59,6 +60,10 @@ const PAUSED: Record<string, string> = {
   UNKNOWN_FIELD: "Paused: the form has a question for you",
   FINAL_REVIEW: "Ready for your review",
 };
+
+/** The pill's words; some stops are not a question at all. */
+const pausedLabel = (reason: string, detail: string | null | undefined): string | undefined =>
+  isNoticeGate(detail) ? "Paused: agree to the site's notice" : isGreyedButton(detail) ? "Paused: the site's button is greyed out" : PAUSED[reason];
 
 /** Fixed to the bottom of a phone screen; part of its card from `sm` up. */
 const BAR =
@@ -484,7 +489,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   const sendKey = (keysym: number, down?: boolean) => rfb.current?.sendKey(keysym, null, down);
   const sendPointer = (x: number, y: number, mask: number) => rfb.current?._sendMouse(x, y, mask);
   const reason = status.humanActionReason;
-  const lead = leadAction({ reason, controlling, requiredLeft: status.requiredLeft ?? null, inline, submitBlocked: !!status.submitBlocked, canSubmit: status.canSubmit === true });
+  const lead = leadAction({ reason, controlling, requiredLeft: status.requiredLeft ?? null, inline, submitBlocked: !!status.submitBlocked, canSubmit: status.canSubmit === true, detail: status.humanActionDetail });
   const leadClass = buttonClass(lead.primary ? "primary" : "secondary", "whitespace-nowrap max-sm:flex-1");
   const takeControlOff = busy || conn === "connecting";
 
@@ -670,7 +675,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
       {awaiting ? (
         <section aria-labelledby="task-title" className={`${cardClass} flex flex-col gap-4 border-warn-solid/50`}>
           <div>
-            <h2 id="task-title" className="text-base font-semibold text-warn-ink">{PAUSED[reason ?? ""] ?? "Waiting for you"}</h2>
+            <h2 id="task-title" className="text-base font-semibold text-warn-ink">{pausedLabel(reason ?? "", status.humanActionDetail) ?? "Waiting for you"}</h2>
             <p className="mt-1 break-words text-sm text-muted">
               {(reason === "FINAL_REVIEW" ? status.submitBlocked : null) ??
                 handoffLine({ reason, detail: status.humanActionDetail, fallback: REASONS[reason ?? ""] ?? "Waiting for you.", requiredLeft: status.requiredLeft ?? null })}

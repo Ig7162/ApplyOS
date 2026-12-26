@@ -91,8 +91,10 @@ export const pageScanSchema = z.object({
   iframes: z.array(z.string().max(4000)).max(30),
   password: z.boolean(),
   captcha: z.boolean(),
+  /** A CAPTCHA the person can see and has to deal with (not an invisible one or its badge). */
+  challenge: z.boolean().optional(),
   /** A dialog over the page (domain/ready-check.ts). Page text: never log. */
-  dialog: z.object({ heading: z.string().max(200), text: z.string().max(4000), buttons: z.array(z.string().max(400)).max(40), filled: z.boolean() }).optional(),
+  dialog: z.object({ heading: z.string().max(200), text: z.string().max(4000), buttons: z.array(z.string().max(400)).max(40), filled: z.boolean(), boxes: z.number().int().optional(), covers: z.number().int().optional() }).optional(),
   /** Workday only: which page of the application, how many entry panels it shows, and whether it is still loading. */
   step: z.enum(["my_information", "my_experience", "application_questions", "voluntary_disclosures", "self_identify", "review", "other"]).optional(),
   entries: z.object({ experience: z.number().int(), education: z.number().int() }).optional(),
@@ -942,24 +944,55 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       if (/^(dialog|alertdialog)$/.test(attr(e, "role")) || e.tagName === "DIALOG" || attr(e, "aria-modal") === "true" || POPUP.test(`${e.id} ${attr(e, "class")}`)) box = fixed ? e : box;
     }
     if (!box) return null;
+    return coversViewport(box) ? box : null;
+  };
+  const at = (x: number, y: number): Element | null => {
+    let hit = document.elementFromPoint(x, y);
+    while (hit?.shadowRoot) {
+      const inner: Element | null = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
+  };
+  const coversViewport = (box: Element): boolean => {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const at = (x: number, y: number): Element | null => {
-      let hit = document.elementFromPoint(x, y);
-      while (hit?.shadowRoot) {
-        const inner: Element | null = hit.shadowRoot.elementFromPoint(x, y);
-        if (!inner || inner === hit) break;
-        hit = inner;
-      }
-      return hit;
-    };
     const centre = at(w / 2, h / 2);
     // The corners may be a backdrop drawn beside the dialog rather than around it.
     const covers = centre !== null && dom.contains(box, centre) && [[0.03, 0.03], [0.97, 0.03], [0.03, 0.97], [0.97, 0.97]].every(([x = 0, y = 0]) => {
       const hit = at(w * x, h * y);
       return hit !== null && (dom.contains(box!, hit) || (/backdrop|overlay|scrim|mask/i.test(`${hit.id} ${attr(hit, "class")}`) && window.getComputedStyle(hit).position === "fixed"));
     });
-    return covers ? box : null;
+    return covers;
+  };
+  /** What a click at the middle of a field would land on instead of it; null when the field is free or out of view. */
+  const hitInstead = (e: Element): Element | null => {
+    const r = e.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    if (r.width === 0 || r.height === 0 || x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return null;
+    const hit = at(x, y);
+    if (!hit || dom.contains(e, hit) || dom.contains(hit, e)) return null;
+    return Array.from((e as HTMLInputElement).labels ?? []).some((l) => dom.contains(l, hit)) ? null : hit;
+  };
+  const pageFields = (): Element[] =>
+    all('input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]), select, textarea, [role="combobox"], [contenteditable="true"]').filter(
+      (e) => shown(e) && !inCookieBanner(e) && !inChrome(e),
+    );
+  /** A large fixed layer over several fields that says it is no dialog. */
+  const layerOverFields = (): Element | null => {
+    const fields = pageFields();
+    const found = new Map<Element, number>();
+    for (const f of fields.slice(0, 60)) {
+      for (let e: Element | null = hitInstead(f); e && e !== document.body && e !== document.documentElement; e = up(e)) {
+        if (window.getComputedStyle(e).position !== "fixed" || dom.contains(e, f) || inCookieBanner(e)) continue;
+        const r = e.getBoundingClientRect();
+        if (r.width * r.height >= window.innerWidth * window.innerHeight * 0.4) found.set(e, (found.get(e) ?? 0) + 1);
+        break;
+      }
+    }
+    return [...found].find(([, n]) => n >= 2)?.[0] ?? null;
   };
   // As drawn: slotted and shadow content included, styles and scripts left out.
   const drawn = (n: Node, depth: number): string =>
@@ -972,14 +1005,22 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       return attr(e, "aria-modal") === "true" || (r.left <= window.innerWidth / 2 && r.right >= window.innerWidth / 2 && r.top <= window.innerHeight / 2 && r.bottom >= window.innerHeight / 2);
     });
     // The last in the page is the one drawn on top.
-    const box = boxes[boxes.length - 1];
+    const middle = at(window.innerWidth / 2, window.innerHeight / 2);
+    const box = [...boxes].reverse().find((e) => middle !== null && dom.contains(e, middle)) ?? boxes[boxes.length - 1] ?? layerOverFields();
     if (!box) return null;
+    const outside = pageFields().filter((f) => !dom.contains(box, f));
+    const covered = outside.filter((f) => {
+      const hit = hitInstead(f);
+      return hit !== null && (dom.contains(box, hit) || /backdrop|overlay|scrim|mask|modal/i.test(`${hit.id} ${attr(hit, "class")}`));
+    }).length;
     const heading = dom.first('h1, h2, h3, h4, [role="heading"]', box);
     const buttons = dom.all('a, button, [role="button"], input[type="button"], input[type="submit"]', box).filter(shown);
     return {
       heading: clean(heading ? drawn(heading, 0) : attr(box, "aria-label")).slice(0, 200),
       text: clean(drawn(box, 0)).slice(0, 4000),
       buttons: buttons.slice(0, 40).map((c) => (clean(drawn(c, 0)) || clean((c as HTMLInputElement).value || attr(c, "aria-label"))).slice(0, 400)).filter(Boolean),
+      covers: covered > 0 || coversViewport(box) ? outside.length : 0,
+      boxes: dom.all('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]), select, textarea', box).filter(shown).length,
       filled: dom.all("input, select, textarea", box).some((e) => {
         const i = e as HTMLInputElement;
         if (/^(hidden|button|submit|reset|image)$/.test(i.type)) return false;
@@ -1143,6 +1184,10 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     // A sign-in box in the site header is not a wall.
     password: all('input[type="password"]').some((p) => shown(p) && !offScreen(p) && !inChrome(p)),
     captcha: all(captchaSelector).length > 0,
+    challenge: all(captchaSelector).some((e) => {
+      const r = e.getBoundingClientRect();
+      return shown(e) && r.width >= 100 && r.height >= 40 && !closest(e, ".grecaptcha-badge") && attr(e, "data-size") !== "invisible" && window.getComputedStyle(e).visibility !== "hidden";
+    }),
     ...((dialog) => (dialog ? { dialog } : {}))(dialogOver()),
     shadowHosts: FLAT.filter((e) => e.shadowRoot !== null).length,
     newPassword:

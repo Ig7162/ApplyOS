@@ -11,6 +11,10 @@ export interface DialogFacts {
   buttons: readonly string[];
   /** A box inside it holds something. */
   filled: boolean;
+  /** Boxes of its own to type or choose in (not ticks). */
+  boxes?: number | undefined;
+  /** Boxes of the page outside it that it lies over. */
+  covers?: number | undefined;
 }
 
 const tidy = (s: string): string => s.replace(/\u2019/g, "'").replace(/\s+/g, " ").trim();
@@ -25,6 +29,15 @@ export const offersToSendCode = (d: DialogFacts | undefined): boolean =>
 
 /** A dialog that is not the application itself: nothing in it is filled and nothing in it sends the form. */
 export const blocksThePage = (d: DialogFacts | undefined): boolean => d !== undefined && !d.filled && !d.buttons.some((b) => SENDS.test(tidy(b)));
+
+/** A dialog lying over the form: nothing under it can be filled until it is dealt with. */
+export const coversTheForm = (d: DialogFacts | undefined): boolean =>
+  blocksThePage(d) && (d!.covers ?? 0) > 0 && ((d!.boxes ?? 0) === 0 || asksToAgree(d!));
+
+const AGREE_BUTTON = /^(i )?(agree|accept|consent|acknowledge)( (&|and) (continue|proceed))?$/i;
+
+/** It wants an agreement, which is never ApplyOS's to give (the one exception: clicks.ts `privacyGate`). */
+export const asksToAgree = (d: DialogFacts): boolean => d.buttons.some((b) => AGREE_BUTTON.test(tidy(b)));
 
 export const SEND_CODE_MESSAGE = "The site wants to send you a verification code first. Send it yourself, then press I'm done, resume.";
 
