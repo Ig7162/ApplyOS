@@ -4,6 +4,7 @@
  * banner's Reject / Close, and the close button of a pop-up over the page that asks for nothing). There is no way to type, upload, select, tick, press a key or send a form through it.
  */
 import { readBlockText } from "../automation/site-blocked";
+import { captureFormCopy } from "./form-copy-page";
 import { classifyClick, isSubmitControl, type ClickContext, type ClickKind } from "../automation/generic/clicks";
 import { installDom, readShadowText } from "../automation/generic/dom";
 import { captureWindowOpen, readWindowOpen, scanPage, type PageControl } from "../automation/generic/scan";
@@ -24,6 +25,7 @@ export class LookOnlyError extends Error {
 const READERS: ReadonlySet<unknown> = new Set<unknown>([
   installNameShim, installDom, readShadowText, scanPage, captureWindowOpen, readWindowOpen, readBlockText,
   enumerateFormFields, visibleChallenge, enumerateAshbyFields, enumerateLeverFields,
+  captureFormCopy,
 ]);
 
 const ALLOWED_CLICKS: ReadonlySet<ClickKind> = new Set<ClickKind>(["dismiss", "apply", "apply_manually", "tab", "cookie_reject"]);

@@ -17,6 +17,7 @@ import {
 } from "drizzle-orm/pg-core";
 import type { LetterContent, LetterLint } from "../domain/cover-letter";
 import type { SnapshotNode } from "../domain/failure-snapshot";
+import type { FormCopyField } from "../domain/form-copy";
 import type { WaitingFor } from "../domain/auto-return";
 import type { OutcomeStage } from "../domain/outcomes";
 import type { OvernightSource } from "../domain/overnight";
@@ -1403,6 +1404,29 @@ export const failureSnapshots = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("failure_snapshots_created_idx").on(t.createdAt)],
+);
+
+/**
+ * Sanitized copies of real BLANK job forms, replayed in tests (domain/form-copy.ts). Never a value or anything about the
+ * candidate. One per (user, site family, form); 90 days.
+ */
+export const formCopies = pgTable(
+  "form_copies",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    ats: text("ats").notNull(),
+    host: text("host").notNull(),
+    hostFamily: text("host_family").notNull(),
+    /** Hash of the fields' labels, kinds and required marks. */
+    signature: text("signature").notNull(),
+    fields: jsonb("fields").$type<FormCopyField[]>().notNull(),
+    html: text("html").notNull(),
+    capturedAt: timestamp("captured_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("form_copies_form_uq").on(t.userId, t.hostFamily, t.signature), index("form_copies_captured_idx").on(t.capturedAt)],
 );
 
 /**

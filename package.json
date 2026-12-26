@@ -34,7 +34,9 @@
     "dev:enqueue": "tsx --env-file=.env scripts/dev/enqueue.ts",
     "dev:token": "tsx --env-file=.env scripts/dev/token.ts",
     "dev:signal": "tsx --env-file=.env scripts/dev/signal.ts",
-    "dev:snapshot-fixture": "tsx --env-file=.env scripts/dev/snapshot-fixture.ts"
+    "dev:snapshot-fixture": "tsx --env-file=.env scripts/dev/snapshot-fixture.ts",
+    "dev:import-forms": "tsx scripts/dev/import-forms.ts",
+    "dev:seed-forms": "tsx scripts/dev/seed-forms.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",

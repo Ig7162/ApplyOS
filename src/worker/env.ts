@@ -40,6 +40,8 @@ const schema = z.object({
   RUN_SNAPSHOTS: bool,
   /** Keep the structure (never values) of fields that could not be filled, for test fixtures. */
   FAILURE_SNAPSHOTS: blankAsUnset(boolDefaultTrue),
+  /** Keep sanitized copies of blank forms the look-only visit reads, for replaying in tests. */
+  FORM_LIBRARY: blankAsUnset(boolDefaultTrue),
   /** Eyes: ask a vision model (Gemini only, so it needs that key) which element is a control the filler cannot make out. */
   VISION_HELP: blankAsUnset(boolDefaultTrue),
   /** Proxy that every runner browser must use. Required in production; the runner network has no other way out. */

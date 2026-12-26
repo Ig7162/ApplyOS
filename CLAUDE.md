@@ -720,6 +720,19 @@ Off by default. Each night the ops service turns the last 24 h of failures and h
 - Job (`src/ops/improve.ts`): `IMPROVE_DIGEST_ENABLED`, sent at `IMPROVE_DIGEST_HOUR`:30 in the ops container's `TZ`, one issue per day (labels `applyos-digest`, `claude-fix`), 3 attempts. `GITHUB_ISSUES_TOKEN` is Issues-only; never `GIT_UPDATE_TOKEN`. `src/lib/github.ts` calls api.github.com only, no redirects; never log the token or body.
 - Workflow: the agent's job has a read-only token and hands over a patch; a separate job runs typecheck/lint/tests without secrets; a third, running no repo code, applies `scripts/ci/check-fix-patch.sh` (only `src/` and `docs/`; safety-critical paths refused), pushes a branch, sets the `nightly-fix/checks` status and opens the PR. Never merge automatically, and never give the agent's job a write token. Add new safety-critical files to the guard's list.
 
+## Real-form test library
+
+Sanitized copies of real BLANK job forms, replayed in tests so a site that was fixed stays fixed. Migration 0034 (`form_copies`).
+
+- **Capture** (`worker/xray/form-copy.ts`, `FORM_LIBRARY` default true): after a look-only visit has read a form (`complete` / `first_page`, no code, some questions), one more read-only `evaluate` (`form-copy-page.ts`, in look-page's allowlist) copies the page. No click, key or navigation, and a failure never changes the look. Never a password page, visible CAPTCHA challenge, sign-in, block or privacy page, LinkedIn/Indeed/Wellfound/Work at a Startup.
+- **Never weaken** (pure `domain/form-copy.ts` decides what is kept): no values, checked or selected state, text boxes' content, scripts, handlers, styles, images, comments, link / frame / form addresses or data-attribute URLs; candidate details, emails and phones scrubbed as failure snapshots do; prose trimmed; over 400 KB = not kept. Kept: tags, ids, classes, ARIA, data hooks, question and option wording, open shadow roots (declarative), and computed display / visibility / opacity / position with rects for controls and what covers them. Never log the page.
+- One per (user, site family, form signature), newest 8 per ATS (24 for "other"), 90 days (maintenance).
+- **Export**: /system "Download saved form copies (N)" (`/api/system/form-copies`: session + ops admin, own rows only): zip of pages plus `manifest.json` (ats, host, date, fields as the scan saw them).
+- **Import**: `pnpm dev:import-forms <zip>` writes `worker/automation/real-forms/<ats>/<name>/{form.html,expected.json}`, refusing scripts, values, addresses, emails and phones. Read the page before committing it: the checks are patterns, and a name the profile does not hold would get through.
+- **Replay** (`real-forms.browser.test.ts`, needs Chrome, network cut): the real look reader, then the real filler with a made-up candidate. Always fails on: a press on Submit, "ready" with an empty required field, an answer listed in `expected.wrong`. With `"reviewed": true` also: a field not read with its label / kind / required, or a required field neither filled nor left to the user. A new import is `reviewed: false`: check it, then set true.
+- Limits: a copy has no site scripts, so custom dropdowns cannot open (`readOnly`: reading only is checked), and nothing that depends on the site reacting is tested (suggestions, uploads being parsed, Next pages, errors). Only the page's first screen. Layout is approximate (pseudo-element covers are lost). Greenhouse boards read from the published questions are never visited, so never copied.
+- `imitation-*` forms are rebuilt from our own pages (`pnpm dev:seed-forms`); they are not real sites.
+
 ## LinkedIn/Indeed bridge
 
 A LinkedIn, lnkd.in or Indeed link on the queue form (or shared to `/share`) is never fetched, opened, stored or sent by the form to the server. The user gives company and title (prefilled from the link's words or share text) and ApplyOS finds the job on the company's own board. `isBlockedSite` includes lnkd.in.

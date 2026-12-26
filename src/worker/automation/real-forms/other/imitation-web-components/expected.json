@@ -1,0 +1,66 @@
+{
+  "reviewed": true,
+  "source": "imitation",
+  "ats": "other",
+  "url": "https://careers.example.test/apply",
+  "capturedAt": "imitation",
+  "fields": [
+    {
+      "label": "Choose a file",
+      "kind": "file",
+      "required": false
+    },
+    {
+      "label": "First name*",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "label": "Last name*",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "label": "Email*",
+      "kind": "email",
+      "required": true
+    },
+    {
+      "label": "Confirm your email*",
+      "kind": "email",
+      "required": true
+    },
+    {
+      "label": "City",
+      "kind": "combobox",
+      "required": false,
+      "readOnly": true
+    },
+    {
+      "label": "Phone number",
+      "kind": "tel",
+      "required": false
+    },
+    {
+      "label": "LinkedIn",
+      "kind": "text",
+      "required": false
+    },
+    {
+      "label": "Website",
+      "kind": "text",
+      "required": false
+    },
+    {
+      "label": "Resume",
+      "kind": "file",
+      "required": false
+    },
+    {
+      "label": "Let the company know about your interest...",
+      "kind": "textarea",
+      "required": false
+    }
+  ],
+  "wrong": []
+}

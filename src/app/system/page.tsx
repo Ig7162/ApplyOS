@@ -8,6 +8,7 @@ import { ago, checkName, mergeChecks, verdict, type SystemCheck } from "@/domain
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { db } from "@/db";
+import { countFormCopies } from "@/db/form-copies";
 import { listRecentOpsEvents } from "@/db/ops-events";
 import { listLongRunningIds } from "@/db/system-queries";
 import { env } from "@/lib/env";
@@ -82,6 +83,7 @@ async function load(userId: string) {
     toggle,
     stuck: beats.filter((b) => b === 0).length,
     events: await listRecentOpsEvents(db),
+    formCopies: await countFormCopies(db, userId),
     now: now.getTime(),
     websiteStartedAt: now.getTime() - process.uptime() * 1000,
   };
@@ -90,7 +92,7 @@ async function load(userId: string) {
 async function SystemContent() {
   const session = await verifySession();
   if (!(await isOpsAdmin(db, session))) notFound();
-  const { status, worker, update, toggle, stuck, events, now, websiteStartedAt } = await load(session.userId);
+  const { status, worker, update, toggle, stuck, events, formCopies, now, websiteStartedAt } = await load(session.userId);
 
   const checks: Row[] = [
     status
@@ -199,6 +201,12 @@ async function SystemContent() {
       </FeatureCard>
 
       <SelfImprovement />
+
+      {formCopies > 0 ? (
+        <a href="/api/system/form-copies" download className="tap py-2 text-sm text-link underline">
+          Download saved form copies ({formCopies})
+        </a>
+      ) : null}
 
       <FeatureCard collapsible title="Recent activity" status={events.length === 0 ? "Nothing yet" : `${events.length} recent`}>
         {events.length === 0 ? null : (
