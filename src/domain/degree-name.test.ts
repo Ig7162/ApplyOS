@@ -36,9 +36,11 @@ describe("the exact degree", () => {
 
   it("works in a repeated education panel and a list not read yet", () => {
     const entry = { section: "education" as const, index: 0 };
-    const result = mapWorkdayField({ key: "d", label: "Degree Type (Education 1)", kind: "combobox", required: true, entry }, { answers: answers("BS in Computer Science"), eeo: null, step: undefined, assigned: { experience: new Map(), education: new Map([[0, 0]]) } });
+    const result = mapWorkdayField({ label: "Degree Type (Education 1)", kind: "combobox", required: true, entry } as unknown as Parameters<typeof mapWorkdayField>[0], { answers: answers("BS in Computer Science"), eeo: null, step: undefined, assigned: { experience: new Map(), education: new Map([[0, 0]]) } });
     if (!result || result === "IGNORE" || result.kind !== "VALUE") throw new Error("no value");
-    expect(chooseComboboxOption(OPTIONS, String(result.value), [], "contains")).toBe(OPTIONS.indexOf("Bachelor of Science"));
+    // The actor tries each wording in turn: only the exact degree is in this list.
+    const picks = [String(result.value), ...(result.alt ?? [])].map((wanted) => chooseComboboxOption(OPTIONS, wanted, [], "contains"));
+    expect(picks.find((i) => i !== null)).toBe(OPTIONS.indexOf("Bachelor of Science"));
     expect(result.alt).not.toContain("Bachelor");
   });
 });

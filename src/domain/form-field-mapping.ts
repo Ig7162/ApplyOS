@@ -794,13 +794,14 @@ export function degreeName(text: string): string | undefined {
   return DEGREE_ABBREVIATIONS.find(([re]) => re.test(n))?.[1];
 }
 
-/** What to try in a list not yet read: the degree's own name, then level wordings that cannot name another degree. */
+/** What to try in a list not yet read: the level, the degree's own name, then wordings that cannot name another degree. */
 export function degreeCandidates(degree: string): string[] | undefined {
   const hints = degreeHints(degree);
   if (!hints) return undefined;
   const name = degreeName(degree);
   if (!name) return hints;
-  return [name, ...hints.filter((h) => h !== name && !/^(bachelor|master|associate)$/i.test(h))];
+  const [level = name, ...rest] = hints;
+  return [...new Set([level, name, ...rest.filter((h) => !/^(bachelor|master|associate)$/i.test(h))])];
 }
 
 /** Option texts to try for a degree, most specific first. Undefined when the degree is not recognized. */
@@ -1472,7 +1473,7 @@ const RULES: Rule[] = [
       const hints = a.degree ? degreeCandidates(a.degree) : undefined;
       if (!a.degree || !hints) return undefined;
       // A list that is known: the exact degree, or the one option of its level. Two that differ are the user's.
-      if (f.options?.length && degreeName(a.degree)) return { text: degreeLevelOption(a.degree, f.options) ?? hints[0] };
+      if (f.options?.length && degreeName(a.degree)) return { text: degreeLevelOption(a.degree, f.options) ?? degreeName(a.degree)! };
       return { text: hints[0], alt: hints.slice(1), match: "contains" };
     },
   },

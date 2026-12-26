@@ -49,7 +49,9 @@ describe("handoff line", () => {
   it("follows the number of required fields left", () => {
     expect(handoffLine({ ...base, requiredLeft: 2 })).toBe("2 required fields still need you.");
     expect(handoffLine({ ...base, requiredLeft: 1 })).toBe("1 required field still needs you.");
-    expect(handoffLine({ ...base, requiredLeft: 0 })).toContain("press Submit yourself");
+    // Only the final review has anything to press Submit on.
+    expect(handoffLine({ ...base, requiredLeft: 0 })).toBe(base.fallback);
+    expect(handoffLine({ ...base, reason: "FINAL_REVIEW", requiredLeft: 0 })).toContain("press Submit yourself");
   });
   it("keeps the reason for a CAPTCHA or without a report", () => {
     expect(handoffLine({ ...base, reason: "CAPTCHA", requiredLeft: 0 })).toBe(base.fallback);

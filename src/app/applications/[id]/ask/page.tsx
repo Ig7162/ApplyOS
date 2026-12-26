@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { isGreyedButton, isNoticeGate } from "@/domain/block-page";
 import { Suspense } from "react";
 import { z } from "zod";
 import { AskFlow, type AskState } from "@/components/ask/ask-flow";
