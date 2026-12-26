@@ -1,4 +1,5 @@
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
+import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
 import { findDisabilityBoxes } from "./disability-form";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { gotoWithRetry } from "./navigation";
@@ -534,6 +535,8 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         { signal, log },
       );
       const viaIntent = new Set<string>();
+      /** Follow-up questions: rules only, and only once the answer above meets their condition. */
+      const children = new Map<string, ChildState>();
 
       const labels = fields.map((f) => f.label);
       const replayFallback = new Map<string, MappingResult>();
@@ -561,8 +564,11 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           hasKind(g)
             ? mapField({ ...toDescriptor(g), besideSignature: isBesideSignature(labels, index) }, profile.answers, eeo ?? null)
             : mapCheckboxGroup(g, profile.answers);
+        const child = await followUpState(page, fields, index);
+        if (child) children.set(f.selector, child);
         let result = byRules(f);
-        const canonical = via.get(f.selector);
+        if (child) result = gatedResult(child, f, result);
+        const canonical = child ? undefined : via.get(f.selector);
         if (result.kind === "NEEDS_HUMAN" && canonical) {
           const again = byRules({ ...f, label: canonical });
           if (again.kind === "VALUE") {
@@ -573,12 +579,12 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         if (f.eeoSection || isEeoLabel(f.label)) eeoFields.add(f.selector);
         // What this form held when it was parked beats the rules; the rule answer is the fallback if it will not go in.
         const ruled = result;
-        const saved = result.kind === "FILE" || f.eeoSection ? null : (prepared?.(f) ?? null);
+        const saved = result.kind === "FILE" || f.eeoSection ? null : replayed(child, f.required, prepared?.(f) ?? null);
         if (saved && ruled.kind === "VALUE") replayFallback.set(f.selector, ruled);
         if (saved) {
           fromPast.set(f.selector, saved.id);
           result = { kind: "VALUE", value: saved.value };
-        } else if (result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") {
+        } else if (!child && (result.kind === "NEEDS_HUMAN" || result.kind === "SKIP")) {
           const hit = pastAnswer(f);
           if (hit) {
             fromPast.set(f.selector, hit.id);
@@ -644,7 +650,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       // ---- the saved answer is worded unlike every option ----
       const equivalents: EquivalenceItem[] = fields.flatMap((f): EquivalenceItem[] => {
         const outcome = outcomes.get(f.selector)?.outcome;
-        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || eeoFields.has(f.selector) || !hasKind(f)) return [];
+        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || eeoFields.has(f.selector) || children.has(f.selector) || !hasKind(f)) return [];
         if (f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
         const rule = ruleChoice({ ...toDescriptor(f), label: via.get(f.selector) ?? f.label }, profile.answers);
         const past = rule ? null : pastAnswer(f);
@@ -778,7 +784,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         const candidates = [...needHuman.values(), ...optional].flatMap((f): AiCandidate[] => {
           if (f.required && !aiEligible.has(outcomes.get(f.selector)?.outcome ?? "")) return [];
           if (f.kind !== "text" && f.kind !== "textarea" && f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
-          if (eeoFields.has(f.selector) || signatureBoxes.has(f.selector)) return [];
+          if (eeoFields.has(f.selector) || signatureBoxes.has(f.selector) || children.has(f.selector)) return [];
           const kind = f.kind;
           const candidate: AiCandidate = {
             question: {
@@ -918,6 +924,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
             matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
             flag: o.outcome === "FILLED" && filledResult?.kind === "VALUE" ? filledResult.flag : undefined,
+            note: o.outcome === "FILLED" ? undefined : children.get(f.selector)?.note,
           }));
         }
         if (!eeoFields.has(f.selector) && !f.eeoSection) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });

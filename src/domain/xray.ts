@@ -4,6 +4,7 @@
  * rules a run uses (form-field-mapping, learned answers, permissions, cover letter rule, AI blocklist). A run never
  * trusts this: it reads and maps the live form again.
  */
+import { isFollowUpLabel } from "./follow-up";
 import { z } from "zod";
 import { ackCategories, isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
 import { aiBlockReason, knownFacts, type AiQuestionKind } from "./ai-answer";
@@ -229,6 +230,8 @@ export function questionStatus(q: XrayQuestion, c: AnswerContext): QuestionStatu
     if (c.eeoConsented) return { status: "ready" };
     return skipOr({ status: "yours", reason: "Voluntary self-identification is always yours", fix: { field: "Self-identification", href: "/profile?tab=answers" } });
   }
+  // A follow-up waits for the answer above it (follow-up.ts): nothing is promised or drafted ahead.
+  if (isFollowUpLabel(q.label)) return skipOr({ status: "yours", reason: "Depends on the question before it" });
   if (ruled(q, c.answers)) return { status: "ready" };
   if (findLearned({ label: q.label, kind: q.kind, options: q.options, multi: q.multi }, c.learned)) return { status: "ready" };
   if (!q.required) return { status: "skip" };

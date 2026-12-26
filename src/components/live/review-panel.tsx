@@ -157,7 +157,7 @@ export function ReviewPanel({
             )}
           </Section>
           <Section title="Skipped (optional)" entries={sections.skipped} collapsed>
-            {(e) => <p>{e.label}</p>}
+            {(e) => <p>{e.label}{e.note ? <span className={muted}> · {e.note}</span> : null}</p>}
           </Section>
           </>
           )}

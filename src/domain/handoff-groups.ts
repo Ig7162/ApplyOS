@@ -2,6 +2,7 @@
  * "Smart handoff grouping": one question that several waiting or prepared applications are stopped on, answered once.
  * Pure. Works on labels, kinds and option texts of run reports, never on values.
  */
+import { isFollowUpLabel } from "./follow-up";
 import type { FillReportEntry } from "./fill-report";
 import { isCurrentEmployeeQuestion, isWorkModelQuestion, normalizeLabel } from "./form-field-mapping";
 import { inlineFix, type InlineFix } from "./inline-fix";
@@ -51,7 +52,7 @@ const family = (kind: string): string => (TEXT.has(kind) ? "text" : CHOICE.has(k
 /** The answer depends on the employer, the job or the question before it, so one answer must not go to several forms. */
 function dependsOnForm(labelKey: string, kind: string): boolean {
   if (isWorkModelQuestion(labelKey) || isCurrentEmployeeQuestion(labelKey)) return true;
-  return NOT_REUSABLE_RE.test(labelKey) || FOLLOW_UP_RE.test(labelKey) || (TEXT.has(kind) && PER_JOB_RE.test(labelKey));
+  return NOT_REUSABLE_RE.test(labelKey) || FOLLOW_UP_RE.test(labelKey) || isFollowUpLabel(labelKey) || (TEXT.has(kind) && PER_JOB_RE.test(labelKey));
 }
 
 /** The group's input, or null when the forms share no option. */

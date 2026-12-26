@@ -1,6 +1,7 @@
 import { blurCombobox, fieldShowsValue, RESUME_FILE_GROUP, RESUME_INPUT_SELECTOR, RESUME_REMOVE_SELECTOR, resolveOwnMenu, type ResolveMenuArg } from "./greenhouse/actions";
 import { APPLICATION_FORM_SELECTOR, APPLY_SELECTOR, enumerateFormFields, tagApplyControl, visibleChallenge, type RawField } from "./greenhouse/enumerate";
 import { readHeldFile, readShownFileName } from "./resume-swap";
+import { readFieldValues } from "./recheck";
 import type { FileUpload, LocatorLike, PageLike } from "./types";
 
 /** Test double for a Greenhouse page: records every action and models just enough field state. No Playwright. */
@@ -90,6 +91,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
   const checked = new Set<string>();
   const files = new Map<string, FileUpload>();
   const comboChosen = new Set<string>();
+  const lastPicked = new Map<string, string>();
   const humanSet = new Set<string>();
   let hydrationPending = init.hydrationReset ?? false;
   let lastTyped: string | null = null;
@@ -207,7 +209,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     click: async () => {
       const item = index === null ? undefined : items()[index];
       actions.push({ type: "click", selector, detail: item?.text });
-      if (item?.owner && !bySelector(item.owner)?.clickDoesNotStick) comboChosen.add(item.owner);
+      if (item?.owner && !bySelector(item.owner)?.clickDoesNotStick) (comboChosen.add(item.owner), lastPicked.set(item.owner, item.text));
     },
     inputValue: async () => "",
     isChecked: async () => false,
@@ -353,6 +355,13 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
       if (fn === fieldShowsValue) {
         const s = bySelector((arg as { inputSelector: string }).inputSelector);
         return s ? comboChosen.has(s.selector) || (values.get(s.selector) ?? "") !== "" : false;
+      }
+      if (fn === readFieldValues) {
+        return (arg as { selectors: string[] }).selectors.map((selector) => {
+          const spec = bySelector(selector);
+          const held = spec && comboChosen.has(spec.selector) ? lastPicked.get(spec.selector) : values.get(selector);
+          return held ? [held] : [];
+        });
       }
       if (fn === tagApplyControl) return state.applyControl;
       if (fn === visibleChallenge) return state.challengeVisible;

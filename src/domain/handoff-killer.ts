@@ -2,6 +2,7 @@
  * "Handoff killer": the questions that stop runs most often, across every site, so they can be answered once. Pure.
  * Works on labels, kinds, outcomes and option texts of past run reports, never on values.
  */
+import { isFollowUpLabel } from "./follow-up";
 import { classifyScreeningQuestion } from "./saved-screening";
 import { homeAddressPart } from "./home-address";
 import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
@@ -142,7 +143,7 @@ export function yourselfReason(entry: Pick<PastEntry, "label" | "kind" | "option
   if (isSignatureLabel(entry.label) || isSignatureDateLabel(entry.label)) return "Signatures are always yours";
   if (PER_JOB_RE.test(n)) return "Written fresh for each job";
   if (NOT_REUSABLE_RE.test(n)) return "About one employer or another person";
-  if (FOLLOW_UP_RE.test(n)) return "Depends on the question before it";
+  if (FOLLOW_UP_RE.test(n) || isFollowUpLabel(n)) return "Depends on the question before it";
   const kind = (learnedKindSchema.safeParse(entry.kind).data ?? entry.kind) as AiQuestionKind;
   const blocked = aiBlockReason(
     { label: entry.label, kind, ...(entry.options ? { options: [...entry.options] } : {}) },

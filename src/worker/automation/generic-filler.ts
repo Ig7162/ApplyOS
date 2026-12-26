@@ -1,4 +1,5 @@
 import { disabilityBox, disabilitySignatureValue, isDisabilityQuestion, maySignDisability, type DisabilityBox } from "@/domain/disability-signature";
+import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
 import { blocksThePage, dialogMessage, offersToSendCode, SEND_CODE_MESSAGE } from "@/domain/ready-check";
 import { findDisabilityBoxes } from "./disability-form";
 import { isOneTimeCodeLabel } from "@/domain/label-safety";
@@ -479,6 +480,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const added = { education: 0, experience: 0 };
       /** Fields whose rule was found by classifying the wording, and ones matched to a differently worded option. */
       const viaIntent = new Set<string>();
+      /** Follow-up questions (domain/follow-up.ts). */
+      const children = new Map<string, ChildState>();
       const matchedKeys = new Set<string>();
       /** Fields filled from the user's past answer (field key -> answer id). */
       const fromPast = new Map<string, string>();
@@ -1612,8 +1615,16 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             }
             const special = current.step || f.entry ? mapWorkdayField(f, { answers: profile.answers, eeo: ctx.eeo, step: current.step, assigned: onPage.assigned }) : null;
             if (special === "IGNORE") continue;
+            // A follow-up waits for the answer above it: rules only, never the model, a past answer or a look-alike option.
+            const child = f.entry || special ? null : await followUpState(page, current.fields, current.fields.indexOf(f), (at) => {
+              const mine = results.get(keyOf(current.fields[at]!));
+              return mine?.kind === "VALUE" ? mine.value : undefined;
+            });
+            if (child) children.set(keyOf(f), child);
+            else children.delete(keyOf(f));
             let result: MappingResult = special ?? (modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f))));
-            const canonical = via.get(keyOf(f));
+            if (child) result = gatedResult(child, f, result);
+            const canonical = child ? undefined : via.get(keyOf(f));
             if (!special && canonical && result.kind === "NEEDS_HUMAN") {
               const again = mapGeneric({ ...f, label: canonical }, ctx, false);
               if (again.kind === "VALUE") {
@@ -1639,13 +1650,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               result = f.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
             }
             // A parked form's own answer beats the rules.
-            const saved = eeo || modelOnly.has(keyOf(f)) ? null : (ctx.prepared?.(f) ?? null);
+            const saved = eeo || modelOnly.has(keyOf(f)) ? null : replayed(child, f.required, ctx.prepared?.(f) ?? null);
             if (saved) {
               fromPast.set(keyOf(f), saved.id);
               if (result.kind === "VALUE") behind.set(keyOf(f), result);
               result = { kind: "VALUE", value: saved.value };
             // An entry's "Company" is not a general question: past answers and the model never speak for it.
-            } else if ((result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") && !eeo && !f.entry && !modelOnly.has(keyOf(f))) {
+            } else if (!child && (result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") && !eeo && !f.entry && !modelOnly.has(keyOf(f))) {
               let hit = findLearned(f, pastAnswers);
               // Before a required question can reach the user: they may have answered it since the run started.
               if (!hit && f.required && !onPage.reloaded && ctx.learned?.reload) {
@@ -1687,11 +1698,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 record(f, `DEGRADED:${e.code}`, source);
                 if (e.optionsSeen !== undefined) offered.set(keyOf(f), { optionsSeen: e.optionsSeen, optionsSample: (e.optionsSample ?? []).slice(0, 6).map((t) => t.slice(0, 60)) });
                 stuck.set(keyOf(f), result);
-                if (e.code === "NO_OPTION" && !eeo && !f.entry) unanswered.set(keyOf(f), f);
+                if (e.code === "NO_OPTION" && !eeo && !f.entry && !child) unanswered.set(keyOf(f), f);
               }
             } else {
               record(f, result.kind === "NEEDS_HUMAN" ? "NEEDS_HUMAN_MAPPER" : "SKIPPED", "none");
-              if (!eeo && !f.entry) unanswered.set(keyOf(f), f);
+              if (!eeo && !f.entry && !child) unanswered.set(keyOf(f), f);
             }
           }
           // A field that left the page is not the user's to fill: forget it, the next round reads what replaced it.
@@ -2074,6 +2085,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               ...(onPage.signed.has(key) ? { signed: true } : {}),
               ...(d.outcome === "FILLED" && flagOf(results.get(key)) ? { flag: flagOf(results.get(key)) } : {}),
               intent: d.outcome === "FILLED" && viaIntent.has(key) && !fromPast.has(key),
+              note: FILLED_OUTCOMES.has(d.outcome) ? undefined : children.get(key)?.note,
               matched: d.outcome === "FILLED" && matchedKeys.has(key) ? "equivalence" : undefined,
             }));
           }
@@ -2242,7 +2254,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         let retried = 0;
         for (const f of after.fields.filter(complainedAbout)) {
           const key = keyOf(f);
-          if (onPage.retried.has(key) || f.kind === "file" || f.entry || f.eeoSection) continue;
+          if (onPage.retried.has(key) || f.kind === "file" || f.entry || f.eeoSection || children.has(key)) continue;
           onPage.retried.add(key);
           const result = results.get(key) ?? mapGeneric(f, ctx, false);
           if (result.kind !== "VALUE") continue;

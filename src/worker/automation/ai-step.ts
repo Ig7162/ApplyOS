@@ -1,4 +1,5 @@
 import { isSetupFactQuestion } from "@/domain/setup-questions";
+import { isFollowUpLabel } from "@/domain/follow-up";
 import {
   aiBlockReason,
   buildChoiceMessages,
@@ -119,6 +120,8 @@ export async function runAiStep(
   },
 ): Promise<AiStepResult> {
   const { signal, log } = opts;
+  // A follow-up belongs to the answer above it (domain/follow-up.ts): never the model's.
+  candidates = candidates.filter((c) => !isFollowUpLabel(c.question.label));
   const answered = new Set<string>();
   const labels: string[] = [];
   const written: AiStepResult["written"] = new Map();

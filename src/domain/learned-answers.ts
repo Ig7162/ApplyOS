@@ -3,6 +3,7 @@
  * personal data: never log them, never send them to the AI. Sensitive questions are refused here both when capturing and
  * when reusing, so a row that should not exist is never used.
  */
+import { isFollowUpLabel } from "./follow-up";
 import { z } from "zod";
 import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
 import { aiBlockReason, scrubContact, type AiQuestionKind } from "./ai-answer";
@@ -68,7 +69,7 @@ export function isLearnableQuestion(q: LearnedQuestion): boolean {
   // A code, or a label quoting the user's email or phone, never comes round again.
   if (isOneTimeCodeLabel(q.label) || hasPersonalData(q.label) || isSignatureBlockLabel(q.label)) return false;
   if (q.eeoSection || isEeoLabel(q.label) || isSignatureLabel(q.label) || isSignatureDateLabel(q.label)) return false;
-  if (CONTACT_LABEL_RE.test(n) || NOT_REUSABLE_RE.test(n) || FOLLOW_UP_RE.test(n)) return false;
+  if (CONTACT_LABEL_RE.test(n) || NOT_REUSABLE_RE.test(n) || FOLLOW_UP_RE.test(n) || isFollowUpLabel(q.label)) return false;
   if (TEXT_LIKE.has(kind.data) && PER_JOB_RE.test(n)) return false;
   const aiKind: AiQuestionKind = kind.data === "url" ? "text" : kind.data;
   const reason = aiBlockReason({ label: q.label, kind: aiKind, ...(q.options ? { options: [...q.options] } : {}) }, FACTS);

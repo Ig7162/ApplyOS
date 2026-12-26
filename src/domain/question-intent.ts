@@ -3,6 +3,7 @@
  * answer comes from the same mapping rules, called with that intent's canonical label. Only the label, kind and option
  * texts are sent: no values, candidate data or job description. Never log labels' answers, prompts or replies.
  */
+import { isFollowUpLabel } from "./follow-up";
 import { z } from "zod";
 import { ackCategories, isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
 import { aiBlockReason, parseModelJson, type ChatMessage } from "./ai-answer";
@@ -54,7 +55,7 @@ export function isClassifiable(f: IntentField): boolean {
   if (isEeoLabel(f.label) || SELF_ID_RE.test(n) || (DEMOGRAPHIC_RE.test(n) && !/\b(18|eighteen)\b/.test(n))) return false;
   if (SECRET_RE.test(n) || isOneTimeCodeLabel(f.label) || isUnlabelledField(f.label)) return false;
   if (isSignatureBlockLabel(f.label) || isSignatureLabel(f.label) || isSignatureDateLabel(f.label)) return false;
-  if (hasPersonalData(f.label) || FOLLOW_UP_RE.test(n) || PER_JOB_RE.test(n)) return false;
+  if (hasPersonalData(f.label) || FOLLOW_UP_RE.test(n) || isFollowUpLabel(f.label) || PER_JOB_RE.test(n)) return false;
   const options = f.options ?? [];
   if (options.some((o) => SELF_ID_OPTION_RE.test(normalizeLabel(o)) || hasPersonalData(o))) return false;
   if (/\brank\w*\b/.test(n) || isRankedPreferenceLabel(f.label) || isOfficeChoiceLabel(f.label) || classifyRanked(n) !== null) return false;

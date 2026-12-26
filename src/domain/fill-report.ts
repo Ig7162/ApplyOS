@@ -53,6 +53,8 @@ export const fillReportEntrySchema = z.object({
   matched: z.literal("equivalence").optional(),
   /** The user's typed signature, or its date, was put here (the disability form's boxes). Never submitted automatically. */
   signed: z.literal(true).optional(),
+  /** Why the field was deliberately left alone, in our words. */
+  note: z.string().max(120).optional(),
 });
 export type FillReportEntry = z.infer<typeof fillReportEntrySchema>;
 export const fillReportEntriesSchema = z.array(fillReportEntrySchema).max(REPORT_MAX_ENTRIES);
@@ -99,7 +101,7 @@ export function sanitizeReportValue(input: ReportValueInput): string | undefined
 }
 
 /** A validated, sanitized entry. Every filler builds its entries with this. */
-export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined; flag?: "check" | undefined; signed?: boolean | undefined; wording?: string | undefined }): FillReportEntry {
+export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined; flag?: "check" | undefined; signed?: boolean | undefined; wording?: string | undefined; note?: string | undefined }): FillReportEntry {
   // An entry read back has a cut label; its whole question is in `wording`, and saving it again must keep it.
   const full = (input.wording ?? input.label).replace(/\s+/g, " ").trim();
   const label = truncate(full, REPORT_LABEL_MAX);
@@ -137,6 +139,7 @@ export function reportEntry(input: ReportValueInput & { required: boolean; optio
     ...(input.matched ? { matched: input.matched } : {}),
     ...(flag && acks.length === 0 ? { flag } : {}),
     ...(input.signed ? { signed: true as const } : {}),
+    ...(input.note ? { note: input.note.slice(0, 120) } : {}),
   };
 }
 
