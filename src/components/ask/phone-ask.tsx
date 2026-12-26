@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
 
 /**
- * On a phone, a waiting or prepared application opens on "Just the question". Decided once, when the page is first
+ * On a phone, a waiting or prepared application with a question still open opens on "Just the question". Decided once, when the page is first
  * opened: a run that pauses while the user is watching never pulls them away, and `?view=` keeps the full page.
  */
 export function PhoneAsk({ applicationId, needsUser }: { applicationId: string; needsUser: boolean }) {

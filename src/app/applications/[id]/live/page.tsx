@@ -146,7 +146,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
 
   return (
     <main className={`${pageClass} max-w-[76rem]! max-sm:pb-28`}>
-      <PhoneAsk applicationId={app.id} needsUser={needsNow} />
+      <PhoneAsk applicationId={app.id} needsUser={hasQuestion} />
       {hasQuestion ? (
         <Link href={`/applications/${app.id}/ask`} className="tap mb-2 inline-flex min-h-11 items-center text-sm text-link underline">Answer one question at a time</Link>
       ) : null}
