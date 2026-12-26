@@ -33,6 +33,33 @@ function sentences(text: string): string[] {
     .filter(Boolean);
 }
 
+/** An answer that gets the application screened out, and talk of answering it: both in one label. */
+const SCREENED_RE = /\b(screen\w* (you )?out|screened out|disqualif\w+|automatically (be )?reject\w*|not (be )?(considered|eligible)|ineligible)\b/i;
+const ANSWERING_RE = /\b(question|answer\w*|select\w*|choos\w*|respond\w*)\b/i;
+
+/** Does answering this decide whether the application is screened out? Such a label is never answered on part of it. */
+export const isScreenOut = (label: string): boolean => SCREENED_RE.test(label) && ANSWERING_RE.test(label);
+
+/**
+ * The one question sentence of a screen-out label, when nothing around it could change what it means. Null = the label
+ * does not hold the question (or not plainly), so it is the user's.
+ */
+export function screenedQuestion(label: string): string | null {
+  const text = unstar(label);
+  if (text.split("?").length !== 2) return null;
+  const all = sentences(text);
+  const question = all.find((s) => s.endsWith("?"));
+  if (!question || !QUESTION_START_RE.test(question)) return null;
+  for (const s of all) {
+    if (s === question) continue;
+    if (ALTERS_RE.test(s) || ACCEPTS_RE.test(s) || PRIVATE_SUBJECT_RE.test(s)) return null;
+    if (CONSEQUENCE_RE.test(s)) continue;
+    if (INSTRUCTION_RE.test(s) || YES_NO_WORD_RE.test(s)) return null;
+    if (countriesNamed(s).some((c) => c !== "United States")) return null;
+  }
+  return question;
+}
+
 /** The final question of a label with a harmless preamble, else null. */
 export function finalQuestion(label: string): string | null {
   const text = unstar(label);

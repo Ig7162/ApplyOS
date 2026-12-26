@@ -138,10 +138,24 @@ const LIVES_THERE_RE = /\b(already|currently (live|located|reside|based)|local|i
 /** "I live there or am willing to move", "No, but I am open to relocating": willing, whatever else it says. */
 const WILLING_ANYWAY_RE = /\b(or|but)( i)?( am| im| would| will)?( be)? (willing|open|able|planning|happy) to (relocat\w*|move)\b/;
 
+const ABROAD = "(?:internationally|international|abroad|overseas|outside (?:of )?(?:the )?(?:us|usa|united states|country)|non ?(?:us|usa|domestic))";
+const NOT_ABROAD_RE = new RegExp(`\\b(?:not|no|excluding|except)\\b(?: \\w+){0,3}? ${ABROAD}\\b`, "g");
+const ABROAD_RE = new RegExp(`\\b(?:${ABROAD}|world ?wide|global(?:ly)?|in the world|any country|other countr(?:y|ies))\\b`);
+const US_ONLY_RE = /\b(domestic(?:ally)?|(?:with)?in the (?:us|usa|united states)|us (?:only|based|locations?)|united states only|(?:us|usa) domestic)\b/;
+const plain = (text: string): string =>
+  text.toLowerCase().replace(/u\.s\.(a\.)?/g, "us").replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+
+/**
+ * Whether an option (or a question) reaches beyond the United States. A saved plain "willing to relocate" never agreed
+ * to that, so such a choice is left to the user.
+ */
+export const coversAbroad = (text: string): boolean => ABROAD_RE.test(plain(text).replace(NOT_ABROAD_RE, " "));
+
 /** "Yes, I am open to relocation", "I'm willing to relocate", "No, I'm not open to ...": the one clear option. */
 function chooseRelocation(options: readonly string[], yes: boolean): number | null {
-  const words = options.map((o) => o.toLowerCase().replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim());
+  const words = options.map(plain);
   const hits = words.flatMap((o, i) => {
+    if (yes && coversAbroad(options[i] ?? "")) return [];
     if (/\bno preference\b/.test(o)) return [];
     if (WILLING_ANYWAY_RE.test(o) && !/\b(not|unable|unwilling|cannot|cant|wont) (be )?(willing|open|able|planning)\b/.test(o)) return yes ? [i] : [];
     if (LIVES_THERE_RE.test(o)) return [];
@@ -150,6 +164,8 @@ function chooseRelocation(options: readonly string[], yes: boolean): number | nu
     return (yes ? positive : negative && !/\bbut (i am |im )?(willing|open)\b/.test(o)) ? [i] : [];
   });
   if (hits.length <= 1) return hits[0] ?? null;
+  const domestic = yes && options.some(coversAbroad) ? hits.filter((i) => US_ONLY_RE.test(words[i] ?? "")) : [];
+  if (domestic.length === 1) return domestic[0] ?? null;
   const moving = hits.filter((i) => /\b(relocat\w*|move|moving)\b/.test(words[i] ?? ""));
   return moving.length === 1 ? (moving[0] ?? null) : null;
 }

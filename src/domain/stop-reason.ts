@@ -41,11 +41,10 @@ export function stopAction(reason: HumanReason | null): "Review" | "Answer" | "O
 }
 
 /**
- * Why a parked application has nothing filled in; null when something was filled (or it only waits for review), where
- * "ready to finish" is true.
+ * Why a parked application has nothing filled in; null when something was filled, where "ready to finish" is true.
  */
-export function emptyParkReason({ reason, filled, needs, notes }: { reason: HumanReason | null; filled: number; needs: number; notes?: readonly string[] | undefined }): string | null {
-  if (filled > 0) return null;
+export function emptyParkReason({ reason, filled, needs, notes }: { reason: HumanReason | null; filled?: number | undefined; needs: number; notes?: readonly string[] | undefined }): string | null {
+  if ((filled ?? 0) > 0) return null;
   if (isSiteBlockedNotes(notes)) return "Blocked by the site";
   if (isPrivacyGateNotes(notes)) return "Agree to the site's privacy notice first";
   switch (reason) {
@@ -55,6 +54,9 @@ export function emptyParkReason({ reason, filled, needs, notes }: { reason: Huma
       return "Needs an account";
     case "CAPTCHA":
       return "Stopped at a CAPTCHA";
+    case "FINAL_REVIEW":
+      // Only a report can say so; an old row without one may well be a finished form.
+      return filled === 0 ? "Nothing was filled" : null;
     case "UNKNOWN_FIELD":
       return needs > 0 ? "Couldn't finish the first page" : "Couldn't read the form";
     default:
@@ -76,7 +78,7 @@ export interface StatusFacts {
   /** Already formatted, e.g. "Dec 22". */
   submittedOn?: string | null;
   /** A parked application's row and report: why it stopped, how much was filled, what it still asks. */
-  parked?: { reason: HumanReason | null; filled: number; needs: number; notes?: readonly string[] | undefined } | undefined;
+  parked?: { reason: HumanReason | null; filled?: number | undefined; needs: number; notes?: readonly string[] | undefined } | undefined;
 }
 
 /** The one plain line under an application, and the status colour it takes. */
@@ -91,7 +93,7 @@ export function statusLine(f: StatusFacts): { text: string; tone: StatusTone } {
     case "prepared": {
       const p = f.parked;
       const { ending, sentence } = endingOf({
-        status: "FAILED", failureCode: "PREPARED", reason: p?.reason ?? null, needs: p?.needs ?? f.needsYou ?? 0,
+        status: "FAILED", failureCode: "PREPARED", reason: p?.reason ?? null, needs: p?.needs ?? f.needsYou ?? 0, filled: p?.filled,
         blocked: isSiteBlockedNotes(p?.notes), ...(f.postingClosed ? { postingClosed: true } : {}),
       })!;
       if (ending === "CANT") return { text: `${ENDING_TITLES.CANT} · ${sentence}`, tone: "prepared" };

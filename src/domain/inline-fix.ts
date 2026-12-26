@@ -4,7 +4,7 @@
  * log them.
  */
 import { z } from "zod";
-import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
+import { isSignatureDateLabel, isSignatureLabel, ackCategories } from "./acknowledgments";
 import { aiBlockReason, type AiBlockReason, type AiQuestionKind } from "./ai-answer";
 import { reportLabelKey, type RecheckField } from "./fill-recheck";
 import { DEMOGRAPHIC_RE, REPORT_MAX_OPTIONS, REPORT_OPTION_MAX, SECRET_RE, type FillReportEntry } from "./fill-report";
@@ -56,6 +56,8 @@ export function inlineFix(e: FillReportEntry, all: readonly FillReportEntry[] = 
  */
 export function changeFix(e: FillReportEntry, all: readonly FillReportEntry[] = [e], prepared = false): InlineFix | null {
   if (!isAnswered(e) || (!prepared && e.kind === "checkboxes")) return null;
+  // A saved answer to something worded as an agreement is changed on /setup or in the browser, never here.
+  if (e.source === "saved_answer" && ackCategories({ label: e.label }).length > 0) return null;
   return allowedFix(e, all);
 }
 

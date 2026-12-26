@@ -35,7 +35,7 @@ describe.skipIf(!executablePath)("Lever disability signature block", () => {
     await browser?.close();
   });
 
-  async function run(required: string, eeo?: EeoAnswers) {
+  async function run(required: string, eeo?: EeoAnswers, sign = false) {
     const page = await browser.newPage();
     await page.route("**/*", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: html(required) }));
     const report: FillReportEntry[] = [];
@@ -43,7 +43,7 @@ describe.skipIf(!executablePath)("Lever disability signature block", () => {
       page: page satisfies PageLike,
       jobUrl: "https://jobs.lever.co/acme/1",
       signal: new AbortController().signal,
-      profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers: buildCandidateAnswers(resume, {}), resume: null },
+      profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers: { ...buildCandidateAnswers(resume, {}), ...(sign ? { autoESign: true, eSignatureName: "Zelda Quimby" } : {}) }, resume: null },
       report: (e) => void report.push(e),
       ...(eeo ? { eeo } : {}),
     };
@@ -56,7 +56,7 @@ describe.skipIf(!executablePath)("Lever disability signature block", () => {
     const signed = [await page.inputValue('[name="eeo[disabilitySignature]"]'), await page.inputValue('[name="eeo[disabilitySignatureDate]"]')];
     await page.close();
     const block = report.filter((e) => /^(Name|Date)\b/.test(e.label)).map((e) => [e.label.replace(/[^A-Za-z]/g, ""), e.required]);
-    return { handoff, block, signed };
+    return { handoff, block, signed, report };
   }
 
   it("is not needed while the disability question is blank or declined", async () => {
@@ -76,5 +76,17 @@ describe.skipIf(!executablePath)("Lever disability signature block", () => {
       expect(signed).toEqual(["", ""]);
       expect(handoff?.reason).toBe("UNKNOWN_FIELD");
     }
+  }, 60_000);
+
+  it("is signed under the permission once the saved answer, a decline included, was chosen", async () => {
+    const base = { gender: "DECLINE", hispanicLatino: "DECLINE", raceEthnicity: "DECLINE", veteranStatus: "DECLINE" } as const;
+    for (const disabilityStatus of ["No, I do not have a disability", "DECLINE"]) {
+      const { handoff, signed, report } = await run("", { ...base, disabilityStatus } as EeoAnswers, true);
+      expect(signed).toEqual(["Zelda Quimby", expect.stringMatching(/^\d{2}\/\d{2}\/\d{4}$/)]);
+      expect(handoff?.reason).toBe("FINAL_REVIEW");
+      expect(report.filter((e) => e.signed).map((e) => e.outcome)).toEqual(["AUTO_ACK", "AUTO_ACK"]);
+    }
+    // No consent, so the question stays blank and nothing is signed.
+    expect((await run("", undefined, true)).signed).toEqual(["", ""]);
   }, 60_000);
 });

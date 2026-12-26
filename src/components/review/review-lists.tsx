@@ -54,12 +54,14 @@ function RunningRow({ item }: { item: QueueItem }) {
   );
 }
 
-export function ReviewLists({ queue, details, now, prompts, children }: {
+export function ReviewLists({ queue, details, now, prompts, formLines, children }: {
   queue: ReviewQueue;
   details: ReadonlyMap<string, ReviewCardDetail>;
   now: Date;
   /** Shown inside a row: the Workday account question. */
   prompts?: ReadonlyMap<string, ReactNode>;
+  /** Under a queued row: where reading its form stands. */
+  formLines?: ReadonlyMap<string, ReactNode>;
   /** The first of the summary boxes under the list (prepared). */
   children?: ReactNode;
 }) {
@@ -105,7 +107,10 @@ export function ReviewLists({ queue, details, now, prompts, children }: {
               items={queued.map((r, i) => (
                 <li key={r.id} className="flex items-center gap-3 py-3 text-sm">
                   <span className="font-mono text-xs text-faint">{i + 1}</span>
-                  <span><span className="font-medium">{r.company}</span> <span className="text-muted">{r.role}</span></span>
+                  <span className="flex min-w-0 flex-col gap-1">
+                    <span><span className="font-medium">{r.company}</span> <span className="text-muted">{r.role}</span></span>
+                    {formLines?.get(r.id)}
+                  </span>
                 </li>
               ))}
             />

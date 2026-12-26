@@ -172,13 +172,23 @@ describe.skipIf(!executablePath)("Workday on a real browser DOM", () => {
     expect(await page.evaluate(() => sessionStorage.getItem("pressed"))).toBeNull();
   }, 90_000);
 
-  it("answers self-identification only from consented answers, and leaves the signature to the user", async () => {
+  it("signs the disability form's name and date under the permission, after the saved answer", async () => {
+    const page = await open({ start: "disclosures" });
+    const { wd, handoffs } = await run(page, person, { eeo });
+    expect(handoffs.map((h) => h.step)).not.toContain("selfid");
+    expect(wd.saved.selfid?.signName).toBe("Zelda Quimby");
+    expect(wd.saved.selfid?.signDate).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+    expect(wd.submitted).toBe(0);
+    await page.close();
+  }, 90_000);
+
+  it("answers self-identification only from consented answers, and leaves the signature to the user without the permission", async () => {
     const page = await open({ start: "disclosures" });
     const signed: string[] = [];
     const { wd } = await run(page, async (p, step) => {
       if (step === "selfid") signed.push(await p.inputValue("#signName"), await p.inputValue('[data-automation-id="dateSectionDay-input"]'));
       await person(p, step);
-    }, { eeo });
+    }, { eeo }, { ...common, autoESign: false });
     expect(wd.saved.disclosures).toMatchObject({ gender: "Female", hispanic: "No", veteran: "I do not wish to answer" });
     expect(wd.saved.selfid?.disability).toBe("No, I do not have a disability and have not had one in the past");
     expect(signed).toEqual(["", ""]);

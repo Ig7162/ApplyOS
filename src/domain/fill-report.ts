@@ -3,7 +3,9 @@ import { isExperienceYearsLabel } from "./experience-answers";
 import { z } from "zod";
 import { ACK_DESCRIPTIONS, ackCategories, isDemographicConsentLabel } from "./acknowledgments";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
-import { isPrivateScreeningLabel } from "./saved-screening";
+import { classifyScreeningQuestion, isPrivateScreeningLabel } from "./saved-screening";
+import { isTextingQuestion } from "./texting";
+import { isScreenOut } from "./preamble";
 import { isHomeAddressLabel } from "./home-address";
 import { isEmployerAddressLabel } from "./employer-details";
 
@@ -49,6 +51,8 @@ export const fillReportEntrySchema = z.object({
   intent: z.boolean().optional(),
   /** The saved answer was matched to an option worded differently (option-equivalence.ts). */
   matched: z.literal("equivalence").optional(),
+  /** The user's typed signature, or its date, was put here (the disability form's boxes). Never submitted automatically. */
+  signed: z.literal(true).optional(),
 });
 export type FillReportEntry = z.infer<typeof fillReportEntrySchema>;
 export const fillReportEntriesSchema = z.array(fillReportEntrySchema).max(REPORT_MAX_ENTRIES);
@@ -95,31 +99,44 @@ export function sanitizeReportValue(input: ReportValueInput): string | undefined
 }
 
 /** A validated, sanitized entry. Every filler builds its entries with this. */
-export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined; flag?: "check" | undefined }): FillReportEntry {
-  const full = input.label.replace(/\s+/g, " ").trim();
+export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined; flag?: "check" | undefined; signed?: boolean | undefined; wording?: string | undefined }): FillReportEntry {
+  // An entry read back has a cut label; its whole question is in `wording`, and saving it again must keep it.
+  const full = (input.wording ?? input.label).replace(/\s+/g, " ").trim();
   const label = truncate(full, REPORT_LABEL_MAX);
   const open = input.required && (input.outcome === "NEEDS_YOU" || input.outcome === "FAILED" || input.source === "you");
   // A rule only ever fills an agreement when the user opted in, so say so: the review lists these apart.
   // The demographic-data consent reads as EEO to the fillers, but what was done is an agreement.
   const byRule = input.source === "saved_answer" || input.source === "profile" || (input.source === "eeo" && isDemographicConsentLabel(input.label));
-  const acks = input.outcome === "FILLED" && byRule ? ackCategories({ label: input.label }) : [];
-  const value = sanitizeReportValue(acks.length > 0 ? { ...input, value: `Acknowledged automatically: ${acks.map((c) => ACK_DESCRIPTIONS[c]).join(", ")}` } : input);
+  // "Name" and "Date" say nothing about signing, so the filler does.
+  const matched = !input.signed && input.outcome === "FILLED" && byRule ? ackCategories({ label: input.label }) : [];
+  // Marketing and background checks are never accepted for the user, and texting, the screening questions and any "No"
+  // are saved answers: each is reported as what was answered, never as an agreement made for them.
+  const answered =
+    matched.length > 0 &&
+    (matched.some((c) => c === "MARKETING_OPT_IN" || c === "BACKGROUND_CHECK_CONSENT") ||
+      isTextingQuestion(input.label) ||
+      classifyScreeningQuestion(input.label) !== null ||
+      String(input.value).trim().toLowerCase() === "no");
+  const acks = input.signed ? ["ESIGNATURE" as const] : answered ? [] : matched;
+  const source = acks.length > 0 || answered ? ("saved_answer" as const) : input.source;
+  const value = sanitizeReportValue(acks.length > 0 ? { ...input, source: input.signed ? ("saved_answer" as const) : input.source, value: `Acknowledged automatically: ${acks.map((c) => ACK_DESCRIPTIONS[c]).join(", ")}` } : input);
   // Worked out from the job dates rather than saved by the user: theirs to glance at.
   const derived = input.outcome === "FILLED" && (input.source === "profile" || input.source === "saved_answer") && isExperienceYearsLabel(input.label);
   const flag = input.flag ?? (derived ? ("check" as const) : undefined);
   return {
     label,
-    ...(open && full !== label && full.length <= MAPPING_LABEL_MAX ? { wording: full } : {}),
+    ...((open || isScreenOut(full)) && full !== label && full.length <= MAPPING_LABEL_MAX ? { wording: full } : {}),
     kind: input.kind.slice(0, 40),
     required: input.required,
     outcome: acks.length > 0 ? "AUTO_ACK" : input.outcome,
-    source: acks.length > 0 ? "saved_answer" : input.source,
+    source,
     ...(value !== undefined ? { value } : {}),
     ...(input.options && input.outcome !== "SKIPPED" && acks.length === 0 && input.source !== "eeo" && !isEeoLabel(input.label) ? { options: input.options } : {}),
     ...(input.fix ? { fix: input.fix } : {}),
     ...(input.intent ? { intent: true } : {}),
     ...(input.matched ? { matched: input.matched } : {}),
     ...(flag && acks.length === 0 ? { flag } : {}),
+    ...(input.signed ? { signed: true as const } : {}),
   };
 }
 

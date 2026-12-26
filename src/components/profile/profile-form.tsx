@@ -423,7 +423,7 @@ export function ProfileForm({ defaults, unset: unsetList, stopped }: {
         </Field>
         <label className={tick}>
           <input type="checkbox" name="autoESign" defaultChecked={common?.autoESign ?? false} />
-          Sign with this name (and today’s date) in typed signature fields
+          Sign with this name (and today’s date) in typed signature fields, including the voluntary disability form once your saved answer is filled in
         </label>
           </div>
         </AnswerGroup>

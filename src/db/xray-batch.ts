@@ -2,11 +2,12 @@
  * What the X-ray and batch runs need across applications: which queued ones are being held back, and each group's test
  * run (domain/batch-runs.ts). Owner-scoped wherever a user is named.
  */
-import { and, eq, gt, inArray, isNull, ne } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, ne } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { applications, batchCanaries, formXrays, userSettings } from "@/db/schema";
 import { canaryDecision, HOLD_MS, hostFamily, questionOverlap, type CanaryDecision, type CanaryResult } from "@/domain/batch-runs";
-import { neverRead } from "@/domain/xray";
+import { LOOK_DUE_AFTER_MS } from "@/domain/look-turns";
+import { neverRead, XRAY_PENDING_MAX_MS } from "@/domain/xray";
 
 /** Queued applications a form read is still holding back (the read is going on, or answers are being waited for). */
 export async function xrayWaitingIds(db: Db, now: Date): Promise<Set<string>> {
@@ -15,8 +16,29 @@ export async function xrayWaitingIds(db: Db, now: Date): Promise<Set<string>> {
     .from(formXrays)
     .innerJoin(applications, eq(applications.id, formXrays.applicationId))
     .where(and(isNull(formXrays.releasedAt), ne(formXrays.state, "FAILED"), eq(applications.status, "QUEUED"), eq(applications.fastLane, false)));
-  const fresh = now.getTime() - 15 * 60_000;
+  const fresh = now.getTime() - XRAY_PENDING_MAX_MS;
   return new Set(rows.filter((r) => (r.state === "DONE" ? r.waitUntil !== null && r.waitUntil > now : r.requestedAt.getTime() > fresh)).map((r) => r.id));
+}
+
+/**
+ * Whether a form read has waited long enough to go ahead of ordinary runs. Held-for-tonight applications never count:
+ * their reads use idle time. Across users on purpose (the runners are shared); returns only a boolean.
+ */
+export async function hasDueLook(db: Db, now: Date): Promise<boolean> {
+  const [row] = await db
+    .select({ id: formXrays.applicationId })
+    .from(formXrays)
+    .innerJoin(applications, eq(applications.id, formXrays.applicationId))
+    .where(
+      and(
+        eq(formXrays.state, "QUEUED"), isNull(formXrays.releasedAt),
+        lte(formXrays.requestedAt, new Date(now.getTime() - LOOK_DUE_AFTER_MS)),
+        gt(formXrays.requestedAt, new Date(now.getTime() - XRAY_PENDING_MAX_MS)),
+        eq(applications.status, "QUEUED"), eq(applications.fastLane, false), eq(applications.overnightHold, false),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }
 
 /** Applications the look-only reader should still look at: new, ordinary, queued, not yet read. */

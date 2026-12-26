@@ -10,7 +10,7 @@ import {
 } from "./acknowledgments";
 import type { CandidateAnswers } from "./candidate-answers";
 import { homeAddressPart } from "./home-address";
-import { finalQuestion } from "./preamble";
+import { finalQuestion, isScreenOut, screenedQuestion } from "./preamble";
 import { isAboutAnotherParty, isHistorySection } from "./other-party";
 import { companyKey } from "./company-match";
 import { isOneTimeCodeLabel } from "./label-safety";
@@ -30,7 +30,7 @@ import {
   rankLocationOptions,
   type PickSpec,
 } from "./saved-answers";
-import { chooseSavedOption, type SavedChoiceKind, searchTextFor } from "./saved-choice";
+import { chooseSavedOption, coversAbroad, type SavedChoiceKind, searchTextFor } from "./saved-choice";
 import { isTextingQuestion, textingAnswer } from "./texting";
 import { classifySetupQuestion, isSetupFactQuestion, setupAnswer, type SetupAnswer } from "./setup-questions";
 import { mapEeoOptions, planEeo, type EeoAnswers, type EeoPick } from "./eeo-mapping";
@@ -1308,7 +1308,8 @@ const RULES: Rule[] = [
     name: "relocation",
     // Needing help with the move is another question.
     test: (n) => /\brelocat/.test(n) && !/\b(require|need)\w* .*relocation (assistance|support|package|reimbursement)\b/.test(n),
-    answer: (_n, _f, a) => (a.willingToRelocate === undefined ? undefined : { text: a.willingToRelocate ? "Yes" : "No", choose: "relocation" }),
+    // A question about moving abroad is not the one the user answered.
+    answer: (n, _f, a) => (a.willingToRelocate === undefined || (a.willingToRelocate && coversAbroad(n)) ? undefined : { text: a.willingToRelocate ? "Yes" : "No", choose: "relocation" }),
   },
   {
     // The model is not named, so only "any of them is fine" answers it.
@@ -1627,6 +1628,13 @@ export function mapAcknowledgment(
  * A label with a legal preamble that no rule answers is tried once more on its final question (preamble.ts).
  */
 export function mapField(field: FieldDescriptor, answers: CandidateAnswers, eeo?: EeoAnswers | null, now?: Date): MappingResult {
+  // Where an answer screens the application out, only the question sentence itself may be answered by rule: words in
+  // the notice around it never are, and a notice without its question is the user's.
+  if (!field.eeoSection && field.kind !== "file" && isScreenOut(field.label)) {
+    const asked = field.kind === "checkbox" || answers.unlinked?.has(normalizeLabel(field.label)) ? null : screenedQuestion(field.label);
+    const alone = asked ? mapWholeLabel({ ...field, label: asked }, answers, undefined, now) : null;
+    return alone?.kind === "VALUE" && !alone.ack ? alone : unanswered(field, "UNKNOWN_QUESTION");
+  }
   const whole = mapWholeLabel(field, answers, eeo, now);
   if (whole.kind !== "NEEDS_HUMAN" && whole.kind !== "SKIP") return whole;
   const question = field.eeoSection || field.kind === "file" || field.kind === "checkbox" || answers.unlinked?.has(normalizeLabel(field.label)) ? null : finalQuestion(field.label);
@@ -1684,6 +1692,7 @@ export function rulesRecognize(f: { label: string; kind: string; required: boole
   const n = normalizeLabel(f.label);
   const field: FieldDescriptor = { key: "", label: f.label, kind: f.kind as FieldKind, required: f.required, ...(f.options ? { options: f.options } : {}) };
   return (
+    isScreenOut(f.label) ||
     EEO_RE.test(n) ||
     classifyScreeningQuestion(f.label) !== null ||
     mapGraduationConfirmation(field, undefined) !== null ||
@@ -1719,7 +1728,7 @@ export interface RuleChoice {
 export function ruleChoice(field: FieldDescriptor, answers: CandidateAnswers, now: Date = new Date()): RuleChoice | null {
   if (field.kind !== "select" && field.kind !== "radio" && field.kind !== "combobox") return null;
   const n = normalizeLabel(field.label);
-  if (field.eeoSection || EEO_RE.test(n) || isOneTimeCodeLabel(field.label)) return null;
+  if (field.eeoSection || EEO_RE.test(n) || isOneTimeCodeLabel(field.label) || isScreenOut(field.label)) return null;
   if (isTextingQuestion(field.label)) {
     const texts = textingAnswer(field.label, answers.setup?.textsOk, field.options);
     return texts === undefined ? null : { rule: "setup", values: [texts ? "Yes" : "No"], yesNo: texts };

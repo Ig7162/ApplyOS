@@ -24,6 +24,8 @@ export interface EndingInput {
   reason?: HumanReason | null;
   /** Required questions still open. */
   needs?: number;
+  /** Fields the run filled (run report), where the caller has it. 0 is never "filled". */
+  filled?: number | undefined;
   /** The site refuses this browser. */
   blocked?: boolean;
   postingClosed?: boolean;
@@ -40,9 +42,9 @@ export interface EndingView {
 const view = (ending: Ending, sentence: string, action: string): EndingView => ({ ending, sentence, action });
 
 /** A prepared application's ending, from its row. */
-export const preparedEnding = (p: { reason: HumanReason | null; needs: readonly string[]; notes: readonly string[]; postingClosed?: boolean }): EndingView =>
+export const preparedEnding = (p: { reason: HumanReason | null; needs: readonly string[]; notes: readonly string[]; postingClosed?: boolean; filled?: number | undefined }): EndingView =>
   endingOf({
-    status: "FAILED", failureCode: "PREPARED", reason: p.reason, needs: p.needs.length, blocked: isSiteBlockedNotes(p.notes),
+    status: "FAILED", failureCode: "PREPARED", reason: p.reason, needs: p.needs.length, filled: p.filled, blocked: isSiteBlockedNotes(p.notes),
     ...(p.postingClosed ? { postingClosed: true } : {}),
   })!;
 
@@ -70,6 +72,8 @@ export function endingOf(i: EndingInput): EndingView | null {
     return view("SIGN_IN", what, parked ? "Open it when you're ready" : "Open live view");
   }
   if ((i.needs ?? 0) > 0) return view("ANSWER", i.needs === 1 ? "One question is waiting for you." : `${i.needs} questions are waiting for you.`, "Answer");
+  // Rows parked wrongly before the run checked for itself: nothing filled is not a filled form.
+  if (i.reason === "FINAL_REVIEW" && i.filled === 0) return view("ANSWER", "Nothing on the form was filled.", parked ? "Open & finish" : "Open live view");
   if (i.reason === "FINAL_REVIEW") return view("READY", "The form is filled.", parked ? "Open & finish" : "Review and submit");
   return view("ANSWER", "Something on the form needs you.", parked ? "Open & finish" : "Open live view");
 }

@@ -32,7 +32,7 @@ export const PERMISSIONS: readonly Permission[] = [
   {
     key: "esign",
     title: "Sign with my typed name and today's date",
-    does: "Types your name into signature fields, and today's date beside them.",
+    does: "Types your name into signature fields, and today's date beside them. This includes the name and date on the voluntary self-identification of disability form, when your saved answer to it has been filled in. The answer itself is never changed.",
     submits: "A form you signed this way is never submitted automatically: you press Submit.",
   },
   {

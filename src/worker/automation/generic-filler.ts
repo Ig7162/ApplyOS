@@ -1,3 +1,6 @@
+import { disabilityBox, disabilitySignatureValue, isDisabilityQuestion, maySignDisability, type DisabilityBox } from "@/domain/disability-signature";
+import { blocksThePage, dialogMessage, offersToSendCode, SEND_CODE_MESSAGE } from "@/domain/ready-check";
+import { findDisabilityBoxes } from "./disability-form";
 import { isOneTimeCodeLabel } from "@/domain/label-safety";
 import { isIdentifierSignIn, isSignInHost, signInMessage } from "@/domain/sign-in-page";
 import { HandoffCapError } from "./form-not-found";
@@ -158,11 +161,22 @@ function accountMessage(url: string): string {
 }
 
 /** A control that could send what is on screen. Wider than isSubmitControl: it only decides whether to say "ready". */
-function canSend(c: PageControl): boolean {
+function canSend(c: PageControl, s: PageScan): boolean {
   if (c.region === "cookie") return false;
   const text = c.text.trim();
-  if (isSubmitControl(c) || /submit|^(apply( now)?|send|done)$/i.test(text)) return true;
+  if (isSubmitControl(c) || /submit|^(send|done)$/i.test(text)) return true;
+  // "Apply" sends only as a button that closes a form: a link, or one beside nothing filled, is the way in.
+  if (/^apply( now)?$/i.test(text)) return c.href === null && c.role !== "link" && (c.inForm || s.fields.some((f) => f.filled));
   return c.type === "submit" && c.inForm && !/next|continue|search|sign|log ?in/i.test(text);
+}
+
+/** A posting that offers its own way in, with nothing but uploads on it: those are tools beside it, not the form. */
+function landingUploads(s: PageScan): boolean {
+  const none = { education: 0, experience: 0 };
+  return (
+    s.fields.length > 0 && s.fields.every((f) => f.kind === "file") &&
+    s.controls.some((c) => c.href !== null && classifyClick(c, { hasForm: false, entries: none, added: none, workday: false }) === "apply")
+  );
 }
 
 /** An emailed or texted code (never a CAPTCHA): the user's to type. */
@@ -296,6 +310,10 @@ interface PageMemory {
   rejected: boolean;
   /** Fields the site complained about that were already written once more. */
   retried: Set<string>;
+  /** The disability form (CC-305): its name and date boxes, whether the question was answered here, and what was signed. */
+  signatureBoxes: Map<string, DisabilityBox>;
+  disabilityAnswered: boolean;
+  signed: Set<string>;
   /** The resume went in here once: a second upload box does not get another copy. */
   resumed: boolean;
   /** Path and field names: the same form served again has the same one, whatever its ids are. */
@@ -312,7 +330,7 @@ interface PageMemory {
   logged: boolean;
 }
 
-const newPage = (id: number): PageMemory => ({ id, url: "", shape: "", resumed: false, keys: new Set(), attempted: new Set(), modelCalls: 0, corrected: false, askedHuman: false, reloaded: false, fedErrors: false, rejected: false, retried: new Set(), written: new Set(), number: 0, wrote: new Map(), reformatted: new Set(), assigned: { experience: new Map(), education: new Map() }, logged: false });
+const newPage = (id: number): PageMemory => ({ id, url: "", shape: "", resumed: false, keys: new Set(), attempted: new Set(), modelCalls: 0, corrected: false, askedHuman: false, reloaded: false, fedErrors: false, rejected: false, retried: new Set(), signatureBoxes: new Map(), disabilityAnswered: false, signed: new Set(), written: new Set(), number: 0, wrote: new Map(), reformatted: new Set(), assigned: { experience: new Map(), education: new Map() }, logged: false });
 
 /** Required fields gone past on one page, for the single handoff at the end. */
 interface Deferred {
@@ -436,12 +454,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         await settle();
       };
       const logDispatch = (url: string) => log("generic.dispatch", { host: new URL(url).hostname });
-      const human = (reason: "UNKNOWN_FIELD" | "LOGIN_REQUIRED" | "CAPTCHA", detail: string, isResolved: (p: PageLike) => Promise<boolean>): Extract<StepResult, { kind: "NEEDS_HUMAN" }> => ({
-        kind: "NEEDS_HUMAN",
-        reason,
-        detail,
-        isResolved,
-      });
+      const human = (reason: "UNKNOWN_FIELD" | "LOGIN_REQUIRED" | "CAPTCHA", detail: string, isResolved: (p: PageLike) => Promise<boolean>): Extract<StepResult, { kind: "NEEDS_HUMAN" }> => {
+        handedOver = true;
+        return { kind: "NEEDS_HUMAN", reason, detail, isResolved };
+      };
       /** Where a link may be followed to. Anything else is the human's. */
       const followable = (url: string, here: string) => sameOrigin(url, here) || adapterFor(url) !== undefined || accountSite(url) !== null || isAtsUrl(url);
 
@@ -518,6 +534,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let afterSignIn = false;
       let passwordAsks = 0;
       let filledAny = false;
+      /** The user had the page and something is filled now that was not when it was handed to them. */
+      let userFilled = false;
+      let handedOver = false;
+      /** A Next whose click never landed: nothing after it is "done". */
+      let nextFailed = false;
       let sawCaptcha = false;
       let unfinished = false;
       let cappedOut = true;
@@ -556,10 +577,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (handoffs > maxHandoffs + (workdayTenantHost(page.url()) ? 4 : 0)) throw new HandoffCapError("Generic filler could not reach an application form after repeated human handoffs");
       };
       // Once something is filled an "Apply" button may well be what sends it, however small the form looks.
+      /** The page is the application's form (hasForm), not a posting with an upload tool on it. */
+      const formOn = (s: PageScan) => hasForm(s) && !(!filledAny && landingUploads(s));
       const classify = (s: PageScan, c: PageControl) => {
         const history = profile.answers.history;
         return classifyClick(c, {
-          hasForm: hasForm(s) || filledAny || s.fields.some((f) => f.filled),
+          hasForm: formOn(s) || filledAny || s.fields.some((f) => f.filled),
           // Workday says how many entry panels it shows, and the profile how many there are, model or no model.
           ...(s.entries ? { existing: s.entries, entries: { experience: history?.work.length ?? 0, education: history?.education.length ?? 0 } } : { entries }),
           // A section with no panel found is taken to have the usual one.
@@ -938,6 +961,23 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           continue;
         }
         sawCaptcha ||= s.captcha;
+        if (handedOver && s.fields.some((f) => f.filled)) userFilled = true;
+        // Pressing "Send" would message the user's phone or inbox: theirs. A code box that shows afterwards is read as usual.
+        if (offersToSendCode(s.dialog) && !asksForCode(s)) {
+          reachHandoff();
+          step("login_required", 0, "none", "handoff");
+          yield human("LOGIN_REQUIRED", SEND_CODE_MESSAGE, async (p) => !offersToSendCode((await scan(p, false)).dialog));
+          nextFailed = false;
+          continue;
+        }
+        // A dialog that came up over the page after a Next, with nothing in it the loop may press: the user reads it.
+        if (presses.size > 0 && s.dialog && blocksThePage(s.dialog) && !asksForCode(s) && !s.password && !s.controls.some((c) => c.overlay && classify(s, c) !== null)) {
+          reachHandoff();
+          step("error", 0, "none", "handoff");
+          yield human("UNKNOWN_FIELD", dialogMessage(s.dialog.heading), async (p) => !blocksThePage((await scan(p, false)).dialog));
+          nextFailed = false;
+          continue;
+        }
         const workdayHost = workdayTenantHost(here);
         if (workdayHost && !entered.has(workdayHost) && !isWorkdayHomePath(here)) entered.set(workdayHost, here);
         // Many pages load an invisible CAPTCHA: it is a wall only when the page offers nothing else.
@@ -1102,7 +1142,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           await ctx.workday?.setStatus(tenant, "ACTIVE");
         }
 
-        if (!hasForm(s)) {
+        if (!formOn(s)) {
           const frame = s.iframes.find((src) => sameOrigin(src, here) && !visited.has(src));
           if (frame) {
             visited.add(frame);
@@ -1542,6 +1582,14 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               .map((f) => ({ key: keyOf(f), label: f.label, kind: f.kind, required: f.required, options: f.options })),
             { signal, log },
           );
+          const signatureBoxes = await findDisabilityBoxes(page, current.fields);
+          if (current.step === "self_identify") {
+            for (const f of current.fields) {
+              const box = disabilityBox(f.label);
+              if (box) signatureBoxes.set(f.selector, box);
+            }
+          }
+          for (const [selector, box] of signatureBoxes) onPage.signatureBoxes.set(selector, box);
           // Country first: choosing it can redraw the whole address block.
           const isCountry = (f: GenericField) => /^(country|country region|country of residence)$/.test(normalizeLabel(f.label));
           for (const f of [...fresh].sort((a, b) => Number(isCountry(b)) - Number(isCountry(a)))) {
@@ -1557,6 +1605,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               continue;
             }
             // A field of a repeated job or school panel is answered from the history only, on any site.
+            // The disability form's name and date are its signature: signed after the page is filled, or not at all.
+            if (signatureBoxes.has(f.selector) && !f.filled) {
+              record(f, f.required ? "NEEDS_HUMAN_MAPPER" : "SKIPPED", "none");
+              continue;
+            }
             const special = current.step || f.entry ? mapWorkdayField(f, { answers: profile.answers, eeo: ctx.eeo, step: current.step, assigned: onPage.assigned }) : null;
             if (special === "IGNORE") continue;
             let result: MappingResult = special ?? (modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f))));
@@ -1614,6 +1667,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 results.set(keyOf(f), result);
                 if (f.entry) onPage.written.add(keyOf(f));
                 if (result.kind === "VALUE") for (const category of result.ack ?? []) log("generic.auto_ack", { category });
+                if (ctx.eeo && !fromPast.has(keyOf(f)) && (eeo || current.step === "self_identify") && isDisabilityQuestion(f.label, f.options)) onPage.disabilityAnswered = true;
                 record(f, "FILLED", source, result.kind === "VALUE" && typeof result.value !== "boolean" ? result.value : undefined);
               } catch (e) {
                 signal.throwIfAborted();
@@ -1974,6 +2028,24 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             await help(field, mapGeneric(field, ctx, false), "rules");
           }
         }
+        // ---- the disability form's own name and date (domain/disability-signature.ts) ----
+        if (onPage.disabilityAnswered && onPage.signatureBoxes.size > 0 && maySignDisability(profile.answers, ctx.eeo)) {
+          const now = (await scan(page, false)).fields;
+          const held = now.some((f) => f.filled && isDisabilityQuestion(f.label, f.options));
+          for (const f of held ? now : []) {
+            const box = onPage.signatureBoxes.get(f.selector);
+            if (!box || f.filled) continue;
+            try {
+              await apply(f, { kind: "VALUE", value: disabilitySignatureValue(box, profile.answers, { now: new Date(), hint: f.placeholder, timeZone: ctx.timeZone }) });
+              onPage.signed.add(keyOf(f));
+              record(f, "FILLED", "rules");
+            } catch (e) {
+              signal.throwIfAborted();
+              if (!(e instanceof ActionError)) throw e;
+              record(f, `DEGRADED:${e.code}`, "rules");
+            }
+          }
+        }
         yield { kind: "CONTINUE" };
 
         // ---- diagnostics and review report ----
@@ -1999,6 +2071,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (report && d.outcome !== "AI_ANSWERED" && !d.outcome.startsWith("COVER_")) {
             report(reportEntry({
               label: d.field.label, kind: d.field.kind, required: d.field.required, ...reviewOf(d),
+              ...(onPage.signed.has(key) ? { signed: true } : {}),
               ...(d.outcome === "FILLED" && flagOf(results.get(key)) ? { flag: flagOf(results.get(key)) } : {}),
               intent: d.outcome === "FILLED" && viaIntent.has(key) && !fromPast.has(key),
               matched: d.outcome === "FILLED" && matchedKeys.has(key) ? "equivalence" : undefined,
@@ -2076,6 +2149,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         // The page to review (or a password box that will not go away): nothing more is clicked.
         // The model's "final review" does not stand against a Next with nothing to send beside it.
         if (!next || s.reviewPage || s.password || (pageState === "final_review" && s.controls.some(isSubmitControl))) {
+          // A Next that would not be pressed, or a dialog still up, is never followed by "done".
+          if ((nextFailed || blocksThePage(s.dialog)) && !s.reviewPage && !s.controls.some(isSubmitControl)) {
+            step("error", actions, "none", "stuck");
+            unfinished = true;
+            cappedOut = false;
+            break;
+          }
           step("final_review", actions, "none", "done");
           cappedOut = false;
           atReview = !s.password;
@@ -2135,9 +2215,16 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           await sleep(pollMs);
           after = await scan(page, false);
         }
+        if (!spent && !next.href && !pressed) nextFailed = true;
+        // A dialog came up instead of the next page: it is looked at first (above), whatever else seems to have changed.
+        if (!spent && (offersToSendCode(after.dialog) || (blocksThePage(after.dialog) && !after.controls.some((c) => c.overlay && classify(after, c) !== null)))) {
+          step(pageState, actions, "next", "dialog");
+          continue;
+        }
         // A click that lost the page to its own navigation, or a page that moved by itself: the new one says so.
         if (!spent && movedOn(before, after, page.url())) {
           step(pageState, actions, "next", "moved");
+          nextFailed = false;
           if (left.length > 0) {
             const count = [...deferred.values()].reduce((sum, d) => sum + d.labels.length, 0);
             log("agent.deferred", { count });
@@ -2178,6 +2265,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           // Answers saved during this wait count on the next look at the page.
           onPage.reloaded = false;
           await leftBehind();
+          nextFailed = false;
           continue;
         }
         // The page stayed: tell the model what the site said once, then the human once.
@@ -2195,6 +2283,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           const named = siteErrors(after.fields);
           const asked = human("UNKNOWN_FIELD", named ? `${MSG.rejected} ${named}` : MSG.rejected, async (p) => movedOn(before, await scan(p, false), p.url()));
           yield first ? { ...asked, code: "STUCK_FIRST_PAGE" as const } : asked;
+          nextFailed = false;
           continue;
         }
         step("error", actions, "next", "stuck");
@@ -2260,6 +2349,16 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         .filter(Boolean)
         .join(" ")
         .slice(0, 1500);
+      /**
+       * Whether "the form is filled" would be untrue (domain/ready-check.ts): a dialog over the page, nothing filled, a
+       * Next still to press, or nothing that would send it. `userHadIt`: what the user filled counts from then on.
+       */
+      const notReady = (end: PageScan, userHadIt: boolean): boolean => {
+        if (blocksThePage(end.dialog) || offersToSendCode(end.dialog)) return true;
+        if (!filledAny && !(userHadIt && (userFilled || end.reviewPage || end.fields.some((f) => f.filled)))) return true;
+        if (end.reviewPage || end.controls.some(isSubmitControl)) return false;
+        return find(end, "next") !== undefined || (nextFailed && !userHadIt) || !end.controls.some((c) => canSend(c, end));
+      };
       // No cap here: each turn takes a tap of the user's, and the wait clocks bound it. A finished form is never failed.
       for (let i = 0; ; i++) {
         signal.throwIfAborted();
@@ -2268,12 +2367,19 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           yield { kind: "SUBMITTED" };
           return;
         }
-        // "Ready" needs something filled in this run and a way to send it on screen (or the site's review page).
+        // "Ready" needs something filled, nothing in the way and a way to send it (or the site's review page).
         const end = await scan(page, false);
-        if (!end.reviewPage && !(filledAny && end.controls.some(canSend)) && !(i > 0 && end.controls.some(canSend))) {
+        if (handedOver && end.fields.some((f) => f.filled)) userFilled = true;
+        if (notReady(end, handedOver)) {
+          const ready = async (p: PageLike) => (await confirmationShown(p)) || !notReady(await scan(p, false), true);
+          if (offersToSendCode(end.dialog) && !asksForCode(end)) {
+            yield human("LOGIN_REQUIRED", SEND_CODE_MESSAGE, async (p) => !offersToSendCode((await scan(p, false)).dialog));
+            continue;
+          }
           const code = memory.number <= 1 ? ("STUCK_FIRST_PAGE" as const) : ("NO_FORM" as const);
           log("agent.stuck", { code, fields: end.fields.length, controls: end.controls.length });
-          yield { ...human("UNKNOWN_FIELD", cappedOut || unfinished ? detail : MSG.notReady, async (p) => (await confirmationShown(p)) || (await scan(p, false)).controls.some(canSend)), code };
+          const why = end.dialog && blocksThePage(end.dialog) ? dialogMessage(end.dialog.heading) : cappedOut || unfinished ? detail : MSG.notReady;
+          yield { ...human("UNKNOWN_FIELD", why, ready), code };
           continue;
         }
         // A field the site is complaining about is never "all filled".

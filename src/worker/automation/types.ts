@@ -186,6 +186,8 @@ export interface FillerContext {
    * never log it or anything derived from it, and never put it in an error message. Null/absent = leave EEO fields blank.
    */
   eeo?: EeoAnswers | null;
+  /** The user's time zone, for the date beside a signature. */
+  timeZone?: string;
   /** The user's past answers (learned-answers.ts), used when the rules have none. Never logged or sent to the AI. */
   learned?: {
     answers: readonly LearnedAnswer[];

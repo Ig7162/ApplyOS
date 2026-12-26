@@ -13,12 +13,13 @@ import { loadForecasts } from "@/db/question-forecast";
 import { getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome } from "@/db/submissions";
 import { estimateByUrl, failAsClosed, NO_HISTORY } from "@/db/closing-soon";
 import { fastLaneAhead } from "@/db/fast-lane";
-import { heldGroups, recordCanaryResult, similarity, takeCanaryTurn } from "@/db/xray-batch";
+import { hasDueLook, heldGroups, recordCanaryResult, similarity, takeCanaryTurn } from "@/db/xray-batch";
 import { batchBonusMs, canaryResultAtEnd, canaryResultAtHandoff, hostFamily, type CanaryResult } from "@/domain/batch-runs";
 import { groupHeldMessage } from "@/domain/push-messages";
 import { xrayHold } from "../xray/gate";
 import { failsAsClosed } from "@/domain/closing-soon";
 import { FAST_LANE_RECHECK_MS } from "@/domain/fast-lane";
+import { LOOK_YIELD_RECHECK_MS, type LookTurns } from "@/domain/look-turns";
 import { CAN_SUBMIT_KEY, SUBMIT_BUTTON_KEY } from "@/domain/submit-now";
 import { loadBoardHint } from "./board-hint";
 import { submitForUser } from "./submit-now";
@@ -150,6 +151,8 @@ export interface RunDeps {
   quietWaitMs?: number;
   /** Similar runs go back to back, and the first of a group is a test (domain/batch-runs.ts). */
   batch?: boolean;
+  /** Shared with the form reader: a read that has waited takes the next free runner (domain/look-turns.ts). */
+  turns?: LookTurns | undefined;
 }
 
 class RunAbort extends Error {
@@ -259,9 +262,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     return;
   }
 
+  /** Stood aside for a form read that is due (domain/look-turns.ts): look again soon. */
+  let stoodAside = false;
   // Capacity: the application stays QUEUED and the job looks again shortly (checked again, atomically, at the claim).
   const waitForSlot = async (): Promise<never> => {
-    const delay = app.fastLane ? FAST_LANE_RECHECK_MS : capacityRecheckMs(job.priority) - (d.batch ? await batchBonus(d, { id, userId: app.userId, url: app.jobUrl }) : 0);
+    const delay = app.fastLane ? FAST_LANE_RECHECK_MS : stoodAside ? LOOK_YIELD_RECHECK_MS : capacityRecheckMs(job.priority) - (d.batch ? await batchBonus(d, { id, userId: app.userId, url: app.jobUrl }) : 0);
     await job.moveToDelayed(Date.now() + delay, token);
     throw new DelayedError();
   };
@@ -295,7 +300,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   // A run the user is waiting on takes the next free runner first. A run already going is never interrupted.
   const self = { id, fastLane: app.fastLane };
   if (await fastLaneAhead(d.db, self, d.now?.() ?? new Date())) await waitForSlot();
-  if (!(await hasFreeSlot(d))) await waitForSlot();
+  if (!(await hasFreeSlot(d))) {
+    d.turns?.full();
+    await waitForSlot();
+  }
 
   const notify = (message: PushMessage) => void d.push?.(app.userId, message).catch(() => log.warn("push notification failed"));
   const pushRef = { applicationId: id, company: app.company, role: app.role };
@@ -334,13 +342,21 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
   let claimed: boolean;
   let blocked = false;
+  const mayGo = async (spare: number): Promise<boolean> => {
+    const turns = d.turns;
+    if (!turns || app.fastLane || spare > 1) return true;
+    const now = d.now?.() ?? new Date();
+    stoodAside = turns.runShouldWait(await hasDueLook(d.db, now), now);
+    return !stoodAside;
+  };
   try {
     claimed = await claimIfFree(d, async () => {
       // Recorded as the test only now, with a slot in hand.
       blocked = await turnBlocked(true);
       if (blocked) return;
       await transitionApplication(d.db, { id, from: "QUEUED", to: "RUNNING", actor: "WORKER", expectedAttempt: attempt, onCommitted: publish });
-    });
+      if (!app.fastLane) d.turns?.runClaimed();
+    }, mayGo, () => d.turns?.full());
   } catch (e) {
     clearInterval(heartbeat);
     await d.redis.del(heartbeatKey(id));
@@ -936,6 +952,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       ? await getAutoSubmitSettings(d.db, app.userId).then((s) => s.enabled, () => false)
       : false;
 
+    const timeZone = await getOvernightSettings(d.db, app.userId).then((s) => s.timeZone, () => undefined);
+
     ac.signal.throwIfAborted();
     clock.start();
 
@@ -1032,6 +1050,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       },
       profile,
       eeo: eeoRead.eeo,
+      ...(timeZone ? { timeZone } : {}),
       learned,
       upcoming: () =>
         loadForecasts(d.db, app.userId, [id], readKeyring()).then((m) => (m.get(id) ?? []).map((q) => q.labelKey), () => []),

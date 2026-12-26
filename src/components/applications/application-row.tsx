@@ -67,7 +67,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
     reason: r.humanActionReason,
     failureCode: r.failureCode,
     needsYou: report?.needsYou,
-    parked: parked ? { reason: parked.reason, filled: (report?.filled ?? 0) + (report?.ai ?? 0), needs: parked.needs.length, notes: parked.notes } : undefined,
+    parked: parked ? { reason: parked.reason, filled: report ? report.filled + report.ai : undefined, needs: parked.needs.length, notes: parked.notes } : undefined,
     tonight: r.overnightHold,
     autoReturn: r.autoReturn,
     submittedOn: submission?.submittedAt?.toLocaleDateString("en-US", { month: "short", day: "numeric" }),

@@ -1,3 +1,5 @@
+import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
+import { findDisabilityBoxes } from "./disability-form";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { gotoWithRetry } from "./navigation";
 import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
@@ -284,7 +286,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot, boardHint, eyes }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot, boardHint, eyes, timeZone }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
@@ -537,12 +539,19 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       const replayFallback = new Map<string, MappingResult>();
       /** What each field should hold, for the vision help (eyes/) if it will not go in. */
       const wanted = new Map<string, MappingResult>();
+      // The disability form's name and date are its signature: left out of everything below, signed at the end or not at all.
+      const signatureBoxes = await findDisabilityBoxes(page, fields);
       await eyes?.before(fields.filter((f) => !f.filled && f.kind !== "file").map((f) => f.selector));
       for (const [index, f] of fields.entries()) {
         signal.throwIfAborted();
         if (f.filled) {
           outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
           continue; // never overwrite something already there
+        }
+        if (signatureBoxes.has(f.selector)) {
+          outcomes.set(f.selector, { outcome: f.required ? "NEEDS_HUMAN_MAPPER" : "SKIPPED" });
+          flagHuman(f);
+          continue;
         }
         if (cover.on && !f.eeoSection && isCoverLetterField(f)) {
           coverFields.push(f);
@@ -769,7 +778,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         const candidates = [...needHuman.values(), ...optional].flatMap((f): AiCandidate[] => {
           if (f.required && !aiEligible.has(outcomes.get(f.selector)?.outcome ?? "")) return [];
           if (f.kind !== "text" && f.kind !== "textarea" && f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
-          if (eeoFields.has(f.selector)) return [];
+          if (eeoFields.has(f.selector) || signatureBoxes.has(f.selector)) return [];
           const kind = f.kind;
           const candidate: AiCandidate = {
             question: {
@@ -845,6 +854,32 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         needHuman.delete(selector);
       }
 
+      // ---- the disability form's own name and date (domain/disability-signature.ts) ----
+      const signed = new Set<string>();
+      if (signatureBoxes.size > 0 && maySignDisability(profile.answers, eeo)) {
+        const read = async () => new Map((await readFormFields(page, false)).map((r) => [r.selector, r]));
+        latest = await read();
+        const answered = [...filledNow.values()].some(({ field }) => eeoFields.has(field.selector) && isDisabilityQuestion(field.label, field.options) && !fromPast.has(field.selector) && outcomes.get(field.selector)?.outcome === "FILLED" && latest.get(field.selector)?.filled === true);
+        for (const f of answered ? fields : []) {
+          const box = signatureBoxes.get(f.selector);
+          if (!box || latest.get(f.selector)?.filled !== false) continue;
+          const result: MappingResult = { kind: "VALUE", value: disabilitySignatureValue(box, profile.answers, { now: new Date(), timeZone, native: (f.kind as string) === "date" }) };
+          try {
+            await applyValue(f, result);
+            outcomes.set(f.selector, { outcome: "FILLED" });
+            filledNow.set(f.selector, { field: f, result });
+            signed.add(f.selector);
+            needHuman.delete(f.selector);
+          } catch (e) {
+            signal.throwIfAborted();
+            if (!(e instanceof ActionError)) throw e;
+            outcomes.set(f.selector, { outcome: `DEGRADED:${e.code}` });
+            flagHuman(f);
+          }
+        }
+        if (signed.size > 0) latest = await read();
+      }
+
       /** What the review screen says about one field. */
       function reviewOf(f: RawField, outcome: string): [FillOutcome, FillSource, string | readonly string[] | undefined] {
         if (outcome === "ALREADY_FILLED") return ["FILLED", "page", undefined];
@@ -878,6 +913,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         if (report && o.outcome !== "AI_ANSWERED" && !o.outcome.startsWith("COVER_")) {
           const [outcome, source, value] = reviewOf(f, o.outcome);
           report(reportEntry({
+            ...(signed.has(f.selector) ? { signed: true } : {}),
             label: f.label, kind: f.kind, required: f.required, outcome, source: eeoFields.has(f.selector) || f.eeoSection ? "eeo" : source, value,
             intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
             matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,

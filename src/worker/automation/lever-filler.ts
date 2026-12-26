@@ -1,3 +1,4 @@
+import { disabilitySignatureValue, maySignDisability } from "@/domain/disability-signature";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { isBesideSignature, isDemographicConsentLabel, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
@@ -290,7 +291,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot: keepStructure, eyes }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot: keepStructure, eyes, timeZone }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
@@ -574,7 +575,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       }
       cover.done();
       latest = await snapshot();
-      // What we answered may have made the disability signature boxes needed (or not): they are never filled.
+      // What we answered may have made the disability signature boxes needed (or not): they are signed below or left.
       for (const f of fields.filter((x) => /^eeo\[disabilitySignature(Date)?\]$/.test(x.name))) {
         const now = latest.get(f.selector);
         if (!now || now.required === f.required || now.filled) continue;
@@ -686,6 +687,33 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         return ["FILLED", fromPast.has(f.selector) ? "past_answer" : ruleSource(f.label), value];
       }
 
+      // ---- the disability form's own name and date (domain/disability-signature.ts) ----
+      const signed = new Set<string>();
+      if (maySignDisability(profile.answers, eeo)) {
+        latest = await snapshot();
+        let answered = false;
+        for (const { field, plan } of filledNow) {
+          if (field.name === "eeo[disability]" && outcomes.get(field.selector)?.outcome === "FILLED" && (await holds(field, plan, latest))) answered = true;
+        }
+        for (const f of answered ? fields : []) {
+          const box = f.name === "eeo[disabilitySignature]" ? "name" : f.name === "eeo[disabilitySignatureDate]" ? "date" : null;
+          if (!box || latest.get(f.selector)?.filled !== false) continue;
+          const plan: Plan = { kind: "TEXT", value: disabilitySignatureValue(box, profile.answers, { now: new Date(), timeZone }) };
+          try {
+            await apply(f, plan);
+            outcomes.set(f.selector, { outcome: "FILLED" });
+            filledNow.push({ field: f, plan });
+            signed.add(f.selector);
+            needHuman.delete(f.selector);
+          } catch (e) {
+            signal.throwIfAborted();
+            if (!(e instanceof ActionError)) throw e;
+            degrade(f, e, f.required);
+          }
+        }
+        if (signed.size > 0) latest = await snapshot();
+      }
+
       const counts: Record<string, number> = {};
       for (const f of fields) {
         const o = outcomes.get(f.selector) ?? { outcome: "SKIPPED" };
@@ -706,7 +734,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         // AI answers were reported by the AI step itself.
         if (report && o.outcome !== "AI_ANSWERED" && !o.outcome.startsWith("COVER_")) {
           const [outcome, source, value] = reviewOf(f, o.outcome);
-          report(reportEntry({
+          report(reportEntry({ ...(signed.has(f.selector) ? { signed: true } : {}), 
             label: FIXED_LABELS[f.name] ?? f.label, kind: f.kind, required: f.required, outcome, source: isEeoName(f.name) ? "eeo" : source, value,
             intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
             matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,

@@ -146,7 +146,8 @@ export function mapWorkdayField(f: GenericField, ctx: WorkdayFieldContext): Work
   if (f.entry) return answers.history ? entryField(f, ctx.assigned[f.entry.section].get(f.entry.index), answers.history) : unanswered(f);
 
   const selfIdentify = ctx.step === "self_identify" || f.eeoSection === true;
-  // The disability form's name, ID and date are its signature: always the user's.
+  // The disability form's name, ID and date are never a rule's to fill: generic-filler.ts may sign name and date once
+  // the question is answered (domain/disability-signature.ts). The ID is always the user's.
   if (selfIdentify && f.kind !== "checkboxes" && f.kind !== "radio" && /\b(name|date|signature|employee id)\b/.test(n)) return unanswered(f);
   if (selfIdentify && f.kind === "checkboxes" && ctx.eeo && (f.options ?? []).some((o) => /disabilit/i.test(o))) {
     const [pick] = mapEeoOptions("Disability Status", ctx.eeo, f.options ?? []) ?? [];

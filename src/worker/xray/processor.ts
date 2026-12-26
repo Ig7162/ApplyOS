@@ -1,17 +1,20 @@
 /**
- * The look-only job: one at a time, only when no real run is ready and a runner is free, capped, and always torn down.
- * It writes one form_xrays row (question wording and kinds, never a value) and nothing about the application itself.
+ * The look-only job: one browser read at a time, capped, and always torn down. It takes an idle runner when no run is
+ * ready; after LOOK_DUE_AFTER_MS it takes the next free one ahead of ordinary runs (domain/look-turns.ts), never ahead of
+ * fast lane and never during a drain. Published questions need no runner and never wait. It writes one form_xrays row (question wording and kinds, never a value) and nothing about the application itself.
  */
 import { DelayedError, type Job } from "bullmq";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
 import { hasClaimableQueued } from "@/db/claimable";
 import { applications } from "@/db/schema";
 import { finishXray, getXray, loadXrayViews, markXrayLooking, releaseXray, rememberedQuestions, requestXray, type XrayFinding } from "@/db/xray";
+import { fastLaneAhead } from "@/db/fast-lane";
 import { xrayUnfinished, xrayUnread } from "@/db/xray-batch";
 import { accountSite } from "../automation/generic/urls";
+import { DUE_LOOK_RECHECK_MS, LOOK_DUE_AFTER_MS, type LookTurns } from "@/domain/look-turns";
 import { mergeRemembered, neverRead, XRAY_LOOK_TIMEOUT_MS, type XrayCode, type XrayQuestion } from "@/domain/xray";
 import { buildAskBoard } from "@/domain/xray-board";
 import { xrayQuestionsMessage } from "@/domain/push-messages";
@@ -24,7 +27,7 @@ import { runnerCdpUrl, runnerHealthUrl } from "../docker/spec";
 import type { WorkerEnv } from "../env";
 import { loadBoardHint } from "../processors/board-hint";
 import type { BrowserHandle } from "../processors/application-run";
-import { claimIfFree } from "../processors/run-capacity";
+import { claimIfFree, hasFreeSlot } from "../processors/run-capacity";
 import { buildLookContainerSpec, lookContainerName } from "./container";
 import { failureClass, type LookStage } from "./failure";
 import { lookAtForm, type LookResult } from "./look";
@@ -32,6 +35,7 @@ import { lookAtForm, type LookResult } from "./look";
 const RECHECK_MS = 15_000;
 const WATCH_MS = 2000;
 const PUSH_EVERY_S = 60 * 60;
+const WAIT_LOG_EVERY_S = 60;
 
 export interface XrayDeps {
   db: Db;
@@ -54,6 +58,8 @@ export interface XrayDeps {
   watchMs?: number;
   look?: typeof lookAtForm;
   published?: typeof fetchGreenhouseQuestions;
+  /** Shared with the run processor. Absent = reads only ever use idle runners. */
+  turns?: LookTurns | undefined;
 }
 
 /** Sites that only ever show a sign-in first: no runner is spent on them. */
@@ -129,10 +135,7 @@ async function returnVisit(d: XrayDeps, userId: string): Promise<void> {
 }
 
 /** A "Do it now" run is waiting: it takes the runner at once. */
-async function fastLaneWaiting(db: Db): Promise<boolean> {
-  const [row] = await db.select({ id: applications.id }).from(applications).where(and(eq(applications.status, "QUEUED"), eq(applications.fastLane, true))).limit(1);
-  return row !== undefined;
-}
+const fastLaneWaiting = (d: XrayDeps, id: string): Promise<boolean> => fastLaneAhead(d.db, { id, fastLane: false }, d.now?.() ?? new Date());
 
 const aborted = (signal: AbortSignal) =>
   new Promise<never>((_, reject) => {
@@ -143,7 +146,7 @@ const aborted = (signal: AbortSignal) =>
 const quietly = (p: Promise<unknown> | undefined, ms = 5000) =>
   Promise.race([p?.catch(() => {}), new Promise((r) => setTimeout(r, ms).unref?.())]);
 
-/** Starts the runner, reads the form, and removes the runner whatever happened. Null = no free slot. */
+/** Starts the runner, reads the form, and removes the runner whatever happened. "no_slot" = nothing was started. */
 async function visit(d: XrayDeps, app: App): Promise<LookResult | "no_slot" | "timeout" | "yield" | "error"> {
   const { spec, secret } = buildLookContainerSpec(app.id, {
     image: d.env.RUNNER_IMAGE, network: d.env.RUNNER_NETWORK, secretKey: d.env.RUNNER_SECRET_KEY, workerHostId: d.env.WORKER_HOST_ID,
@@ -163,16 +166,19 @@ async function visit(d: XrayDeps, app: App): Promise<LookResult | "no_slot" | "t
   let stage: LookStage = "start";
   try {
     const claimed = await claimIfFree(d, async () => {
+      d.turns?.claimed();
+      // Marked here, with the slot in hand: until then a due read must keep looking due to the runs.
+      await markXrayLooking(d.db, app.id, "LOOKING");
       creating = d.docker.createAndStart(spec);
       creating.catch(() => {});
       // The cap starts with the container.
       timer = setTimeout(() => stop("timeout"), d.lookTimeoutMs ?? XRAY_LOOK_TIMEOUT_MS);
       containerId = await Promise.race([creating, aborted(ac.signal)]);
-    });
+    }, async () => !(await fastLaneWaiting(d, app.id)));
     if (!claimed) return "no_slot";
     watch = setInterval(() => {
       if (d.draining()) stop("yield");
-      else void fastLaneWaiting(d.db).then((yes) => (yes ? stop("yield") : undefined), () => {});
+      else void fastLaneWaiting(d, app.id).then((yes) => (yes ? stop("yield") : undefined), () => {});
     }, d.watchMs ?? WATCH_MS);
     const cid = containerId!;
     const work = async (): Promise<LookResult> => {
@@ -209,7 +215,7 @@ async function visit(d: XrayDeps, app: App): Promise<LookResult | "no_slot" | "t
 export async function processXrayLook(job: Pick<Job, "data" | "moveToDelayed">, token: string | undefined, d: XrayDeps): Promise<void> {
   const { applicationId: id } = xrayPayload.parse(job.data);
   const [found] = await d.db
-    .select({ userId: applications.userId, url: applications.jobUrl, attemptCount: applications.attemptCount, status: applications.status })
+    .select({ userId: applications.userId, url: applications.jobUrl, attemptCount: applications.attemptCount, status: applications.status, overnightHold: applications.overnightHold })
     .from(applications)
     .where(eq(applications.id, id));
   if (!found || found.status !== "QUEUED") return;
@@ -217,9 +223,16 @@ export async function processXrayLook(job: Pick<Job, "data" | "moveToDelayed">, 
   if (!row || row.releasedAt || (row.state !== "QUEUED" && row.state !== "LOOKING")) return;
   const app: App = { id, userId: found.userId, url: found.url, attemptCount: found.attemptCount };
 
-  const later = async (): Promise<never> => {
+  const now = () => d.now?.() ?? new Date();
+  const waited = () => now().getTime() - row.requestedAt.getTime();
+  const later = async (reason: "no_slot" | "run_ahead" | "drain"): Promise<never> => {
     await markXrayLooking(d.db, id, "QUEUED");
-    await job.moveToDelayed(Date.now() + RECHECK_MS, token);
+    // At most once a minute per application: why it is still waiting, for "Copy details for support".
+    const first = await d.redis.set(`applyos:xray:waitlog:${id}`, "1", "EX", WAIT_LOG_EVERY_S, "NX").catch(() => null);
+    if (first === "OK") d.log.info({ applicationId: id, reason, waitedMs: waited() }, "xray.wait");
+    // Due (or nearly): look again soon enough to take the runner while it is held for this read.
+    const delay = Math.min(RECHECK_MS, Math.max(DUE_LOOK_RECHECK_MS, LOOK_DUE_AFTER_MS - waited()));
+    await job.moveToDelayed(Date.now() + delay, token);
     throw new DelayedError();
   };
 
@@ -235,14 +248,29 @@ export async function processXrayLook(job: Pick<Job, "data" | "moveToDelayed">, 
     const site = accountSite(app.url);
     if (site && ACCOUNT_ONLY.has(site)) return await conclude(d, app, unread("DONE", "SIGN_IN"));
 
-    // A real run that is ready goes first.
-    if (d.draining() || d.shutdown.aborted || (await hasClaimableQueued(d.db, id, d.now?.() ?? new Date()))) await later();
-    if (!(await takeVisit(d, app.userId))) return await conclude(d, app, unread("DONE", "LIMIT"));
-    await markXrayLooking(d.db, id, "LOOKING");
-    const read = await visit(d, app);
-    if (read === "no_slot" || read === "yield") {
-      await returnVisit(d, app.userId);
-      await later();
+    if (d.draining() || d.shutdown.aborted) await later("drain");
+    // One browser read at a time, whatever the queue's concurrency (which lets published reads pass).
+    if (d.turns && !d.turns.tryBegin()) await later("no_slot");
+    let counted = false;
+    let startedAt = 0;
+    let read: LookResult | "no_slot" | "timeout" | "yield" | "error";
+    try {
+      if (await fastLaneWaiting(d, id)) await later("run_ahead");
+      if (!(await hasFreeSlot(d))) await later("no_slot");
+      const runsReady = await hasClaimableQueued(d.db, id, now());
+      // A read that has waited goes ahead of ordinary runs, within the fair-turns limits. Held ones keep to idle time.
+      const due = d.turns !== undefined && !found.overnightHold && waited() >= LOOK_DUE_AFTER_MS && d.turns.hasTurn();
+      if (runsReady && !due) await later("run_ahead");
+      if (!(await takeVisit(d, app.userId))) return await conclude(d, app, unread("DONE", "LIMIT"));
+      startedAt = now().getTime();
+      read = await visit(d, app);
+      if (read === "no_slot" || read === "yield") {
+        await returnVisit(d, app.userId);
+        await later(read === "no_slot" ? "no_slot" : d.draining() || d.shutdown.aborted ? "drain" : "run_ahead");
+      }
+      counted = runsReady;
+    } finally {
+      d.turns?.end(counted, now().getTime() - startedAt);
     }
     if (read === "timeout") return await conclude(d, app, unread("FAILED", "TIMEOUT"));
     if (read === "error") return await conclude(d, app, unread("FAILED", "ERROR"));

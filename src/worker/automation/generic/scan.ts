@@ -88,6 +88,8 @@ export const pageScanSchema = z.object({
   iframes: z.array(z.string().max(4000)).max(30),
   password: z.boolean(),
   captcha: z.boolean(),
+  /** A dialog over the page (domain/ready-check.ts). Page text: never log. */
+  dialog: z.object({ heading: z.string().max(200), text: z.string().max(4000), buttons: z.array(z.string().max(400)).max(40), filled: z.boolean() }).optional(),
   /** Workday only: which page of the application, how many entry panels it shows, and whether it is still loading. */
   step: z.enum(["my_information", "my_experience", "application_questions", "voluntary_disclosures", "self_identify", "review", "other"]).optional(),
   entries: z.object({ experience: z.number().int(), education: z.number().int() }).optional(),
@@ -580,6 +582,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       .map((t) => clean(t).slice(0, 200)).filter(Boolean).slice(0, 6);
     const kind = String(field.kind);
     const starOnly = field.required === true && !el.hasAttribute("required") && attr(el, "aria-required") !== "true";
+    // A matching tool's upload that is too many wrappers away from its own words for `matchTool` to see them.
+    if (kind === "file" && noContactBoxes && MATCH_TOOL.test(label)) return;
     fields.push({ ...field, ...(starOnly ? { starOnly: true } : {}), ...(panel ? { panel } : {}), ...((kind === "select" || kind === "combobox" || kind === "unknown") && current.length > 0 ? { current } : {}), ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}) });
   };
 
@@ -946,12 +950,35 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     });
     return covers ? box : null;
   };
+  // As drawn: slotted and shadow content included, styles and scripts left out.
+  const drawn = (n: Node, depth: number): string =>
+    n.nodeType === 3 ? n.textContent || "" : n.nodeType === 1 && depth < 20 && !/^(STYLE|SCRIPT|SVG|NOSCRIPT)$/i.test((n as Element).tagName) ? dom.nodes(n).map((c) => drawn(c, depth + 1)).join(" ") : "";
+  /** The dialog lying over the middle of the page, if any (a cookie banner and a chat bubble in a corner do not). */
+  const dialogOver = (): Record<string, unknown> | null => {
+    const boxes = all('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]').filter((e) => {
+      if (!shown(e) || offScreen(e) || inCookieBanner(e) || window.getComputedStyle(e).visibility === "hidden") return false;
+      const r = e.getBoundingClientRect();
+      return attr(e, "aria-modal") === "true" || (r.left <= window.innerWidth / 2 && r.right >= window.innerWidth / 2 && r.top <= window.innerHeight / 2 && r.bottom >= window.innerHeight / 2);
+    });
+    // The last in the page is the one drawn on top.
+    const box = boxes[boxes.length - 1];
+    if (!box) return null;
+    const heading = dom.first('h1, h2, h3, h4, [role="heading"]', box);
+    const buttons = dom.all('a, button, [role="button"], input[type="button"], input[type="submit"]', box).filter(shown);
+    return {
+      heading: clean(heading ? drawn(heading, 0) : attr(box, "aria-label")).slice(0, 200),
+      text: clean(drawn(box, 0)).slice(0, 4000),
+      buttons: buttons.slice(0, 40).map((c) => (clean(drawn(c, 0)) || clean((c as HTMLInputElement).value || attr(c, "aria-label"))).slice(0, 400)).filter(Boolean),
+      filled: dom.all("input, select, textarea", box).some((e) => {
+        const i = e as HTMLInputElement;
+        if (/^(hidden|button|submit|reset|image)$/.test(i.type)) return false;
+        return i.type === "radio" || i.type === "checkbox" ? i.checked : i.type === "file" ? (i.files?.length ?? 0) > 0 : i.value.trim() !== "";
+      }),
+    };
+  };
   const overlayOf = (el: Element): Record<string, unknown> | null => {
     const box = coveringBox(el);
     if (!box) return null;
-    // As drawn: slotted and shadow content included, styles and scripts left out.
-    const drawn = (n: Node, depth: number): string =>
-      n.nodeType === 3 ? n.textContent || "" : n.nodeType === 1 && depth < 20 && !/^(STYLE|SCRIPT|SVG|NOSCRIPT)$/i.test((n as Element).tagName) ? dom.nodes(n).map((c) => drawn(c, depth + 1)).join(" ") : "";
     const text = clean(drawn(box, 0));
     const others = dom.all('a, button, [role="button"], input[type="button"], input[type="submit"]', box).filter((c) => c !== el && shown(c));
     return {
@@ -1105,6 +1132,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     // A sign-in box in the site header is not a wall.
     password: all('input[type="password"]').some((p) => shown(p) && !offScreen(p) && !inChrome(p)),
     captcha: all(captchaSelector).length > 0,
+    ...((dialog) => (dialog ? { dialog } : {}))(dialogOver()),
     shadowHosts: FLAT.filter((e) => e.shadowRoot !== null).length,
     newPassword:
       all('input[type="password"]').filter(shown).length > 1 || all('input[autocomplete="new-password"]').some(shown) ||

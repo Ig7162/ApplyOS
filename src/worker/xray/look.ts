@@ -6,7 +6,7 @@ import { isSignInHost } from "@/domain/sign-in-page";
 import { workdayTenantHost } from "@/domain/workday-account";
 import { cleanQuestion, neverRead, type XrayCode, type XrayCoverage, type XrayQuestion } from "@/domain/xray";
 import { ashbyApplicationUrl, isAshbyUrl, readAshbyFields } from "../automation/ashby-filler";
-import { classifyClick, isSubmitControl, type ClickContext, type ClickKind } from "../automation/generic/clicks";
+import { classifyClick, isSubmitControl, privacyGate, type ClickContext, type ClickKind } from "../automation/generic/clicks";
 import { accountSite, isAtsUrl, isForbidden, sameOrigin } from "../automation/generic/urls";
 import type { GenericField, PageControl, PageScan } from "../automation/generic/scan";
 import { hasForm, identifierSignIn, scan } from "../automation/generic-filler";
@@ -197,11 +197,13 @@ async function genericForm(s: Session, jobUrl: string, adapterTried: boolean): P
     const scanned = await until(
       s,
       () => scan(s.page, true),
-      (x) => !x.busy && (hasForm(x) || identifierSignIn(x, s.page.url()) || x.password || x.captcha || x.iframes.length > 0 || entryControl(x, here, used) !== null || x.controls.some(isSubmitControl)),
+      (x) => !x.busy && (hasForm(x) || identifierSignIn(x, s.page.url()) || x.password || x.captcha || privacyGate(x.controls) !== null || x.iframes.length > 0 || entryControl(x, here, used) !== null || x.controls.some(isSubmitControl)),
     );
     if (scanned.captcha && scanned.fields.length === 0) return stopped("CAPTCHA");
     // Before any "is this a form": the account name and "remember me" would pass for one.
     if (scanned.password || identifierSignIn(scanned, s.page.url()) || isSignInHost(s.page.url())) return stopped("SIGN_IN");
+    // A privacy notice wants agreement before the application. A look never agrees, not even under the user's switch.
+    if (privacyGate(scanned.controls)) return stopped("PRIVACY_NOTICE");
     if (hasForm(scanned)) {
       if (await steady(s, () => challengeShowing(s.page))) return stopped("CAPTCHA");
       const questions = questionsOf(scanned.fields.flatMap((f) => genericQuestion(f) ?? []));

@@ -15,7 +15,10 @@ export function formLine(input: {
   summary: XraySummary;
 }): FormLine {
   const open = input.releasedAt === null;
-  if (input.state === "QUEUED" || input.state === "LOOKING") return { text: open ? "Reading the form…" : "Form not read ahead", waiting: false };
+  if (input.state === "QUEUED" || input.state === "LOOKING") {
+    if (!open) return { text: "Form not read ahead", waiting: false };
+    return { text: input.state === "LOOKING" ? "Reading the form…" : "Waiting to read the form", waiting: false };
+  }
   const { total, ready, ask, yours } = input.summary;
   if (total === 0) {
     return { text: input.coverage === "complete" ? "Form read: nothing to answer" : coverageWords(input.coverage, input.code), waiting: false };

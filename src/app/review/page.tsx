@@ -4,7 +4,7 @@ import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { FreshMatches } from "@/components/review/fresh-matches";
 import { AnswerOnce } from "@/components/review/answer-once";
-import { HeldGroups, XrayBanner } from "@/components/xray/notices";
+import { HeldGroups, XrayBanner, XrayLineView, xrayLines } from "@/components/xray/notices";
 import { PreparedList } from "@/components/review/prepared-list";
 import { ReviewLists } from "@/components/review/review-lists";
 import { ReviewNotifier } from "@/components/review/review-notifier";
@@ -84,6 +84,9 @@ async function ReviewContent() {
       </>
     ));
   }
+  const formLines = new Map(
+    [...(await xrayLines(userId, queue.queued.map((q) => q.id)))].map(([id, line]) => [id, <XrayLineView key={id} applicationId={id} line={line} />]),
+  );
   const batch = mergeBatch(queue.awaiting, prepared).length;
   const notify = queue.awaiting.map((a) => ({ key: `${a.id}:${a.waitingSince?.getTime() ?? 0}`, title: `${a.role} at ${a.company}` }));
   // The same number as the Review badge in the navigation: what is waiting right now.
@@ -114,7 +117,7 @@ async function ReviewContent() {
       <XrayBanner userId={userId} />
       <AnswerOnce userId={userId} />
 
-      <ReviewLists queue={queue} details={details} now={now} prompts={prompts}>
+      <ReviewLists queue={queue} details={details} now={now} prompts={prompts} formLines={formLines}>
         <PreparedList items={prepared} now={now} prompts={preparedPrompts} defaultOpen={needYou === 0 || preparedPrompts.size > 0} />
       </ReviewLists>
       <ReviewNotifier items={notify} />

@@ -26,6 +26,8 @@ interface PreparedSource {
   company: string;
   role: string;
   preparedAt: Date;
+  reason?: string | null;
+  filled?: number;
 }
 
 /** FINAL_REVIEW handoffs and prepared applications in one list, oldest first. */
@@ -34,7 +36,8 @@ export function mergeBatch(waiting: readonly WaitingSource[], prepared: readonly
     ...waiting
       .filter((w) => w.reason === "FINAL_REVIEW")
       .map(({ id, company, role, waitingSince }) => ({ id, company, role, kind: "waiting" as const, since: waitingSince ?? new Date(0) })),
-    ...prepared.map(({ id, company, role, preparedAt }) => ({ id, company, role, kind: "prepared" as const, since: preparedAt })),
+    // A form nothing was filled on is not one of the "filled forms".
+    ...prepared.filter((p) => !(p.reason === "FINAL_REVIEW" && p.filled === 0)).map(({ id, company, role, preparedAt }) => ({ id, company, role, kind: "prepared" as const, since: preparedAt })),
   ];
   return all.sort((a, b) => a.since.getTime() - b.since.getTime() || a.id.localeCompare(b.id));
 }

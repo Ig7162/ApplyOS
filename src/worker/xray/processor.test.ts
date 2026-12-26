@@ -20,6 +20,7 @@ import { xrayHold } from "./gate";
 import type { LookResult } from "./look";
 import { processXrayLook, removeLeftoverLooks, sweepXrays, type XrayDeps } from "./processor";
 import { failureClass } from "./failure";
+import { createLookTurns } from "@/domain/look-turns";
 import { formatLogLine } from "@/lib/diagnostics-bundle";
 
 const PORT = 6800 + Math.floor(Math.random() * 400);
@@ -128,6 +129,66 @@ describe("look-only job", () => {
     for (const key of await redis.keys("applyos:xray:day:*")) expect(await redis.get(key)).toBe("0");
     expect((await getXray(db, user.id, app.id))!.state).toBe("QUEUED");
     await db.update(applications).set({ status: "FAILED", failureCode: "CANCELLED", failureReason: "test" }).where(eq(applications.id, other.app.id));
+  });
+
+  it("says why it is waiting once a minute, in lines the support copy keeps", async () => {
+    const { app } = await queued();
+    await seedApplication(db, lever(2));
+    const lines: string[] = [];
+    const { d } = deps({ log: pino({ level: "info" }, { write: (line: string) => void lines.push(line) }) });
+    for (let i = 0; i < 3; i++) await expect(processXrayLook(job(app.id), "t", d)).rejects.toBeInstanceOf(DelayedError);
+    expect(lines).toHaveLength(1);
+    expect(formatLogLine(lines[0]!, app.id)).toMatch(/xray\.wait reason=run_ahead waitedMs=\d+$/);
+    // A long wait is a number of milliseconds, not something to hide.
+    const long = JSON.stringify({ level: 30, time: Date.now(), applicationId: app.id, reason: "no_slot", waitedMs: 1_754_321, msg: "xray.wait" });
+    expect(formatLogLine(long, app.id)).toContain("waitedMs=1754321");
+  });
+
+  it("says drain when the worker is restarting, and keeps read and failure lines", async () => {
+    const { app } = await queued();
+    const lines: string[] = [];
+    const { d } = deps({ draining: () => true, log: pino({ level: "info" }, { write: (line: string) => void lines.push(line) }) });
+    await expect(processXrayLook(job(app.id), "t", d)).rejects.toBeInstanceOf(DelayedError);
+    expect(lines.join("")).toContain('"reason":"drain"');
+    const line = (fields: object) => formatLogLine(JSON.stringify({ level: 30, applicationId: app.id, ...fields }), app.id);
+    expect(line({ coverage: "not_readable", code: "PRIVACY_NOTICE", questions: 0, msg: "xray.read" })).toBe("INFO xray.read code=PRIVACY_NOTICE coverage=not_readable questions=0");
+    expect(line({ stage: "open", code: "TIMEOUT", errName: "Error", msg: "xray.visit_failed" })).toContain("xray.visit_failed code=TIMEOUT stage=open");
+  });
+
+  it("takes the next free runner ahead of a ready run once it has waited, but never ahead of fast lane or held", async () => {
+    const old = new Date(Date.now() - 3 * 60_000);
+    const { app, user } = await queued();
+    await db.update(formXrays).set({ requestedAt: old }).where(eq(formXrays.applicationId, app.id));
+    await seedApplication(db, lever(2));
+    const fast = await seedApplication(db, { ...lever(3), fastLane: true });
+    const { d } = deps({ turns: createLookTurns() });
+    await expect(processXrayLook(job(app.id), "t", d)).rejects.toBeInstanceOf(DelayedError);
+    await db.update(applications).set({ status: "FAILED", failureCode: "CANCELLED", failureReason: "test" }).where(eq(applications.id, fast.app.id));
+    await db.update(applications).set({ overnightHold: true }).where(eq(applications.id, app.id));
+    await expect(processXrayLook(job(app.id), "t", d)).rejects.toBeInstanceOf(DelayedError);
+    expect(d.docker.createAndStart).not.toHaveBeenCalled();
+    await db.update(applications).set({ overnightHold: false }).where(eq(applications.id, app.id));
+    await processXrayLook(job(app.id), "t", d);
+    expect((await getXray(db, user.id, app.id))!.state).toBe("DONE");
+  });
+
+  it("reads published questions while another read holds the only runner", async () => {
+    const turns = createLookTurns();
+    const slow = await queued();
+    let done!: (r: LookResult) => void;
+    const { d } = deps({ turns, look: () => new Promise<LookResult>((r) => (done = r)) });
+    const running = processXrayLook(job(slow.app.id), "t", d);
+    await new Promise((r) => setTimeout(r, 100));
+    const gh = await queued(2, { jobUrl: "https://job-boards.greenhouse.io/acme/jobs/2", jobUrlNormalized: "job-boards.greenhouse.io/acme/jobs/2" });
+    const next = await queued(3);
+    const other = deps({ turns, published: async () => [question(SHIFT)] });
+    await processXrayLook(job(gh.app.id), "t", other.d);
+    expect((await getXray(db, gh.user.id, gh.app.id))!.state).toBe("DONE");
+    // A second browser read waits its turn.
+    await expect(processXrayLook(job(next.app.id), "t", other.d)).rejects.toBeInstanceOf(DelayedError);
+    expect(other.d.docker.createAndStart).not.toHaveBeenCalled();
+    done(found(SHIFT));
+    await running;
   });
 
   it("gives the runner up to a fast-lane application", async () => {

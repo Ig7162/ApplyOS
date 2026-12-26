@@ -37,7 +37,7 @@ export function sanitizeLine(line: string): string | null {
 /** Log fields that describe what happened. Anything else (values, error messages) is left out. */
 const LOG_KEYS = [
   "event", "label", "kind", "outcome", "code", "reason", "stage", "step", "provider", "required", "n", "page_state", "clicked",
-  "count", "found", "settled", "status", "attempt", "tries", "maxTries", "action", "to", "errName", "ats", "matches", "disabled", "texts", "checked", "mismatched", "widget", "unreliable", "optionsSeen",
+  "count", "found", "settled", "status", "attempt", "tries", "maxTries", "action", "to", "errName", "ats", "matches", "disabled", "texts", "checked", "mismatched", "widget", "unreliable", "optionsSeen", "waitedMs", "coverage", "questions",
 ] as const;
 
 const scalar = (v: unknown): string | null =>

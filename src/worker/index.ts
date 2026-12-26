@@ -79,6 +79,7 @@ import { sweepReturns } from "@/db/returns";
 import { heartbeatKey } from "@/lib/redis";
 import { recoverLostRuns } from "./processors/recover-startup";
 import { deleteOldXrays } from "@/db/xray";
+import { createLookTurns } from "@/domain/look-turns";
 import { processXrayLook, removeLeftoverLooks, sweepXrays } from "./xray/processor";
 import { enqueueApplicationRun, enqueueOrWakeRun } from "@/queue/enqueue";
 import { Queue } from "bullmq";
@@ -143,6 +144,7 @@ async function main() {
     return handle;
   };
 
+  const lookTurns = createLookTurns();
   const xrayQueue = createXrayQueue(createRedis(env.REDIS_URL, { blocking: true }));
   const enqueueLook = async (id: string) => void (await enqueueXrayLook(xrayQueue, id));
   await removeLeftoverLooks({ docker, workerHost: env.WORKER_HOST_ID }).catch((e) => logger.warn({ errName: e instanceof Error ? e.name : "unknown" }, "leftover look removal failed"));
@@ -229,13 +231,13 @@ async function main() {
       drain.track(
         processApplicationRun(job, token, {
           db, redis, createBlockingRedis: () => createRedis(env.REDIS_URL, { blocking: true }), docker, env, seccompProfileJson,
-          filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, coverLetters, storage, push, drain, mail, batch: true, xray: { keyring: reportKeyring(), enqueueLook },
+          filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, coverLetters, storage, push, drain, mail, batch: true, xray: { keyring: reportKeyring(), enqueueLook }, turns: lookTurns,
         }),
       ),
     { connection: bullConn, concurrency: env.MAX_RUNNERS, lockDuration: 60_000, maxStalledCount: 0 },
   );
 
-  // Look-only form reads: one at a time, always behind real runs.
+  // Look-only form reads. One browser read at a time (turns); the concurrency lets published questions pass it.
   const xrayWorker = new Worker(
     QUEUE_XRAY,
     (job, token) =>
@@ -243,8 +245,9 @@ async function main() {
         db, redis, docker, env, seccompProfileJson, connectBrowser, aiOn: ai !== null, keyring: reportKeyring(),
         dailyLimit: env.XRAY_DAILY_LIMIT, log: logger, push, draining: () => drain.draining(), shutdown: stopSignal.signal,
         wakeRun: (id, attempt) => enqueueOrWakeRun(runQueue, db, id, attempt),
+        turns: lookTurns,
       }),
-    { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 1, lockDuration: 3 * 60_000, maxStalledCount: 1 },
+    { connection: createRedis(env.REDIS_URL, { blocking: true }), concurrency: 3, lockDuration: 3 * 60_000, maxStalledCount: 1 },
   );
   xrayWorker.on("failed", (job, err) => logger.error({ jobId: job?.id, errName: err.name }, "form read job failed"));
 

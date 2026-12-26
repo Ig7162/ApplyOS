@@ -201,9 +201,9 @@ export function ackAllowed(label: string, categories: readonly AckCategory[], s:
   return categories.length > 0 && categories.every(on);
 }
 
-/** Today in America/New_York, in the format the hint shows ("DD/MM/YYYY", "yyyy-mm-dd"), else MM/DD/YYYY. */
-export function formatSignatureDate(hint: string | undefined, now: Date): string {
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
+/** Today in the user's time zone (America/New_York when none is given), in the format the hint shows ("DD/MM/YYYY", "yyyy-mm-dd"), else MM/DD/YYYY. */
+export function formatSignatureDate(hint: string | undefined, now: Date, timeZone = "America/New_York"): string {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
   const get = (type: Intl.DateTimeFormatPartTypes): string => parts.find((p) => p.type === type)?.value ?? "";
   const shape = /\b(yyyy|yy|mm|dd)([/\-.])(mm|dd)([/\-.])(yyyy|yy|dd|mm)\b/i.exec(hint ?? "");
   const tokens = shape ? [shape[1], shape[3], shape[5]] : ["mm", "dd", "yyyy"];

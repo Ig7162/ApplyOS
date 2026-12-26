@@ -115,12 +115,14 @@ export interface PreparedItem {
   /** Answers are stored, so the form comes back as it was. */
   saved: boolean;
   postingClosed: boolean;
-  /** Fields the run filled (run report counts); 0 when there is no report. */
-  filled: number;
+  /** Fields the run filled (run report counts); unknown when there is no report (they are deleted after 30 days). */
+  filled?: number;
 }
 
 const isPrepared = (userId: string) =>
   and(eq(applications.userId, userId), eq(applications.status, "FAILED"), eq(applications.failureCode, "PREPARED"));
+
+const filledCount = (c: { filled: number; ai: number } | undefined): { filled?: number } => (c ? { filled: c.filled + c.ai } : {});
 
 /** Oldest first. `applicationId` narrows it to one. */
 export async function listPrepared(db: Db, userId: string, applicationId?: string): Promise<PreparedItem[]> {
@@ -155,7 +157,7 @@ export async function listPrepared(db: Db, userId: string, applicationId?: strin
     humanTouched: humanTouched ?? false,
     tailored: tailoredResumeId !== null,
     saved: saved === true,
-    filled: (counts.get(r.id)?.filled ?? 0) + (counts.get(r.id)?.ai ?? 0),
+    ...filledCount(counts.get(r.id)),
   }));
 }
 

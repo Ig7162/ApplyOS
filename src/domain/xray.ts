@@ -33,8 +33,11 @@ import { isSetupFactQuestion } from "./setup-questions";
 export const XRAY_RETENTION_DAYS = 30;
 export const XRAY_DAILY_LIMIT = 40;
 export const XRAY_LOOK_TIMEOUT_MS = 120_000;
-/** A read that has not happened this long after it was asked for no longer holds the application. */
-export const XRAY_PENDING_MAX_MS = 15 * 60_000;
+/**
+ * A read that has not finished by now no longer holds its application back. On one runner, with ~5 minute runs taking
+ * turns with 2 minute reads, five new applications need about 25 minutes (worker/xray/turns.test.ts).
+ */
+export const XRAY_PENDING_MAX_MS = 30 * 60_000;
 export const DEFAULT_XRAY_WAIT_MINUTES = 30;
 export const MAX_XRAY_WAIT_MINUTES = 240;
 export const XRAY_MAX_QUESTIONS = 200;
@@ -58,7 +61,7 @@ export type XrayQuestion = z.infer<typeof xrayQuestionSchema>;
 export const xrayQuestionsSchema = z.array(xrayQuestionSchema).max(XRAY_MAX_QUESTIONS);
 
 export type XrayCoverage = "complete" | "first_page" | "remembered" | "not_readable";
-export type XrayCode = "CAPTCHA" | "SIGN_IN" | "BLOCKED" | "NO_FORM" | "SITE_NOT_READ" | "LIMIT" | "TIMEOUT" | "ERROR";
+export type XrayCode = "CAPTCHA" | "SIGN_IN" | "BLOCKED" | "NO_FORM" | "SITE_NOT_READ" | "LIMIT" | "PRIVACY_NOTICE" | "TIMEOUT" | "ERROR";
 
 const CODE_WORDS: Readonly<Record<XrayCode, string>> = {
   CAPTCHA: "The site asks for a CAPTCHA first",
@@ -66,6 +69,7 @@ const CODE_WORDS: Readonly<Record<XrayCode, string>> = {
   BLOCKED: "The site blocked the look",
   NO_FORM: "No form was found on the page",
   SITE_NOT_READ: "ApplyOS never reads this site",
+  PRIVACY_NOTICE: "The site asks you to agree to its privacy notice first",
   LIMIT: "Today's limit for reading forms is used up",
   TIMEOUT: "The page took too long",
   ERROR: "The page couldn't be read",

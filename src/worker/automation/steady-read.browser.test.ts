@@ -217,6 +217,7 @@ describe.skipIf(!executablePath)("the page is replaced under the filler", () => 
     const r = await firstHandoff(page, page as unknown as PageLike, "/self");
     expect(r.url).toBe(`${HOST}/p2`);
     expect(r.next).toBe(0);
-    expect(r.step.reason).toBe("FINAL_REVIEW");
+    // Nothing on the page it landed on was filled, so it is not called filled, review page or not.
+    expect(r.step.reason).toBe("UNKNOWN_FIELD");
   });
 });

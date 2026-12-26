@@ -1,3 +1,5 @@
+import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
+import { findDisabilityBoxes } from "./disability-form";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import {
   degreeLevelOption,
@@ -308,7 +310,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, snapshot, eyes }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, snapshot, eyes, timeZone }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
@@ -417,6 +419,8 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         { signal, log },
       );
       const viaIntent = new Set<string>();
+      // The disability form's name and date are its signature: left out of everything below, signed at the end or not at all.
+      const signatureBoxes = await findDisabilityBoxes(page, fields.map((f) => ({ selector: f.selector, label: f.label })));
       const plans = fields.map((field, i) => {
         let plan = planAshbyField(field, profile.answers, eeo, isBesideSignature(labels, i));
         const canonical = via.get(field.id);
@@ -443,6 +447,11 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         if (f.filled) {
           outcomes.set(f.id, { outcome: "ALREADY_FILLED" });
           continue; // never overwrite something already there
+        }
+        if (signatureBoxes.has(f.selector)) {
+          outcomes.set(f.id, { outcome: f.required ? "NEEDS_HUMAN_MAPPER" : "SKIPPED" });
+          flagHuman(f);
+          continue;
         }
         if (cover.on && !f.eeoSection && isCoverLetterField(f)) {
           coverFields.push(f);
@@ -576,6 +585,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       let aiDetail: string | undefined;
       if (ai) {
         const candidates = fields.flatMap((f): AiCandidate[] => {
+          if (signatureBoxes.has(f.selector)) return [];
           const outcome = outcomes.get(f.id)?.outcome;
           const required = needHuman.has(f.id) && (outcome === "NEEDS_HUMAN_MAPPER" || outcome === "DEGRADED:NO_OPTION");
           if (!required && (f.filled || f.eeoSection || isEeoLabel(f.label) || !optionalForAi(f, outcome))) return [];
@@ -653,6 +663,30 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         needHuman.delete(field.id);
       }
 
+      // ---- the disability form's own name and date (domain/disability-signature.ts) ----
+      const signed = new Set<string>();
+      if (signatureBoxes.size > 0 && maySignDisability(profile.answers, eeo)) {
+        latest = await readNow();
+        const answered = done.some(({ field }) => (field.eeoSection || isEeoLabel(field.label)) && isDisabilityQuestion(field.label, field.options) && !fromPast.has(field.id) && outcomes.get(field.id)?.outcome === "FILLED" && latest.get(field.id)?.filled === true);
+        for (const f of answered ? fields : []) {
+          const box = signatureBoxes.get(f.selector);
+          if (!box || latest.get(f.id)?.filled !== false) continue;
+          const plan: Plan = { do: "text", value: disabilitySignatureValue(box, profile.answers, { now: new Date(), timeZone }) };
+          try {
+            await apply(f, plan);
+            outcomes.set(f.id, { outcome: "FILLED" });
+            done.push({ field: f, plan });
+            signed.add(f.id);
+            needHuman.delete(f.id);
+          } catch (e) {
+            signal.throwIfAborted();
+            if (!(e instanceof ActionError)) throw e;
+            degrade(f, e);
+          }
+        }
+        if (signed.size > 0) latest = await readNow();
+      }
+
       // ---- per-field diagnostics (labels and outcomes only) ----
       /** What the review screen says about one field. */
       function reviewOf(f: AshbyField, outcome: string): [FillOutcome, FillSource, string | readonly string[] | undefined] {
@@ -695,6 +729,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         if (report && o.outcome !== "AI_ANSWERED" && !o.outcome.startsWith("COVER_")) {
           const [outcome, source, value] = reviewOf(f, o.outcome);
           report(reportEntry({
+            ...(signed.has(f.id) ? { signed: true } : {}),
             label: f.label, kind: f.kind, required: f.required, outcome, source: f.eeoSection || isEeoLabel(f.label) ? "eeo" : source, value,
             intent: o.outcome === "FILLED" && (viaIntent.has(f.id) || (matched.has(f.id) && via.has(f.id))) && !fromPast.has(f.id),
             matched: o.outcome === "FILLED" && matched.has(f.id) ? "equivalence" : undefined,

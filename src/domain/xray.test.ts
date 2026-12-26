@@ -17,6 +17,12 @@ const context = (over: Partial<AnswerContext> = {}): AnswerContext => ({
 const q = (label: string, over: Partial<XrayQuestion> = {}): XrayQuestion => ({ label, kind: "text", options: [], required: true, page: 1, seen: "now", ...over });
 
 describe("questionStatus", () => {
+  it("tells waiting to be read from being read, and names a privacy notice", () => {
+    const line = (state: "QUEUED" | "LOOKING") => formLine({ state, code: null, coverage: null, releasedAt: null, summary: summarize([]) }).text;
+    expect([line("QUEUED"), line("LOOKING")]).toEqual(["Waiting to read the form", "Reading the form…"]);
+    expect(formLine({ state: "DONE", code: "PRIVACY_NOTICE", coverage: "not_readable", releasedAt: new Date(), summary: summarize([]) }).text).toBe("The site asks you to agree to its privacy notice first");
+  });
+
   it("uses the real mapping rules", () => {
     expect(questionStatus(q("First name"), context()).status).toBe("ready");
     expect(questionStatus(q("Email", { kind: "email" }), context()).status).toBe("ready");
@@ -93,7 +99,7 @@ describe("xrayGate", () => {
     expect(xrayGate(row(), 2, 30, later(31)).action).toBe("go");
     expect(xrayGate(row({ state: "FAILED" }), 2, 30, now).action).toBe("go");
     expect(xrayGate(row({ state: "LOOKING" }), 0, 30, now).action).toBe("wait");
-    expect(xrayGate(row({ state: "QUEUED" }), 0, 30, later(16)).action).toBe("go");
+    expect(xrayGate(row({ state: "QUEUED" }), 0, 30, later(31)).action).toBe("go");
     expect(xrayGate(row({ releasedAt: now }), 2, 30, now)).toEqual({ action: "go", release: false });
   });
 });

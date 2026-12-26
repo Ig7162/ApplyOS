@@ -8,6 +8,7 @@ import { codingLanguages } from "./saved-choice";
 import { z } from "zod";
 import { parseModelJson, MAX_AI_OPTIONS, type ChatMessage } from "./ai-answer";
 import { countriesNamed, findCountry } from "./countries";
+import { coversAbroad } from "./saved-choice";
 import { degreeLevelOption, isOtherSchoolOption, mayBeSchool, type RuleChoice } from "./form-field-mapping";
 import { sourceGroup } from "./referral-source";
 import { findRegion } from "./regions";
@@ -36,13 +37,17 @@ export function polarity(option: string): boolean | null {
 /** Case, punctuation and spacing do not count ("Linked-In" is "LinkedIn"); "+" and "#" do. */
 const compact = (text: string): string => words(text.replace(/^\s*(yes|no)\s*[,:;–—-]\s*/i, "")).replace(/ /g, "");
 
+/** A plain "willing to relocate" never covers a move outside the US (saved-choice.ts). */
+const overreaches = (choice: { rule?: string | undefined; yesNo?: boolean | undefined }, option: string): boolean =>
+  choice.rule === "relocation" && choice.yesNo !== false && coversAbroad(option);
+
 /** The one option meaning the saved answer by form alone, else null. */
-export function matchEquivalent(options: readonly string[], choice: Pick<RuleChoice, "values" | "yesNo">): string | null {
+export function matchEquivalent(options: readonly string[], choice: Pick<RuleChoice, "values" | "yesNo"> & { rule?: string | undefined }): string | null {
   if (choice.yesNo !== undefined) {
     const sides = options.map(polarity);
     // A yes/no pair only: an option list with nothing on the other side is some other kind of question.
     if (!sides.includes(!choice.yesNo)) return null;
-    const hits = options.filter((_, i) => sides[i] === choice.yesNo);
+    const hits = options.filter((o, i) => sides[i] === choice.yesNo && !overreaches(choice, o));
     return hits.length === 1 ? (hits[0] ?? null) : null;
   }
   for (const value of choice.values) {
@@ -81,6 +86,7 @@ export function buildEquivalenceMessages(questions: readonly EquivalenceQuestion
 
 /** Does the option the model chose really say what was saved, as far as code can tell? */
 export function acceptEquivalent(choice: RuleChoice, option: string): boolean {
+  if (overreaches(choice, option)) return false;
   if (choice.yesNo !== undefined) return polarity(option) === choice.yesNo;
   const value = choice.values[0] ?? "";
   const holds = (needle: string) => needle !== "" && ` ${words(option)} `.includes(` ${words(needle)} `);

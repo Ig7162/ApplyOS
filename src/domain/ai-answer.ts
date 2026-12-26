@@ -9,6 +9,7 @@ import type { CommonAnswers, ResumeData } from "@/db/types";
 import type { CandidateAnswers } from "./candidate-answers";
 import { isComplianceTopic } from "./compliance-answers";
 import { DECLINE_RE } from "./eeo-mapping";
+import { isScreenOut, screenedQuestion } from "./preamble";
 import { isTextingQuestion } from "./texting";
 import { offerDeadlineText } from "./saved-answers";
 import { draftEvidence, unsupportedClaim, type DraftClaim, type DraftEvidence } from "./draft-claims";
@@ -134,6 +135,8 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (q.eeoSection || isEeoLabel(q.label) || EEO_EXTRA_RE.test(n) || options.some((o) => DECLINE_RE.test(o) || EEO_OPTION_RE.test(normalizeLabel(o)))) return "EEO";
   if (isComplianceTopic(n)) return "ATTESTATION";
   if (isOneTimeCodeLabel(q.label) || isUnlabelledField(q.label)) return "PERSONAL";
+  // A screen-out notice without its question cannot be answered by anyone here, or remembered.
+  if (isScreenOut(q.label) && !screenedQuestion(q.label)) return "PERSONAL";
   if (isTextingQuestion(q.label)) return "ATTESTATION";
   if (ATTESTATION_RE.test(n) || options.some((o) => ATTESTATION_OPTION_RE.test(o.trim()))) return "ATTESTATION";
   if (isHistoryQuestion(q.label)) return "HISTORY";
@@ -172,7 +175,8 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (isWorkModelQuestion(n)) return "JOB_TERMS";
   if (isRelocationQuestion(n)) return "COMMITMENT";
   if (isCurrentEmployeeQuestion(n) || isPreviouslyAppliedQuestion(n)) return "EMPLOYER";
-  return null;
+  // An answer that screens the application out is the rules' or the user's.
+  return isScreenOut(q.label) ? "COMMITMENT" : null;
 }
 
 // ---------- context ----------

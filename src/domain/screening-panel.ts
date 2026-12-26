@@ -3,6 +3,7 @@
  * untrusted; a reason or suggestion naming a number or technology the inputs do not hold is dropped. These are pattern
  * checks, not proof. Inputs and replies are personal data: never log them.
  */
+import { ackCategories } from "./acknowledgments";
 import { z } from "zod";
 import { aiBlockReason, parseModelJson, scrubContact, type ChatMessage, type KnownFacts } from "./ai-answer";
 import { isEmployerDetailLabel } from "./employer-details";
@@ -60,7 +61,7 @@ export function screeningAnswers(entries: readonly FillReportEntry[]): Screening
   return entries
     .flatMap((e): ScreeningAnswer[] => {
       const label = normalizeLabel(e.label);
-      if (e.source === "eeo" || e.outcome === "AUTO_ACK" || SKIPPED_KINDS.has(e.kind) || isEmployerDetailLabel(e.label)) return [];
+      if (e.source === "eeo" || e.outcome === "AUTO_ACK" || ackCategories({ label: e.label }).length > 0 || SKIPPED_KINDS.has(e.kind) || isEmployerDetailLabel(e.label)) return [];
       if (isEeoLabel(e.label) || DEMOGRAPHIC_RE.test(label) || SECRET_RE.test(label)) return [];
       const blocked = aiBlockReason({ label: e.label, kind: "text" }, ALL_KNOWN);
       if (blocked === "EEO" || blocked === "PERSONAL" || blocked === "COMPENSATION") return [];

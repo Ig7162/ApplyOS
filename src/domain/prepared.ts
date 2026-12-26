@@ -5,6 +5,9 @@
  */
 import { z } from "zod";
 import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
+import { ackCategories } from "./acknowledgments";
+import { isScreenOut } from "./preamble";
+import { coversAbroad } from "./saved-choice";
 import { aiBlockReason, type AiQuestionKind } from "./ai-answer";
 import { reportLabelKey, type RecheckField } from "./fill-recheck";
 import { DEMOGRAPHIC_RE, SECRET_RE, type FillReportEntry, type FillSource } from "./fill-report";
@@ -96,6 +99,8 @@ export function createPreparedCapture(previous: readonly PreparedAnswer[] = []) 
       for (const e of entries) {
         if (e.source === "eeo" || e.source === "none" || !mayKeep(e.label, e.kind)) continue;
         if (e.outcome !== "FILLED" && e.outcome !== "AI_FILLED" && e.outcome !== "AI_DRAFT") continue;
+        // Worded as an agreement: the rules answer it again from the saved answer, never a replayed copy.
+        if (e.source === "saved_answer" && ackCategories({ label: e.label }).length > 0) continue;
         const labelKey = normalizeLabel(e.label);
         if (notOurs(e.label, originOf(e))) {
           madeForUs.add(labelKey);
@@ -115,7 +120,9 @@ export function createPreparedCapture(previous: readonly PreparedAnswer[] = []) 
         const parsed = preparedAnswerSchema.safeParse({ labelKey, kind: e.kind, values: [value], origin: originOf(e) });
         if (parsed.success) out.set(key, parsed.data);
       }
-      return [...out.values()].filter((a) => !madeForUs.has(a.labelKey) && !notOurs(a.labelKey, a.origin)).slice(0, MAX_ANSWERS);
+      // A signature box's name and date are written again by the rules, or not at all.
+      const signed = new Set(entries.filter((e) => e.signed).map((e) => normalizeLabel(e.label)));
+      return [...out.values()].filter((a) => !signed.has(a.labelKey) && !madeForUs.has(a.labelKey) && !notOurs(a.labelKey, a.origin)).slice(0, MAX_ANSWERS);
     },
   };
 }
@@ -140,8 +147,12 @@ export function findPrepared(
   if (answers.length === 0 || q.eeoSection || !mayKeep(q.label, q.kind, q.options)) return null;
   const key = normalizeLabel(q.label);
   const blocked = neverForModel(q);
+  // Where an answer screens the application out, only the user's own answer is typed back; the rules answer again.
+  const screened = isScreenOut(q.label);
+  // A move abroad that an older rule or the AI chose from the plain "willing to relocate" is not typed back.
+  const abroad = (a: PreparedAnswer): boolean => a.origin !== "you" && /relocat/i.test(q.label) && a.values.some(coversAbroad);
   const candidates = answers
-    .filter((a) => !(blocked && (a.origin === "ai" || a.origin === "draft")))
+    .filter((a) => !(blocked && (a.origin === "ai" || a.origin === "draft")) && !(screened && a.origin !== "you") && !abroad(a))
     // The candidate's own email and phone come from the profile as it is now, not from a copy a rule made earlier.
     .filter((a) => a.labelKey === key && compatible(a.kind, q.kind) && !notOurs(q.label, a.origin) && !(a.origin === "rules" && (q.kind === "email" || q.kind === "tel")))
     .sort((a, b) => Number(b.kind === q.kind) - Number(a.kind === q.kind))
