@@ -1,0 +1,2 @@
+ALTER TABLE "tailored_resumes" ADD COLUMN "auto_approved" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "user_settings" ADD COLUMN "tailor_auto_use" boolean DEFAULT false NOT NULL;

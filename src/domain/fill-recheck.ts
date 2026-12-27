@@ -14,19 +14,21 @@ export interface RecheckField {
   /** Voluntary self-ID: its value is never read or stored. */
   eeo: boolean;
   value?: string | readonly string[] | undefined;
+  /** Option texts of a choice field, when known. */
+  options?: readonly string[] | undefined;
 }
 
 /** The same shaping reportEntry applies to labels, so page fields and entries can be matched. */
-const labelKey = (label: string): string => {
+export const reportLabelKey = (label: string): string => {
   const clean = label.replace(/\s+/g, " ").trim();
   return clean.length <= REPORT_LABEL_MAX ? clean : `${clean.slice(0, REPORT_LABEL_MAX - 1)}…`;
 };
 
-const openToUser = (e: FillReportEntry) => e.outcome === "NEEDS_YOU" || e.outcome === "FAILED" || e.source === "you";
+export const openToUser = (e: FillReportEntry) => e.outcome === "NEEDS_YOU" || e.outcome === "FAILED" || e.source === "you";
 
 export function applyRecheck(entries: readonly FillReportEntry[], fields: readonly RecheckField[]): { entries: FillReportEntry[]; changed: boolean } {
   const byLabel = new Map<string, RecheckField[]>();
-  for (const f of fields) byLabel.set(labelKey(f.label), [...(byLabel.get(labelKey(f.label)) ?? []), f]);
+  for (const f of fields) byLabel.set(reportLabelKey(f.label), [...(byLabel.get(reportLabelKey(f.label)) ?? []), f]);
   const known = new Set(entries.map((e) => e.label));
   let changed = false;
 
@@ -44,9 +46,10 @@ export function applyRecheck(entries: readonly FillReportEntry[], fields: readon
       updated = reportEntry({
         label: entry.label, kind: entry.kind, required: entry.required, outcome: "FILLED", source: "you",
         value: eeo || matches.length > 1 ? undefined : matches[0]?.value,
+        options: entry.options,
       });
     } else if (entry.source === "you") {
-      updated = reportEntry({ label: entry.label, kind: entry.kind, required: entry.required, outcome: "NEEDS_YOU", source: "none" });
+      updated = reportEntry({ label: entry.label, kind: entry.kind, required: entry.required, outcome: "NEEDS_YOU", source: "none", options: entry.options });
     } else {
       return entry;
     }
@@ -56,9 +59,9 @@ export function applyRecheck(entries: readonly FillReportEntry[], fields: readon
   });
 
   // A required question that appeared since (a follow-up to an answer). Only when this is visibly the same form.
-  if (fields.some((f) => known.has(labelKey(f.label)))) {
+  if (fields.some((f) => known.has(reportLabelKey(f.label)))) {
     for (const f of fields) {
-      const label = labelKey(f.label);
+      const label = reportLabelKey(f.label);
       if (!f.required || f.filled || known.has(label) || label === "" || next.length >= REPORT_MAX_ENTRIES) continue;
       known.add(label);
       next.push(reportEntry({ label: f.label, kind: f.kind, required: true, outcome: "NEEDS_YOU", source: "none" }));

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { findCountry } from "./countries";
 import { findRegion } from "./regions";
 import { normalizeGpa } from "./saved-choice";
 import {
@@ -57,7 +58,7 @@ const lines = (v: string): string[] =>
   v.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 50);
 const csv = (v: string): string[] => v.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 50);
 
-/** Comma-separated, trimmed, de-duplicated ignoring case. Too many or too long is left for the schema to reject. */
+/** Comma-separated list (languages, offices, interests), trimmed, de-duplicated ignoring case. Too many or too long is left for the schema to reject. */
 function parseLanguages(v: string): string[] {
   const seen = new Map<string, string>();
   for (const item of v.split(",").map((s) => s.trim()).filter(Boolean)) {
@@ -75,6 +76,15 @@ export function parseSkills(text: string): { name: string; keywords: string[] }[
   });
 }
 
+/** "yes"/"no"/"" plus the date and note -> the saved deadline; anything else is left for the schema to reject. */
+function parseOfferDeadline(fd: FormData): { hasDeadline: boolean; date?: string; note?: string } | null | string {
+  const has = str(fd, "offerDeadline");
+  if (has === "") return null;
+  if (has === "no") return { hasDeadline: false };
+  if (has !== "yes") return has;
+  return { hasDeadline: true, date: opt(str(fd, "offerDeadlineDate")), note: opt(str(fd, "offerDeadlineNote").replace(/\s+/g, " ")) };
+}
+
 function tri(v: string): boolean | undefined {
   return v === "yes" ? true : v === "no" ? false : undefined;
 }
@@ -82,6 +92,12 @@ function tri(v: string): boolean | undefined {
 /** Select value -> boolean | null ("" = not set). Anything else is left for the schema to reject. */
 function triOrNull(v: string): boolean | null | string {
   return v === "yes" ? true : v === "no" ? false : v === "" ? null : v;
+}
+
+/** The chosen countries, without blanks or repeats; a known spelling becomes the listed name. */
+function parseCountries(fd: FormData): string[] {
+  const chosen = fd.getAll("citizenshipCountries").filter((v): v is string => typeof v === "string" && v.trim() !== "");
+  return [...new Set(chosen.map((v) => findCountry(v) ?? v.trim()))];
 }
 
 export function parseProfileForm(fd: FormData): ProfileParseResult {
@@ -151,6 +167,10 @@ export function parseProfileForm(fd: FormData): ProfileParseResult {
     languages: parseLanguages(str(fd, "languages")),
     is18OrOlder: triOrNull(str(fd, "is18OrOlder")),
     preferredCodingLanguage: opt(str(fd, "preferredCodingLanguage")) ?? null,
+    offerDeadline: parseOfferDeadline(fd),
+    locationPreferences: parseLanguages(str(fd, "locationPreferences")),
+    openToAnyLocation: fd.get("openToAnyLocation") === "on",
+    engineeringInterests: parseLanguages(str(fd, "engineeringInterests")),
     governmentOfficial: triOrNull(str(fd, "governmentOfficial")),
     relativeOfGovernmentOfficial: triOrNull(str(fd, "relativeOfGovernmentOfficial")),
     conflictOfInterest: triOrNull(str(fd, "conflictOfInterest")),
@@ -160,6 +180,13 @@ export function parseProfileForm(fd: FormData): ProfileParseResult {
     autoAcceptArbitration: fd.get("autoAcceptArbitration") === "on",
     eSignatureName: opt(str(fd, "eSignatureName")) ?? null,
     autoESign: fd.get("autoESign") === "on",
+    usCitizen: triOrNull(str(fd, "usCitizen")),
+    citizenshipCountries: parseCountries(fd),
+    residencyAfterCitizenship: triOrNull(str(fd, "residencyAfterCitizenship")),
+    heldH1B: triOrNull(str(fd, "heldH1B")),
+    nonCompete: triOrNull(str(fd, "nonCompete")),
+    futureOpportunities: triOrNull(str(fd, "futureOpportunities")),
+    noOutsideApplications: fd.get("noOutsideApplications") === "on" ? true : null,
   });
 
   const consent = fd.get("eeoConsent") === "on";
@@ -186,6 +213,13 @@ export function parseProfileForm(fd: FormData): ProfileParseResult {
       fieldErrors["common.languages"] = "Enter at most 10 languages, each 40 characters or fewer";
     }
   }
+  const fieldIssue = (name: string, message: string) => {
+    if (!common.success && common.error.issues.some((issue) => issue.path[0] === name)) fieldErrors[`common.${name}`] = message;
+  };
+  fieldIssue("locationPreferences", "Enter at most 5 locations, each 60 characters or fewer");
+  fieldIssue("engineeringInterests", "Enter at most 6 interests, each 40 characters or fewer");
+  fieldIssue("citizenshipCountries", "Choose up to 3 countries from the list");
+  fieldIssue("offerDeadline", "Enter a valid date and a note of 200 characters or fewer");
   if (stateInput !== "" && !region) fieldErrors["common.residenceState"] = "Enter a US state or Canadian province (name or two-letter code)";
   education.forEach((e, i) => {
     if (e.gpa !== undefined && normalizeGpa(e.gpa) === null) fieldErrors[`education.${i}.gpa`] = "Enter a number like 3.4 (4.0 or 5.0 scale), or leave it blank";

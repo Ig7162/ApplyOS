@@ -1,4 +1,6 @@
+import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
+import { heldSchema, settleFilled } from "@/domain/empty-value";
 
 /**
  * In-page field discovery for Greenhouse application forms. The functions here run INSIDE the browser page
@@ -11,7 +13,7 @@ import { z } from "zod";
 
 export const rawFieldSchema = z.object({
   selector: z.string().min(1).max(300),
-  label: z.string().max(400),
+  label: z.string().max(MAPPING_LABEL_MAX),
   kind: z.enum(["text", "textarea", "email", "tel", "url", "select", "combobox", "checkbox", "checkboxes", "radio", "file", "unknown"]),
   required: z.boolean(),
   options: z.array(z.string().max(300)).max(10000).optional(),
@@ -26,7 +28,10 @@ export const rawFieldSchema = z.object({
   multi: z.boolean().optional(),
   maxLength: z.number().int().positive().optional(),
   placeholder: z.string().max(100).optional(),
-});
+  held: heldSchema.optional(),
+  /** Added after the enumeration (field-help.ts). */
+  help: z.string().max(2000).optional(),
+}).transform(settleFilled);
 export type RawField = z.infer<typeof rawFieldSchema>;
 export const rawFieldsSchema = z.array(rawFieldSchema).max(300);
 
@@ -46,7 +51,9 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
   const esc = (s: string): string => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : s.replace(/[^\w-]/g, "\\$&"));
   const countMatches = (sel: string): number => document.querySelectorAll(sel).length;
 
+  // Marks from an earlier reading stay: a field that appeared since must not get one of them.
   let counter = 0;
+  for (const marked of Array.from(document.querySelectorAll("[data-applyos-field]"))) counter = Math.max(counter, Number((marked.getAttribute("data-applyos-field") || "f0").slice(1)) || 0);
   const selectorFor = (el: Element): string | null => {
     if (el.id) {
       const bySel = "#" + esc(el.id);
@@ -165,6 +172,13 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
     return false;
   };
 
+  // What the box shows, for the worker to tell a real value from a prompt or a mask (domain/empty-value.ts).
+  const heldOf = (el: Element): Record<string, unknown> => {
+    const box = el as HTMLInputElement;
+    const placeholders = ["placeholder", "data-placeholder", "aria-placeholder"].map((n) => (el.getAttribute(n) || "").slice(0, 200)).filter(Boolean);
+    return { value: box.value.slice(0, 400), placeholders, untouched: box.value === box.defaultValue };
+  };
+
   const out: unknown[] = [];
   const seenRadioGroups: string[] = [];
   const seenBoxGroups: string[] = [];
@@ -176,6 +190,8 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
     const name = el.getAttribute("name") || "";
     if (["hidden", "submit", "button", "image", "reset", "password"].indexOf(type) >= 0 && tag === "input") continue;
     if (/^(g-recaptcha|h-captcha)/i.test(name)) continue;
+    // Greenhouse's emailed security code: never a field of ours (domain/security-code.ts).
+    if (/^security-input-/i.test(el.id) || el.closest("#email-verification, .email-verification")) continue;
 
     const role = el.getAttribute("role");
     const isCombobox = role === "combobox" || el.getAttribute("aria-haspopup") === "listbox";
@@ -206,6 +222,7 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
     let multi = false;
     let selector: string | null = null;
     let groupRequired = false;
+    let held: Record<string, unknown> | undefined;
 
     // Several boxes under one name inside a <fieldset> with a <legend> are ONE "check all that apply" question.
     const boxSet = tag === "input" && type === "checkbox" && name ? el.closest("fieldset") : null;
@@ -235,6 +252,7 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
       kind = "textarea";
       selector = selectorFor(el);
       filled = (el as HTMLTextAreaElement).value.trim() !== "";
+      held = heldOf(el);
     } else if (tag === "select") {
       kind = "select";
       selector = selectorFor(el);
@@ -244,6 +262,8 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
         .filter((o: HTMLOptionElement) => o.value !== "")
         .map((o: HTMLOptionElement) => (o.textContent || "").replace(/\s+/g, " ").trim());
       filled = sel.value !== "";
+      const chosen = sel.options && sel.options[sel.selectedIndex];
+      if (chosen) held = { value: (chosen.textContent || "").slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled === true, first: sel.selectedIndex === 0 } };
     } else if (isFile) {
       kind = "file";
       selector = selectorFor(el);
@@ -272,18 +292,22 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
       kind = "email";
       selector = selectorFor(el);
       filled = (el as HTMLInputElement).value.trim() !== "";
+      held = heldOf(el);
     } else if (type === "tel") {
       kind = "tel";
       selector = selectorFor(el);
       filled = (el as HTMLInputElement).value.trim() !== "";
+      held = heldOf(el);
     } else if (type === "url") {
       kind = "url";
       selector = selectorFor(el);
       filled = (el as HTMLInputElement).value.trim() !== "";
+      held = heldOf(el);
     } else if (["text", "number", "search"].indexOf(type) >= 0) {
       kind = "text";
       selector = selectorFor(el);
       filled = (el as HTMLInputElement).value.trim() !== "";
+      held = heldOf(el);
     } else {
       kind = "unknown";
       selector = selectorFor(el);
@@ -292,12 +316,13 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
     if (selector === null) continue;
     const field: Record<string, unknown> = {
       selector,
-      label: label.replace(/\s+/g, " ").trim().slice(0, 400),
+      label: label.replace(/\s+/g, " ").trim().slice(0, 2000), // MAPPING_LABEL_MAX
       kind,
       required: required || groupRequired,
       filled,
       eeoSection,
     };
+    if (held) field.held = held;
     if (multi) field.multi = true;
     const placeholder = (el.getAttribute("placeholder") || "").slice(0, 100);
     if (kind === "text" && placeholder) field.placeholder = placeholder;
@@ -326,7 +351,7 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
     const heading = textOf(lb ? document.getElementById(lb) : null);
     out.push({
       selector: gs,
-      label: heading.slice(0, 400),
+      label: heading.slice(0, 2000), // MAPPING_LABEL_MAX
       kind: "file",
       required: g.getAttribute("aria-required") === "true" || /\*/.test(heading),
       filled: true,

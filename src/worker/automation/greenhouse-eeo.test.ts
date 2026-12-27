@@ -74,6 +74,24 @@ async function drive(gen: AsyncGenerator<StepResult>, fake: ReturnType<typeof cr
 const clicked = (fake: ReturnType<typeof createFakeGreenhousePage>) =>
   fake.actions.filter((a) => a.type === "click" && /^\[data-applyos-opt=/.test(a.selector)).map((a) => a.detail);
 
+describe("a question that only shows after an answer", () => {
+  const race: FakeFieldSpec = { selector: "#race", label: "Please identify your race", kind: "combobox", required: true, allOptions: ["White", "Asian", "Decline To Self Identify"], eeoSection: true, shownAfter: { selector: "#hispanic_ethnicity", choice: "No" } };
+
+  it("is read again and filled from the saved race, which is never logged", async () => {
+    const { fake, ctx, events } = setup({ eeo: { ...eeo, raceEthnicity: ["Asian"] }, specs: [...specs(), race] });
+    const reasons = await drive(createGreenhouseFiller(fast).run(ctx), fake);
+    expect(clicked(fake)).toContain("Asian");
+    expect(reasons).toEqual(["FINAL_REVIEW"]);
+    expect(events.join("\n")).not.toContain("Asian");
+  });
+
+  it("stays the user's without a consented answer", async () => {
+    const { fake, ctx } = setup({ eeo: null, specs: [...specs(), race] });
+    await drive(createGreenhouseFiller(fast).run(ctx), fake);
+    expect(fake.actions.some((a) => a.selector === "#race")).toBe(false);
+  });
+});
+
 describe("EEO fill with consented answers", () => {
   it("answers each covered question from the page's own options, several races for the multi-select, and leaves the rest", async () => {
     const { fake, ctx, events } = setup({ eeo });
@@ -161,5 +179,20 @@ describe("resume upload", () => {
     const reasons = await drive(createGreenhouseFiller(fast).run(ctx), fake);
     expect(events.join("\n")).toContain("DEGRADED:NOT_STUCK");
     expect(reasons).toContain("UNKNOWN_FIELD");
+  });
+});
+
+describe("how did you hear: Other (indicate below)", () => {
+  it("writes the saved source in the box it brings up", async () => {
+    const list: FakeFieldSpec[] = [
+      ...specs(),
+      { selector: "#heard", label: "How did you hear about us?", kind: "combobox", required: true, allOptions: ["LinkedIn", "Career Fair", "Other (indicate below)"] },
+      { selector: "#heard_more", label: "Please specify", kind: "text", required: false, shownAfter: { selector: "#heard", choice: "Other (indicate below)" } },
+    ];
+    const { fake, ctx } = setup({ specs: list });
+    ctx.profile.answers = { ...answers, referralSource: "Hacker News" };
+    await drive(createGreenhouseFiller(fast).run(ctx), fake);
+    expect(clicked(fake)).toContain("Other (indicate below)");
+    expect(fake.values.get("#heard_more")).toBe("Hacker News");
   });
 });

@@ -113,12 +113,30 @@ describe.each(cases)("$name job description", ({ jobUrl, readFrom, make }) => {
   });
 });
 
+describe("Ashby posting visit", () => {
+  it("is one bounded try, and the two parts are timed", async () => {
+    const jobUrl = "https://jobs.ashbyhq.com/acme/1";
+    const { page } = createFakeAshbyPage([resumeField(), essay(WHY, true)]);
+    const inner = page.goto.bind(page);
+    const gotos: unknown[] = [];
+    page.goto = async (u, options) => {
+      gotos.push(options);
+      if (options) throw new Error("Timeout 10000ms exceeded");
+      return inner(u);
+    };
+    const r = await run(createAshbyFiller(fast), page, jobUrl, makeAi().ai);
+    expect(gotos).toEqual([{ waitUntil: "domcontentloaded", timeout: 10_000 }, undefined]);
+    expect(r.logged).toMatch(/"event":"ashby.timing","postingMs":\d+,"formMs":\d+/);
+    expect(r.steps.at(-1)).toMatchObject({ reason: "FINAL_REVIEW" });
+  });
+});
+
 describe("extractJobDescription (fake DOM)", () => {
   const node = (innerText: string, noise: string[] = []) => ({ innerText, querySelectorAll: () => noise.map((t) => ({ innerText: t })) });
   function extract(found: Record<string, string[]>, body: ReturnType<typeof node>, bodyFallback: boolean): string {
     const doc = { body, querySelectorAll: (s: string) => (found[s] ?? []).map((t) => node(t)) };
     const rebuilt = new Function("document", `return (${extractJobDescription.toString()})`)(doc) as typeof extractJobDescription;
-    return rebuilt({ selectors: [".a", ".b"], bodyFallback, min: 10, max: 40 });
+    return rebuilt({ selectors: [".a", ".b"], bodyFallback, min: 10, usable: 300, max: 40 });
   }
 
   it("takes the first container with real text, collapsing whitespace and capping", () => {

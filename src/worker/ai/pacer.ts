@@ -33,6 +33,11 @@ export class Pacer {
     private readonly clock: Clock,
   ) {}
 
+  /** How long `acquire` would sleep now, not counting callers already queued. */
+  delayFor(tokens: number): number {
+    return Math.max(0, paceDelayMs(this.history, this.clock.now(), tokens, this.limits));
+  }
+
   acquire(tokens: number, signal: AbortSignal): Promise<void> {
     const turn = this.queue.then(async () => {
       for (;;) {

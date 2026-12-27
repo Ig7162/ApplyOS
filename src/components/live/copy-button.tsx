@@ -1,5 +1,6 @@
 "use client";
 
+import { buttonClass } from "@/components/ui/button";
 import { useState } from "react";
 
 export function CopyButton({ text, label }: { text: string; label: string }) {
@@ -16,7 +17,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   }
 
   return (
-    <button type="button" onClick={copy} aria-label={`Copy answer: ${label}`} className="self-start rounded-md border border-zinc-300 px-3 py-1 text-xs dark:border-zinc-700">
+    <button type="button" onClick={copy} aria-label={`Copy answer: ${label}`} className={buttonClass("secondary", "self-start")}>
       <span aria-live="polite">{state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy"}</span>
     </button>
   );

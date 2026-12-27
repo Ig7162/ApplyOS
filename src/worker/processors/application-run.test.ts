@@ -4,10 +4,17 @@ import { eq } from "drizzle-orm";
 import pino from "pino";
 import { Redis } from "ioredis";
 import { getRunReport } from "@/db/run-reports";
+import { getRunTimeline } from "@/db/run-timeline";
+import { runStepEventSchema, runStepsChannel } from "@/domain/run-timeline";
+import { getLatestTailored, getTailoringState, insertDraft, updateTailored } from "@/db/tailored-resumes";
 import { reportEntry } from "@/domain/fill-report";
-import { applicationEvents, applications, candidateProfiles } from "@/db/schema";
+import { applicationEvents, applications, candidateProfiles, submissions } from "@/db/schema";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { getOwnedLiveSummary } from "@/db/application-queries";
+import { retryApplication } from "@/db/applications";
+import { loadPrepared } from "@/db/prepared";
+import { listLearnedAnswers } from "@/db/learned-answers";
+import { HandoffCapError } from "../automation/form-not-found";
 import { sendRunSignal } from "@/queue/enqueue";
 import { transitionApplication } from "@/db/application-transitions";
 import { encryptEeo, parseEeoKey } from "@/lib/eeo-crypto";
@@ -42,6 +49,8 @@ afterAll(async () => {
 const baseEnv = {
   DATABASE_URL: "postgres://x", REDIS_URL: `redis://127.0.0.1:${PORT}`, RUNNER_SECRET_KEY: "k".repeat(32),
   HUMAN_WAIT_TIMEOUT_MS: "20000", RUN_TIMEOUT_MS: "60000",
+  // Tests share one database and some leave rows live; the gating tests set their own limits.
+  MAX_ACTIVE_RUNS: "1000", MAX_RUNNERS: "1000",
 };
 
 function makeDocker(over: Partial<DockerClient> = {}) {
@@ -165,14 +174,14 @@ describe("processApplicationRun", () => {
     expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "CANCELLED" });
   });
 
-  it("times out waiting for a human", async () => {
+  it("parks the work instead of failing when the human wait times out", async () => {
     const { app } = await seedApplication(db);
     const { docker, removed } = makeDocker();
     await processApplicationRun(
       job(app.id), "t",
       makeDeps(scripted([{ kind: "NEEDS_HUMAN", reason: "CAPTCHA", isResolved: neverResolved }]), docker, { HUMAN_WAIT_TIMEOUT_MS: "1500" }),
     );
-    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "HUMAN_TIMEOUT" });
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED", containerId: null, vncWsPort: null });
     expect(removed).toEqual(["cid-1"]);
   });
 
@@ -188,12 +197,20 @@ describe("processApplicationRun", () => {
     expect((await finalState(app.id)).status).toBe("SUBMITTED");
   });
 
-  it("automation errors become AUTOMATION_ERROR and still clean up", async () => {
+  /** One automatic restart: the failure is recorded, then the run is queued again for later. */
+  async function restarted(id: string, run: Promise<void>, code: string) {
+    await expect(run).rejects.toBeInstanceOf(DelayedError);
+    expect(await finalState(id)).toMatchObject({ status: "QUEUED", attemptCount: 1 });
+    const evs = await ctx.db.select().from(applicationEvents).where(eq(applicationEvents.applicationId, id));
+    expect(evs.some((e) => (e.metadata as Record<string, unknown>).recovery === code)).toBe(true);
+  }
+  const delayed = (id: string) => ({ data: { applicationId: id, attempt: 0 }, updateData: vi.fn(async () => {}), moveToDelayed: vi.fn(async () => {}) }) as never;
+
+  it("an automation error starts the run again, and still cleans up", async () => {
     const { app } = await seedApplication(db);
     const { docker, removed } = makeDocker();
     const filler = scripted(async function* (): AsyncGenerator<StepResult> { throw new Error("selector exploded"); });
-    await processApplicationRun(job(app.id), "t", makeDeps(filler, docker));
-    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "AUTOMATION_ERROR", failureReason: "selector exploded" });
+    await restarted(app.id, processApplicationRun(delayed(app.id), "t", makeDeps(filler, docker)), "AUTOMATION_ERROR");
     expect(removed).toEqual(["cid-1"]);
   });
 
@@ -266,12 +283,16 @@ describe("processApplicationRun", () => {
     expect(state?.failureReason).not.toContain("secret-token");
   });
 
-  it("does not retry permanent automation errors", async () => {
+  it("an error that keeps coming back ends as prepared after two restarts, never a bare failure", async () => {
     const { app } = await seedApplication(db);
     const { docker } = makeDocker();
     const filler = scripted(async function* () { throw new Error("Greenhouse application form not found on the page"); });
-    await processApplicationRun(job(app.id), "t", makeDeps(filler, docker));
-    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "AUTOMATION_ERROR" });
+    for (const attempt of [0, 1]) {
+      const j = { data: { applicationId: app.id, attempt }, updateData: vi.fn(async () => {}), moveToDelayed: vi.fn(async () => {}) } as never;
+      await expect(processApplicationRun(j, "t", makeDeps(filler, docker))).rejects.toBeInstanceOf(DelayedError);
+    }
+    await processApplicationRun(job(app.id, 2), "t", makeDeps(filler, docker));
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED", attemptCount: 2 });
   });
 
   it("preflight failure keeps the application QUEUED and throws a retryable error", async () => {
@@ -297,7 +318,7 @@ describe("processApplicationRun", () => {
     expect(docker.createAndStart).not.toHaveBeenCalled();
   });
 
-  it("shutdown abort fails the run as WORKER_SHUTDOWN", async () => {
+  it("shutdown abort keeps a waiting run as prepared", async () => {
     const { app } = await seedApplication(db);
     const { docker, removed } = makeDocker();
     const deps = makeDeps(scripted([{ kind: "NEEDS_HUMAN", reason: "CAPTCHA", isResolved: neverResolved }]), docker);
@@ -306,7 +327,7 @@ describe("processApplicationRun", () => {
     const { abortAllRuns } = await import("./application-run");
     abortAllRuns(deps.active);
     await run;
-    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "WORKER_SHUTDOWN" });
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED" });
     expect(removed).toEqual(["cid-1"]);
   });
 
@@ -452,7 +473,7 @@ describe("AI step wiring", () => {
       matches: () => true,
       run: async function* (c: FillerContext) {
         gotAi = c.ai === session;
-        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", detail: "AI drafted 1 answer: Why us?", isResolved: neverResolved };
+        yield { kind: "NEEDS_HUMAN", reason: "CAPTCHA", detail: "AI drafted 1 answer: Why us?", isResolved: neverResolved };
         yield { kind: "SUBMITTED" };
       },
     };
@@ -483,7 +504,7 @@ describe("run report", () => {
       matches: () => true,
       run: async function* (c: FillerContext) {
         c.report?.(entry("first"));
-        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: neverResolved };
+        yield { kind: "NEEDS_HUMAN", reason: "CAPTCHA", isResolved: neverResolved };
         c.report?.(entry("second"));
         yield { kind: "SUBMITTED" };
       },
@@ -589,12 +610,12 @@ describe("hard abort", () => {
     const { docker, killed } = makeDocker();
     const { filler, inStep } = hung();
     const deps = makeDeps(filler, docker);
-    const run = processApplicationRun(job(app.id), "t", deps);
+    const run = processApplicationRun({ data: { applicationId: app.id, attempt: 0 }, updateData: vi.fn(async () => {}), moveToDelayed: vi.fn(async () => {}) } as never, "t", deps).catch(() => {});
     await inStep;
     abortAllRuns(deps.active);
     expect(await closeWithin([run], 3000)).toBe(true);
     expect(killed).toEqual(["cid-1"]);
-    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "WORKER_SHUTDOWN" });
+    expect(await finalState(app.id)).toMatchObject({ status: "QUEUED", attemptCount: 1 });
     expect(await closeWithin([new Promise(() => {})], 50)).toBe(false);
   });
 });
@@ -678,5 +699,269 @@ describe("rechecks while the user fills the form", () => {
     expect(touched).toEqual([]);
     await sendRunSignal(redis, app.id, { kind: "CANCEL", attempt: 0, actor: "USER", userId: user.id, at: new Date().toISOString() });
     await running;
+  });
+});
+
+describe("resume swap during a human wait", () => {
+  it("handles the signal once and stays AWAITING_HUMAN", async () => {
+    const { app, user } = await seedApplication(db);
+    const content = { experience: [], projects: [], skills: [], education: [] };
+    const lint = { issues: [], keywords: { used: [], unused: [], missing: [] }, wordCount: 0 };
+    const fileKey = `resumes/${user.id}/tailored.pdf`;
+    await insertDraft(db, { userId: user.id, applicationId: app.id, content, lint, fileKey });
+    const row = await getLatestTailored(db, user.id, app.id);
+    if (!row) throw new Error("no draft");
+    await updateTailored(db, { userId: user.id, applicationId: app.id, id: row.id, content, lint, fileKey, status: "APPROVED" });
+    const replaceResume = vi.fn(async () => ({ status: "REPLACED" as const, label: "Resume" }));
+    const filler = scripted([
+      { kind: "NEEDS_HUMAN", reason: "CAPTCHA", isResolved: neverResolved, replaceResume },
+      { kind: "SUBMITTED" },
+    ]);
+    const deps = { ...makeDeps(filler, makeDocker().docker), loadResume: async () => ({ name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("x") }) };
+    const run = processApplicationRun(job(app.id), "t", deps);
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    await sendRunSignal(redis, app.id, { kind: "SWAP_RESUME", tailoredResumeId: row.id, attempt: 0, actor: "USER", at: "t" });
+    await vi.waitFor(async () => expect((await getTailoringState(db, user.id, app.id))?.resumeUsed).toBe("SWAPPED"), { timeout: 8000 });
+    expect((await finalState(app.id)).status).toBe("AWAITING_HUMAN");
+    await sendRunSignal(redis, app.id, { kind: "RESUME", attempt: 0, actor: "USER", at: "t" });
+    await run;
+    expect(replaceResume).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("tailor and use automatically in a run", () => {
+  const file = (text: string): FileUpload => ({ name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from(text) });
+
+  async function runWith(opts: { auto: boolean; approved?: boolean; late?: boolean; none?: boolean }) {
+    const { app } = await seedApplication(db);
+    await db.update(candidateProfiles).set({ baseResumeKey: "base" }).where(eq(candidateProfiles.userId, app.userId));
+    const tailoring = {
+      approvedResume: vi.fn(async () => (opts.approved ? file("approved") : null)),
+      captured: vi.fn(async () => {}),
+      autoUse: vi.fn(async () => opts.auto),
+      tailorNow: vi.fn(async () => ({ kind: "TAILORED" as const, file: file("tailored") })),
+      usedDefault: vi.fn(async () => {}),
+    };
+    let uploaded = "";
+    const filler: FormFiller = {
+      matches: () => true,
+      run: async function* (ctx: FillerContext) {
+        const upload = () => {
+          ctx.profile.resumeReached = true;
+          uploaded = ctx.profile.resume?.buffer.toString() ?? "";
+        };
+        if (!opts.late && !opts.none) await ctx.onDescription?.("description");
+        upload();
+        if (opts.late) await ctx.onDescription?.("description");
+        yield { kind: "SUBMITTED" };
+      },
+    };
+    await processApplicationRun(job(app.id), "t", { ...makeDeps(filler, makeDocker().docker), loadResume: async () => file("original"), tailoring });
+    return { uploaded, tailoring };
+  }
+
+  it("setting off: the normal resume, and a draft queued as before", async () => {
+    const { uploaded, tailoring } = await runWith({ auto: false });
+    expect(uploaded).toBe("original");
+    expect(tailoring.tailorNow).not.toHaveBeenCalled();
+    expect(tailoring.captured).toHaveBeenCalledOnce();
+  });
+
+  it("setting on: the tailored resume is what gets uploaded", async () => {
+    const { uploaded, tailoring } = await runWith({ auto: true });
+    expect(uploaded).toBe("tailored");
+    expect(tailoring.captured).not.toHaveBeenCalled();
+    expect(tailoring.usedDefault).not.toHaveBeenCalled();
+  });
+
+  it("an approved resume wins: nothing is regenerated", async () => {
+    const { uploaded, tailoring } = await runWith({ auto: true, approved: true });
+    expect(uploaded).toBe("approved");
+    expect(tailoring.tailorNow).not.toHaveBeenCalled();
+  });
+
+  it("a description after the upload point, or none, means the normal resume with a note", async () => {
+    for (const opts of [{ late: true }, { none: true }]) {
+      const { uploaded, tailoring } = await runWith({ auto: true, ...opts });
+      expect(uploaded).toBe("original");
+      expect(tailoring.tailorNow).not.toHaveBeenCalled();
+      expect(tailoring.usedDefault).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(String), "NO_POSTING_BEFORE_UPLOAD");
+    }
+  });
+});
+
+describe("run timeline", () => {
+  const filling = (): FormFiller => ({
+    matches: () => true,
+    async *run(c: FillerContext) {
+      c.log?.("greenhouse.fields_found", { count: 2 });
+      c.report?.(reportEntry({ label: "First name", kind: "text", required: true, outcome: "FILLED", source: "profile", value: "Zanzibar" }));
+      c.report?.(reportEntry({ label: "Resume", kind: "file", required: true, outcome: "FILLED", source: "profile", value: "zanzibar.pdf" }));
+      yield { kind: "NEEDS_HUMAN", reason: "UNKNOWN_FIELD", isResolved: neverResolved };
+      yield { kind: "SUBMITTED" };
+    },
+  });
+
+  it("records the steps, publishes them live and takes no screenshots by default", async () => {
+    const { app } = await seedApplication(db);
+    const sub = new Redis(`redis://127.0.0.1:${PORT}`);
+    const messages: string[] = [];
+    sub.on("message", (_c, m) => messages.push(m));
+    await sub.subscribe(runStepsChannel(app.id));
+    const put = vi.fn(async () => {});
+    const deps = { ...makeDeps(filling(), makeDocker().docker), storage: { put, get: async () => null, delete: async () => {} } };
+    const run = processApplicationRun(job(app.id), "t", deps);
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    await sendRunSignal(redis, app.id, { kind: "RESUME", attempt: 0, actor: "USER", at: new Date().toISOString() });
+    await run;
+
+    const timeline = await getRunTimeline(db, app.userId, app.id);
+    expect(timeline?.steps.map((s) => s.kind)).toEqual(["OPENED", "PAGE", "FIELD_FILLED", "RESUME_UPLOADED", "WAITING_FOR_YOU", "RESUMED", "SUBMITTED"]);
+    expect(timeline?.counts).toEqual({ filled: 2, ai: 0, needsYou: 0, total: 2, you: 0 });
+    expect(put).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(messages).toHaveLength(7));
+    expect(messages.map((m) => runStepEventSchema.parse(JSON.parse(m)).seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(JSON.stringify([timeline, messages]).toLowerCase()).not.toContain("zanzibar");
+    sub.disconnect();
+  });
+
+  it("with RUN_SNAPSHOTS on, keeps the handoff and confirmation pictures; a failing screenshot changes nothing", async () => {
+    const { app } = await seedApplication(db);
+    const put = vi.fn(async () => {});
+    let shots = 0;
+    const page = { screenshot: async () => { shots += 1; if (shots > 1) throw new Error("page gone"); return Buffer.from("jpg"); } };
+    const deps = {
+      ...makeDeps(filling(), makeDocker().docker, { RUN_SNAPSHOTS: "true" }),
+      storage: { put, get: async () => null, delete: async () => {} },
+      connectBrowser: async () => ({ page: async () => page as never, close: async () => {} }),
+    };
+    const run = processApplicationRun(job(app.id), "t", deps);
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    await sendRunSignal(redis, app.id, { kind: "RESUME", attempt: 0, actor: "USER", at: new Date().toISOString() });
+    await run;
+    expect((await finalState(app.id)).status).toBe("SUBMITTED");
+    expect(put).toHaveBeenCalledTimes(1);
+    const steps = (await getRunTimeline(db, app.userId, app.id))!.steps;
+    expect(steps.find((s) => s.kind === "WAITING_FOR_YOU")?.snapshotKey).toBe(`runs/${app.userId}/${app.id}/0-1.jpg`);
+  });
+});
+
+describe("a finished form is never lost", () => {
+  const keyring = { current: parseEeoKey("b".repeat(64)), previous: [] };
+  const resume = (id: string, userId: string, attempt = 0) =>
+    sendRunSignal(redis, id, { kind: "RESUME", attempt, actor: "USER", userId, at: new Date().toISOString() });
+  const events = (id: string) => db.select().from(applicationEvents).where(eq(applicationEvents.applicationId, id)).orderBy(applicationEvents.createdAt);
+
+  it("ten 'done' taps at the final review with no confirmation: the same wait, one note, nothing fails", async () => {
+    const { app, user } = await seedApplication(db);
+    let shown = false;
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run() {
+        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: async () => shown };
+        yield { kind: "SUBMITTED" };
+      },
+      recheck: async () => [{ label: "Why us", kind: "textarea", required: true, filled: false, eeo: false }],
+    };
+    const running = processApplicationRun(job(app.id), "t", { ...makeDeps(filler, makeDocker().docker), recheckIntervalMs: 60_000 });
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    for (let i = 0; i < 10; i++) await resume(app.id, user.id);
+    await vi.waitFor(async () => expect((await getOwnedLiveSummary(db, user.id, app.id))?.humanActionDetail).toMatch(/^Not submitted yet\..*Why us/), { timeout: 8000 });
+    await new Promise((r) => setTimeout(r, 2500));
+    expect((await finalState(app.id)).status).toBe("AWAITING_HUMAN");
+    expect((await events(app.id)).map((e) => `${e.fromStatus}>${e.toStatus}`)).toEqual(["QUEUED>RUNNING", "RUNNING>AWAITING_HUMAN", "AWAITING_HUMAN>AWAITING_HUMAN"]);
+    shown = true;
+    await running;
+    expect((await finalState(app.id)).status).toBe("SUBMITTED");
+  });
+
+  /** Waits at a question, lets the user type, then ends however `after` says. */
+  async function typedThen(after: "throws" | "cancelled") {
+    const { app, user } = await seedApplication(db);
+    let typed = false;
+    let looks = 0;
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run(c: FillerContext) {
+        c.report?.(reportEntry({ label: "Favorite color", kind: "text", required: true, outcome: "NEEDS_YOU", source: "none" }));
+        yield { kind: "NEEDS_HUMAN", reason: "UNKNOWN_FIELD", isResolved: neverResolved };
+        throw new Error("boom");
+      },
+      recheck: async () => {
+        looks++;
+        return [{ label: "Favorite color", kind: "text", required: true, filled: typed, eeo: false, ...(typed ? { value: "Teal" } : {}) }];
+      },
+    };
+    const deps = { ...makeDeps(filler, makeDocker().docker), eeoKeyring: () => keyring, recheckIntervalMs: 50 };
+    const running = processApplicationRun({ data: { applicationId: app.id, attempt: 0 }, updateData: vi.fn(async () => {}), moveToDelayed: vi.fn(async () => {}) } as never, "t", deps);
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    // The empty form is read once before the user types into it.
+    await vi.waitFor(() => expect(looks).toBeGreaterThan(1), { timeout: 8000 });
+    typed = true;
+    await vi.waitFor(async () => expect((await loadPrepared(db, user.id, app.id, keyring))?.answers).toHaveLength(1), { timeout: 8000 });
+    if (after === "throws") await resume(app.id, user.id);
+    else await sendRunSignal(redis, app.id, { kind: "CANCEL", attempt: 0, actor: "USER", userId: user.id, at: new Date().toISOString() });
+    await running.catch((e: unknown) => {
+      // An automatic restart.
+      if (!(e instanceof DelayedError)) throw e;
+    });
+    return { app, user };
+  }
+
+  it("an error after the user worked on the form starts again with their answers kept", async () => {
+    const { app, user } = await typedThen("throws");
+    expect(await finalState(app.id)).toMatchObject({ status: "QUEUED", attemptCount: 1 });
+    expect((await loadPrepared(db, user.id, app.id, keyring))?.answers).toMatchObject([{ labelKey: "favorite color", values: ["Teal"] }]);
+    expect((await listLearnedAnswers(db, user.id)).map((a) => a.values)).toEqual([["Teal"]]);
+  });
+
+  it("with Submit on record an error is still SUBMIT_UNKNOWN, never prepared", async () => {
+    const { app, user } = await seedApplication(db);
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run(c: FillerContext) {
+        c.report?.(reportEntry({ label: "Name", kind: "text", required: true, outcome: "FILLED", source: "profile", value: "Z" }));
+        await db.insert(submissions).values({ userId: user.id, applicationId: app.id, attempt: 0, auto: false, beforeKey: "k", gateSnapshot: { reasons: [], labels: [] } });
+        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", isResolved: neverResolved };
+        throw new Error("boom");
+      },
+    };
+    const running = processApplicationRun(job(app.id), "t", { ...makeDeps(filler, makeDocker().docker), eeoKeyring: () => keyring });
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    await sendRunSignal(redis, app.id, { kind: "CANCEL", attempt: 0, actor: "USER", userId: user.id, at: new Date().toISOString() });
+    await running;
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "SUBMIT_UNKNOWN" });
+    expect(await loadPrepared(db, user.id, app.id, keyring)).toBeNull();
+  });
+
+  it("a filler that gives up on a filled form leaves it prepared", async () => {
+    const { app, user } = await seedApplication(db);
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run(c: FillerContext) {
+        c.report?.(reportEntry({ label: "Favorite color", kind: "text", required: true, outcome: "FILLED", source: "profile", value: "Teal" }));
+        yield* [] as StepResult[];
+        throw new HandoffCapError("too many handoffs");
+      },
+    };
+    await processApplicationRun(job(app.id), "t", { ...makeDeps(filler, makeDocker().docker), eeoKeyring: () => keyring });
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED" });
+    expect((await loadPrepared(db, user.id, app.id, keyring))?.answers).toMatchObject([{ values: ["Teal"] }]);
+  });
+
+  it("a retry after a failed or cancelled attempt is given the answers again", async () => {
+    const { app, user } = await typedThen("cancelled");
+    expect(await finalState(app.id)).toMatchObject({ status: "FAILED", failureCode: "CANCELLED" });
+    const next = await retryApplication(db, user.id, app.id);
+    let replayed: unknown;
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run(c: FillerContext) {
+        replayed = c.prepared?.({ label: "Favorite color", kind: "text" })?.value;
+        yield { kind: "SUBMITTED" };
+      },
+    };
+    await processApplicationRun(job(app.id, next!.attemptCount), "t", { ...makeDeps(filler, makeDocker().docker), eeoKeyring: () => keyring });
+    expect(replayed).toBe("Teal");
   });
 });

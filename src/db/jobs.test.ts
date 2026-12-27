@@ -22,6 +22,7 @@ import {
   summarizeSources,
   upsertPostings,
 } from "./jobs";
+import { getRunsUsedToday, setDailyRunCap } from "./run-quota";
 
 let ctx: Awaited<ReturnType<typeof createTestDb>>;
 let db: TestDb;
@@ -233,6 +234,20 @@ describe("queueing", () => {
     const again = await queueJobMatches(db, user.id, rows.map((r) => r.matchId));
     expect(again.queued).toHaveLength(0);
     expect(again.skipped).toBe(2);
+  });
+
+  it("queues only up to the daily cap, and duplicates take no slot", async () => {
+    await closeAllPostings();
+    const { user } = await seedApplication(db);
+    await setDailyRunCap(db, user.id, 1);
+    const s = await source("cap-co");
+    await upsertPostings(db, s.id, [posting("k1"), posting("k2")], t0);
+    await runMatchingForUser(db, user.id, t0);
+    const rows = (await listJobMatches(db, user.id)).filter((m) => m.company === "Co-cap-co");
+    const res = await queueJobMatches(db, user.id, rows.map((r) => r.matchId), t0);
+    expect(res).toMatchObject({ capped: 1, skipped: 0 });
+    expect(res.queued).toHaveLength(1);
+    expect(await getRunsUsedToday(db, user.id, t0)).toBe(1);
   });
 
   it("reports a missing profile instead of failing", async () => {

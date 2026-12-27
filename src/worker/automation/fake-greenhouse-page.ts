@@ -1,12 +1,18 @@
-import { fieldShowsValue, resolveOwnMenu, type ResolveMenuArg } from "./greenhouse/actions";
+import { blurCombobox, fieldShowsValue, RESUME_FILE_GROUP, RESUME_INPUT_SELECTOR, RESUME_REMOVE_SELECTOR, resolveOwnMenu, type ResolveMenuArg } from "./greenhouse/actions";
 import { APPLICATION_FORM_SELECTOR, APPLY_SELECTOR, enumerateFormFields, tagApplyControl, visibleChallenge, type RawField } from "./greenhouse/enumerate";
+import { readHeldFile, readShownFileName } from "./resume-swap";
+import { readFieldValues } from "./recheck";
 import type { FileUpload, LocatorLike, PageLike } from "./types";
 
 /** Test double for a Greenhouse page: records every action and models just enough field state. No Playwright. */
 export interface FakeFieldSpec extends Omit<RawField, "filled" | "eeoSection"> {
   eeoSection?: boolean;
+  /** A conditional question: on the page only once that combobox holds that choice. */
+  shownAfter?: { selector: string; choice: string };
   /** fill/select/check silently does nothing (a field that refuses input). */
   refuseInput?: boolean;
+  /** This one value is silently dropped. */
+  rejects?: string;
   /** Every action on it never settles (to exercise the per-field timeout). */
   hang?: boolean;
   /** Every action on it throws an error that quotes the value (to prove errors are not forwarded). */
@@ -35,14 +41,22 @@ export interface FakeFieldSpec extends Omit<RawField, "filled" | "eeoSection"> {
   fieldId?: string;
   /** File inputs: the `.file-upload` group selector. Once a file is held the INPUT disappears and this group is listed as a filled field (as on real Greenhouse). */
   fileGroup?: string;
+  /** The resume group: how many "Remove file" buttons it shows while holding a file (real Greenhouse: 1). */
+  removeButtons?: number;
   /** A file input that takes the file but never ends up holding it (the page dropped it). */
   uploadDoesNotStick?: boolean;
   /** Clicking an option of this field does not make it show a value. */
   clickDoesNotStick?: boolean;
   /** The first N non-empty fills open an empty menu (an async search that has not answered yet); later fills show `menu`. */
   emptyFills?: number;
+  /** Another field's open menu sits on top of this input: a click never lands while one is open. */
+  coveredByOpenMenu?: boolean;
+  /** The menu stays rendered even after its input loses focus (a stale menu). */
+  ignoresBlur?: boolean;
   /** Real clock: the menu opens at once but lists nothing (still loading) for this long. */
   menuDelayMs?: number;
+  /** Remote search: what the open menu shows on the Nth probe (from 1) after `query` was typed. Overrides the other menu options. */
+  remoteMenu?: (query: string, poll: number) => { texts?: string[]; noOptions?: boolean; loading?: boolean };
 }
 
 /** One rendered option: its text and the field whose menu it belongs to (null: the phone-country list). */
@@ -79,11 +93,13 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
   const checked = new Set<string>();
   const files = new Map<string, FileUpload>();
   const comboChosen = new Set<string>();
+  const lastPicked = new Map<string, string>();
   const humanSet = new Set<string>();
   let hydrationPending = init.hydrationReset ?? false;
   let lastTyped: string | null = null;
   // react-select menus: a field's menu opens when it is typed into and stays rendered (stale) until its own input is cleared.
   const openMenus = new Map<string, string[]>();
+  let focused: string | null = null;
   const emptyFillCount = new Map<string, number>();
   const openedAt = new Map<string, number>();
   const searches = new Map<string, string>();
@@ -123,13 +139,15 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
       actions.push({ type: "fill", selector });
       await guardedField(s, v);
       if (isSearchField(s)) return;
-      if (!s.refuseInput) values.set(s.selector, v);
+      if (!s.refuseInput && s.rejects !== v) values.set(s.selector, v);
     },
     // A real click on a combobox input opens its menu (no-op when already open).
     click: async () => {
       if (!isSearchField(s)) return void actions.push({ type: "click", selector });
       actions.push({ type: "open", selector });
       await guardedField(s, "");
+      if (s.coveredByOpenMenu && [...openMenus.keys()].some((k) => k !== s.selector)) await new Promise<never>(() => undefined);
+      focused = s.selector;
       if (!openMenus.has(s.selector)) {
         if (!openedAt.has(s.selector)) openedAt.set(s.selector, Date.now());
         pollCounts.delete(s.selector);
@@ -176,6 +194,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     setInputFiles: async (f) => {
       actions.push({ type: "setInputFiles", selector, detail: f.name });
       await guardedField(s, "");
+      if (s.removeButtons && files.has(s.selector)) throw new Error("no file input while a file is attached");
       if (!s.uploadDoesNotStick) files.set(s.selector, f);
     },
     nth: () => fieldLocator(s, selector),
@@ -192,7 +211,10 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     click: async () => {
       const item = index === null ? undefined : items()[index];
       actions.push({ type: "click", selector, detail: item?.text });
-      if (item?.owner && !bySelector(item.owner)?.clickDoesNotStick) comboChosen.add(item.owner);
+      if (item?.owner && !bySelector(item.owner)?.clickDoesNotStick) {
+        comboChosen.add(item.owner);
+        lastPicked.set(item.owner, item.text);
+      }
     },
     inputValue: async () => "",
     isChecked: async () => false,
@@ -232,6 +254,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     const open = s ? openMenus.has(s.selector) : false;
     let menu: string[] = [];
     let noOptions = false;
+    let loading = false;
     if (s && open) {
       const n = (pollCounts.get(s.selector) ?? 0) + 1;
       pollCounts.set(s.selector, n);
@@ -243,6 +266,12 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
       if (s.menuDelayMs !== undefined && Date.now() - (openedAt.get(s.selector) ?? 0) < s.menuDelayMs) {
         menu = [];
         noOptions = false;
+      }
+      if (s.remoteMenu) {
+        const shown = s.remoteMenu(searches.get(s.selector) ?? "", n);
+        menu = shown.texts ?? [];
+        noOptions = shown.noOptions ?? false;
+        loading = shown.loading ?? false;
       }
     }
     let via: "controls" | "activedescendant" | "ancestor" | "instance" | "none" = "none";
@@ -256,6 +285,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     return {
       texts: marked.map((m) => m.text),
       noOptions,
+      loading,
       via,
       diag: {
         expanded: open ? "true" : "false",
@@ -267,12 +297,28 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     };
   };
 
+  const resumeSpec = () => specs.find((s) => s.fileGroup === RESUME_FILE_GROUP);
+  const removeCount = () => {
+    const s = resumeSpec();
+    return s && files.has(s.selector) ? (s.removeButtons ?? 0) : 0;
+  };
+  /** Clicking "Remove file" drops the file, which brings the input back. */
+  const removeButton = (): LocatorLike => ({
+    ...simple(removeCount(), () => void files.delete(resumeSpec()?.selector ?? ""), RESUME_REMOVE_SELECTOR),
+    getAttribute: async (name) => (name === "type" ? "button" : name === "aria-label" ? "Remove file" : null),
+  });
+
   const page: PageLike = {
     url: () => url,
     goto: async (u) => void (url = u),
     waitForLoadState: async () => undefined,
     content: async () => state.html,
     locator: (selector) => {
+      if (selector === RESUME_REMOVE_SELECTOR) return removeButton();
+      if (selector === RESUME_INPUT_SELECTOR) {
+        const s = resumeSpec();
+        return simple(s && !files.has(s.selector) ? 1 : 0, undefined, selector);
+      }
       if (selector === APPLICATION_FORM_SELECTOR) return simple(state.formPresent ? 1 : 0);
       if (selector === APPLY_SELECTOR) {
         return simple(state.applyControl ? 1 : 0, () => {
@@ -296,7 +342,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
           for (const k of values.keys()) values.set(k, "");
           comboChosen.clear();
         }
-        return specs.flatMap((s) => (s.kind === "file" && s.fileGroup && files.has(s.selector) ? [{
+        return specs.filter((s) => !s.shownAfter || (comboChosen.has(s.shownAfter.selector) && lastPicked.get(s.shownAfter.selector) === s.shownAfter.choice)).flatMap((s) => (s.kind === "file" && s.fileGroup && files.has(s.selector) ? [{
           selector: s.fileGroup, label: s.label, kind: "file", required: s.required, filled: true, eeoSection: false,
         }] : [{
           selector: s.selector, label: s.label, kind: s.kind, required: s.required, filled: isFilled(s), eeoSection: s.eeoSection ?? false,
@@ -305,13 +351,34 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
           ...(s.options ? { options: s.options } : {}), ...(s.optionSelectors ? { optionSelectors: s.optionSelectors } : {}),
         }]));
       }
+      if (fn === blurCombobox) {
+        if (focused !== null && !bySelector(focused)?.ignoresBlur) openMenus.delete(focused);
+        focused = null;
+        return undefined;
+      }
       if (fn === resolveOwnMenu) return resolveFake(arg as ResolveMenuArg);
       if (fn === fieldShowsValue) {
         const s = bySelector((arg as { inputSelector: string }).inputSelector);
         return s ? comboChosen.has(s.selector) || (values.get(s.selector) ?? "") !== "" : false;
       }
+      if (fn === readFieldValues) {
+        return (arg as { selectors: string[] }).selectors.map((selector) => {
+          const spec = bySelector(selector);
+          const held = spec && comboChosen.has(spec.selector) ? lastPicked.get(spec.selector) : values.get(selector);
+          return held ? [held] : [];
+        });
+      }
       if (fn === tagApplyControl) return state.applyControl;
       if (fn === visibleChallenge) return state.challengeVisible;
+      if (fn === readHeldFile) {
+        const { selector } = arg as { selector: string };
+        const held = bySelector(selector)?.removeButtons ? undefined : files.get(selector);
+        return held ? { size: held.buffer.length } : null;
+      }
+      if (fn === readShownFileName) {
+        const s = specs.find((x) => x.fileGroup === (arg as { group: string }).group);
+        return (s && files.get(s.selector)?.name) ?? null;
+      }
       return undefined;
     }) as PageLike["evaluate"],
   };

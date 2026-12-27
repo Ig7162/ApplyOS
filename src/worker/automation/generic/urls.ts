@@ -8,7 +8,7 @@ const ACCOUNT_SITES: ReadonlyArray<{ name: string; domains: readonly string[] }>
   { name: "Workday", domains: ["myworkdayjobs.com", "myworkday.com", "myworkdaysite.com"] },
   { name: "iCIMS", domains: ["icims.com"] },
   { name: "Taleo", domains: ["taleo.net"] },
-  { name: "SuccessFactors", domains: ["successfactors.com", "successfactors.eu", "sapsf.com", "sapsf.eu"] },
+  { name: "SuccessFactors", domains: ["successfactors.com", "successfactors.eu", "sapsf.com", "sapsf.eu", "ns2cloud.com"] },
   { name: "LinkedIn", domains: ["linkedin.com"] },
   { name: "Indeed", domains: ["indeed.com"] },
 ];
@@ -28,7 +28,7 @@ export function isForbidden(url: string): boolean {
 const ATS_DOMAINS: readonly string[] = [
   "greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com", "myworkday.com", "myworkdaysite.com", "icims.com",
   "smartrecruiters.com", "workable.com", "bamboohr.com", "jobvite.com", "taleo.net", "successfactors.com",
-  "successfactors.eu", "sapsf.com", "sapsf.eu", "rippling.com", "breezy.hr", "applytojob.com", "recruitee.com",
+  "successfactors.eu", "sapsf.com", "sapsf.eu", "ns2cloud.com", "rippling.com", "breezy.hr", "applytojob.com", "recruitee.com",
   "teamtailor.com", "personio.com", "personio.de",
 ];
 

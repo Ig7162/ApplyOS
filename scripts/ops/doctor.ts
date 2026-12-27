@@ -1,13 +1,15 @@
 // `pnpm doctor`: checks the local stack from the host and prints PASS/FAIL with the one command that fixes each failure.
 import { execFile } from "node:child_process";
 import dns from "node:dns/promises";
+import { existsSync, readFileSync } from "node:fs";
 import net from "node:net";
 import { promisify } from "node:util";
 import { diagnoseNetwork, parseComposePs, serviceStatus } from "../../src/lib/doctor";
+import { BACKUP_STATUS_FILE, checkBackupStatus } from "../../src/ops/backup-status";
 
 const run = promisify(execFile);
 const SITE = "job-boards.greenhouse.io";
-const SERVICES = ["postgres", "redis", "docker-proxy", "egress-proxy", "worker", "gateway"] as const;
+const SERVICES = ["postgres", "redis", "docker-proxy", "egress-proxy", "worker", "gateway", "ops-docker-proxy", "ops"] as const;
 const COMPOSE = ["compose", "--profile", "runtime"];
 
 let failures = 0;
@@ -37,6 +39,20 @@ function tcp(host: string, port: number, ms = 5000): Promise<boolean> {
     s.on("connect", () => done(true));
     s.on("error", () => done(false));
   });
+}
+
+// Only on the always-on server, where install-backup.sh has added the timer. Read-only, and a warning, not a failure.
+function reportBackup() {
+  if (!existsSync("/etc/systemd/system/applyos-backup.timer")) return;
+  let text: string | null = null;
+  try {
+    text = readFileSync(BACKUP_STATUS_FILE, "utf8");
+  } catch {
+    // No status yet.
+  }
+  const check = checkBackupStatus(text, Date.now());
+  if (check.ok) pass(check.message);
+  else warn(`${check.message}\n      fix: ${check.fix}`);
 }
 
 async function main() {
@@ -79,6 +95,8 @@ async function main() {
   const d = diagnoseNetwork({ internet, hostDns, proxyEgress });
   if (d.ok) { pass(d.summary); if (d.fix) warn(`to fix host DNS: ${d.fix}`); }
   else fail(d.summary, d.fix);
+
+  reportBackup();
 
   console.log(failures === 0 ? "\nAll checks passed." : `\n${failures} check(s) failed.`);
   process.exitCode = failures === 0 ? 0 : 1;

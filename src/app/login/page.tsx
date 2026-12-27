@@ -10,7 +10,7 @@ async function LoginContent({ searchParams }: { searchParams: Promise<{ next?: s
   const next = safeNextPath((await searchParams).next);
   if (await getSession()) redirect(next);
   return (
-    <main className="flex flex-1 items-center justify-center p-8">
+    <main className="flex flex-1 items-center justify-center p-4 sm:p-8">
       <AuthForm mode="login" action={signInAction} next={next} />
     </main>
   );

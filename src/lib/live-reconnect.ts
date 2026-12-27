@@ -2,8 +2,8 @@
 
 export type LiveConn = "idle" | "connecting" | "connected" | "closed";
 
-/** Delays before automatic retry 1..5 of one live episode (the first connect is immediate). */
-export const RECONNECT_DELAYS_MS: readonly number[] = [1500, 3000, 6000, 10000, 10000];
+/** Delays before automatic retry 1..6 of one live episode (the first connect is immediate). */
+export const RECONNECT_DELAYS_MS: readonly number[] = [1000, 2000, 5000, 10000, 10000, 10000];
 
 export const MAX_AUTO_RETRIES = RECONNECT_DELAYS_MS.length;
 

@@ -1,0 +1,64 @@
+{
+  "reviewed": true,
+  "source": "imitation",
+  "ats": "other",
+  "url": "https://careers.example.test/apply",
+  "capturedAt": "imitation",
+  "fields": [
+    {
+      "label": "First Name (required)",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "label": "Last Name (required)",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "label": "Address Line 1",
+      "kind": "combobox",
+      "required": false,
+      "readOnly": true
+    },
+    {
+      "label": "City (required)",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "label": "Have you worked with us before? (required)",
+      "kind": "combobox",
+      "required": true,
+      "readOnly": true
+    },
+    {
+      "label": "We may use SMS during the hiring process. Do you give us permission to text you? (required)",
+      "kind": "combobox",
+      "required": true,
+      "readOnly": true
+    },
+    {
+      "label": "Have you applied for a job with us before? (required)",
+      "kind": "combobox",
+      "required": true,
+      "readOnly": true
+    },
+    {
+      "label": "Available to Start",
+      "kind": "text",
+      "required": false
+    },
+    {
+      "label": "How did you hear about us?(required)",
+      "kind": "radio",
+      "required": true
+    },
+    {
+      "label": "Resume",
+      "kind": "file",
+      "required": false
+    }
+  ],
+  "wrong": []
+}

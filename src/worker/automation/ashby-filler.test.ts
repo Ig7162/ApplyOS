@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ResumeData } from "@/db/types";
 import { buildCandidateAnswers, type CandidateAnswers } from "@/domain/candidate-answers";
 import { mapCombinedRaceOption, type EeoAnswers } from "@/domain/eeo-mapping";
+import { findPrepared, type PreparedAnswer } from "@/domain/prepared";
 import { degreeLevelOption, visaTypeNoneOption } from "@/domain/form-field-mapping";
 import { AshbyActor } from "./ashby/actions";
 import { ashbyApplicationUrl, ashbyConfirmationShown, createAshbyFiller, planAshbyField, isAshbyUrl, readAshbyFields } from "./ashby-filler";
@@ -45,7 +46,7 @@ const common = {
   residenceState: null,
   referralSource: "LinkedIn",
   pronouns: "they/them",
-  previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false,
+  previouslyEmployedAtEmployer: null, inOfficeOk: null, is18OrOlder: null, preferredCodingLanguage: null, languages: [], offerDeadline: null, locationPreferences: [], openToAnyLocation: false, engineeringInterests: [], governmentOfficial: null, relativeOfGovernmentOfficial: null, conflictOfInterest: null, referredBySeniorLeader: null, aiToolsUsage: null, autoAcknowledge: false, autoAcceptArbitration: false, eSignatureName: null, autoESign: false, usCitizen: null, citizenshipCountries: [], residencyAfterCitizenship: null, heldH1B: null, nonCompete: null, futureOpportunities: null, noOutsideApplications: null,
 };
 const answers = buildCandidateAnswers(resumeData, { willingToRelocate: true }, common);
 const resume: FileUpload = { name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 test") };
@@ -112,7 +113,7 @@ const URL_ = "https://jobs.ashbyhq.com/notion/e32799d2-8ef8-4803-8189-c72514afa8
 type Human = Extract<StepResult, { kind: "NEEDS_HUMAN" }>;
 
 async function run(
-  over: { fields?: FakeEl[]; page?: FakeAshbyOptions; answers?: CandidateAnswers; eeo?: EeoAnswers | null; resume?: FileUpload | null } = {},
+  over: { prepared?: PreparedAnswer[]; fields?: FakeEl[]; page?: FakeAshbyOptions; answers?: CandidateAnswers; eeo?: EeoAnswers | null; resume?: FileUpload | null } = {},
 ) {
   const fake = createFakeAshbyPage(over.fields ?? notion(), { suggestions: PLACES, ...over.page });
   const events: Array<Record<string, unknown>> = [];
@@ -123,6 +124,7 @@ async function run(
     profile: { fullName: "Zelda Quimby", email: "zelda.q@example.test", answers: over.answers ?? answers, resume: over.resume === undefined ? resume : over.resume },
     eeo: over.eeo ?? null,
     log: (event, data) => void events.push({ event, ...data }),
+    ...(over.prepared ? { prepared: (q) => findPrepared(q, over.prepared!) } : {}),
   };
   const gen = createAshbyFiller(fast).run(ctx);
   const humans: Human[] = [];
@@ -338,6 +340,25 @@ describe("location and resume failures", () => {
     expect(r.fake.actions.some((a) => a.type === "click" && a.tag === "DIV")).toBe(false);
   });
 
+  const TWINS = ["Washington, NC, USA", "Washington, NC, USA"];
+  const pick = async (suggestions: (typed: string) => string[]) => {
+    const fake = createFakeAshbyPage([locationField()], { suggestions });
+    const [field] = await readAshbyFields(fake.page, true);
+    await new AshbyActor(fake.page, fast).pickLocation(field?.selector ?? "", "Washington, North Carolina");
+    return fake.actions;
+  };
+  const clicked = (actions: Awaited<ReturnType<typeof pick>>) => actions.filter((a) => a.type === "click" && a.tag === "DIV").map((a) => a.text);
+
+  it("types the state code and picks one of two identical suggestions", async () => {
+    const actions = await pick((q) => (q === "Washington, NC" ? TWINS : []));
+    expect(clicked(actions)).toEqual(["Washington, NC, USA"]);
+  });
+
+  it("falls back to the city alone", async () => {
+    const actions = await pick((q) => (q === "Washington" ? ["Washington, DC, USA", "Washington, NC, USA"] : []));
+    expect(clicked(actions)).toEqual(["Washington, NC, USA"]);
+  });
+
   it("accepts an upload shown only by file name", async () => {
     const r = await run({ fields: [resumeField()], page: { replaceFileInput: true } });
     expect(r.outcome("Resume")).toBe("RESUME_UPLOADED");
@@ -358,6 +379,12 @@ describe("acknowledgments", () => {
   const on = { ...answers, autoAcknowledge: true, autoESign: true, eSignatureName: "Zelda Quimby" };
   const base = { id: "a#1", selector: "#a", required: true, filled: false, eeoSection: false };
 
+  it("ticks the demographic-data consent in the EEO section only under its own switch", () => {
+    const consent = { ...base, label: "I consent to Acme processing my demographic survey responses", kind: "checkbox" as const, eeoSection: true };
+    expect(planAshbyField(consent, on, null)).toEqual({ do: "human" });
+    expect(planAshbyField(consent, { ...answers, autoDemographicConsent: true }, null)).toEqual({ do: "check", indexes: [0], ack: ["DEMOGRAPHIC_CONSENT"] });
+  });
+
   it("answers checkbox, yes/no and date fields only when switched on", () => {
     const box = { ...base, label: "I acknowledge the privacy notice", kind: "checkbox" as const };
     const yesno = { ...base, label: "Do you consent to the processing of your personal data? I consent to the processing of my data", kind: "yesno" as const, options: ["Yes", "No"] };
@@ -367,5 +394,79 @@ describe("acknowledgments", () => {
     const date = { ...base, label: "Date", kind: "date" as const };
     expect(planAshbyField(date, on, null, true)).toMatchObject({ do: "text" });
     expect(planAshbyField(date, answers, null, true)).toEqual({ do: "human" });
+  });
+});
+
+describe("school combobox with a curated list", () => {
+  const QUESTION = "What University do you currently attend?";
+  const CURATED = ["Dartmouth College", "Northeastern University", "Other"];
+  const school = (suggestions: string[]) => run({ fields: [locationField(QUESTION)], page: { suggestions, filterSuggestions: true } });
+
+  it("picks Other after every search for the school came up empty", async () => {
+    const r = await school(CURATED);
+    expect(r.value(QUESTION)).toBe("Other");
+    expect(r.outcome(QUESTION)).toBe("FILLED");
+    expect(r.reasons).toEqual(["FINAL_REVIEW"]);
+  });
+
+  it("picks the real school when it is listed", async () => {
+    const r = await school([...CURATED, "University of North Carolina Wilmington"]);
+    expect(r.value(QUESTION)).toBe("University of North Carolina Wilmington");
+  });
+
+  it("leaves a near miss to the human instead of answering Other", async () => {
+    const r = await school([...CURATED, "Wilmington University"]);
+    expect(r.value(QUESTION)).toBe("");
+    expect(r.outcome(QUESTION)).toBe("DEGRADED:NO_OPTION");
+  });
+});
+
+describe("U.S. person as Yes/No buttons", () => {
+  const PERSON =
+    "This position requires access to export-controlled technical data. Are you a U.S. person, meaning a U.S. citizen, U.S. national, lawful permanent resident, refugee under 8 U.S.C. § 1157, or asylee under 8 U.S.C. § 1158?";
+
+  it("presses Yes for a saved citizen", async () => {
+    const r = await run({ fields: [yesNoField(PERSON)], answers: { ...answers, usCitizen: true } });
+    expect(r.pressed(PERSON)).toEqual(["yes"]);
+  });
+
+  it("leaves it to the user otherwise", async () => {
+    const r = await run({ fields: [yesNoField(PERSON)], answers: { ...answers, usCitizen: false } });
+    expect(r.pressed(PERSON)).toEqual([]);
+    expect(r.reasons).toEqual(["UNKNOWN_FIELD", "FINAL_REVIEW"]);
+  });
+});
+
+describe("a reopened (prepared) run", () => {
+  const saved = (kind: PreparedAnswer["kind"], label: string, value: string, origin: PreparedAnswer["origin"] = "you"): PreparedAnswer => ({ labelKey: label.toLowerCase(), kind, values: [value], origin });
+
+  it("replays an email and a phone answer into their inputs", async () => {
+    const r = await run({ prepared: [saved("email", "Email", "other@example.test"), saved("tel", "Phone", "910-555-0100")] });
+    expect(r.value("Email")).toBe("other@example.test");
+    expect(r.value("Phone")).toBe("910-555-0100");
+    expect(r.outcome("Email")).toBe("FILLED");
+  });
+
+  it("takes the candidate's own email from the profile over a copy the rules made", async () => {
+    const r = await run({ prepared: [saved("email", "Email", "old@example.test", "rules")] });
+    expect(r.value("Email")).toBe("zelda.q@example.test");
+  });
+
+  it("falls back to the rule's answer when a replayed value does not stick", async () => {
+    const r = await run({ prepared: [saved("text", "Full Name", "Zed")], page: { rejects: (v) => v === "Zed" } });
+    expect(r.value("Full Name")).toBe("Zelda Quimby");
+    expect(r.outcome("Full Name")).toBe("FILLED");
+  });
+});
+
+describe("done tapped before the form is sent", () => {
+  it("asks for the final review again every time and touches nothing", async () => {
+    const r = await run();
+    const filled = r.fake.actions.length;
+    for (let i = 0; i < 10; i++) {
+      const next = await r.gen.next();
+      expect(next.value).toMatchObject({ kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW" });
+    }
+    expect(r.fake.actions.length).toBe(filled);
   });
 });

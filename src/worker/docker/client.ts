@@ -14,6 +14,8 @@ export interface ManagedContainer {
   workerHost: string | null;
   deadline: Date | null;
   state: string;
+  /** "look" for a look-only form read (worker/xray/container.ts); absent for a run's runner. */
+  kind?: string | null;
 }
 
 export interface DockerClient {
@@ -163,6 +165,7 @@ export function createDockerClient(docker = new Docker()): DockerClient {
           workerHost: l[RUNNER_LABELS.workerHost] ?? null,
           deadline: deadline ? new Date(deadline) : null,
           state: c.State,
+          ...(l["applyos.kind"] ? { kind: l["applyos.kind"] } : {}),
         };
       });
     },

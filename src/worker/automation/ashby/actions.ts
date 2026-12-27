@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { normalizeOptionText } from "@/domain/form-field-mapping";
+import { chooseComboboxOption, isOtherSchoolOption, mayBeSchool, normalizeOptionText, searchQueries } from "@/domain/form-field-mapping";
+import { locationQueries, matchLocations, parsePlace } from "@/domain/location-suggestions";
+import { usStateCode } from "@/domain/regions";
 import { abortablePage, ActionError, ActionQueue, type ActorConfig } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { resolveLocationOptions } from "./enumerate";
@@ -8,7 +10,7 @@ import { resolveLocationOptions } from "./enumerate";
  * The ONLY code that touches controls on an Ashby page. Every method is an allowlist on the element's `type` attribute,
  * checked right before acting: nothing with type="submit" (Ashby's "Submit Application", and also its "Upload File"
  * button) can be clicked, checked or typed into. The only clicks are a Yes/No button of the question being answered,
- * the location input, and one of that input's own role=option suggestions. The only keys are select-all and Backspace
+ * a location or school input, and one of that input's own role=option suggestions. The only keys are select-all and Backspace
  * (never Enter/Tab). There is no generic click.
  */
 
@@ -110,37 +112,94 @@ export class AshbyActor {
   }
 
   /**
-   * Types "City, State" with real keystrokes and clicks the ONE suggestion that starts with it. With no single match the
-   * box is cleared and NO_OPTION is thrown.
+   * Types "City, ST" (then the other `locationQueries` of a US place) with real keystrokes and clicks the ONE suggestion
+   * that starts with "City, State"; identical suggestions count as one. With no single match the box is cleared and
+   * NO_OPTION is thrown.
    */
   pickLocation(entry: string, query: string): Promise<void> {
     const selector = `${entry} [data-applyos-control]`;
+    const place = parsePlace(query);
+    const queries = place.region && usStateCode(place.region) ? locationQueries(place) : [query];
     return this.timed(
       async (page) => {
         const input = await this.control(page, selector, TEXT_TYPES);
         await input.click();
-        await this.clearSearch(input);
-        await input.pressSequentially(query, { delay: TYPE_DELAY_MS });
-        const { texts, stable } = await this.stableOptions(page, selector);
-        const wanted = normalizeOptionText(query);
-        const hits = texts.flatMap((t, i) => (`${normalizeOptionText(t)} `.startsWith(`${wanted} `) ? [i] : []));
-        if (!stable || hits.length !== 1) {
+        let seen: string[] = [];
+        for (const typed of queries) {
           await this.clearSearch(input);
-          throw new ActionError("NO_OPTION", { optionsSeen: texts.length, optionsSample: texts.slice(0, 4).map((t) => t.slice(0, 40)) });
+          await input.pressSequentially(typed, { delay: TYPE_DELAY_MS });
+          const { texts, stable } = await this.stableOptions(page, selector);
+          if (texts.length > 0) seen = texts;
+          const hits = stable ? matchLocations(texts, place) : [];
+          const [hit] = hits;
+          if (hit && hits.length === 1) {
+            await this.clickSuggestion(page, input, hit.index, hit.prefix);
+            return;
+          }
+          if (hits.length > 1) break;
         }
-        const option = await this.control(page, `[data-applyos-opt="${hits[0]}"]`, [null, "button"]);
-        if ((await option.getAttribute("role")) !== "option") throw new ActionError("REFUSED");
-        await option.click();
-        // React commits the picked value and closes the list asynchronously: poll briefly before judging.
-        let settled = false;
-        for (let i = 0; i < 15 && !settled; i++) {
-          const chosen = `${normalizeOptionText(await input.inputValue())} `.startsWith(`${wanted} `);
-          settled = chosen && (await input.getAttribute("aria-expanded")) !== "true";
-          if (!settled) await this.cfg.sleep(POLL_MS);
-        }
-        if (!settled) throw new ActionError("NOT_STUCK");
+        await this.clearSearch(input);
+        throw new ActionError("NO_OPTION", { optionsSeen: seen.length, optionsSample: seen.slice(0, 4).map((t) => t.slice(0, 40)) });
       },
-      this.cfg.fieldTimeoutMs + this.cfg.optionWaitMs + TYPE_DELAY_MS * query.length + POLL_MS * 15,
+      queries.reduce((ms, q) => ms + this.cfg.optionWaitMs + TYPE_DELAY_MS * q.length, this.cfg.fieldTimeoutMs + POLL_MS * 15),
     );
+  }
+
+  /** Clicks the tagged role=option at `index` and waits until the box holds it (`wanted`, normalized). */
+  private async clickSuggestion(page: PageLike, input: LocatorLike, index: number, wanted: string): Promise<void> {
+    const option = await this.control(page, `[data-applyos-opt="${index}"]`, [null, "button"]);
+    if ((await option.getAttribute("role")) !== "option") throw new ActionError("REFUSED");
+    await option.click();
+    // React commits the picked value and closes the list asynchronously: poll briefly before judging.
+    let settled = false;
+    for (let i = 0; i < 15 && !settled; i++) {
+      const chosen = `${normalizeOptionText(await input.inputValue())} `.startsWith(`${wanted} `);
+      settled = chosen && (await input.getAttribute("aria-expanded")) !== "true";
+      if (!settled) await this.cfg.sleep(POLL_MS);
+    }
+    if (!settled) throw new ActionError("NOT_STUCK");
+  }
+
+  /**
+   * A school combobox: types the school, its alternates and shorter fallbacks, and picks the option that is the school.
+   * Only when none of those searches showed anything that could be it does it type "Other" and pick the exact "Other"
+   * option. Returns the picked option's text.
+   */
+  async pickSchool(entry: string, school: string, alt: string[]): Promise<string> {
+    const selector = `${entry} [data-applyos-control]`;
+    const names = [school, ...alt.filter((a) => !isOtherSchoolOption(a))];
+    const queries = searchQueries(school, alt);
+    let picked = "";
+    await this.timed(
+      async (page) => {
+        const input = await this.control(page, selector, TEXT_TYPES);
+        await input.click();
+        let otherAllowed = true;
+        let seen: string[] = [];
+        for (const query of queries) {
+          await this.clearSearch(input);
+          await input.pressSequentially(query, { delay: TYPE_DELAY_MS });
+          const { texts, stable } = await this.stableOptions(page, selector);
+          seen = texts;
+          // A list still changing, or one holding a near miss, means the school may well be there.
+          if ((!stable && texts.length > 0) || texts.some((t) => mayBeSchool(t, school))) otherAllowed = false;
+          if (!stable) continue;
+          let index: number | null = null;
+          for (const name of names) index ??= chooseComboboxOption(texts, name);
+          if (index === null && otherAllowed && isOtherSchoolOption(query)) {
+            const other = texts.findIndex(isOtherSchoolOption);
+            if (other >= 0) index = other;
+          }
+          if (index === null) continue;
+          picked = texts[index] ?? "";
+          await this.clickSuggestion(page, input, index, normalizeOptionText(picked));
+          return;
+        }
+        await this.clearSearch(input);
+        throw new ActionError("NO_OPTION", { optionsSeen: seen.length, optionsSample: seen.slice(0, 4).map((t) => t.slice(0, 40)) });
+      },
+      this.cfg.fieldTimeoutMs + queries.reduce((ms, q) => ms + this.cfg.optionWaitMs + TYPE_DELAY_MS * q.length, 0) + POLL_MS * 15,
+    );
+    return picked;
   }
 }

@@ -21,6 +21,11 @@ const envSchema = z.object({
     .enum(["true", "false"])
     .default("true")
     .transform((v) => v === "true"),
+  /** Read here only to tell admins whether "Find startups now" can do anything; the worker enforces it. */
+  STARTUP_DISCOVERY_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => v === "true"),
   OUTREACH_MODEL: z.string().default("claude-sonnet-5-5"),
   /** Per-user cap on generated drafts per hour (each one is a paid model call). */
   OUTREACH_GEN_PER_HOUR: z.coerce.number().int().positive().default(10),

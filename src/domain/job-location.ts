@@ -43,7 +43,33 @@ const FOREIGN = [
   "bangladesh", "egypt", "saudi arabia", "costa rica", "peru", "uruguay", "thailand", "malaysia", "kuala lumpur",
 ];
 
+// State codes that double as country codes: after these cities they mean the country.
+const COUNTRY_CODE_CITIES: Readonly<Record<string, readonly string[]>> = {
+  CA: ["toronto", "vancouver", "montreal", "ottawa", "calgary"],
+  DE: ["berlin", "munich"],
+  IL: ["tel aviv"],
+  IN: ["bangalore", "bengaluru", "hyderabad", "pune", "mumbai", "delhi", "chennai"],
+};
+
+/** "City, ST" or "City, State" with no foreign place after it: "Vienna, VA" is not Austria. */
+function namesUsStateAfterCity(part: string): boolean {
+  const [city = "", ...rest] = part.split(",");
+  const after = rest.join(",").trim();
+  const code = /^([A-Z]{2})(?![A-Za-z])/.exec(after)?.[1];
+  if (code && US_STATES[code]) {
+    if (COUNTRY_CODE_CITIES[code]?.some((c) => hasWord(city, c))) return false;
+    return !mentionsForeign(after.slice(code.length));
+  }
+  const lower = after.toLowerCase();
+  const name = Object.values(US_STATES).find((n) => lower.startsWith(n.toLowerCase()) && !/^[a-z]/.test(lower.slice(n.length)));
+  return name !== undefined && !mentionsForeign(after.slice(name.length));
+}
+
 function isForeign(part: string): boolean {
+  return !namesUsStateAfterCity(part) && mentionsForeign(part);
+}
+
+function mentionsForeign(part: string): boolean {
   const lower = part.toLowerCase();
   const masked = lower.replace(/new mexico/g, "").replace(/\bindiana\b/g, "");
   return FOREIGN.some((f) => hasWord(masked, f));

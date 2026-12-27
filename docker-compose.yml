@@ -39,7 +39,7 @@ services:
       - "127.0.0.1:8025:8025"
 
   # ---- Runtime services (opt in with: docker compose --profile runtime up) ----
-  # The only container that sees the Docker socket. It filters the API: containers can be listed, created, started,
+  # Together with ops-docker-proxy, the only containers that see the Docker socket. It filters the API: containers can be listed, created, started,
   # stopped and removed; images, volumes, networks, swarm and the rest are refused. Creating an exec instance
   # (POST /containers/<id>/exec) is allowed, but starting one (POST /exec/<id>/start) is refused with 403 because the
   # proxy's EXEC permission is off, so exec cannot be used. It cannot look inside a create request, so this narrows
@@ -54,6 +54,79 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     networks: [dockerapi]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # The ops service's own, narrower view of the Docker API: read containers, logs and images, and restart/stop/kill.
+  # POST=0, so it can create, start or exec nothing. ALLOW_RESTARTS cannot be limited to one project: whoever controls
+  # ops could stop any container on this computer, and inspect shows every container's environment.
+  ops-docker-proxy:
+    profiles: ["runtime"]
+    restart: unless-stopped
+    image: lscr.io/linuxserver/socket-proxy:latest
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      POST: 0
+      ALLOW_RESTARTS: 1
+      # The logs endpoint is gated separately from CONTAINERS; without it ops gets HTTP 403.
+      ALLOW_LOGS: 1
+      EVENTS: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    read_only: true
+    tmpfs: [/run]
+    networks: [opsapi]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Self-healing and auto-update (src/ops). Publishes no port and is not on the runner network.
+  ops:
+    profiles: ["runtime"]
+    restart: unless-stopped
+    build: ./docker/ops
+    working_dir: /app
+    command: sh -c "corepack enable && pnpm install --frozen-lockfile && exec node --import tsx src/ops/supervisor.ts src/ops/index.ts"
+    init: true
+    environment:
+      DATABASE_URL: postgres://applyos:applyos@postgres:5432/applyos
+      REDIS_URL: redis://redis:6379
+      DOCKER_HOST: tcp://ops-docker-proxy:2375
+      WORKER_HOST_ID: compose
+      RUNNER_IMAGE: applyos-runner:dev
+      NODE_ENV: ${NODE_ENV:-development}
+      AUTO_UPDATE_ENABLED: ${AUTO_UPDATE_ENABLED:-}
+      AUTO_UPDATE_INTERVAL_MIN: ${AUTO_UPDATE_INTERVAL_MIN:-}
+      # Read-only token for fetching a private repo. Contents: read, this repository only.
+      GIT_UPDATE_TOKEN: ${GIT_UPDATE_TOKEN:-}
+      # Self-improvement (docs/self-improving.md), off by default. The token may only read and write Issues.
+      IMPROVE_DIGEST_ENABLED: ${IMPROVE_DIGEST_ENABLED:-false}
+      IMPROVE_DIGEST_HOUR: ${IMPROVE_DIGEST_HOUR:-}
+      GITHUB_ISSUES_TOKEN: ${GITHUB_ISSUES_TOKEN:-}
+      GITHUB_REPO: ${GITHUB_REPO:-}
+      # Time zone of the digest hour.
+      TZ: ${TZ:-UTC}
+    volumes:
+      - .:/app
+      - ops_node_modules:/app/node_modules
+    networks: [default, opsapi]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      ops-docker-proxy: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(Date.now()-require('fs').statSync('/tmp/applyos-ops.heartbeat').mtimeMs<60000?0:1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+    stop_grace_period: 20s
 
   # The only way out for runner browsers. Refuses private networks, cloud metadata and non-web ports.
   egress-proxy:
@@ -76,8 +149,15 @@ services:
     image: node:22-bookworm-slim
     working_dir: /app
     # exec: node must receive SIGTERM itself; under `sh -c` (or `pnpm run`) it never saw it and restarts waited for SIGKILL.
-    command: sh -c "corepack enable && pnpm install --frozen-lockfile && exec node --import tsx src/worker/index.ts"
+    # The supervisor restarts the worker (SIGTERM first) when src/ changes; install only runs when the container starts.
+    command: sh -c "corepack enable && pnpm install --frozen-lockfile && exec node --import tsx src/ops/supervisor.ts src/worker/index.ts"
     init: true
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(Date.now()-require('fs').statSync('/tmp/applyos-worker.heartbeat').mtimeMs<60000?0:1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
     environment:
       DATABASE_URL: postgres://applyos:applyos@postgres:5432/applyos
       REDIS_URL: redis://redis:6379
@@ -86,9 +166,10 @@ services:
       RUNNER_NETWORK: applyos_runners
       RUNNER_CHROMIUM_NO_SANDBOX: ${RUNNER_CHROMIUM_NO_SANDBOX:-false}
       RUNNER_HEALTH_TIMEOUT_MS: ${RUNNER_HEALTH_TIMEOUT_MS:-180000}
-      MAX_RUNNERS: ${MAX_RUNNERS:-2}
+      MAX_RUNNERS: ${MAX_RUNNERS:-6}
+      MAX_ACTIVE_RUNS: ${MAX_ACTIVE_RUNS:-2}
+      XRAY_DAILY_LIMIT: ${XRAY_DAILY_LIMIT:-40}
       WORKER_HOST_ID: compose
-      BUILD_ID: ${BUILD_ID:-}
       DOCKER_HOST: tcp://docker-proxy:2375
       RUNNER_EGRESS_PROXY: http://egress-proxy:3128
       # Dev only: the fixture site lives on the runner network and is reached directly.
@@ -98,9 +179,13 @@ services:
       # Same key the web app uses: the worker decrypts saved EEO answers in-process at fill time. Empty = EEO fields stay blank.
       EEO_ENCRYPTION_KEY: ${EEO_ENCRYPTION_KEY:-}
       EEO_ENCRYPTION_KEY_PREVIOUS: ${EEO_ENCRYPTION_KEY_PREVIOUS:-}
+      # Workday account vault: the web app and the worker need the same key. Empty = no accounts are created or used.
+      VAULT_ENCRYPTION_KEY: ${VAULT_ENCRYPTION_KEY:-}
+      VAULT_ENCRYPTION_KEY_PREVIOUS: ${VAULT_ENCRYPTION_KEY_PREVIOUS:-}
       # AI step (optional). No key and no OLLAMA_MODEL = off. Empty values fall back to the defaults in src/worker/env.ts.
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      VISION_HELP: ${VISION_HELP:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-}
@@ -112,6 +197,28 @@ services:
       GEMINI_RPM: ${GEMINI_RPM:-}
       AI_MAX_CALLS_PER_RUN: ${AI_MAX_CALLS_PER_RUN:-}
       AI_DAILY_CALL_CAP: ${AI_DAILY_CALL_CAP:-}
+      JINA_API_KEY: ${JINA_API_KEY:-}
+      JOB_POSTING_FETCH: ${JOB_POSTING_FETCH:-true}
+      TAILOR_INLINE_TIMEOUT_MS: ${TAILOR_INLINE_TIMEOUT_MS:-}
+      # Web Push to the phone app (optional). The web app reads the same values from .env.
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+      # Real-time job feed. Empty values fall back to the defaults in src/worker/env.ts.
+      JOB_FEED_ENABLED: ${JOB_FEED_ENABLED:-true}
+      JOB_FEED_INTERVAL_MIN: ${JOB_FEED_INTERVAL_MIN:-}
+      FEED_REQUEST_BUDGET: ${FEED_REQUEST_BUDGET:-}
+      FEED_ALERT_SCORE: ${FEED_ALERT_SCORE:-}
+      AUTO_QUEUE_SCORE: ${AUTO_QUEUE_SCORE:-}
+      FEED_DISCOVERY_ENABLED: ${FEED_DISCOVERY_ENABLED:-true}
+      SIMPLIFY_FEED_ENABLED: ${SIMPLIFY_FEED_ENABLED:-true}
+      SIMPLIFY_FEED_INTERVAL_MIN: ${SIMPLIFY_FEED_INTERVAL_MIN:-}
+      GITHUB_FEED_TOKEN: ${GITHUB_FEED_TOKEN:-}
+      STARTUP_DISCOVERY_ENABLED: ${STARTUP_DISCOVERY_ENABLED:-false}
+      RUN_SNAPSHOTS: ${RUN_SNAPSHOTS:-false}
+      FAILURE_SNAPSHOTS: ${FAILURE_SNAPSHOTS:-true}
+      FORM_LIBRARY: ${FORM_LIBRARY:-true}
+      STARTUP_REQUEST_BUDGET: ${STARTUP_REQUEST_BUDGET:-}
     # So an Ollama server on the host is reachable on Linux too (Docker Desktop has this name already).
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -124,14 +231,22 @@ services:
       redis: { condition: service_healthy }
       docker-proxy: { condition: service_started }
       egress-proxy: { condition: service_started }
-    stop_grace_period: 20s
+    # A stop drains live runs first (up to DRAIN_MAX_MS, 180 s): Docker must not SIGKILL in the middle of it.
+    stop_grace_period: 200s
 
   gateway:
     profiles: ["runtime"]
     restart: unless-stopped
     image: node:22-bookworm-slim
     working_dir: /app
-    command: sh -c "corepack enable && pnpm install --frozen-lockfile && pnpm gateway:docker"
+    command: sh -c "corepack enable && pnpm install --frozen-lockfile && exec node --import tsx src/ops/supervisor.ts src/gateway/index.ts"
+    init: true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
     environment:
       DATABASE_URL: postgres://applyos:applyos@postgres:5432/applyos
       REDIS_URL: redis://redis:6379
@@ -158,6 +273,12 @@ services:
       - ./docker/fixtures:/usr/share/nginx/html:ro
       - ./docker/fixtures/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     networks: [runners]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/review.html"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
 networks:
   # Runner containers live here. No ports are published, Postgres and Redis are not attached, and the network has no
@@ -172,9 +293,14 @@ networks:
   dockerapi:
     name: applyos_dockerapi
     internal: true
+  # Only ops and its Docker proxy.
+  opsapi:
+    name: applyos_opsapi
+    internal: true
 
 volumes:
   pgdata:
   redisdata:
   worker_node_modules:
   gateway_node_modules:
+  ops_node_modules:

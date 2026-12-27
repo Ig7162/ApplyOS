@@ -8,7 +8,7 @@ import { signUpAction } from "../actions-auth";
 async function SignupContent() {
   if (await getSession()) redirect("/dashboard");
   return (
-    <main className="flex flex-1 items-center justify-center p-8">
+    <main className="flex flex-1 items-center justify-center p-4 sm:p-8">
       <AuthForm mode="signup" action={signUpAction} />
     </main>
   );
