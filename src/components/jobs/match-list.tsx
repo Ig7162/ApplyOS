@@ -38,6 +38,8 @@ export interface MatchItem {
   /** Why the posting is likely to close within days, or null. */
   closingSoon: string | null;
   queued: boolean;
+  /** Why ApplyOS would not start it (its site rarely gets finished), or null. */
+  notReady: string | null;
   /** "Moves fast" with its basis, or null. */
   movesFast: { label: string; title: string } | null;
   /** Held for the overnight window. */
@@ -121,6 +123,7 @@ export function MatchList({ items, empty, emptyAction, overnight }: {
                   <TagRow
                     tags={[
                       m.closingSoon !== null && { key: "closing", label: "Closing soon", node: <span title={m.closingSoon}><Badge variant="needs-you">Closing soon</Badge></span> },
+                      m.notReady !== null && { key: "not-ready", label: "Not ready yet", node: <span title={m.notReady}><Badge variant="prepared">Not ready yet<span className="sr-only">: {m.notReady}</span></Badge></span> },
                       m.tonight && { key: "tonight", label: "Tonight", node: <Badge variant="submitted">Tonight</Badge> },
                       m.autoQueued && { key: "auto", label: "Auto-queued", node: <Badge variant="needs-you">Auto-queued</Badge> },
                       m.firstHour && { key: "first", label: "First-hour", node: <Badge variant="active">First-hour</Badge> },

@@ -80,7 +80,7 @@ function makeDeps(filler: FormFiller, over: Partial<RunDeps> = {}) {
   };
   return { deps, createAndStart };
 }
-const submits: FormFiller = { run: async function* (): AsyncGenerator<StepResult> { yield { kind: "SUBMITTED" }; } };
+const submits: FormFiller = { matches: () => true, run: async function* (): AsyncGenerator<StepResult> { yield { kind: "SUBMITTED" }; } };
 const job = (id: string) => ({ data: { applicationId: id, attempt: 0 }, updateData: vi.fn(async () => {}), moveToDelayed: vi.fn(async () => {}) });
 const run = (j: ReturnType<typeof job>, deps: RunDeps) => processApplicationRun(j as never, "t", deps);
 const row = async (id: string) => (await db.select().from(applications).where(eq(applications.id, id)))[0]!;
@@ -155,6 +155,7 @@ describe("recording", () => {
   it("writes codes only when an attempt ends", async () => {
     const s = await setup("careers.ok.com", 0);
     const filler: FormFiller = {
+      matches: () => true,
       run: async function* (c): AsyncGenerator<StepResult> {
         c.report?.(reportEntry({ label: "Favourite secret", kind: "text", required: true, outcome: "FILLED", source: "profile", value: "hunter2" }));
         yield { kind: "SUBMITTED" };
@@ -171,7 +172,7 @@ describe("recording", () => {
 
   it("records a filler that breaks as could-not", async () => {
     const s = await setup("careers.crash.com", 0);
-    const filler: FormFiller = { run: async function* (): AsyncGenerator<StepResult> { throw new Error("selector exploded"); } };
+    const filler: FormFiller = { matches: () => true, run: async function* (): AsyncGenerator<StepResult> { throw new Error("selector exploded"); } };
     await run(job(s.app.id), makeDeps(filler).deps).catch(() => {});
     await vi.waitFor(async () => expect(await rows(s.app.id)).toMatchObject([{ outcome: "COULD_NOT", code: "AUTOMATION_ERROR" }]));
   }, 30_000);

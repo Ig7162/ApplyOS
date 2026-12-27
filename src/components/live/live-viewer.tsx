@@ -85,7 +85,7 @@ const SUBMIT_GIVE_UP_MS = 90_000;
 const EXHAUSTED = "Could not reach the live view. Click Reconnect to try again.";
 const UNEXPECTED_CLOSE = "Connection closed by the server (the run may have changed state).";
 
-export function LiveViewer({ applicationId, initial, demo, header, task, inline = false, prepared, preparedTitle, preparedSentence, preparedAction, preparedMenu, evidence, retry, submitted, support }: {
+export function LiveViewer({ applicationId, initial, demo, header, task, inline = false, prepared, preparedTitle, preparedSentence, preparedAction, preparedMenu, evidence, retry, submitted, support, notReady }: {
   applicationId: string;
   initial: LiveStatus;
   /** Demo mode: the live browser shows real data, so Highlights is the view that opens. */
@@ -112,6 +112,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   submitted?: ReactNode;
   /** "Copy details for support", kept in the overflow menu. */
   support?: ReactNode;
+  /** The card of a queued job held as not ready. */
+  notReady?: ReactNode;
 }) {
   const router = useRouter();
   const screen = useRef<HTMLDivElement>(null);
@@ -590,7 +592,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   const pill = parked ? (
     <Badge variant="prepared">Prepared</Badge>
   ) : (
-    <Badge variant={badgeVariantFor(status.status as BadgeStatus)}>{STATUS_LABEL[status.status] ?? status.status}</Badge>
+    <Badge variant={badgeVariantFor(status.status as BadgeStatus)}>{notReady && status.status === "QUEUED" ? "Not ready yet" : (STATUS_LABEL[status.status] ?? status.status)}</Badge>
   );
   const said = submitLine ?? message;
   const note = said ? <p role="status" className="text-sm text-muted">{said}</p> : null;
@@ -739,7 +741,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
         </section>
       ) : null}
 
-      {status.status === "QUEUED" ? (
+      {status.status === "QUEUED" ? notReady ?? (
         <section className={cardClass}>
           <h2 className="text-base font-semibold">Waiting its turn</h2>
           <p className="mt-1 text-sm text-muted">It starts by itself. The browser and timeline appear here once it does.</p>

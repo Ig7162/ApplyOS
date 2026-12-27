@@ -18,11 +18,14 @@ import { loadDemo } from "@/db/demo-mode";
 import { getAnalytics, getShareableSummary } from "@/db/analytics";
 import type { Rate } from "@/domain/analytics";
 import { recentWeeks, shareText } from "@/domain/insights";
+import { listSiteOutcomes } from "@/db/site-readiness";
+import { siteList, type Readiness } from "@/domain/site-readiness";
 import { verifySession } from "@/lib/session";
 
 const card = `${cardClass} flex flex-col gap-3`;
 const h2 = "font-sans text-sm font-semibold";
 const ATS: Readonly<Record<string, string>> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workday: "Workday", other: "Other sites" };
+const VERDICT: Readonly<Record<Readiness, string>> = { ready: "Ready", unproven: "Still learning", not_ready: "Not ready yet" };
 const percent = (r: number) => Math.round(r * 100);
 
 function Rates({ title, rows }: { title: string; rows: Array<Rate & { name: string }> }) {
@@ -60,7 +63,10 @@ async function InsightsContent({ searchParams }: { searchParams: PageProps<"/ins
   }
 
   const time = a.timeSaved;
-  const text = (await loadDemo(db, userId)).mask(shareText(summary));
+  const demo = await loadDemo(db, userId);
+  const text = demo.mask(shareText(summary));
+  const now = new Date();
+  const sites = demo.mask(siteList(await listSiteOutcomes(db, userId, now), now));
   return (
     <>
       <dl className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
@@ -114,6 +120,20 @@ async function InsightsContent({ searchParams }: { searchParams: PageProps<"/ins
         <Rates title="By application system" rows={a.byAts.map((r) => ({ ...r, name: ATS[r.ats] ?? r.ats }))} />
         <Rates title="By resume" rows={a.byResume.map((r) => ({ ...r, name: r.resume === "tailored" ? "Tailored resume" : "Original resume" }))} />
       </div>
+
+      {sites.length > 0 ? (
+        <FeatureCard collapsible title="Sites" status={`${sites.length} ${sites.length === 1 ? "site" : "sites"} tried`}>
+          <ul className="flex flex-col divide-y divide-line text-sm">
+            {sites.map((s) => (
+              <li key={s.family} className="flex flex-wrap justify-between gap-x-3 py-2">
+                <span className="break-all font-medium">{s.family}</span>
+                <span className="text-muted">Finished {s.finished} of {s.total} · {VERDICT[s.verdict]}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm text-muted">New jobs on a site marked “Not ready yet” wait in your queue until you run them or ApplyOS improves.</p>
+        </FeatureCard>
+      ) : null}
 
       <FeatureCard collapsible defaultOpen={includeCompanies} id="share" title="Shareable summary" status="Totals only · nothing is posted; copy it yourself">
         <form method="get" action="/insights#share" className="flex flex-wrap items-center gap-3 text-sm">

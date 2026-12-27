@@ -6,6 +6,8 @@ import { PageSkeleton } from "@/components/page-skeleton";
 import { PhoneAsk } from "@/components/ask/phone-ask";
 import { notFound } from "next/navigation";
 import { XrayQueuedNote } from "@/components/xray/notices";
+import { NotReadyCard } from "@/components/applications/not-ready";
+import { heldForReadiness } from "@/db/site-readiness";
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
@@ -113,6 +115,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   }
 
   const subject = await getTailorSubject(db, userId, app.id);
+  const notReady = app.status === "QUEUED" ? (await heldForReadiness(db, userId, { ids: [app.id] })).get(app.id) : undefined;
   const finalReview = app.status === "AWAITING_HUMAN" ? app.humanActionReason === "FINAL_REVIEW" : prepared?.reason === "FINAL_REVIEW";
   const proof = finalReview ? demo.mask((await loadProofViews(db, userId, [app.id], { demo: demo.on })).get(app.id) ?? null) : null;
   const noButton = app.humanActionReason === "FINAL_REVIEW" ? (await getSubmitState(db, userId, app.id))?.noButton : null;
@@ -153,7 +156,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
       ) : null}
       <Presence applicationId={app.id} />
       {app.autoReturn && (app.status === "QUEUED" || app.status === "RUNNING") ? <p role="status" className="mb-3 rounded-lg bg-inset p-3 text-sm">{FINISHING}</p> : null}
-      {app.status === "QUEUED" ? <XrayQueuedNote userId={userId} applicationId={app.id} /> : null}
+      {app.status === "QUEUED" && !notReady ? <XrayQueuedNote userId={userId} applicationId={app.id} /> : null}
       {clearanceAsked ? <p role="alert" className="mb-3 rounded-lg bg-warn p-3 text-sm text-warn-ink">{CLEARANCE_WARNING}.</p> : null}
       <RunStepsProvider
         key={app.attemptCount}
@@ -165,6 +168,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
         <LiveViewer
           applicationId={app.id}
           demo={demo.on}
+          notReady={notReady ? <NotReadyCard id={app.id} reason={notReady} jobUrl={subject?.jobUrl} demo={demo.on} /> : undefined}
           header={{ company: app.company, role: app.role, ats: atsName(subject?.jobUrl) }}
           task={showTaskPanel || workdayCard ? (
             <>

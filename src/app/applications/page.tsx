@@ -16,6 +16,7 @@ import { listApplications } from "@/db/applications";
 import { estimateForApplications } from "@/db/closing-soon";
 import { getOvernightSettings } from "@/db/overnight";
 import { listReportCounts } from "@/db/run-reports";
+import { heldForReadiness } from "@/db/site-readiness";
 import { listPrepared } from "@/db/prepared";
 import { listProofs } from "@/db/form-proofs";
 import { loadForecasts } from "@/db/question-forecast";
@@ -58,6 +59,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const closing = await estimateForApplications(db, userId, waitingIds, new Date());
   const upcoming = await loadForecasts(db, userId, waitingIds, reportKeyring());
   const formLines = await xrayLines(userId, rows.filter((r) => r.status === "QUEUED").map((r) => r.id));
+  const notReady = await heldForReadiness(db, userId);
   const grouped = PIPELINE_GROUPS.map((group) => ({
     group,
     total: PIPELINE_STAGES.filter((st) => groupOf(st) === group).reduce((n, st) => n + counts[st], 0),
@@ -83,7 +85,9 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
         closing={closing.get(r.id)}
         fast={speed ? movesFastTag(speed) : null}
         upcoming={upcoming.has(r.id)}
-        formLine={formLines.has(r.id) ? <XrayLineView applicationId={r.id} line={formLines.get(r.id)!} /> : null}
+        notReady={notReady.get(r.id)}
+        demo={demo.on}
+        formLine={formLines.has(r.id) && !notReady.has(r.id) ? <XrayLineView applicationId={r.id} line={formLines.get(r.id)!} /> : null}
         overnight={overnight}
         outcome={r.status === "SUBMITTED" ? demo.mask(outcomeSummary(outcomes.get(r.id) ?? [])) : null}
       />

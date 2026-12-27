@@ -79,6 +79,8 @@ export interface StatusFacts {
   failureCode: string | null;
   needsYou?: number;
   tonight?: boolean;
+  /** Queued but held: the site rarely gets finished. */
+  notReady?: boolean;
   /** Queued again by itself because everything it asked for was answered. */
   autoReturn?: boolean;
   postingClosed?: boolean;
@@ -98,7 +100,7 @@ export function statusLine(f: StatusFacts): { text: string; tone: StatusTone } {
     case "running":
       return { text: f.autoReturn ? FINISHING : "Filling now", tone: "active" };
     case "queued":
-      return { text: f.autoReturn ? FINISHING : f.tonight ? "Queued for tonight" : "Queued", tone: "prepared" };
+      return { text: f.autoReturn ? FINISHING : f.notReady ? "Not ready yet" : f.tonight ? "Queued for tonight" : "Queued", tone: "prepared" };
     case "prepared": {
       const p = f.parked;
       const { ending, sentence } = endingOf({

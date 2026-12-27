@@ -37,3 +37,9 @@ describe("statusLine", () => {
     expect(statusLine({ ...base, status: "FAILED", failureCode: "SOME_NEW_CODE" }).text).toBe("Something went wrong");
   });
 });
+
+describe("a held queued job", () => {
+  it("says it is not ready", () => {
+    expect(statusLine({ status: "QUEUED", reason: null, failureCode: null, notReady: true }).text).toBe("Not ready yet");
+  });
+});

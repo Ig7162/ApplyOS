@@ -25,6 +25,8 @@ import { getDailyRunCap, getRunsUsedToday } from "@/db/run-quota";
 import { POOR_FIT_BELOW, scoreFit } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { buildSearchLinks } from "@/domain/job-search-links";
+import { siteVerdict } from "@/domain/site-readiness";
+import { listSiteOutcomes } from "@/db/site-readiness";
 import { freshnessOf, FRESH_WINDOW_MS, postedLabel, STALE_AFTER_MS } from "@/domain/freshness";
 import { MarkSeen } from "@/components/jobs/mark-seen";
 import { TopGapLink } from "@/components/skills/top-gap-link";
@@ -114,6 +116,11 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
   const posted = (m: (typeof matches)[number]) => freshnessOf(m, now).at.getTime();
   const closing = await estimateForMatches(db, userId, scored.map((x) => x.match.matchId), now);
   // "Fast loop" keeps only companies that move fast, those known from the user's own history first.
+  const readiness = await listSiteOutcomes(db, userId, now);
+  const notReady = (url: string) => {
+    const v = siteVerdict(url, readiness, now);
+    return v.verdict === "not_ready" ? v.reason : null;
+  };
   const byHistory = (m: (typeof matches)[number]) => Number(speedOf(m).basis === "your history");
   const items: MatchItem[] = [...(fresh ? scored : visible)]
     .filter((x) => !fastOnly || speedOf(x.match).speed === "fast")
@@ -141,6 +148,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       firstHour: m.firstHourQueuedAt !== null,
       closingSoon: closing.get(m.matchId)?.label === "Closing soon" ? (closing.get(m.matchId)?.reason ?? null) : null,
       queued: m.status === "QUEUED",
+      notReady: m.status === "QUEUED" ? null : notReady(m.url),
       movesFast: movesFastTag(speedOf(m)),
       tonight: m.status === "QUEUED" && isHeld(m.url),
       saved: m.status === "SAVED",

@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/db";
+import { loadDemo } from "@/db/demo-mode";
+import { markRunAnyway } from "@/db/site-readiness";
 import { releaseXray } from "@/db/xray";
 import { heldGroups, liftHold } from "@/db/xray-batch";
 import { applications } from "@/db/schema";
@@ -20,11 +22,13 @@ function refresh(): void {
   for (const path of ["/review", "/review/questions", "/applications"]) revalidatePath(path);
 }
 
-/** Stop waiting for answers and run this one now. */
+/** Run this one now: stop waiting for answers, and lift a "not ready" hold. */
 export async function runAnywayAction(formData: FormData): Promise<void> {
   const { userId } = await verifySession();
   const id = z.string().uuid().safeParse(formData.get("id"));
-  if (!id.success || !(await releaseXray(db, userId, id.data))) return;
+  if (!id.success || (await loadDemo(db, userId)).on) return;
+  const lifted = await markRunAnyway(db, userId, id.data);
+  if (!(await releaseXray(db, userId, id.data)) && !lifted) return;
   const rows = await db
     .select({ applicationId: applications.id, attemptCount: applications.attemptCount })
     .from(applications)

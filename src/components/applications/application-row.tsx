@@ -16,6 +16,7 @@ import { formatReportCounts, type ReportCounts } from "@/domain/fill-report";
 import { detectAts } from "@/domain/job-url";
 import { pipelineStage } from "@/domain/pipeline";
 import { statusLine, stopAction, type StatusTone } from "@/domain/stop-reason";
+import { ApplyYourself, RunAnyway } from "./not-ready";
 import { OutcomeMenu } from "./outcome-menu";
 
 const TONE: Readonly<Record<StatusTone, string>> = {
@@ -49,6 +50,10 @@ export interface ApplicationRowProps {
   warning?: string | undefined;
   /** A queued application's "Form read" line. */
   formLine?: ReactNode;
+  /** Why a queued job is being held as not ready. */
+  notReady?: string | undefined;
+  /** Demo mode: no "Run anyway". */
+  demo?: boolean;
 }
 
 function IdForm({ id, action, children, className, confirm }: { id: string; action: (f: FormData) => Promise<void>; children: ReactNode; className: string; confirm?: string }) {
@@ -61,7 +66,7 @@ function IdForm({ id, action, children, className, confirm }: { id: string; acti
 }
 
 /** One application: who, where it stands, at most two tags, one action, and the rest behind a menu. */
-export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proven }: ApplicationRowProps) {
+export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proven, notReady, demo }: ApplicationRowProps) {
   const at = pipelineStage(r);
   const live = `/applications/${r.id}/live` as const;
   const status = statusLine({
@@ -71,6 +76,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
     needsYou: report?.needsYou,
     parked: parked ? { reason: parked.reason, filled: report ? report.filled + report.ai : undefined, needs: parked.needs.length, notes: parked.notes } : undefined,
     tonight: r.overnightHold,
+    notReady: notReady !== undefined,
     autoReturn: r.autoReturn,
     proven: proven ?? parked?.proof?.proven,
     submittedOn: submission?.submittedAt?.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
@@ -93,6 +99,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
       <p className={`col-span-2 flex items-center gap-2 text-[0.8125rem] lg:col-span-1 ${TONE[status.tone]}`}>
         {status.tone === "active" ? <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-success-solid" /> : null}
         {status.text}
+        {notReady ? <span className="text-muted">· {notReady}</span> : null}
       </p>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-mono">
         <TagRow
@@ -111,7 +118,8 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
           <Link href={live} className={visible}>{stopAction(r.humanActionReason)}{context}</Link>
         ) : null}
         {r.status === "RUNNING" ? <Link href={live} className={visible}>Watch{context}</Link> : null}
-        {at === "queued" ? <Link href={live} className={buttonClass("ghost")}>Details{context}</Link> : null}
+        {notReady ? <ApplyYourself href={r.jobUrl} context={`${r.role} at ${r.company}`} /> : null}
+        {at === "queued" && !notReady ? <Link href={live} className={buttonClass("ghost")}>Details{context}</Link> : null}
         {at === "prepared" ? <OpenPreparedForm id={r.id} variant="secondary" /> : null}
         {at === "failed" && !submission ? <IdForm id={r.id} action={retryApplicationAction} className={visible}>Retry</IdForm> : null}
         {r.status === "SUBMITTED" ? (
@@ -129,6 +137,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
           {overnight && ((at === "queued" && !r.overnightHold) || (at === "failed" && !submission)) ? (
             <IdForm id={r.id} action={queueForTonightAction} className={menuItemClass}>Queue for tonight</IdForm>
           ) : null}
+          {notReady && !demo ? <RunAnyway id={r.id} className={menuItemClass} /> : null}
           {r.status === "QUEUED" ? <IdForm id={r.id} action={cancelApplicationAction} className={danger}>Cancel</IdForm> : null}
           {at === "prepared" ? <IdForm id={r.id} action={discardPreparedAction} className={danger} confirm="Discard this prepared application? The filled form is thrown away and this cannot be undone.">Discard</IdForm> : null}
         </RowMenu>
