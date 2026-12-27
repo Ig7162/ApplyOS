@@ -220,6 +220,7 @@ export const setupFactsSchema = z.object({
   debarred: flag,
   /** Other paid work kept after starting. */
   otherPaidWork: flag,
+  livedInUsThreeOfFive: flag,
   /** May employers text about an application? */
   textsOk: flag,
   /** Household or immediate family at a trading firm, hedge fund or brokerage. */

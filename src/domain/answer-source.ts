@@ -2,6 +2,7 @@
  * The answer receipt: one short line saying where an answer on a form came from. Pure. The line is built from our own
  * words; the few values in it (`closest`, `site`) were sanitized by reportEntry. Never log lines: they can hold values.
  */
+import { helpQuestion, isTitleLabel } from "./field-help";
 import { ACK_DESCRIPTIONS, ackCategories } from "./acknowledgments";
 import { ASK_NOTE, BLANK_NOTE, type CorrectionReason } from "./corrections";
 import type { AnswerFrom, FillReportEntry } from "./fill-report";
@@ -44,7 +45,7 @@ const SAVED_RULES: ReadonlySet<string> = new Set([
 
 const ENTRY_RE = /\((work experience|education|experience) \d+\)\s*\*?\s*$/i;
 
-type Traced = Pick<FillReportEntry, "label" | "kind" | "required" | "outcome" | "source" | "from" | "wording">;
+type Traced = Pick<FillReportEntry, "label" | "kind" | "required" | "outcome" | "source" | "from" | "wording" | "help">;
 
 const fieldOf = (label: string, e: Traced) => ({ label, kind: e.kind, required: e.required });
 
@@ -57,6 +58,12 @@ export function traceRule(e: Traced): Pick<AnswerFrom, "rule" | "ask" | "readAs"
   if (ENTRY_RE.test(e.label)) return {};
   let label = e.from?.readAs ?? e.wording ?? e.label;
   let readAs = e.from?.readAs;
+  // A heading whose question stands in its description was read as that question.
+  const described = !readAs && e.help && isTitleLabel(label) ? helpQuestion(e.help) : null;
+  if (described && (ruleNameFor(fieldOf(described, e)) || catalogIdFor(fieldOf(described, e)))) {
+    label = described;
+    readAs = described;
+  }
   let rule = ruleNameFor(fieldOf(label, e));
   let id = catalogIdFor(fieldOf(label, e));
   if (!rule && !id) {

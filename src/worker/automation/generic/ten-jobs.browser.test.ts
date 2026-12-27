@@ -3,7 +3,9 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resumeDataSchema, setupFactsSchema } from "@/db/types";
 import { buildCandidateAnswers, type CandidateAnswers } from "@/domain/candidate-answers";
-import { createGenericFiller } from "../generic-filler";
+import { createGenericFiller, scan } from "../generic-filler";
+import { readFormFields } from "../greenhouse-filler";
+import type { EeoAnswers } from "@/domain/eeo-mapping";
 import type { FillerContext, PageLike, StepResult } from "../types";
 
 /** A live test of ten new jobs: imitations built from the facts of the pages that went wrong. Real Chrome, no network. */
@@ -58,6 +60,14 @@ const paylocity = (closes: boolean) => doc(`<style>.modal{position:fixed;inset:0
 <script>document.getElementById('btn-forceResume').onchange = () => { sessionStorage.gate = Number(sessionStorage.gate || 0) + 1;
   ${closes ? "setTimeout(() => { document.getElementById('gate').style.display = 'none'; document.getElementById('fn').value = 'ZELDA Q'; document.getElementById('ln').value = 'Parsed'; }, 100);" : ""} };</script>`);
 
+// JazzHR: the disability radios have no question of their own, and the form's signature boxes are plain "Name" and "Date".
+const option = (i: number, text: string) => `<label><input type="radio" name="resumator-eeoc_disability-value" value="${i}" onchange="sessionStorage.disability = this.parentElement.textContent.trim()"> ${text}</label>`;
+const JAZZ = doc(`<form><label for="fn">First Name*</label><input id="fn" required><label for="em">Email*</label><input id="em" type="email" required>
+<div>${option(1, "YES, I HAVE A DISABILITY (or previously had a disability)")}${option(2, "NO, I DO NOT HAVE A DISABILITY")}${option(3, "I DO NOT WANT TO ANSWER")}</div>
+<label for="sig">Name</label><input type="text" id="sig" name="resumator-eeoc_disability_signature-value" oninput="sessionStorage.signed = this.value">
+<label for="dt">Date</label><input type="text" id="dt" name="resumator-eeoc_disability_date-value" oninput="sessionStorage.dated = this.value">
+<button type="submit">Submit application</button></form>`);
+
 describe.skipIf(!executablePath)("ten live jobs", () => {
   let browser: Browser;
   beforeAll(async () => {
@@ -67,7 +77,7 @@ describe.skipIf(!executablePath)("ten live jobs", () => {
     await browser?.close();
   });
 
-  async function run(url: string, pages: (path: string) => string, more = 0, profile: CandidateAnswers = answers) {
+  async function run(url: string, pages: (path: string) => string, more = 0, profile: CandidateAnswers = answers, eeo?: EeoAnswers) {
     const page: Page = await browser.newPage();
     await page.route("**/*", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: pages(new URL(route.request().url()).pathname) }));
     const events: Array<Record<string, unknown>> = [];
@@ -78,6 +88,7 @@ describe.skipIf(!executablePath)("ten live jobs", () => {
       profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers: profile, resume: file },
       report: () => {},
       log: (event, data) => void events.push({ event, ...data }),
+      ...(eeo ? { eeo } : {}),
     };
     const handoffs: Array<Extract<StepResult, { kind: "NEEDS_HUMAN" }>> = [];
     for await (const result of createGenericFiller(fast).run(ctx)) {
@@ -132,9 +143,72 @@ describe.skipIf(!executablePath)("ten live jobs", () => {
     await page.close();
   });
 
+  it("signs a disability block only beside a consented answer, never by the name rule", { timeout: 90_000 }, async () => {
+    const eeo: EeoAnswers = { gender: "DECLINE", hispanicLatino: "DECLINE", raceEthnicity: "DECLINE", veteranStatus: "DECLINE", disabilityStatus: "No, I do not have a disability" };
+    const signer = { ...answers, autoESign: true, eSignatureName: "Zelda Quimby" };
+    for (const { profile, given } of [{ profile: answers, given: undefined }, { profile: signer, given: eeo }]) {
+      const { page, stored, log } = await run("https://ats.example.test/apply", () => JAZZ, 0, profile, given);
+      expect(stored.signed, log).toBe(given ? "Zelda Quimby" : undefined);
+      expect(Boolean(stored.dated), log).toBe(Boolean(given));
+      expect(stored.disability, log).toBe(given ? "NO, I DO NOT HAVE A DISABILITY" : undefined);
+      await page.close();
+    }
+  });
+
   it("is never ready without the candidate on the form", { timeout: 90_000 }, async () => {
     const { page, handoffs, log } = await run("https://ats.example.test/apply", () => NOBODY, 1);
     expect(handoffs.map((h) => h.reason), log).not.toContain("FINAL_REVIEW");
+    await page.close();
+  });
+});
+
+// Greenhouse: the question is a heading; what it asks stands in the description under the label.
+const described = (id: string, label: string, help: string) => `<div class="field-wrapper"><label id="${id}-label" for="${id}">${label}</label>
+<div id="${id}-description" class="question-description"><p>${help}</p></div><input id="${id}" type="text" aria-describedby="${id}-description ${id}-error" aria-required="true">
+<p id="${id}-error" role="alert">This field is required.</p></div>`;
+const GREENHOUSE = doc(`<form id="application-form">${described("q1", "Affirmation*", "I understand that GRVTY is an at-will employer. By signing above, I certify that all the information is true.")}
+${described("q2", "Employment Eligibility Information*", "Are you authorized to work in the United States for any employer?")}
+<label for="first_name">First Name*</label><input id="first_name" type="text" required><button type="submit">Submit</button></form>`);
+
+describe.skipIf(!executablePath)("help text on a Greenhouse form", () => {
+  let browser: Browser;
+  beforeAll(async () => {
+    browser = await chromium.launch({ executablePath, args: ["--no-sandbox", "--no-proxy-server", "--disable-background-networking"] });
+  }, 60_000);
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  it("is read with each question", async () => {
+    const page = await browser.newPage();
+    await page.route("**/*", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: GREENHOUSE }));
+    await page.goto("https://job-boards.greenhouse.io/grvty/jobs/1");
+    const fields = await readFormFields(page, true);
+    const by = (label: string) => fields.find((f) => f.label === label);
+    expect(by("Affirmation*")?.help).toMatch(/^I understand that GRVTY is an at-will employer/);
+    expect(by("Affirmation*")?.help).not.toContain("required.");
+    expect(by("Employment Eligibility Information*")?.help).toBe("Are you authorized to work in the United States for any employer?");
+    expect(by("First Name*")?.help).toBeUndefined();
+    await page.close();
+  });
+});
+
+describe.skipIf(!executablePath)("a JazzHR disability block", () => {
+  let browser: Browser;
+  beforeAll(async () => {
+    browser = await chromium.launch({ executablePath, args: ["--no-sandbox", "--no-proxy-server", "--disable-background-networking"] });
+  }, 60_000);
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  it("is named by its options and its boxes are the disability form's", async () => {
+    const page = await browser.newPage();
+    await page.route("**/*", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: JAZZ }));
+    await page.goto("https://jobs.applytojob.com/apply/1");
+    const fields = (await scan(page, true)).fields;
+    expect(fields.find((f) => f.kind === "radio")).toMatchObject({ label: "Disability status (voluntary self-identification)", eeoSection: true });
+    expect(fields.filter((f) => f.signs).map((f) => [f.label, f.signs, f.eeoSection])).toEqual([["Name", "name", true], ["Date", "date", true]]);
     await page.close();
   });
 });

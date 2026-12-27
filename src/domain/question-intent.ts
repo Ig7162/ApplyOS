@@ -39,6 +39,8 @@ export interface IntentField {
   eeoSection?: boolean | undefined;
   /** A work or education entry panel (Workday "My Experience"): never classified. */
   entry?: boolean | undefined;
+  /** The description under the question. */
+  help?: string | undefined;
 }
 
 const KINDS: ReadonlySet<string> = new Set(["text", "url", "select", "radio", "yesno", "combobox", "checkboxes", "date"]);
@@ -60,7 +62,7 @@ export function isClassifiable(f: IntentField): boolean {
   if (options.some((o) => SELF_ID_OPTION_RE.test(normalizeLabel(o)) || hasPersonalData(o))) return false;
   if (/\brank\w*\b/.test(n) || isRankedPreferenceLabel(f.label) || isOfficeChoiceLabel(f.label) || classifyRanked(n) !== null) return false;
   if (isComplianceTopic(n) || ackCategories({ label: f.label, options: f.options }).length > 0) return false;
-  const reason = aiBlockReason({ label: f.label, kind: "select", ...(f.options ? { options: f.options } : {}) }, ALL_FACTS);
+  const reason = aiBlockReason({ label: f.label, kind: "select", ...(f.options ? { options: f.options } : {}), ...(f.help ? { help: f.help } : {}) }, ALL_FACTS);
   if (reason === "ATTESTATION" || reason === "CLEARANCE" || reason === "COMPENSATION" || reason === "HISTORY") return false;
   return !rulesRecognize(f);
 }

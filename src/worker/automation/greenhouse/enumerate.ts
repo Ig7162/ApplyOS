@@ -29,6 +29,8 @@ export const rawFieldSchema = z.object({
   maxLength: z.number().int().positive().optional(),
   placeholder: z.string().max(100).optional(),
   held: heldSchema.optional(),
+  /** Added after the enumeration (field-help.ts). */
+  help: z.string().max(2000).optional(),
 }).transform(settleFilled);
 export type RawField = z.infer<typeof rawFieldSchema>;
 export const rawFieldsSchema = z.array(rawFieldSchema).max(300);

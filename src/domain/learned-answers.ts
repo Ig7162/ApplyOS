@@ -3,6 +3,7 @@
  * personal data: never log them, never send them to the AI. Sensitive questions are refused here both when capturing and
  * when reusing, so a row that should not exist is never used.
  */
+import { isAgreementLabel } from "./field-help";
 import { isFollowUpLabel } from "./follow-up";
 import { z } from "zod";
 import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
@@ -62,6 +63,8 @@ const TEXT_LIKE: ReadonlySet<LearnedKind> = new Set(["text", "textarea", "url"])
 
 /** May this question's answer be stored and reused at all? */
 export function isLearnableQuestion(q: LearnedQuestion): boolean {
+  // "Affirmation" says something else on every form.
+  if (isAgreementLabel(q.label)) return false;
   const kind = learnedKindSchema.safeParse(q.kind);
   if (!kind.success) return false; // email, tel, date, file, password, lone checkbox, unknown
   const n = normalizeLabel(q.label);

@@ -18,6 +18,7 @@ export interface DeckCardView {
   options: string[];
   mixed: boolean;
   wordings: string[];
+  help?: string | undefined;
   note?: string | undefined;
   why?: string | undefined;
   link?: { href: string; label: string } | undefined;
@@ -67,7 +68,7 @@ export async function loadDeckView(db: Db, userId: string, keyring: EeoKeyring |
       type: c.type, input: c.input, mixed: c.mixed, reach: cardReach(c),
       ...demo.mask({
         title: c.title, options: c.options, wordings: c.wordings, companies: cardCompanies(c.companies),
-        note: c.note, why: c.why, link: c.link,
+        note: c.note, why: c.why, link: c.link, help: c.help,
       }),
       ...(c.type === "consent" ? { role: demo.mask(first.role) } : {}),
       ...(c.type === "form" ? { formHref: jobHref(first.applicationId, first.mode) } : {}),

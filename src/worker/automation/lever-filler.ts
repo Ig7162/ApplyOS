@@ -1,3 +1,4 @@
+import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, maySignDisability } from "@/domain/disability-signature";
 import { chooseSelectOption } from "@/domain/select-choice";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
@@ -86,7 +87,7 @@ export async function readLeverFields(page: PageLike, tag: boolean): Promise<Lev
     await page.evaluate(installNameShim, undefined);
     const parsed = leverFieldsSchema.safeParse(await page.evaluate(enumerateLeverFields, { tag }));
     if (!parsed.success) throw new Error("Lever form enumeration returned an unexpected shape");
-    return parsed.data;
+    return withFieldHelp(page, parsed.data);
   });
 }
 
@@ -140,7 +141,7 @@ function planEeoField(f: LeverField, eeo: EeoAnswers | null): Plan {
 /** The plan for an agreement or signature field; null when it is neither. */
 function planAcknowledgment(f: LeverField, answers: FillerContext["profile"]["answers"], besideSignature: boolean): Plan | null {
   if (f.kind === "file" || f.kind === "unknown") return null;
-  const result = mapAcknowledgment({ label: f.label, kind: f.kind, required: f.required, besideSignature, ...(f.options ? { options: f.options } : {}) }, answers);
+  const result = mapAcknowledgment({ label: f.label, kind: f.kind, required: f.required, besideSignature, help: f.help, ...(f.options ? { options: f.options } : {}) }, answers);
   if (!result) return null;
   const leave: Plan = f.required ? { kind: "HUMAN" } : { kind: "SKIP" };
   if (result.kind !== "VALUE") return leave;
@@ -196,7 +197,7 @@ export function planLeverField(f: LeverField, profile: FillerContext["profile"],
   }
   const kind: FieldKind = f.kind;
   const result = mapField(
-    { key: f.selector, label: FIXED_LABELS[f.name] ?? f.label, kind, required: f.required, ...(f.options ? { options: f.options } : {}) },
+    { key: f.selector, label: FIXED_LABELS[f.name] ?? f.label, kind, required: f.required, help: f.help, ...(f.options ? { options: f.options } : {}) },
     answers,
     eeo,
   );
@@ -440,7 +441,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         profile.answers,
         fields
           .filter((f) => !f.filled && !isEeoName(f.name) && f.name !== "location" && !FIXED_LABELS[f.name] && !corrected?.(f))
-          .map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options })),
+          .map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options, help: f.help })),
         { signal, log },
       );
       const viaIntent = new Set<string>();
@@ -649,6 +650,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
                 multi: kind === "checkboxes",
                 ...(f.options ? { options: f.options } : {}),
                 ...(f.maxLength ? { maxLength: f.maxLength } : {}),
+                ...(f.help ? { help: f.help } : {}),
               },
               apply: async (answer) => {
                 const first = answer[0] ?? "";
@@ -779,7 +781,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         if (report && o.outcome !== "AI_ANSWERED" && !o.outcome.startsWith("COVER_")) {
           const [outcome, source, value] = reviewOf(f, o.outcome);
           report(reportEntry({ ...(signed.has(f.selector) ? { signed: true } : {}), 
-            label: FIXED_LABELS[f.name] ?? f.label, kind: f.kind, required: f.required, outcome, source: isEeoName(f.name) ? "eeo" : source, value,
+            label: FIXED_LABELS[f.name] ?? f.label, help: f.help, kind: f.kind, required: f.required, outcome, source: isEeoName(f.name) ? "eeo" : source, value,
             intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
             matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
             flag: o.outcome === "FILLED" && done && (done.kind === "SELECT" || done.kind === "CHECK") ? done.flag : undefined,

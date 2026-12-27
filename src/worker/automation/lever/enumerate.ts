@@ -21,6 +21,8 @@ export const leverFieldSchema = z.object({
   optionSelectors: z.array(z.string().min(1).max(300)).max(500).optional(),
   maxLength: z.number().int().positive().optional(),
   held: heldSchema.optional(),
+  /** Added after the enumeration (field-help.ts). */
+  help: z.string().max(2000).optional(),
 }).transform(settleFilled);
 export type LeverField = z.infer<typeof leverFieldSchema>;
 export const leverFieldsSchema = z.array(leverFieldSchema).max(300);

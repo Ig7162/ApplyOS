@@ -4,6 +4,7 @@
  * facts); when one answer may travel is handoff-groups.ts. Nothing here reaches a model, and no EEO question is ever in
  * the deck.
  */
+import { isTitleLabel } from "./field-help";
 import { blockedHere, consentTick, type AskLink } from "./ask-flow";
 import { companyKey } from "./company-match";
 import { ASK_NOTE, findCorrection, type Correction } from "./corrections";
@@ -93,6 +94,8 @@ export interface DeckCard {
   /** The forms' choices differ and share none: each takes the answer only if it has a matching one. */
   mixed: boolean;
   wordings: string[];
+  /** The first form's description under the question. */
+  help?: string | undefined;
   fact?: DeckFact | undefined;
   note?: string | undefined;
   why?: string | undefined;
@@ -223,7 +226,7 @@ export function reportItems(
     const blocked = type === "form" ? blockedHere(e) : null;
     out.items.push({
       label: e.label, text: e.wording ?? e.label, kind: e.kind, type, fix, fact, entry: e,
-      perJob: consent || refused || corrected || type === "form" || dependsOnForm(normalizeLabel(e.label), e.kind) || hasPersonalData(e.label),
+      perJob: consent || refused || corrected || type === "form" || dependsOnForm(normalizeLabel(e.label), e.kind) || hasPersonalData(e.label) || (e.help !== undefined && isTitleLabel(e.label)),
       ...(refused ? { again: true, note: e.note ?? REJECTED_NOTE } : corrected ? { note: ASK_NOTE } : e.note ? { note: e.note } : {}),
       ...(blocked ? { why: blocked.why, ...(blocked.link ? { link: blocked.link } : {}) } : {}),
     });
@@ -251,7 +254,10 @@ export function xrayItems(
     const entry = reportEntry({
       label: q.label, kind: q.kind, required: true, outcome: "NEEDS_YOU", source: "none",
       ...(q.options.length > 0 ? { options: q.options } : {}),
+      ...(q.help ? { help: q.help } : {}),
     });
+    // A heading whose question is in the description is this form's own question.
+    const own = q.help !== undefined && isTitleLabel(q.label);
     const base = { label: q.label, text: q.label, kind: q.kind, entry };
     const fact = sources ? (factFor(entry, [entry], sources) ?? undefined) : undefined;
     if (status.status === "ask") {
@@ -259,7 +265,7 @@ export function xrayItems(
       out.push({
         ...base, type: "answer", fix: xrayFix(q), fact,
         ofCompany: status.scope === "company",
-        perJob: dependsOnForm(labelKey, q.kind) && status.scope !== "company",
+        perJob: own || (dependsOnForm(labelKey, q.kind) && status.scope !== "company"),
       });
     } else if (fact) {
       out.push({ ...base, type: "answer", fix: null, fact, perJob: false });
@@ -344,7 +350,7 @@ export function buildDeck(apps: readonly DeckApp[]): Deck {
     const ids = [...new Set(members.map((m) => m.applicationId))];
     const card: DeckCard = {
       key, type, title: fact?.title ?? first.text, ...input, wordings, fact, members,
-      note: first.note, why: first.why, link: first.link, finishes: 0, jobs: ids.length, companies: [],
+      note: first.note, why: first.why, link: first.link, help: first.entry?.help, finishes: 0, jobs: ids.length, companies: [],
     };
     const finishing = ids.filter((id) => {
       const app = byId.get(id)!;

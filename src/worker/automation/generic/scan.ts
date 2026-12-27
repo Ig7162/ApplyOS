@@ -34,6 +34,8 @@ const fieldSchema = z.object({
   multi: z.boolean().optional(),
   maxLength: z.number().int().positive().optional(),
   eeoSection: z.boolean().optional(),
+  /** The signature or date box of the disability form, by its name. */
+  signs: z.enum(["name", "date"]).optional(),
   /** File inputs: what the text around the input says it is for. */
   zone: z.enum(["resume", "cover"]).optional(),
   /** File inputs: the accept attribute, and name + id. */
@@ -44,6 +46,8 @@ const fieldSchema = z.object({
   widget: z.enum(["dropdown", "prompt", "date", "datepicker", "range", "rating", "choice", "menu", "autocomplete"]).optional(),
   /** The box's placeholder, and the validation message beside it. Page text: never log. */
   placeholder: z.string().max(200).optional(),
+  /** Added after the scan (field-help.ts). */
+  help: z.string().max(2000).optional(),
   error: z.string().max(200).optional(),
   /** Text the control shows as its current or empty value: refine.ts takes it out of the label. */
   current: z.array(z.string().max(200)).max(6).optional(),
@@ -580,6 +584,12 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const value = shownValue ?? (typeof box.value === "string" ? box.value : el.textContent || "");
     return { value: value.slice(0, 400), placeholders, ...(typeof box.defaultValue === "string" ? { untouched: box.value === box.defaultValue } : {}) };
   };
+  // The disability form's signature and date boxes, named so by the site (JazzHR).
+  const signs = (el: Element, kind: string): { signs?: "name" | "date" } => {
+    if (kind !== "text" && kind !== "date") return {};
+    const m = /disabilit\w*[_-](signature|date)/i.exec(`${attr(el, "name")} ${el.id}`);
+    return m ? { signs: /date/i.test(`${attr(el, "name")} ${el.id}`) ? "date" : "name" } : {};
+  };
   const push = (el: Element, field: Record<string, unknown>) => {
     const aid = aidOf(el);
     const entry = wd ? entryOf(el) : null;
@@ -598,7 +608,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const starOnly = field.required === true && !el.hasAttribute("required") && attr(el, "aria-required") !== "true";
     // A matching tool's upload that is too many wrappers away from its own words for `matchTool` to see them.
     if (kind === "file" && noContactBoxes && MATCH_TOOL.test(label)) return;
-    fields.push({ ...field, ...(starOnly ? { starOnly: true } : {}), ...(panel ? { panel } : {}), ...((kind === "select" || kind === "combobox" || kind === "unknown") && current.length > 0 ? { current } : {}), ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}) });
+    fields.push({ ...field, ...(starOnly ? { starOnly: true } : {}), ...(panel ? { panel } : {}), ...((kind === "select" || kind === "combobox" || kind === "unknown") && current.length > 0 ? { current } : {}), ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}), ...signs(el, kind) });
   };
 
   // ---- things on a page that are never the application: chat assistants, job alerts, searches ----

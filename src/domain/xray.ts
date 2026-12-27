@@ -4,6 +4,7 @@
  * rules a run uses (form-field-mapping, learned answers, permissions, cover letter rule, AI blocklist). A run never
  * trusts this: it reads and maps the live form again.
  */
+import { HELP_MAX } from "./field-help";
 import { applyCorrection, ASK_NOTE, BLANK_NOTE, type Correction } from "./corrections";
 import { isFollowUpLabel } from "./follow-up";
 import { z } from "zod";
@@ -52,6 +53,8 @@ export const xrayQuestionSchema = z.object({
   options: z.array(z.string().max(REPORT_OPTION_MAX)).max(REPORT_MAX_OPTIONS),
   required: z.boolean(),
   multi: z.boolean().optional(),
+  /** The description under the question (page text). */
+  help: z.string().max(HELP_MAX).optional(),
   /** In the form's voluntary self-identification part. */
   eeo: z.boolean().optional(),
   /** 1 = the first page; null = a later page or unknown. */
@@ -110,6 +113,7 @@ export function cleanQuestion(q: {
   options?: readonly string[] | undefined;
   multi?: boolean | undefined;
   eeo?: boolean | undefined;
+  help?: string | undefined;
   page: number | null;
   seen: "now" | "before";
 }): XrayQuestion | null {
@@ -124,6 +128,7 @@ export function cleanQuestion(q: {
     options: whole ? [...options] : [],
     ...(q.multi ? { multi: true } : {}),
     ...(q.eeo ? { eeo: true } : {}),
+    ...(q.help?.trim() ? { help: scrubLabel(q.help.replace(/\s+/g, " ").trim()).slice(0, HELP_MAX) } : {}),
   };
 }
 
@@ -184,6 +189,7 @@ function descriptor(q: XrayQuestion, kind: FieldKind): FieldDescriptor {
     ...(q.options.length > 0 ? { options: q.options } : {}),
     ...(q.multi ? { multi: true } : {}),
     ...(q.eeo ? { eeoSection: true } : {}),
+    ...(q.help ? { help: q.help } : {}),
   };
 }
 
@@ -249,7 +255,7 @@ export function questionStatus(q: XrayQuestion, c: AnswerContext): QuestionStatu
   if (signature) return { status: "yours", reason: "Signatures are yours", fix: PERMISSIONS };
   if (c.aiOn && AI_KINDS.has(q.kind)) {
     const kind = q.kind as AiQuestionKind;
-    if (aiBlockReason({ label: q.label, kind, ...(q.options.length > 0 ? { options: q.options } : {}) }, knownFacts(c.answers)) === null) return { status: "draft" };
+    if (aiBlockReason({ label: q.label, kind, ...(q.options.length > 0 ? { options: q.options } : {}), ...(q.help ? { help: q.help } : {}) }, knownFacts(c.answers)) === null) return { status: "draft" };
   }
 
   const company = namesCompany(q.label, c.company);

@@ -109,12 +109,12 @@ async function adapterForm(s: Session, jobUrl: string, boardHint: EmbedBoard | u
   let read: () => Promise<Raw[]>;
   if (isAshbyUrl(jobUrl)) {
     url = ashbyApplicationUrl(jobUrl);
-    read = async () => (await readAshbyFields(s.page, false)).filter((f) => !f.filled).map((f) => ({ ...now, label: f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), eeo: f.eeoSection }));
+    read = async () => (await readAshbyFields(s.page, false)).filter((f) => !f.filled).map((f) => ({ ...now, label: f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.help ? { help: f.help } : {}), eeo: f.eeoSection }));
   } else if (isLeverUrl(jobUrl)) {
     url = leverApplyUrl(jobUrl);
-    read = async () => (await readLeverFields(s.page, false)).filter((f) => !f.filled).map((f) => ({ ...now, label: (isEeoName(f.name) ? FIXED_LABELS[f.name] : undefined) ?? f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), eeo: isEeoName(f.name) }));
+    read = async () => (await readLeverFields(s.page, false)).filter((f) => !f.filled).map((f) => ({ ...now, label: (isEeoName(f.name) ? FIXED_LABELS[f.name] : undefined) ?? f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.help ? { help: f.help } : {}), eeo: isEeoName(f.name) }));
   } else if (isGreenhouseHost(jobUrl) || ghJobId(jobUrl) !== null) {
-    read = async () => (await readFormFields(s.page, false)).filter((f) => !f.filled).map((f) => ({ ...now, label: f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.multi ? { multi: true } : {}), eeo: f.eeoSection }));
+    read = async () => (await readFormFields(s.page, false)).filter((f) => !f.filled).map((f) => ({ ...now, label: f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.multi ? { multi: true } : {}), ...(f.help ? { help: f.help } : {}), eeo: f.eeoSection }));
   } else {
     return null;
   }
@@ -155,7 +155,7 @@ function genericQuestion(f: GenericField): Raw | null {
   if (f.filled || f.entry) return null;
   if (f.kind === "file" && /\b(photo|image|picture|avatar|headshot)\b/i.test(`${f.label} ${f.hint ?? ""}`)) return null;
   const label = f.zone === "cover" && !/cover/i.test(f.label) ? "Cover letter" : f.zone === "resume" && !/resume|cv/i.test(f.label) ? "Resume" : f.label;
-  return { ...now, label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.multi ? { multi: true } : {}), eeo: f.eeoSection === true };
+  return { ...now, label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.multi ? { multi: true } : {}), ...(f.help ? { help: f.help } : {}), eeo: f.eeoSection === true };
 }
 
 /** Presses a way into the form, following a tab it opens. A code = stop there. */

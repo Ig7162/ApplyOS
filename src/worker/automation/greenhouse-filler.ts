@@ -1,3 +1,4 @@
+import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
 import { findDisabilityBoxes } from "./disability-form";
@@ -7,7 +8,7 @@ import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowled
 import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, matchLanguageOptions, ruleChoice, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
 import { chooseSelectOption } from "@/domain/select-choice";
 import type { EeoPick } from "@/domain/eeo-mapping";
-import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
+import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource, REPORT_MAX_OPTIONS, REPORT_OPTION_MAX } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedHit } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseSavedOption, searchTextFor } from "@/domain/saved-choice";
@@ -111,7 +112,7 @@ export async function readFormFields(page: PageLike, tag: boolean): Promise<RawF
     const raw = await page.evaluate(enumerateFormFields, { tag });
     const parsed = rawFieldsSchema.safeParse(raw);
     if (!parsed.success) throw new Error("Greenhouse form enumeration returned an unexpected shape");
-    return parsed.data;
+    return withFieldHelp(page, parsed.data);
   });
 }
 
@@ -155,6 +156,7 @@ function toDescriptor(f: RawField & { kind: FieldDescriptor["kind"] }): FieldDes
     ...(f.multi ? { multi: true } : {}),
     ...(f.eeoSection ? { eeoSection: true } : {}),
     ...(f.placeholder ? { placeholder: f.placeholder } : {}),
+    ...(f.help ? { help: f.help } : {}),
   };
 }
 
@@ -538,7 +540,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       const via = await intentLabels(
         ai,
         profile.answers,
-        fields.filter((f) => !f.filled && !f.eeoSection && !corrected?.(f)).map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options })),
+        fields.filter((f) => !f.filled && !f.eeoSection && !corrected?.(f)).map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options, help: f.help })),
         { signal, log },
       );
       const viaIntent = new Set<string>();
@@ -823,6 +825,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
               ...(f.options ? { options: f.options } : {}),
               ...(f.maxLength ? { maxLength: f.maxLength } : {}),
               ...(f.eeoSection ? { eeoSection: true } : {}),
+              ...(f.help ? { help: f.help } : {}),
             },
             apply: async (answer) => {
               for (const value of answer) {
@@ -932,9 +935,16 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
 
       // ---- per-field diagnostics: one event per enumerated field, then a summary ----
       const counts: Record<string, number> = {};
+      let listed = 0;
+      const listable = (f: RawField, outcome: string) =>
+        report !== undefined && f.kind === "combobox" && f.required && !f.eeoSection && !isEeoLabel(f.label) &&
+        (outcome === "NEEDS_HUMAN_MAPPER" || outcome === "DEGRADED:NO_OPTION") && ++listed <= 8;
       for (const f of fields) {
         const o = outcomes.get(f.selector) ?? { outcome: "SKIPPED" };
         counts[o.outcome] = (counts[o.outcome] ?? 0) + 1;
+        // A list left to the user is offered to them as its own choices: read now, while the form is open.
+        const offered = listable(f, o.outcome) ? await actor.listComboboxOptions(f.selector).catch(() => null) : null;
+        signal.throwIfAborted();
         const filledResult = filledNow.get(f.selector)?.result;
         if (o.outcome === "FILLED" && filledResult?.kind === "VALUE") for (const category of filledResult.ack ?? []) log("greenhouse.auto_ack", { category });
         log("greenhouse.field", {
@@ -952,7 +962,8 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           const [outcome, source, value] = reviewOf(f, o.outcome);
           report(reportEntry({
             ...(signed.has(f.selector) ? { signed: true } : {}),
-            label: f.label, kind: f.kind, required: f.required, outcome, source: eeoFields.has(f.selector) || f.eeoSection ? "eeo" : source, value,
+            ...(offered && offered.length > 0 && offered.length <= REPORT_MAX_OPTIONS && offered.every((t) => t.length <= REPORT_OPTION_MAX) ? { options: offered } : {}),
+            label: f.label, help: f.help, kind: f.kind, required: f.required, outcome, source: eeoFields.has(f.selector) || f.eeoSection ? "eeo" : source, value,
             intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
             matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
             flag: o.outcome === "FILLED" && filledResult?.kind === "VALUE" ? filledResult.flag : undefined,

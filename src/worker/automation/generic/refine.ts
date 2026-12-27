@@ -1,3 +1,4 @@
+import { isUnlabelledField } from "@/domain/label-safety";
 import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { normalizeLabel } from "@/domain/form-field-mapping";
 import type { GenericField, PageScan } from "./scan";
@@ -81,8 +82,22 @@ export function withDateParts(fields: readonly GenericField[]): GenericField[] {
   return fields.map((f, i) => (shared(i, i - 1) || shared(i, i + 1) ? { ...f, label: `${f.label.slice(0, MAPPING_LABEL_MAX - 10)} (${parts[i]})` } : f));
 }
 
+const HAS_DISABILITY_RE = /\byes\b.*\bdisabilit/i;
+const NO_DISABILITY_RE = /\bno\b.*\b(do not|don['’]?t)\b.*\b(disabilit|have one)/i;
+export const DISABILITY_GROUP_LABEL = "Disability status (voluntary self-identification)";
+
+/** A self-ID group with no question of its own is named by its options; the form's signature boxes are self-ID too. */
+function withSelfId(fields: GenericField[]): GenericField[] {
+  return fields.map((f) => {
+    if (f.signs) return { ...f, eeoSection: true };
+    const options = f.options ?? [];
+    if (!options.some((o) => HAS_DISABILITY_RE.test(o)) || !options.some((o) => NO_DISABILITY_RE.test(o))) return f;
+    return { ...f, eeoSection: true, ...(isUnlabelledField(f.label) ? { label: DISABILITY_GROUP_LABEL } : {}) };
+  });
+}
+
 export function refineScan(scan: PageScan): PageScan {
-  const fields = withEntries(withDateParts(scan.fields.map(({ current, ...f }) => ({ ...f, label: cleanLabel({ ...f, current }) }))));
+  const fields = withSelfId(withEntries(withDateParts(scan.fields.map(({ current, ...f }) => ({ ...f, label: cleanLabel({ ...f, current }) })))));
   const count = (section: "experience" | "education") => Math.max(0, ...fields.map((f) => (f.entry?.section === section ? f.entry.index : 0)));
   const panels = { experience: count("experience"), education: count("education") };
   return { ...scan, fields, ...(!scan.entries && (panels.experience || panels.education) ? { panels } : {}) };

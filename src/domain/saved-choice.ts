@@ -3,10 +3,12 @@
  * for. Pure. Null means no single clear option: the human chooses.
  */
 
+import { citizenOption } from "./work-status";
+import { normalizeLabel } from "./form-field-mapping";
 import { chooseAffirmativeOption } from "./acknowledgments";
 import { chooseAiUsage, chooseAttestation } from "./compliance-answers";
 
-export type SavedChoiceKind = "gpa" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation";
+export type SavedChoiceKind = "gpa" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation" | "citizenStatus";
 
 export const MAX_GPA = 5;
 const GPA_RE = /^\d(\.\d{1,2})?$/;
@@ -182,6 +184,8 @@ export function chooseSavedOption(kind: SavedChoiceKind, options: readonly strin
       return chooseAiUsage(options, value);
     case "acknowledge":
       return chooseAffirmativeOption(options);
+    case "citizenStatus":
+      return citizenOption(options.map(normalizeLabel));
     case "relocation":
       return chooseRelocation(options, value === "Yes");
   }

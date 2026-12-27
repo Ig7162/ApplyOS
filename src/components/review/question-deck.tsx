@@ -166,6 +166,7 @@ export function QuestionDeck({ view }: { view: DeckView }) {
             <div className="flex flex-col gap-1">
               <p className="text-sm font-medium text-muted">{card.reach} · {card.companies}{card.role ? ` · ${card.role}` : ""}</p>
               <h1 id="deck-question" className={`whitespace-pre-line break-words font-semibold leading-snug ${card.title.length > 160 ? "text-base" : "text-[1.375rem]"}`}>{card.title}</h1>
+              {card.help ? <p className="whitespace-pre-line break-words text-sm text-muted">{card.help}</p> : null}
               {card.wordings.length > 1 ? <p className="text-sm text-muted">Asked as: {card.wordings.join(" · ")}</p> : null}
               {card.note ? <p className="text-sm text-warn-ink">{card.note}</p> : null}
               {card.mixed ? <p className="text-sm text-muted">These forms offer different choices. One that has no match stays open.</p> : null}

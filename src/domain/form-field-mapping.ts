@@ -1,3 +1,5 @@
+import { citizenOption, isWorkStatusLabel, isWorkStatusQuestion } from "./work-status";
+import { hasHardTerms, helpQuestion, isAgreementLabel, isBinding, isTitleLabel } from "./field-help";
 import {
   ackAllowed,
   isDemographicConsentLabel,
@@ -32,7 +34,7 @@ import {
 } from "./saved-answers";
 import { chooseSavedOption, coversAbroad, type SavedChoiceKind, searchTextFor } from "./saved-choice";
 import { isTextingQuestion, textingAnswer } from "./texting";
-import { classifySetupQuestion, isSetupFactQuestion, setupAnswer, type SetupAnswer } from "./setup-questions";
+import { classifySetupQuestion, CLEARANCE_TEXT, isSetupFactQuestion, setupAnswer, type SetupAnswer } from "./setup-questions";
 import { mapEeoOptions, planEeo, type EeoAnswers, type EeoPick } from "./eeo-mapping";
 
 /**
@@ -67,6 +69,8 @@ export interface FieldDescriptor {
   nearbyText?: string;
   /** The page heading above the field: a work-history or school section's boxes are about that entry. */
   section?: string;
+  /** The description under the question (field-help.ts). */
+  help?: string;
 }
 
 export type NeedsHumanReason =
@@ -929,6 +933,29 @@ function resolveSetup(f: FieldDescriptor, ans: SetupAnswer): MappingResult {
   return resolveAnswer(f, { text: first, alt });
 }
 
+/** A status list naming citizens: the one citizen option for a saved citizen, else the user's. Null = not such a list. */
+function mapWorkStatus(f: FieldDescriptor, n: string, a: CandidateAnswers): MappingResult | null {
+  // A menu not yet opened offers no list: it is opened by the caller, never guessed at.
+  if (!f.options) {
+    // A menu not yet opened: its list is read on the page and only the citizen option is picked.
+    return f.kind === "combobox" && a.usCitizen === true ? { kind: "VALUE", value: "U.S. Citizen", choose: "citizenStatus" } : unanswered(f, "NO_ANSWER");
+  }
+  const options = f.options.map(normalizeLabel);
+  if (!isWorkStatusQuestion(n, options)) return null;
+  const at = a.usCitizen === true && !countriesNamed(f.label).some((c) => c !== "United States") ? citizenOption(options) : null;
+  return at === null ? unanswered(f, "NO_ANSWER") : { kind: "VALUE", value: f.options[at]! };
+}
+
+/** "Can you currently commute to our office in <somewhere else>?": about where the candidate is now, so theirs. */
+export function isCommuteElsewhere(label: string, city: string | undefined): boolean {
+  const n = normalizeLabel(label);
+  if (!/\bcommut\w*\b/.test(n) || !/\b(currently|today|now)\b/.test(n) || /\brelocat/.test(n)) return false;
+  // A place has to be named, and it must not be theirs.
+  if (!/\b[Cc]ommut\w*\b.*?\b(?:to|in|into)\b.*?\b[A-Z][a-z]+/.test(label)) return false;
+  const home = city ? normalizeLabel(city) : "";
+  return home === "" || !` ${n} `.includes(` ${home} `);
+}
+
 /** A saved /setup yes or no whose options are worded as sentences. Never where options name a share of time. */
 function setupYesNo(f: FieldDescriptor, a: CandidateAnswers): boolean | undefined {
   const q = classifySetupQuestion(f.label, a);
@@ -955,7 +982,14 @@ function mapSetupQuestion(f: FieldDescriptor, a: CandidateAnswers): MappingResul
   if (f.kind === "file" || f.kind === "checkbox" || f.kind === "unknown") return null;
   const q = classifySetupQuestion(f.label, a);
   const ans = q ? setupAnswer(q, a) : undefined;
-  return ans ? resolveSetup(f, ans) : null;
+  if (!q || !ans) return null;
+  // No clearance, asked as a list: its one "None" choice says so.
+  if (q.id === "clearance" && a.clearanceLevel === "none") {
+    const words = (CLEARANCE_TEXT.none ?? []).map(normalizeLabel);
+    const none = (f.options ?? []).filter((o) => words.includes(normalizeLabel(o)));
+    if (none.length === 1) return { kind: "VALUE", value: none[0]! };
+  }
+  return resolveSetup(f, ans);
 }
 
 /** The latest degree's level, in words the form can take; the user's when a "completed" list would overstate it. */
@@ -1677,6 +1711,8 @@ export function mapAcknowledgment(
   const categories = ackCategories({ label: f.label, nearbyText: f.nearbyText, options: f.options });
   if (categories.length === 0) return null;
   if (!ackAllowed(f.label, categories, answers)) return human;
+  // What the description bundles in must be allowed on its own, and some terms never are.
+  if (f.help && isBinding(f.help) && (hasHardTerms(f.help) || !ackAllowed(f.help, ackCategories({ label: f.help }), answers))) return human;
   if (typed) return { kind: "VALUE", value: answers.eSignatureName ?? "", ack: categories };
 
   const options = f.options ?? [];
@@ -1712,9 +1748,13 @@ export function mapField(field: FieldDescriptor, answers: CandidateAnswers, eeo?
   }
   const whole = mapWholeLabel(field, answers, eeo, now);
   if (whole.kind !== "NEEDS_HUMAN" && whole.kind !== "SKIP") return whole;
-  const question = field.eeoSection || field.kind === "file" || field.kind === "checkbox" || answers.unlinked?.has(normalizeLabel(field.label)) ? null : finalQuestion(field.label);
+  if (field.eeoSection || field.kind === "file" || field.kind === "checkbox" || answers.unlinked?.has(normalizeLabel(field.label))) return whole;
+  // A heading with the question in its description: the same guards as a preamble, and only when it is only a heading.
+  const described = field.help && isTitleLabel(field.label) && !isAgreementLabel(field.label) ? helpQuestion(field.help) : null;
+  const question = finalQuestion(field.label) ?? described;
   if (!question) return whole;
-  const alone = mapWholeLabel({ ...field, label: question }, answers, undefined, now);
+  const { help: _help, ...bare } = field;
+  const alone = mapWholeLabel({ ...bare, label: question }, answers, undefined, now);
   // Only a plain answer: nothing is agreed to on the strength of part of a label.
   return alone.kind === "VALUE" && !alone.ack ? alone : whole;
 }
@@ -1735,12 +1775,19 @@ function mapWholeLabel(field: FieldDescriptor, answers: CandidateAnswers, eeo?: 
   if (texting) return texting;
   const acknowledgment = mapAcknowledgment(field, answers, now);
   if (acknowledgment) return acknowledgment;
+  // An agreement by its title, or a box whose description makes writing in it one, is never an ordinary answer.
+  if (isAgreementLabel(field.label) || (field.help && TEXT_KINDS.has(field.kind) && isBinding(field.help))) return unanswered(field, "UNSUPPORTED_FIELD");
   // Consent / acknowledgement boxes and anything we cannot model are the human's to tick.
   if (field.kind === "checkbox" || field.kind === "unknown") return unanswered(field, "UNSUPPORTED_FIELD");
   // A code sent to the user's email is not their email address.
   if (isOneTimeCodeLabel(field.label)) return unanswered(field, "UNSUPPORTED_FIELD");
   if (field.eeoSection || EEO_RE.test(n)) return mapEeo(field, eeo);
   if (isSpokenLanguageLabel(field.label)) return mapLanguages(field, answers.languages);
+  if (isWorkStatusLabel(n)) {
+    const status = mapWorkStatus(field, n, answers);
+    if (status) return status;
+  }
+  if (isCommuteElsewhere(field.label, answers.city)) return unanswered(field, "NO_ANSWER");
   const saved = mapSetupQuestion(field, answers);
   if (saved) return saved;
 

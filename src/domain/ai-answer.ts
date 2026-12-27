@@ -1,3 +1,5 @@
+import { isWorkStatusQuestion } from "./work-status";
+import { isAgreementLabel, isBinding } from "./field-help";
 import { isHomeAddressLabel } from "./home-address";
 import { isEmployerDetailLabel } from "./employer-details";
 import { isCodingLanguagePreference, isGraduationDateLabel } from "./form-field-mapping";
@@ -46,6 +48,8 @@ export interface AiQuestion {
   options?: string[];
   maxLength?: number;
   eeoSection?: boolean;
+  /** The description under the question (field-help.ts). */
+  help?: string;
 }
 
 export const isTextKind = (kind: AiQuestionKind): boolean => kind === "text" || kind === "textarea";
@@ -128,8 +132,30 @@ export const isHistoryQuestion = (label: string): boolean => {
   return HISTORY_RES.some((re) => re.test(n));
 };
 
+/** Self-ID wording that equal-opportunity boilerplate in a description does not use. */
+const HELP_SELF_ID_RE = /\b(disabilit\w*|veteran|sexual orientation|transgender|gender identity|hispanic)\b/;
+const HELP_PAY_RE = /\b(salary|compensation|pay) (expectations?|requirements?|history)\b/;
+
+/** The description under a question, put to the agreement and private checks. */
+function helpBlockReason(help: string, facts: KnownFacts): AiBlockReason | null {
+  const n = normalizeLabel(help);
+  if (HELP_SELF_ID_RE.test(n)) return "EEO";
+  if (isBinding(help) || isComplianceTopic(n) || isTextingQuestion(help) || ATTESTATION_RE.test(n) || ackCategories({ label: help }).length > 0) return "ATTESTATION";
+  if (isScreenOut(help) && !screenedQuestion(help)) return "PERSONAL";
+  if (isHistoryQuestion(help)) return "HISTORY";
+  if (CLEARANCE_RE.test(n)) return "CLEARANCE";
+  if (HELP_PAY_RE.test(n)) return "COMPENSATION";
+  if (ALWAYS_LEGAL_RE.test(n) || SAVED_ONLY_RE.test(n)) return "LEGAL_STATUS";
+  if (SPONSORSHIP_RE.test(n) && !facts.sponsorship) return "LEGAL_STATUS";
+  if (AUTHORIZATION_RE.test(n) && !facts.workAuthorization) return "LEGAL_STATUS";
+  return null;
+}
+
 /** Why this question must never reach the model; null when it may. */
-export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" | "eeoSection">, facts: KnownFacts): AiBlockReason | null {
+export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" | "eeoSection" | "help">, facts: KnownFacts): AiBlockReason | null {
+  if (isAgreementLabel(q.label)) return "ATTESTATION";
+  const fromHelp = q.help ? helpBlockReason(q.help, facts) : null;
+  if (fromHelp) return fromHelp;
   const n = normalizeLabel(q.label);
   const options = q.options ?? [];
   if (q.eeoSection || isEeoLabel(q.label) || EEO_EXTRA_RE.test(n) || options.some((o) => DECLINE_RE.test(o) || EEO_OPTION_RE.test(normalizeLabel(o)))) return "EEO";
@@ -162,7 +188,7 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (COMPENSATION_RE.test(n) || /[$£€]\s?\d/.test(q.label)) return "COMPENSATION";
   if (PERSONAL_RE.test(n) || isHomeAddressLabel(q.label) || (LINK_RE.test(n) && n.split(" ").length <= 8)) return "PERSONAL";
   if (isStartDateLabel(n)) return "DATE";
-  if (ALWAYS_LEGAL_RE.test(n) || SAVED_ONLY_RE.test(n)) return "LEGAL_STATUS";
+  if (ALWAYS_LEGAL_RE.test(n) || SAVED_ONLY_RE.test(n) || isWorkStatusQuestion(n, options.map(normalizeLabel))) return "LEGAL_STATUS";
   if (SPONSORSHIP_RE.test(n) && !facts.sponsorship) return "LEGAL_STATUS";
   if (AUTHORIZATION_RE.test(n) && !facts.workAuthorization) return "LEGAL_STATUS";
   if (/\brelocat/.test(n) && !facts.relocation) return "NOT_ESTABLISHED";
@@ -360,7 +386,7 @@ export function buildChoiceMessages(context: AiContext, questions: AiQuestion[])
       role: "user",
       content: `DATA:\n${JSON.stringify({
         ...context,
-        questions: questions.map((q) => ({ id: q.id, label: q.label, kind: q.kind, required: q.required, multi: q.multi, options: q.options })),
+        questions: questions.map((q) => ({ id: q.id, label: q.label, ...(q.help ? { help: q.help } : {}), kind: q.kind, required: q.required, multi: q.multi, options: q.options })),
       })}`,
     },
   ];
@@ -392,7 +418,7 @@ export function buildWriteMessages(context: AiContext, q: AiQuestion): ChatMessa
   const shape = 'Shape: {"answer":"<text>" | null,"confidence":"high"|"medium"|"low","usedFacts":["<short fact from DATA>"]}';
   return [
     { role: "system", content: writeRules(context, shape, q.maxLength ? ` and at most ${q.maxLength} characters` : "") },
-    { role: "user", content: `DATA:\n${JSON.stringify({ ...context, question: { label: q.label, required: q.required } })}` },
+    { role: "user", content: `DATA:\n${JSON.stringify({ ...context, question: { label: q.label, ...(q.help ? { help: q.help } : {}), required: q.required } })}` },
   ];
 }
 
@@ -408,7 +434,7 @@ export function buildDraftBatchMessages(context: AiContext, questions: AiQuestio
       role: "user",
       content: `DATA:\n${JSON.stringify({
         ...context,
-        questions: questions.map((q) => ({ id: q.id, label: q.label, required: q.required, ...(q.maxLength ? { maxLength: q.maxLength } : {}) })),
+        questions: questions.map((q) => ({ id: q.id, label: q.label, ...(q.help ? { help: q.help } : {}), required: q.required, ...(q.maxLength ? { maxLength: q.maxLength } : {}) })),
       })}`,
     },
   ];

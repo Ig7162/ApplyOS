@@ -391,6 +391,7 @@ export function AskFlow({ applicationId, company, role, questions, state, reason
         {q ? (
           <form id="ask-form" onSubmit={submit} className="flex flex-col gap-4">
             <h2 id="ask-question" className={`whitespace-pre-line break-words font-semibold leading-snug ${q.text.length > 160 ? "text-base" : "text-[1.375rem]"}`}>{q.text}</h2>
+            {q.help ? <p className="whitespace-pre-line break-words text-sm text-muted">{q.help}</p> : null}
             {q.note ? <p className="text-sm text-warn-ink">{q.note}</p> : null}
             {q.crop ? <Crop key={q.label} src={q.crop} latest={questions.find((x) => x.label === q.label)?.crop} label={q.text} /> : null}
             {saves[q.label] && status !== "saved" && !demo && q.control.type !== "consent" && q.control.type !== "blocked" ? (

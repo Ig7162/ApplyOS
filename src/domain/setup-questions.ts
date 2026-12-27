@@ -18,13 +18,13 @@ export type SetupQuestion =
   | { id: "driversLicense" | "reliableTransport" | "reliableInternet" | "needsRelocationAssistance" }
   | { id: "openToContract" | "openToPartTime" | "openToInternship" }
   | { id: "currentlyEmployed" | "contactCurrentEmployer" | "currentlyEnrolled" | "relativesAtEmployers" }
-  | { id: "workedForGovernment" | "debarred" | "otherPaidWork" }
+  | { id: "workedForGovernment" | "debarred" | "otherPaidWork" | "livedInUsThreeOfFive" }
   | { id: "completedDegree"; level: "associate" | "bachelor" | "master" | "doctorate" }
   | { id: "certifications"; name: string | null }
   | { id: "technologies"; name: string; ask: "years" | "experience" | "professional" | "atLeast"; min?: number }
   | { id: "noticePeriod" }
   | { id: "workArrangement" }
-  | { id: "clearance"; ask: "held" | "level" };
+  | { id: "clearance"; ask: "held" | "level" | "current" };
 
 /** Lowercase, apostrophes dropped, trailing marks removed. "+", "#" and "." stay: "C++", "C#" and ".NET" are not "C". */
 export function setupText(label: string): string {
@@ -53,6 +53,8 @@ const US_GOVERNMENT = "(?:the )?(?:us|united states)(?: federal)? government(?: 
 const SIMPLE: ReadonlyArray<readonly [Exclude<SetupQuestion["id"], "technologies" | "certifications" | "completedDegree" | "travelPercent" | "clearance" | "schedule" | "relativeAtFinancialFirm">, RegExp]> = [
   ["workedForGovernment", new RegExp(`^have you (?:ever )?(?:been employed|worked) (?:by|for) ${US_GOVERNMENT}(?: before| previously)?$`)],
   ["debarred", /^(?:are you (?:now|currently) or have you ever been|are you currently|have you (?:ever )?been) (?:debarred|suspended or debarred|debarred or suspended) from (?:participat(?:ion|ing) in )?(?:us )?(?:federal |government )contract(?:s|ing)(?: or subcontract(?:s|ing))?$/],
+  // These numbers only: "5 of the past 7" is another question.
+  ["livedInUsThreeOfFive", /^have you (?:lived|resided) in (?:the )?(?:united states(?: of america)?|us|usa) for (?:at least )?(?:3|three) (?:out )?of the (?:past|last) (?:5|five) years(?: excluding (?:any )?(?:vacations?|holidays?|travel)(?: (?:and|or) (?:vacations?|travel|short trips?))? (?:outside|out of) [a-z .]{1,60})?$/],
   ["otherPaidWork", /^(?:if you accept (?:a|the|this) (?:position|offer|role|job)(?: (?:with|at) [\w&. -]{1,40}?)? )?(?:will|do you (?:plan|intend) to|are you going to) you (?:also )?(?:perform|continue|keep|do|maintain)?(?: (?:any )?(?:other |outside )?(?:paid )?work(?:ing)?)(?: paid or unpaid)? for any other (?:company|employer|organization|entity)(?: or (?:company|entity|organization))?$/],
   ["otherPaidWork", /^(?:will you|do you (?:plan|intend) to) (?:continue|keep|maintain) (?:any )?(?:other|outside) (?:paid )?(?:work|employment|jobs?)(?: after (?:starting|you start|joining))?$/],
   ["preferredName", /^(?:what is your )?preferred (?:first )?name$|^nickname$|^what (?:should we|would you like us to) call you$/],
@@ -124,7 +126,18 @@ const CERT_LIST_RE = /^(?:(?:which|what) (?:professional )?certifications do you
 const CERT_HELD_RE = /^do you (?:currently )?(?:have|hold|possess) (?:a |an |the )?(.+?)(?: certification| certificate)?$/;
 
 const CLEARANCE_HELD_RE = /^do you (?:currently )?(?:have|hold|possess) (?:an? )?(?:active |current )?(?:us )?(?:government |dod |federal )?security clearance$/;
-const CLEARANCE_LEVEL_RE = /^(?:active )?security clearance(?: -)? active$|^(?:what is )?(?:your )?current (?:and )?highest level of security clearance(?: (?:obtained|held))?$|^(?:what is )?(?:your )?(?:current )?(?:level of )?(?:active )?security clearance(?: level)?$|^what (?:level of )?(?:active )?security clearance do you (?:currently )?(?:hold|have)$/;
+const CLEARANCE_LEVEL_RE = /^(?:active )?security clearance(?: -)? active$|^(?:what is )?(?:your )?current (?:and )?highest level of security clearance(?: (?:obtained|held))?$|^(?:what is )?(?:your )?(?:current )?(?:level of )?(?:active )?security clearance(?: level| type)?$|^what (?:level of )?(?:active )?security clearance do you (?:currently )?(?:hold|have)$/;
+
+/*
+ * "Do you hold an active ... clearance?", in any wording made of clearance words only. Only "no clearance" answers it: a
+ * real one needs the level compared, which stays with the narrow wordings above. Obtaining, eligibility and citizenship
+ * are not in the vocabulary, so those never match.
+ */
+const CLEARANCE_WORD = "(?:active|current|currently|an?|any|us|u s|united states|government|federal|dod|doe|department of defense|national|security|secret|top|ts|sci|ts/sci|ts sci|public|trust|with|and|or|higher|above|full|scope|ci|lifestyle|counterintelligence|poly|polygraph|level|interim|q|l)";
+const CLEARANCE_CURRENT_RE = new RegExp(
+  `^(?:do you (?:currently )?(?:have|hold|possess)|are you (?:currently )?(?:holding|in possession of)) (?:${CLEARANCE_WORD}[ /-]){0,12}clearance(?: (?:of any (?:level|kind|type)|at any level|level))?$`,
+);
+const IF_SO_RE = /[?.!]? if (?:yes|so)\b.*$/;
 
 const techKey = (name: string): string => setupText(name).replace(/\s+/g, " ");
 
@@ -158,6 +171,8 @@ export function classifySetupQuestion(label: string, answers?: Pick<CandidateAns
   if (financial) return { id: "relativeAtFinancialFirm", every: /trading/.test(financial) && /hedge/.test(financial) && /broker/.test(financial) };
   if (CLEARANCE_HELD_RE.test(t)) return { id: "clearance", ask: "held" };
   if (CLEARANCE_LEVEL_RE.test(t)) return { id: "clearance", ask: "level" };
+  const clearance = t.replace(IF_SO_RE, "");
+  if (CLEARANCE_CURRENT_RE.test(clearance) && /\b(active|current|currently)\b/.test(clearance)) return { id: "clearance", ask: "current" };
 
   const relatives = RELATIVES_RE.exec(t);
   if (relatives) return NOT_AN_EMPLOYER_RE.test(relatives[1] ?? "") ? null : { id: "relativesAtEmployers" };
@@ -229,7 +244,7 @@ const ARRANGEMENT: Readonly<Record<string, string[]>> = {
   ONSITE: ["On-site", "Onsite", "In office", "In-office", "In person"],
 };
 
-const CLEARANCE_TEXT: Readonly<Record<string, string[]>> = {
+export const CLEARANCE_TEXT: Readonly<Record<string, string[]>> = {
   none: ["None", "No clearance", "No security clearance", "I do not have a clearance", "N/A"],
   public_trust: ["Public Trust"],
   secret: ["Secret"],
@@ -262,6 +277,7 @@ export function setupAnswer(q: SetupQuestion, a: CandidateAnswers): SetupAnswer 
     case "workedForGovernment":
     case "debarred":
     case "otherPaidWork":
+    case "livedInUsThreeOfFive":
       return yesNo(s?.[q.id]);
     case "eveningsAndWeekends":
       // Both, or the user says which: "no" to one half is not "no" to the question.
@@ -317,6 +333,7 @@ export function setupAnswer(q: SetupQuestion, a: CandidateAnswers): SetupAnswer 
       const level = a.clearanceLevel;
       if (!level) return undefined;
       if (q.ask === "level") return { exact: CLEARANCE_TEXT[level] ?? [] };
+      if (q.ask === "current") return level === "none" ? { yesNo: false } : undefined;
       // A public trust is not usually called a clearance: the user says.
       return level === "public_trust" ? undefined : { yesNo: level !== "none" };
     }

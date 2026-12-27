@@ -24,6 +24,8 @@ export const ashbyFieldSchema = z.object({
   eeoSection: z.boolean(),
   maxLength: z.number().int().positive().optional(),
   held: heldSchema.optional(),
+  /** Added after the enumeration (field-help.ts). */
+  help: z.string().max(2000).optional(),
 }).transform(settleFilled);
 export type AshbyField = z.infer<typeof ashbyFieldSchema>;
 export const ashbyFieldsSchema = z.array(ashbyFieldSchema).max(300);

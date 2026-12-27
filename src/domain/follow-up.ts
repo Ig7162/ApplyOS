@@ -15,6 +15,9 @@ const BARE_ASK = /^(please )?(specify|explain|elaborate|describe|provide (more |
 const BARE_DETAIL = /^(details?|explanation|when|where|who|which( one| ones| company| companies)?|how long|what (company|team|role)|name of (the )?(company|employer|person))$/;
 
 /** The condition a follow-up's own words put on its parent; null when the label is not a follow-up. */
+/** 'If you selected "Other" above': the answer it names, in straight or curly quotes. */
+const QUOTED_RE = /\b(?:answer(?:ed)?|select(?:ed)?|ch(?:ose|osen|oose)|check(?:ed)?|pick(?:ed)?|mark(?:ed)?|said|indicated)\b (not )?(?:the )?(?:option )?["“‘']([^"”’']{1,60})["”’']/i;
+
 export function followUpCondition(label: string): Condition | null {
   const n = normalizeLabel(label);
   if (BARE_ASK.test(n)) return /\bother\b/.test(n) ? { on: "other" } : /\bif (yes|so)\b/.test(n) ? { on: "yes" } : /\bif (no|not)\b/.test(n) ? { on: "no" } : { on: "unclear" };
@@ -23,6 +26,11 @@ export function followUpCondition(label: string): Condition | null {
   if (/^if (not|no)\b(?! (longer|later|sooner))/.test(n)) return { on: "no" };
   if (/^if others?\b/.test(n)) return { on: "other" };
   if (/^if applicable\b/.test(n)) return { on: "unclear" };
+  const quoted = QUOTED_RE.exec(label);
+  if (quoted) {
+    const word = normalizeLabel(quoted[2] ?? "");
+    if (word) return word === "yes" || word === "no" || word === "other" ? (quoted[1] ? { on: "value", value: word, negated: true } : { on: word }) : { on: "value", value: word, negated: quoted[1] !== undefined };
+  }
   // "If you answered X ..." / "If your answer is not 'Yes' ..."
   const m = /\b(?:answer(?:ed)?(?: is| was)?|select(?:ed)?|ch(?:ose|osen|oose)|check(?:ed)?|said|indicated|pick(?:ed)?|mark(?:ed)?) (not )?(anything (?:other than|but) |other than )?(yes|no|other)\b/.exec(n);
   if (!m) return { on: "unclear" };
@@ -78,8 +86,9 @@ export function followUpGate(condition: Condition, parent: FollowUpField | undef
   const yes = given.length === 1 && /^yes\b/i.test(given[0]!);
   const no = given.length === 1 && /^no\b(?!t (sure|applicable))/i.test(given[0]!);
   if (condition.on === "value") {
-    const is = condition.value === "other" ? given.some(isOtherOption) : condition.value === "yes" ? yes : no;
-    if (condition.value !== "other" && !yes && !no) return "UNKNOWN";
+    const named = condition.value !== "other" && condition.value !== "yes" && condition.value !== "no";
+    const is = condition.value === "other" ? given.some(isOtherOption) : condition.value === "yes" ? yes : condition.value === "no" ? no : given.some((g) => ` ${normalizeLabel(g)} `.includes(` ${condition.value} `));
+    if (!named && condition.value !== "other" && !yes && !no) return "UNKNOWN";
     return is === condition.negated ? "UNMET" : "MET";
   }
   if (!yes && !no) return "UNKNOWN";

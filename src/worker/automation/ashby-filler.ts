@@ -1,3 +1,4 @@
+import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
 import { findDisabilityBoxes } from "./disability-form";
@@ -100,7 +101,7 @@ export async function readAshbyFields(page: PageLike, tag: boolean): Promise<Ash
     await page.evaluate(installNameShim, undefined);
     const parsed = ashbyFieldsSchema.safeParse(await page.evaluate(enumerateAshbyFields, { tag }));
     if (!parsed.success) throw new Error("Ashby form enumeration returned an unexpected shape");
-    return parsed.data;
+    return withFieldHelp(page, parsed.data);
   });
 }
 
@@ -140,7 +141,7 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
   if (f.kind !== "file" && f.kind !== "unknown" && f.kind !== "date") {
     const kind = f.kind === "yesno" ? "radio" : f.kind;
     const agreed = mapAcknowledgment(
-      { label: f.label, kind, required: f.required, besideSignature, ...(f.options ? { options: f.options } : {}), ...(f.eeoSection ? { eeoSection: true } : {}) },
+      { label: f.label, kind, required: f.required, besideSignature, help: f.help, ...(f.options ? { options: f.options } : {}), ...(f.eeoSection ? { eeoSection: true } : {}) },
       answers,
     );
     if (agreed) {
@@ -222,6 +223,7 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
     required: f.required,
     ...(f.options ? { options: f.options } : {}),
     ...(f.eeoSection ? { eeoSection: true } : {}),
+    ...(f.help ? { help: f.help } : {}),
   };
   const result: MappingResult = mapField(descriptor, answers, eeo);
   if (result.kind === "SKIP") return { do: "skip" };
@@ -418,7 +420,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       const via = await intentLabels(
         ai,
         profile.answers,
-        fields.filter((f) => !f.filled && !f.eeoSection && !corrected?.(f)).map((f) => ({ key: f.id, label: f.label, kind: f.kind, required: f.required, options: f.options })),
+        fields.filter((f) => !f.filled && !f.eeoSection && !corrected?.(f)).map((f) => ({ key: f.id, label: f.label, kind: f.kind, required: f.required, options: f.options, help: f.help })),
         { signal, log },
       );
       const viaIntent = new Set<string>();
@@ -635,6 +637,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
                 ...(f.options ? { options: f.options } : {}),
                 ...(f.maxLength ? { maxLength: f.maxLength } : {}),
                 ...(f.eeoSection ? { eeoSection: true } : {}),
+                ...(f.help ? { help: f.help } : {}),
               },
               apply: async (answer) => {
                 const first = answer[0] ?? "";
@@ -775,7 +778,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
           const [outcome, source, value] = reviewOf(f, o.outcome);
           report(reportEntry({
             ...(signed.has(f.id) ? { signed: true } : {}),
-            label: f.label, kind: f.kind, required: f.required, outcome, source: f.eeoSection || isEeoLabel(f.label) ? "eeo" : source, value,
+            label: f.label, help: f.help, kind: f.kind, required: f.required, outcome, source: f.eeoSection || isEeoLabel(f.label) ? "eeo" : source, value,
             intent: o.outcome === "FILLED" && (viaIntent.has(f.id) || (matched.has(f.id) && via.has(f.id))) && !fromPast.has(f.id),
             matched: o.outcome === "FILLED" && matched.has(f.id) ? "equivalence" : undefined,
             flag: o.outcome === "FILLED" && filledPlan?.do === "check" ? filledPlan.flag : undefined,
@@ -795,7 +798,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       for (const f of latest.values()) {
         if (known.has(f.id) || !f.required || f.filled) continue;
         needHuman.add(f.id);
-        report?.(reportEntry({ label: f.label, kind: f.kind, required: true, outcome: "NEEDS_YOU", source: "none" }));
+        report?.(reportEntry({ label: f.label, help: f.help, kind: f.kind, required: true, outcome: "NEEDS_YOU", source: "none" }));
       }
 
       if (needHuman.size > 0) {

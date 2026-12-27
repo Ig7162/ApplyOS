@@ -8,7 +8,7 @@ import { isSignatureDateLabel, isSignatureLabel, ackCategories } from "./acknowl
 import { aiBlockReason, type AiBlockReason, type AiQuestionKind } from "./ai-answer";
 import { reportLabelKey, type RecheckField } from "./fill-recheck";
 import { DEMOGRAPHIC_RE, REPORT_MAX_OPTIONS, REPORT_OPTION_MAX, SECRET_RE, type FillReportEntry } from "./fill-report";
-import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
+import { isEeoLabel, normalizeLabel, isOfficeAttendanceLabel } from "./form-field-mapping";
 import { isOneTimeCodeLabel, isSignatureBlockLabel, isUnlabelledField } from "./label-safety";
 import { exactOptionIndex } from "./learned-answers";
 import { isOwnProfileFact } from "./profile-save";
@@ -96,7 +96,8 @@ function allowedFix(e: FillReportEntry, all: readonly FillReportEntry[]): Inline
   const kind = (e.kind === "url" || e.kind === "email" || e.kind === "tel" || e.kind === "date" ? "text" : e.kind) as AiQuestionKind;
   const reason = aiBlockReason({ label: e.label, kind, ...(e.options ? { options: e.options } : {}) }, FACTS);
   // The candidate's own GPA, address and the like are theirs to type, though never the model's.
-  const own = (reason === "PERSONAL" || reason === "NOT_ESTABLISHED") && isOwnProfileFact(e.label, e.kind);
+  // Whether they can get to an office is theirs to say; only the model may not.
+  const own = ((reason === "PERSONAL" || reason === "NOT_ESTABLISHED") && isOwnProfileFact(e.label, e.kind)) || (reason === "NOT_ESTABLISHED" && isOfficeAttendanceLabel(n));
   if (reason !== null && !own && !userMayType(reason, e.kind, n) && !isOneTimeCodeLabel(e.label)) return null;
   if (all.filter((other) => other.label === e.label).length > 1) return null;
 

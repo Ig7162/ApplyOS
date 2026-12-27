@@ -1,3 +1,4 @@
+import { HELP_MAX } from "./field-help";
 import { MAPPING_LABEL_MAX } from "./label-cap";
 import { isExperienceYearsLabel } from "./experience-answers";
 import { z } from "zod";
@@ -66,6 +67,8 @@ export const fillReportEntrySchema = z.object({
   confidence: z.enum(["high", "medium", "low"]).optional(),
   /** The whole question, when \`label\` had to be cut: shown on the "Just the question" screen. */
   wording: z.string().max(MAPPING_LABEL_MAX).optional(),
+  /** The description under the question (page text). */
+  help: z.string().max(HELP_MAX).optional(),
   /** Option texts of a choice field (page text, never an answer). */
   options: z.array(z.string().max(REPORT_OPTION_MAX)).max(REPORT_MAX_OPTIONS).optional(),
   fix: fixSchema.optional(),
@@ -126,7 +129,7 @@ export function sanitizeReportValue(input: ReportValueInput): string | undefined
 }
 
 /** A validated, sanitized entry. Every filler builds its entries with this. */
-export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined; flag?: "check" | undefined; signed?: boolean | undefined; wording?: string | undefined; note?: string | undefined; from?: AnswerFrom | undefined }): FillReportEntry {
+export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined; flag?: "check" | undefined; signed?: boolean | undefined; wording?: string | undefined; help?: string | undefined; note?: string | undefined; from?: AnswerFrom | undefined }): FillReportEntry {
   // An entry read back has a cut label; its whole question is in `wording`, and saving it again must keep it.
   const full = (input.wording ?? input.label).replace(/\s+/g, " ").trim();
   const label = truncate(full, REPORT_LABEL_MAX);
@@ -153,6 +156,7 @@ export function reportEntry(input: ReportValueInput & { required: boolean; optio
   return {
     label,
     ...((open || isScreenOut(full)) && full !== label && full.length <= MAPPING_LABEL_MAX ? { wording: full } : {}),
+    ...(input.help ? { help: input.help.slice(0, HELP_MAX) } : {}),
     kind: input.kind.slice(0, 40),
     required: input.required,
     outcome: acks.length > 0 ? "AUTO_ACK" : input.outcome,

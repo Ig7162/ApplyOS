@@ -1,3 +1,5 @@
+import { isFollowUpLabel } from "@/domain/follow-up";
+import { withFieldHelp } from "./field-help";
 import { disabilityBox, disabilitySignatureValue, isDisabilityQuestion, maySignDisability, type DisabilityBox } from "@/domain/disability-signature";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
 import { asksToAgree, blocksThePage, coversTheForm, dialogMessage, offersToSendCode, isResumeGate, RESUME_GATE_STUCK, SEND_CODE_MESSAGE } from "@/domain/ready-check";
@@ -126,7 +128,8 @@ export async function scan(page: PageLike, tag: boolean): Promise<PageScan> {
     const workday = workdayTenantHost(page.url()) !== null;
     const parsed = pageScanSchema.safeParse(await page.evaluate(scanPage, { tag, max: MAX_FIELDS, maxControls: MAX_CONTROLS, ...(workday ? { workday } : {}) }));
     if (!parsed.success) throw new Error("Page scan returned an unexpected shape");
-    return refineScan(parsed.data);
+    const found = refineScan(parsed.data);
+    return { ...found, fields: await withFieldHelp(page, found.fields) };
   });
 }
 
@@ -264,6 +267,7 @@ function mapGeneric(f: GenericField, ctx: FillerContext, besideSignature: boolea
     required: f.required,
     ...(f.options ? { options: f.options } : {}),
     ...(f.multi ? { multi: true } : {}),
+    ...(f.help ? { help: f.help } : {}),
     ...(f.eeoSection ? { eeoSection: true } : {}),
     // A history section's contact boxes are about that entry, also when no repeated panel was made out.
     ...(f.section ? { section: f.section } : {}),
@@ -1703,7 +1707,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             profile.answers,
             fresh
               .filter((f) => !f.filled && !ctx.corrected?.(f) && !f.entry && f.eeoSection !== true && !modelOnly.has(keyOf(f)) && !THIRD_PARTY.test(normalizeLabel(f.label)) && !OPEN_QUESTION.test(normalizeLabel(f.label)))
-              .map((f) => ({ key: keyOf(f), label: f.label, kind: f.kind, required: f.required, options: f.options })),
+              .map((f) => ({ key: keyOf(f), label: f.label, kind: f.kind, required: f.required, options: f.options, help: f.help })),
             { signal, log },
           );
           const signatureBoxes = await findDisabilityBoxes(page, current.fields);
@@ -1713,6 +1717,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               if (box) signatureBoxes.set(f.selector, box);
             }
           }
+          for (const f of current.fields) if (f.signs) signatureBoxes.set(f.selector, f.signs);
           for (const [selector, box] of signatureBoxes) onPage.signatureBoxes.set(selector, box);
           // Country first: choosing it can redraw the whole address block.
           const isCountry = (f: GenericField) => /^(country|country region|country of residence)$/.test(normalizeLabel(f.label));
@@ -1737,7 +1742,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             const special = current.step || f.entry ? mapWorkdayField(f, { answers: profile.answers, eeo: ctx.eeo, step: current.step, assigned: onPage.assigned }) : null;
             if (special === "IGNORE") continue;
             // A follow-up waits for the answer above it: rules only, never the model, a past answer or a look-alike option.
-            const child = f.entry || special ? null : await followUpState(page, current.fields, current.fields.indexOf(f), (at) => {
+            // A panel field whose own words make it a follow-up is gated like any other.
+            const child = (f.entry || special) && !isFollowUpLabel(f.label) ? null : await followUpState(page, current.fields, current.fields.indexOf(f), (at) => {
               const mine = results.get(keyOf(current.fields[at]!));
               return mine?.kind === "VALUE" ? mine.value : undefined;
             });
@@ -1972,6 +1978,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               multi: f.multi === true,
               ...(f.options ? { options: f.options } : {}),
               ...(f.maxLength ? { maxLength: f.maxLength } : {}),
+              ...(f.help ? { help: f.help } : {}),
             };
             if (blocked(question)) {
               refuse("AI_BLOCKED");
@@ -2266,7 +2273,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           // The model's answers were reported as they stuck.
           if (report && d.outcome !== "AI_ANSWERED" && !d.outcome.startsWith("COVER_")) {
             report(reportEntry({
-              label: d.field.label, kind: d.field.kind, required: d.field.required, ...reviewOf(d),
+              label: d.field.label, help: d.field.help, kind: d.field.kind, required: d.field.required, ...reviewOf(d),
               ...(onPage.signed.has(key) ? { signed: true } : {}),
               ...(d.outcome === "FILLED" && flagOf(results.get(key)) ? { flag: flagOf(results.get(key)) } : {}),
               intent: d.outcome === "FILLED" && viaIntent.has(key) && !fromPast.has(key),

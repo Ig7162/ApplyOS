@@ -39,6 +39,8 @@ const fieldSchema = z.object({
 const questionSchema = z.object({
   label: z.string(),
   required: z.boolean().nullish(),
+  /** HTML. */
+  description: z.string().max(20_000).nullish(),
   fields: z.array(fieldSchema).min(1),
 });
 const demographicSchema = z.object({
@@ -56,6 +58,11 @@ const responseSchema = z.object({
 
 const optionsOf = (f: z.infer<typeof fieldSchema>) => (f.values ?? []).map((v) => String(v.label));
 
+const ENTITIES: Readonly<Record<string, string>> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&nbsp;": " " };
+const decode = (s: string): string => s.replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (m) => ENTITIES[m] ?? m);
+/** The description as text. The API sends HTML, sometimes entity-encoded as a whole. */
+const plain = (html: string): string => decode(decode(html).replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+
 function fromQuestion(raw: unknown, eeo: boolean): XrayQuestion | null {
   const q = questionSchema.safeParse(raw);
   if (!q.success) return null;
@@ -72,6 +79,7 @@ function fromQuestion(raw: unknown, eeo: boolean): XrayQuestion | null {
   return cleanQuestion({
     label: q.data.label, kind, required: q.data.required === true, options: optionsOf(field),
     multi: kind === "checkboxes", eeo, page: 1, seen: "now",
+    ...(q.data.description ? { help: plain(q.data.description) } : {}),
   });
 }
 

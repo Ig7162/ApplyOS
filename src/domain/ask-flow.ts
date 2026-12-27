@@ -3,6 +3,7 @@
  * is exactly "Inline fixes" (inline-fix.ts) plus ONE narrow, user-approved exception: a lone consent box of this one
  * form, ticked by an explicit tap (consentTick). Nothing here widens what the AI, learned answers or grouping see.
  */
+import { hasHardTerms } from "./field-help";
 import { ackCategories, isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
 import { DEMOGRAPHIC_RE, REPORT_LABEL_MAX, SECRET_RE, type FillReportEntry } from "./fill-report";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
@@ -36,6 +37,7 @@ export function consentTick(e: FillReportEntry, all: readonly FillReportEntry[] 
   // A cut wording cannot be shown whole, so it cannot be agreed to here.
   if (wording.endsWith("…") || wording.length >= MAPPING_LABEL_MAX - 10) return null;
   if (e.label.endsWith("…") && (e.wording === undefined || e.wording.length <= REPORT_LABEL_MAX)) return null;
+  if (e.help && hasHardTerms(e.help)) return null;
   const n = normalizeLabel(wording);
   if (n === "" || isUnlabelledField(wording) || isSignatureBlockLabel(wording) || isSignatureLabel(wording) || isSignatureDateLabel(wording)) return null;
   // Raw and normalized: a hyphen must not hide "e-sign" or "non-compete".
@@ -85,6 +87,8 @@ export interface AskQuestion {
   label: string;
   /** The question in full. */
   text: string;
+  /** The description under it on the form. */
+  help?: string | undefined;
   /** Why it is the user's, in plain words. */
   note?: string | undefined;
   status: "open" | "saved" | "failed" | "busy";
@@ -126,7 +130,7 @@ export function buildQuestions(entries: readonly FillReportEntry[], o: { prepare
             : answered
               ? { type: "none" }
               : { type: "blocked", ...blockedHere(e) };
-      return { label: e.label, text: e.wording ?? e.label, ...(status !== "saved" && e.note ? { note: e.note } : {}), status, control, value: answered && fix ? prefillValues(e, fix) : [] };
+      return { label: e.label, text: e.wording ?? e.label, ...(e.help ? { help: e.help } : {}), ...(status !== "saved" && e.note ? { note: e.note } : {}), status, control, value: answered && fix ? prefillValues(e, fix) : [] };
     });
 }
 

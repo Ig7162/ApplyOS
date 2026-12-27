@@ -169,6 +169,7 @@ export const SETUP_GROUPS: readonly SetupGroup[] = [
   },
   {
     id: "residency", title: "Residency", more: true, entries: [
+      yesno("livedInUsThreeOfFive", "facts", "Have you lived in the United States for at least 3 of the past 5 years?", "Have you lived in the United States for at least 3 of the past 5 years?"),
       yesno("residencyAfterCitizenship", "common", "Since your most recent citizenship, have you become a permanent resident of another country?", "Since obtaining your most recent citizenship, did you afterwards become a permanent resident in any other country/region?", "With No and one citizenship, ApplyOS also answers which country came last for export licensing."),
     ],
   },
