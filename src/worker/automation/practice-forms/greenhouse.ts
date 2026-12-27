@@ -1,6 +1,6 @@
-import { ask, essay, fact, may, must, no, yes, YES_NO, type PracticeForm, type PracticeQuestion } from "./types";
+import { ask, essay, fact, may, must, no, yes, STATES, YES_NO, type PracticeForm, type PracticeQuestion } from "./types";
 
-/** Seven Greenhouse postings. Menus marked `assumed` were not opened on the real page. */
+/** Eleven Greenhouse postings. Menus marked `assumed` were not opened on the real page. */
 
 const LINKEDIN = { want: ["https://www.linkedin.com/in/zelda-quimby"] } as const;
 const SITE = { want: ["https://zelda-quimby.example.test"], ok: [] } as const;
@@ -21,6 +21,9 @@ const degree = must("combobox", "Degree", { options: DEGREES, want: ["Bachelor's
 const discipline = must("combobox", "Discipline", { options: DISCIPLINES, want: ["Computer Science"], assumed: true });
 const endMonth = must("combobox", "End date month", { options: MONTHS, want: ["December"] });
 const endYear = must("text", "End date year", { want: ["2026"] });
+const startMonth = must("combobox", "Start date month", { options: MONTHS, want: ["August"] });
+const startYear = must("text", "Start date year", { want: ["2022"] });
+const YEARS_USED = ["0", "1", "2", "3", "4", "5+"];
 const HEARD = { options: ["LinkedIn", "Company Website", "Career Fair", "Employee Referral", "Other"], want: ["LinkedIn"], assumed: true } as const;
 
 function top(o: { preferred?: boolean; phone?: boolean; location?: boolean; cover?: boolean } = {}): PracticeQuestion[] {
@@ -179,6 +182,78 @@ export const GREENHOUSE_FORMS: readonly PracticeForm[] = [
       must("combobox", "Race (Please select one option that best describes how you identify)", { eeo: true, options: ["Asian", "Black or African American", "Hispanic or Latinx", "White", "Two or More Races", "I don't wish to answer"], want: ["White"], assumed: true }),
       must("combobox", "Protected Veteran Status", { eeo: true, options: ["I am not a protected veteran", "I identify as a protected veteran", "I don't wish to answer"], want: ["I am not a protected veteran"], assumed: true }),
       must("combobox", "Would you say you have a disability?", { eeo: true, options: ["Yes", "No", "I don't wish to answer"], want: ["No"], assumed: true }),
+    ],
+  },
+  {
+    site: "greenhouse", company: "Everpure", read: "2026-12-27",
+    questions: [
+      ...top({ preferred: true }), may("combobox", "School", { ...school }), may("combobox", "Degree", { ...degree }), may("combobox", "Discipline", { ...discipline }), endMonth, endYear,
+      must("combobox", "Have you previously worked for Everpure (formerly Pure Storage)?", no),
+      may("text", "LinkedIn Profile", LINKEDIN), may("text", "How did you hear about this job?", { want: ["LinkedIn"] }),
+      must("checkboxes", "Personal Information Policy", { options: ["Acknowledge/Confirm"], want: ["Acknowledge/Confirm"], help: "Wonder how or why Pure collects or uses any information you provide? Read the Applicant & Candidate Personal Information Protection Notice." }),
+      must("combobox", "Does the deemed export rule affect your employment by Everpure?", { ...ask, ok: ["No"], help: "U.S. export law restricts employing citizens of sanctioned nations." }),
+      must("combobox", "Are you authorized to work in the country you are applying to work in?", yes),
+      must("combobox", "Will you now or in the future require sponsorship for employment visa status?", no),
+      must("combobox", "Are you able to work in-person from this location if selected?", { ...yes, help: "This position will be assigned to the Santa Clara, CA office." }),
+      ...selfId,
+    ],
+  },
+  {
+    site: "greenhouse", company: "Authentic", read: "2026-12-27",
+    questions: [
+      must("text", "First Name", { want: ["Zelda"] }), must("text", "Last Name", { want: ["Quimby"] }), may("text", "Preferred First Name", { want: ["Zelda"] }), must("email", "Email", { want: ["zelda@example.test"] }),
+      may("combobox", "Country", { options: COUNTRIES, want: ["United States +1"] }), may("tel", "Phone", { want: ["+1 910-555-0188"] }), may("file", "Resume/CV", { want: ["resume.pdf"] }),
+      must("text", "LinkedIn", LINKEDIN), may("text", "Github", { want: ["https://github.com/zelda-quimby"] }),
+      must("combobox", "Are you currently in NYC, or willing to relocate to NYC?", yes),
+    ],
+  },
+  {
+    site: "greenhouse", company: "Bluestaq", read: "2026-12-27", paraphrased: true,
+    questions: [
+      ...top({ preferred: true, location: false }), school, degree, may("combobox", "Discipline", { ...discipline }), startMonth, startYear, endMonth, endYear, may("text", "LinkedIn Profile", LINKEDIN),
+      must("combobox", "Are you a recent graduate in Computer Science, Mathematics, Cybersecurity, Artificial Intelligence, Machine Learning, Aerospace and Electrical Engineering, or related fields, or will you graduate by December 31, 2026?", yes),
+      must("combobox", "This position may require the ability to obtain a U.S. security clearance, for which the U.S. Government requires U.S. citizenship. Are you currently a U.S. Citizen?", yes),
+      must("combobox", "Do you currently hold a DOD Secret or Top Secret security clearance?", no),
+      must("combobox", "Have you ever been convicted of a felony?", ask),
+      must("combobox", "Are you able to work on-site at our Colorado Springs, CO office?", yes),
+      must("combobox", "How did you hear about us?", HEARD),
+      must("text", "Where are you currently located?", { help: "City, State", want: ["Wilmington, NC", "Wilmington, North Carolina"] }),
+      ...selfId,
+    ],
+  },
+  {
+    site: "greenhouse", company: "Gelber Group", read: "2026-12-27", paraphrased: true,
+    questions: [
+      ...top({ location: false }), startYear, endYear, must("text", "LinkedIn Profile", LINKEDIN),
+      must("combobox", "Are you authorized to work lawfully in the United States for Gelber Group?", {
+        ...yes, help: "In compliance with Federal Law, all persons hired will be required to verify identity and eligibility to work in the United States and to complete the Form I-9 at the start of employment.",
+      }),
+      must("combobox", 'Will you now or at any point in the future require Gelber Group to commence ("sponsor") an immigration case in order to employ you (for example, H-1B or other employment-based visa)?', no),
+      must("combobox", "How did you hear about this job?", HEARD),
+      may("text", 'If you selected "other" please type in your answer. Please provide any extra details, such as the name of who referred you.', fact),
+      must("combobox", "Approximately how many years have you used C# professionally?", { ...fact, options: YEARS_USED, ok: ["0"], assumed: true }),
+      must("combobox", "Approximately how many years have you used C++ or Java professionally?", { ...fact, options: YEARS_USED, ok: ["0"], assumed: true }),
+      must("checkboxes", "Which of the following have you personally done in a professional software engineering role? Select all that apply", {
+        ...fact,
+        options: [
+          "Developed a multithreaded application", "Debugged concurrency or synchronization issues", "Diagnosed production issues using logs/metrics/debuggers", "Designed or consumed network APIs", "Worked with streaming or event-driven data",
+          "Written SQL queries against a production database", "Profiled application performance", "Supported a production application while it was actively being used", "Written automated unit/integration tests", "None of the above",
+        ],
+      }),
+      may("combobox", "How many years of experience do you have with SQL?", { ...fact, options: YEARS_USED, assumed: true }),
+      must("textarea", "Why are you interested in this role at Gelber Group?", essay),
+      must("checkboxes", "Which of the following best describes your experience doing professional software development supporting financial services firms? Select all that apply.", {
+        ...fact,
+        options: [
+          "Proprietary trading firm", "Hedge fund or asset manager", "Broker-dealer", "Futures commission merchant (FCM)", "Exchange or clearing organization", "Investment bank", "Fintech serving capital markets",
+          "Financial regulator (SEC, CFTC, FINRA, exchange, etc.)", "None of the Above",
+        ],
+      }),
+      must("combobox", "Are you willing to work a minimum of 3 days per week from Gelber's offices in Chicago, IL?", yes),
+      must("combobox", "Do you currently reside within commuting distance of our Headquarters in Chicago, IL?", no),
+      must("combobox", "In which U.S. state do you currently reside?", { options: STATES, want: ["North Carolina"], assumed: true }),
+      must("text", "What is your desired base salary (USD)?", { want: ["90000"] }),
+      must("text", "What is your desired total compensation (USD)?", { want: ["90000"] }),
     ],
   },
 ];

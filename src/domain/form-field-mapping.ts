@@ -19,7 +19,7 @@ import { isAboutAnotherParty, isHistorySection } from "./other-party";
 import { companyKey } from "./company-match";
 import { isOneTimeCodeLabel } from "./label-safety";
 import { classifyComplianceQuestion, type ComplianceTopic } from "./compliance-answers";
-import { findRegion } from "./regions";
+import { areNeighbours, findRegion, usStateCode } from "./regions";
 import { countriesNamed, countrySpellings, findCountry } from "./countries";
 import {
   asksCompleted, countsAfterDegree, excludesInternships, expectedText, isCompleted, isExperienceYearsLabel, isHighestEducationLabel, isSoftwareYearsLabel, monthsInSoftware, monthsOutsideInternships, monthsWorked, yearsOption,
@@ -365,7 +365,7 @@ function mapLanguages(f: FieldDescriptor, languages: string[] | undefined): Mapp
 // ---------- office attendance ----------
 
 const OFFICE_PLACE_RE =
-  /\b(in|from|into|to) (the |our |an |a )?([\p{L}\p{N}]+ ){0,3}offices?\b|\bin office\b|\bwork(ing)? (in |on )?(a )?hybrid\b|\bhybrid (arrangement|policy|basis|office)\b|\boffice (days|attendance)\b|\banchor days\b|\bon ?site\b|\bin person\b|\bhybrid (work\w*|role|schedule|model|position|in)\b|\bopen to hybrid\b|\bcommut\w*\b/u;
+  /\b(in|from|into|to|at) (the |our |an |a )?([\p{L}\p{N}]+ ){0,3}(offices?|headquarters|hq)\b|\bin office\b|\bwork(ing)? (in |on )?(a )?hybrid\b|\bhybrid (arrangement|policy|basis|office)\b|\boffice (days|attendance)\b|\banchor days\b|\bon ?site\b|\bin person\b|\bhybrid (work\w*|role|schedule|model|position|in)\b|\bopen to hybrid\b|\bcommut\w*\b/u;
 const OFFICE_ASK_RE = /\b(able|willing|excited to work|open to|comfortable|can you|will you|commit|okay with|ok with)\b|\bwe work (from|in) (our |the )?offices? on\b/;
 /** Not a yes/no attendance question, or one that also asks about something this answer does not cover. */
 const NOT_OFFICE_RE =
@@ -729,7 +729,7 @@ const US_RE = /\b(united states|u s a|u s|usa|us)\b/;
 
 /** "When can you start?" in its usual wordings; takes a normalized label. */
 export function isStartDateLabel(normalized: string): boolean {
-  return /\bearliest start\b|\bstart date\b|\bavailab\w* to (start|begin)\b|\bwhen can you start\b|\bavailability\b|\bwhen (can|are|would|could|will) you (be )?((able|available) to )?(start|begin)\b|\bwhen (can|are) you (be )?available\b|\bdate (you are )?available\b/.test(normalized)
+  return /\bearliest start\b|\bstart date\b|\bavailab\w* to (start|begin)\b|\bwhen can you start\b|\bavailability\b|\bwhen (can|are|would|could|will) you (be )?((able|available) to )?(start|begin)\b|\bwhen (can|are) you (be )?available\b|\bdate (you are )?available\b|\bwhen (would|do|are|will) you (be )?(hoping|hope|plan|planning|like|looking|expecting|expect|want|prefer) to (start|begin)\b/.test(normalized)
     && !/^(education )?start date (month|year)$/.test(normalized);
 }
 
@@ -1038,6 +1038,19 @@ function mapWorkStatus(f: FieldDescriptor, n: string, a: CandidateAnswers): Mapp
   return at === null ? unanswered(f, "NO_ANSWER") : { kind: "VALUE", value: f.options[at]! };
 }
 
+const LIVES_NEAR_RE = /^(do|are) you (currently )?(live|reside|living|residing|based|located) within (a )?(reasonable )?(commuting|commutable|driving) distance\b/i;
+const CITY_STATE_RE = /\b[A-Z][\p{L}.'-]+(?: [A-Z][\p{L}.'-]+){0,2}, ?([A-Z]{2}|[A-Z][a-z]+(?: [A-Z][a-z]+)?)\b/gu;
+
+/**
+ * "Do you live within commuting distance of Chicago, IL?", for someone whose home is known. Only "No", and only when
+ * the place is in a state that is neither theirs nor next to it: anything nearer is theirs to judge.
+ */
+function livesTooFar(label: string, a: CandidateAnswers): boolean {
+  const home = usStateCode(a.residenceState ?? a.region ?? "");
+  const places = [...plainQuestion(label).matchAll(CITY_STATE_RE)].map((m) => usStateCode(m[1] ?? ""));
+  return home !== null && places.length > 0 && places.every((p) => p !== null && p !== home && !areNeighbours(p, home));
+}
+
 /** "Can you currently commute to our office in <somewhere else>?": about where the candidate is now, so theirs. */
 export function isCommuteElsewhere(label: string, city: string | undefined): boolean {
   const n = normalizeLabel(label);
@@ -1194,6 +1207,8 @@ export function isContactQuestion(rule: string, f: { label: string; kind: string
   if (COMPANY_ADDRESS_RE.test(f.label)) return true;
   if (f.kind !== "text" && f.kind !== "textarea" && !picker) return false;
   const n = normalizeLabel(f.label);
+  // "Where are you located?" holds "are you" without being a yes/no.
+  if (/^where (are|do) you\b/.test(n)) return false;
   return ASKING_RE.test(n) && !REQUESTING_RE.test(n);
 }
 
@@ -1213,6 +1228,18 @@ function asksAboutUsWork(n: string, a: CandidateAnswers): boolean {
   // specific country: the user applies to US roles (job criteria), so the US answer applies.
   const genericCountry = /\b(the|this) country\b/.test(n) && !/\b(canada|uk|united kingdom|india|germany|ireland|france|japan|australia|mexico|brazil|singapore)\b/.test(n);
   return !namesCountry || US_RE.test(n) || genericCountry;
+}
+
+/** The saved sponsorship answers are about working in the United States: a job elsewhere is another question. */
+const asksAboutUsJob = (n: string, a: CandidateAnswers): boolean => !a.jobOutsideUS || US_RE.test(n);
+
+/** "I do not and will not require sponsorship ...", from a list worded as sentences: only for someone who never will. */
+function neverSponsored(options: readonly string[] | undefined, a: CandidateAnswers): string | null {
+  if (!options || a.requiresSponsorship !== false || a.requiresSponsorshipFuture !== false || matchYesNoOption([...options], false)) return null;
+  return uniqueOrNull(options.filter((o) => {
+    const t = normalizeLabel(o);
+    return /\bsponsor/.test(t) && /\b(not|never|no)\b/.test(t) && /\b(will not|won t|never|future|ever|any point)\b/.test(t) && !/\b(but|however|right now|currently|at this time)\b/.test(t);
+  }));
 }
 
 /** Months worked outside internships since finishing school; 0 while the degree is still running. Null = cannot tell. */
@@ -1241,10 +1268,31 @@ function localOrMoving(n: string, options: readonly string[] | undefined, a: Can
 
 const LIVES_IN_RE = /^(do|are) you (currently )?(live|reside|living|residing|based|located) in (the )?(.{2,40}?)\s*\??\s*\*?$/i;
 
-/** The one country a "do you live in ...?" question names, and nothing else. */
-function livesIn(label: string): string | null {
-  const place = LIVES_IN_RE.exec(plainQuestion(label))?.[5];
-  return place ? (findCountry(place) ?? null) : null;
+/** A town and at most its state ("Ottawa", "Austin, TX"); areas, regions and time zones are not one. */
+const TOWN_RE = /^[A-Z][\p{L}.'\u2019-]+(?: [A-Z][\p{L}.'\u2019-]+){0,2}(?:, ?[A-Z][\p{L}. ]+)?$/u;
+const NOT_A_TOWN_RE = /\b(area|bay|valley|region|county|metro\w*|time ?zone|time|coast|midwest|triangle|state|north|south|east|west\w*|us|uk|eu|europe|america)\b/i;
+
+const BOROUGH_RE = /^(manhattan|brooklyn|queens|bronx|staten island|philly|vegas)$/;
+
+/** "Do you live in <country, state or town>?", from the saved home. Undefined = another question, or not told. */
+function livesThere(label: string, a: CandidateAnswers): boolean | undefined {
+  const place = LIVES_IN_RE.exec(plainQuestion(label))?.[5]?.trim();
+  if (!place) return undefined;
+  const region = findRegion(place);
+  const homeRegion = a.residenceState ?? a.region;
+  if (region) return homeRegion ? findRegion(homeRegion)?.name === region.name : undefined;
+  const country = findCountry(place);
+  if (country) {
+    const home = a.country ? (countriesNamed(a.country)[0] ?? findCountry(a.country)) : undefined;
+    return home ? home === country : undefined;
+  }
+  if (!a.city || !TOWN_RE.test(place) || NOT_A_TOWN_RE.test(place)) return undefined;
+  const [town, state] = place.split(",").map((p) => p.trim());
+  const [asked, mine] = [normalizeLabel(town ?? ""), normalizeLabel(a.city)];
+  // "New York City", "NYC" or "Brooklyn" may be home to someone who saved "New York": theirs to say.
+  if (asked !== mine) return asked.startsWith(`${mine} `) || mine.startsWith(`${asked} `) || /^[A-Z]{2,4}$/.test(town ?? "") || BOROUGH_RE.test(asked) ? undefined : false;
+  // The same name in a state not told apart is the user's.
+  return !state ? true : homeRegion ? findRegion(state)?.name === findRegion(homeRegion)?.name : undefined;
 }
 
 /** Several options that are all the saved source ("LinkedIn Post", "LinkedIn Sponsored Job/Ad"): the one about jobs. */
@@ -1253,6 +1301,28 @@ function sameSourceOption(options: readonly string[], source: string): string | 
   if (options.some((o) => normalizeLabel(o) === saved)) return null;
   const own = options.filter((o) => normalizeLabel(o).startsWith(`${saved} `));
   return own.length > 1 ? uniqueOrNull(own.filter((o) => /\bjobs?\b/i.test(o))) : null;
+}
+
+const GRADUATE_BY_RE = /^are you a recent graduate\b.*\bor (will|do) you (expect to |plan to )?graduate (by|before|on or before)\b|^will you (have )?graduated? (by|before|on or before)\b/;
+const BY_DATE_RE = /\b(by|before)\s+(january|february|march|april|may|june|july|august|september|october|november|december)\s+(?:(\d{1,2})(?:st|nd|rd|th)?,?\s+)?(20\d{2})\s*\??\s*\*?$/i;
+const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/**
+ * "Are you a recent graduate in Computer Science, ... or will you graduate by December 31, 2026?", from the saved
+ * graduation month. Named fields must hold the candidate's own; "No" is only for a question about the date alone.
+ */
+function graduatesBy(label: string, a: CandidateAnswers): boolean | undefined {
+  const asked = plainQuestion(label);
+  const end = /^(\d{4})-(\d{2})/.exec(a.educationEnd ?? "");
+  const by = BY_DATE_RE.exec(asked);
+  if (!end || !by) return undefined;
+  const late = Number(end[1]) * 12 + Number(end[2]) - (Number(by[4]) * 12 + MONTH_NAMES.indexOf(by[2]!.toLowerCase()) + 1);
+  // Only the month is saved: within the month named, a day in it (or a "before") cannot be told.
+  if (late === 0 && (by[3] ? Number(by[3]) < 30 : by[1]!.toLowerCase() === "before")) return undefined;
+  if (!/^are you a recent graduate\b/i.test(asked)) return late <= 0;
+  if (late > 0 || late < -12) return undefined;
+  const field = normalizeLabel((a.educationField ?? "").replace(/\([^)]*\)/g, " "));
+  return !/\brecent graduate (in|of|with)\b/i.test(asked) || (field !== "" && ` ${normalizeLabel(asked)} `.includes(` ${field} `)) ? true : undefined;
 }
 
 const RULES: Rule[] = [
@@ -1564,8 +1634,11 @@ const RULES: Rule[] = [
   {
     // Must come before "sponsorship": "in the future" / "at any point" / "maintain authorization" questions.
     name: "sponsorshipFuture",
-    test: (n) => SPONSORSHIP_ASK_RE.test(n) && /\b(future|at any point|maintain)\b/.test(n),
-    answer: (n, _f, a) => {
+    test: (n) => SPONSORSHIP_ASK_RE.test(n) && /\b(future|at any point|maintain|ever require|ever need)\b/.test(n),
+    answer: (n, f, a) => {
+      if (!asksAboutUsJob(n, a)) return undefined;
+      const never = neverSponsored(f.options, a);
+      if (never) return { text: never };
       if (/\b(without|not|unable|no need)\b|\bauthori[sz]ed\b/.test(n)) return undefined;
       if (/\bnow\b/.test(n)) return yesNo(combinedSponsorship(a.requiresSponsorship, a.requiresSponsorshipFuture));
       return yesNo(a.requiresSponsorshipFuture);
@@ -1575,7 +1648,11 @@ const RULES: Rule[] = [
     name: "sponsorship",
     test: (n) => SPONSORSHIP_ASK_RE.test(n),
     // Negated or combined questions ("able to work without sponsorship", "authorized ... and require sponsorship") are ambiguous.
-    answer: (n, _f, a) => (/\b(without|not|unable|no need)\b|\bauthori[sz]ed\b/.test(n) ? undefined : yesNo(a.requiresSponsorship)),
+    answer: (n, f, a) => {
+      if (!asksAboutUsJob(n, a) || /\b(without|not|unable|no need)\b|\bauthori[sz]ed\b/.test(n)) return undefined;
+      const never = neverSponsored(f.options, a);
+      return never ? { text: never } : yesNo(a.requiresSponsorship);
+    },
   },
   {
     name: "workAuthorization",
@@ -1591,12 +1668,9 @@ const RULES: Rule[] = [
   },
   {
     // "Do you currently live in India?", from the saved home country.
-    name: "livesInCountry",
-    test: (_n, f) => f.kind !== "textarea" && livesIn(f.label) !== null,
-    answer: (_n, f, a) => {
-      const home = a.country ? (countriesNamed(a.country)[0] ?? findCountry(a.country)) : undefined;
-      return home ? yesNo(home === livesIn(f.label)) : undefined;
-    },
+    name: "livesThere",
+    test: (_n, f) => f.kind !== "textarea" && LIVES_IN_RE.test(plainQuestion(f.label)),
+    answer: (_n, f, a) => yesNo(livesThere(f.label, a)),
   },
   {
     name: "relocation",
@@ -1765,7 +1839,9 @@ function unanswered(f: FieldDescriptor, reason: NeedsHumanReason): MappingResult
 }
 
 /** Asks for something in words: a yes or a no is never the answer. */
-const OPEN_ASK_RE = /^(what|which|who|where|how (many|much|long)|please (describe|explain|list|specify))\b/;
+const OPEN_ASK_RE = /(?:^|[,.:;!?\u2014-]\s+)(?:what|which|who|where|when|how|please (?:describe|explain|list|specify))\b/i;
+const CLOSED_ASK_RE = /^(are|is|do|does|did|will|would|can|could|have|has|had|should|may)\b/i;
+const asksOpenly = (label: string): boolean => OPEN_ASK_RE.test(label.trim()) && !CLOSED_ASK_RE.test(label.trim());
 
 function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): MappingResult {
   const hasOptions = f.options !== undefined && f.options.length > 0;
@@ -1778,7 +1854,7 @@ function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): Mappin
       return o ? { kind: "VALUE", value: o } : unanswered(f, "NO_MATCHING_OPTION");
     }
     // "What is your visa status?" is not answered by "No".
-    if (TEXT_KINDS.has(f.kind) && OPEN_ASK_RE.test(normalizeLabel(f.label))) return unanswered(f, "NO_ANSWER");
+    if (TEXT_KINDS.has(f.kind) && asksOpenly(f.label)) return unanswered(f, "NO_ANSWER");
     if (TEXT_KINDS.has(f.kind) || f.kind === "combobox") return { kind: "VALUE", value: ans.yesNo ? "Yes" : "No" };
     return unanswered(f, "UNSUPPORTED_FIELD");
   }
@@ -2021,6 +2097,10 @@ function mapWholeLabel(field: FieldDescriptor, answers: CandidateAnswers, eeo?: 
   }
   // The user said this wording is not the question it was taken for: theirs from now on.
   if (answers.unlinked?.has(n)) return unanswered(field, "NO_ANSWER");
+  if (GRADUATE_BY_RE.test(n) && field.kind !== "checkbox" && !TEXT_KINDS.has(field.kind)) {
+    const done = graduatesBy(field.label, answers);
+    if (done !== undefined) return resolveAnswer(field, { yesNo: done });
+  }
   const graduation = mapGraduationConfirmation(field, answers.educationEnd);
   if (graduation) return graduation;
   const texting = mapTexting(field, answers);
@@ -2044,6 +2124,7 @@ function mapWholeLabel(field: FieldDescriptor, answers: CandidateAnswers, eeo?: 
     const status = mapWorkStatus(field, n, answers);
     if (status) return status;
   }
+  if (LIVES_NEAR_RE.test(plainQuestion(field.label))) return livesTooFar(field.label, answers) ? resolveAnswer(field, { yesNo: false }) : unanswered(field, "NO_ANSWER");
   if (isCommuteElsewhere(field.label, answers.city)) return unanswered(field, "NO_ANSWER");
   const saved = mapSetupQuestion(field, answers);
   if (saved) return saved;
@@ -2113,6 +2194,8 @@ export function ruleChoice(field: FieldDescriptor, answers: CandidateAnswers, no
   if (field.kind !== "select" && field.kind !== "radio" && field.kind !== "combobox") return null;
   const n = normalizeLabel(field.label);
   if (field.eeoSection || EEO_RE.test(n) || isOneTimeCodeLabel(field.label) || isScreenOut(field.label)) return null;
+  // Left to the user on purpose: matching the wording of the options must not answer it after all.
+  if (answers.unlinked?.has(n) || LIVES_NEAR_RE.test(plainQuestion(field.label)) || isCommuteElsewhere(field.label, answers.city)) return null;
   if (isTextingQuestion(field.label)) {
     const texts = textingAnswer(field.label, answers.setup?.textsOk, field.options);
     return texts === undefined ? null : { rule: "setup", values: [texts ? "Yes" : "No"], yesNo: texts };

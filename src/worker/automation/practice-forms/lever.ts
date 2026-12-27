@@ -1,6 +1,6 @@
-import { ask, essay, fact, may, must, no, yes, YES_NO, type PracticeForm, type PracticeKind, type PracticeQuestion } from "./types";
+import { ask, essay, fact, may, must, no, yes, STATES, YES_NO, type PracticeForm, type PracticeKind, type PracticeQuestion } from "./types";
 
-/** Nine Lever postings: the standard top of the page, then each company's own cards. */
+/** Thirteen Lever postings: the standard top of the page, then each company's own cards. */
 
 const LINKEDIN = { want: ["https://www.linkedin.com/in/zelda-quimby"] } as const;
 const GITHUB = { want: ["https://github.com/zelda-quimby"] } as const;
@@ -195,6 +195,82 @@ export const LEVER_FORMS: readonly PracticeForm[] = [
       must(boxes, "This role is located in Bangalore. Are you there or able to relocate?", { ...fact, options: ["Yes, I am in Bangalore currently or able to relocate myself.", "No, that is not ideal", "Maybe"] }),
       must(boxes, "This is a hybrid role. Are you comfortable working from the office?", { options: ["Yes, not a problem!", "No, that is not ideal", "Maybe"], want: ["Yes, not a problem!"] }),
       may("textarea", "What interests you about Omnidian?", essay),
+      ...selfId,
+    ],
+  },
+  {
+    site: "lever", company: "SEP", read: "2026-12-27", paraphrased: true,
+    questions: [
+      ...top(["phone", "location"]),
+      must("text", "What is your compensation expectation?", { want: ["90000"] }),
+      must("text", "How did you hear about us?", { want: ["LinkedIn"] }),
+      must("text", "Years of relevant experience?", { want: ["Less than 1 year"] }),
+      must("select", "Are you authorized to work in the US?", yes),
+      must("select", "Do you now or will you ever require sponsorship for a work visa?", {
+        options: [
+          "I require sponsorship to work in the US at this time", "I do not and will not require sponsorship at any point in the future in order to work in the US",
+          "I am in the process of obtaining permanent work authorization but the process is not complete", "I do not require sponsorship right now, but will at some point in the future",
+        ],
+        want: ["I do not and will not require sponsorship at any point in the future in order to work in the US"],
+      }),
+      must("select", "Does your work authorization now, or will it in the future, involve CPT (Curricular Practical Training) or OPT (Optional Practical Training)?", { ...ask, ok: ["No"] }),
+      must("select", "SEP headquarters is in Westfield, IN. We believe we do our best work together - so, this is not a remote role. Are you able to work from our Westfield, IN headquarters?", yes),
+      must("text", "If you are accepted for this in-person position, what city will you be working from?", fact),
+      must("textarea", "We're curious \u2014 how have AI tools shown up in your work, studies, or personal projects over the past six months?", essay),
+      may("textarea", "We'd love to know more about what makes you, you!", essay),
+      must("text", "If you are accepted for this 2027 position, when would you be hoping to start?", { want: ["January 11, 2027"] }),
+      ...selfId.slice(0, 2),
+      may("select", "Veteran status", {
+        eeo: true, options: ["I identify as one or more of the classifications of protected veteran listed above", "I am not a protected veteran", "I decline to self-identify for protected veteran status"], want: ["I am not a protected veteran"],
+      }),
+    ],
+  },
+  {
+    site: "lever", company: "Laminar", read: "2026-12-27",
+    questions: [
+      ...top(["phone"]), ...links("LinkedIn", "Twitter", "GitHub", "Portfolio"),
+      must("radio", "Are you authorized to work lawfully in the United States for Laminar?", yes),
+      must("radio", "Are you able to work in-person at least 3-4 days a week in Somerville, MA or San Francisco, CA?", yes),
+      may("text", "Would you like to share who referred you to this opportunity? If so, please include here.", fact),
+      must("textarea", "What interests you about this role, and how do your skills or experience make you a good fit?", essay),
+      must("radio", "Will you now or in the future require Laminar to commence (\u201csponsor\u201d) an immigration case in order to employ you (for example, H-1B or other employment-based immigration case)? This is sometimes called \u201csponsorship\u201d for an employment-based visa status.", no),
+    ],
+  },
+  {
+    site: "lever", company: "Modern Intelligence", read: "2026-12-27",
+    questions: [
+      ...top(["phone", "location"]), ...links("LinkedIn", "Twitter", "GitHub", "Portfolio"),
+      must("radio", "Are you able to obtain a DoD security clearance?", { ...fact, options: ["Yes", "No", "I don't know"] }),
+      must("radio", "Are you a United States citizen (legally required for Department of Defense contracting)?", yes),
+      ...selfId.slice(0, 2),
+      may("select", "Veteran status", {
+        eeo: true, options: ["I identify as one or more of the classifications of protected veteran listed above", "I am not a protected veteran", "I decline to self-identify for protected veteran status"], want: ["I am not a protected veteran"],
+      }),
+      may("select", "Disability status", {
+        eeo: true, options: ["Yes, I have a disability, or have had one in the past", "No, I do not have a disability and have not had one in the past", "I do not want to answer"], want: ["No, I do not have a disability and have not had one in the past"],
+      }),
+    ],
+  },
+  {
+    site: "lever", company: "Aledade", read: "2026-12-27", paraphrased: true,
+    questions: [
+      ...top(["phone"]), ...links("LinkedIn", "Twitter", "GitHub", "Portfolio", "Other"),
+      must("radio", "Are you legally eligible to work in the United States?", yes),
+      must("radio", "Do you currently require the company's sponsorship or need the company's assistance to obtain or maintain authorization to work in the United States (for example, H-1B, TN or E-3)?", no),
+      must("radio", "In the future, will you require the company's sponsorship or need the company's assistance to obtain or maintain authorization to work in the United States (for example, H-1B, TN or E-3)?", no),
+      must("text", "How did you learn about Aledade?", { want: ["LinkedIn"] }),
+      must("text", "What is your desired compensation for this position?", { want: ["90000"] }),
+      must("radio", "Are you currently employed by an Aledade Partner Practice?", { ...ask, ok: ["No"] }),
+      must("select", "Please list the state that you plan to be physically located in while employed with our company?", {
+        ...fact, options: [...STATES, "Washington, D.C.", "Puerto Rico", "Outside of United States"], ok: ["North Carolina"], help: "Employees must be located in the U.S., even in remote roles.",
+      }),
+      must("radio", "Are you subject to an agreement with a former employer or other party (such as a non-competition or non-solicitation agreement) that could limit your work with our company?", { ...fact, options: ["Yes", "No", "Not sure / would like to discuss"] }),
+      must("radio", "Would you like to opt-in to receiving text messages for this role regarding the hiring process?", {
+        options: ["Yes, I do want to opt-in to receiving text messages as stated above.", "No, I do not want to opt-in to receiving text messages as stated above."], want: ["Yes, I do want to opt-in to receiving text messages as stated above."],
+        help: "Choosing No will not remove you from consideration. Message and data rates may apply, and you can reply STOP to opt out.",
+      }),
+      must("checkbox", 'By clicking "Submit Application" I agree to the Aledade Applicant Privacy Policy & Terms of Service', { want: ["checked"] }),
+      must("checkbox", 'By clicking "Submit Application" I certify that all statements made in this application are true and complete.', { want: ["checked"] }),
       ...selfId,
     ],
   },

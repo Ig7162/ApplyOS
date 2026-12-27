@@ -1,6 +1,6 @@
 import { ask, essay, fact, may, must, no, yes, type PracticeForm, type PracticeQuestion } from "./types";
 
-/** Eight Ashby postings, every option read on the page. */
+/** Twelve Ashby postings, every option read on the page. */
 
 const LINKEDIN = { want: ["https://www.linkedin.com/in/zelda-quimby"] } as const;
 const GITHUB = { want: ["https://github.com/zelda-quimby"] } as const;
@@ -152,6 +152,43 @@ export const ASHBY_FORMS: readonly PracticeForm[] = [
       must("yesno", "Will you now or in the future require visa sponsorship for employment in the United States of America?", no),
       must("combobox", "How did you hear about Render?", { options: ["Friend or colleague", "Google search", "Hacker News", "LinkedIn", "Podcast", "Other"], want: ["LinkedIn"], assumed: true }),
       ...survey,
+    ],
+  },
+  {
+    site: "ashby", company: "Scout AI", read: "2026-12-27",
+    questions: [
+      name(), email(), resume, must("url", "Linkedin", LINKEDIN),
+      must("yesno", "This position requires access to export-controlled technical data. Are you a U.S. person, meaning a U.S. citizen, U.S. national, lawful permanent resident, refugee under 8 U.S.C. \u00a7 1157, or asylee under 8 U.S.C. \u00a7 1158?", yes),
+    ],
+  },
+  {
+    site: "ashby", company: "Fellow", read: "2026-12-27", abroad: true,
+    questions: [
+      name(), email(), resume, must("text", "Linkedin", LINKEDIN),
+      must("text", "What is your expected yearly salary?", { ...fact, ok: ["90000"] }),
+      must("text", "Do you have experience in a high-growth startup? If yes, please share a few short details.", essay),
+      must("yesno", "Do you live in Ottawa?", no),
+      must("text", "Do you require VISA support?", fact),
+      may("text", "(If Applicable) Who referred you for this position?", fact),
+    ],
+  },
+  {
+    site: "ashby", company: "Koah", read: "2026-12-27",
+    questions: [
+      name(), email(), resume, may("url", "Linkedin", LINKEDIN),
+      must("textarea", "What makes you excited about Koah?", essay),
+      must("radio", "Are you authorized to work lawfully in the US, without employer support?", yes),
+      must("checkboxes", "How did you hear about Koah?", {
+        options: ["LinkedIn", "Indeed", "News article or press coverage", "Socially - friends, family, or Koah employee", "AI chat bot", "Search engine", "Social media", "Other"], want: ["LinkedIn"],
+      }),
+    ],
+  },
+  {
+    site: "ashby", company: "Factory", read: "2026-12-27",
+    questions: [
+      name("Full Name"), email(), phone(), must("location", "Location", PLACE), must("text", "Current Company", { want: ["Harbor Labs"] }), must("text", "LinkedIn URL", LINKEDIN), resume, may("file", "Cover Letter", fact),
+      must("yesno", "Will you now or in the future require employer sponsorship to work in the country where this position is located?", no),
+      may("textarea", "Why are you interested in working at Factory?", essay),
     ],
   },
 ];
