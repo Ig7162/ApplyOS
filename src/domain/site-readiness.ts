@@ -23,7 +23,7 @@ const VENDORS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["clearcompany", ["clearcompany.com"]], ["paycor", ["paycor.com", "recruitingbypaycor.com"]], ["paylocity", ["paylocity.com"]],
   ["ukg", ["ultipro.com", "ukg.net"]], ["smartrecruiters", ["smartrecruiters.com"]], ["jobvite", ["jobvite.com"]],
   ["workable", ["workable.com"]], ["bamboohr", ["bamboohr.com"]], ["jazzhr", ["applytojob.com"]], ["breezy", ["breezy.hr"]],
-  ["taleo", ["taleo.net"]], ["successfactors", ["successfactors.com"]], ["oracle", ["oraclecloud.com"]], ["adp", ["adp.com"]],
+  ["taleo", ["taleo.net"]], ["successfactors", ["successfactors.com", "ns2cloud.com"]], ["oracle", ["oraclecloud.com"]], ["adp", ["adp.com"]],
   ["dayforce", ["dayforcehcm.com"]], ["rippling", ["rippling.com"]], ["recruitee", ["recruitee.com"]], ["teamtailor", ["teamtailor.com"]],
 ];
 /** Vendors whose company is the first part of the path, not the host. */
