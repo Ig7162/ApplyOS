@@ -8,6 +8,7 @@ import { MAPPING_LABEL_MAX } from "./label-cap";
 export type AckCategory =
   | "PRIVACY_NOTICE"
   | "DATA_CONSENT"
+  | "TERMS"
   | "AI_NOTICE"
   | "ACCURACY_CERTIFICATION"
   | "ARBITRATION"
@@ -20,6 +21,7 @@ export type AckClass = AckCategory | "OTHER";
 export const ACK_DESCRIPTIONS: Readonly<Record<AckCategory, string>> = {
   PRIVACY_NOTICE: "Privacy notice",
   DATA_CONSENT: "Data-processing consent",
+  TERMS: "Terms and conditions",
   AI_NOTICE: "AI-in-hiring notice",
   ACCURACY_CERTIFICATION: "Accuracy certification",
   ARBITRATION: "Arbitration agreement",
@@ -80,6 +82,12 @@ const DEMOGRAPHIC_CONSENT_RE = new RegExp(
   "u",
 );
 
+/* "I agree with the terms and conditions", as the WHOLE label: anything bundled with it is another agreement. */
+const TERMS_RE =
+  /^(required )?(yes )?(i )?((have )?read (and )?)?(agree|agreed|accept|accepted|consent|acknowledge)( and (agree|accept))?( to| with)? (the |these |our )?(terms( and)? conditions|terms of (use|service)|terms|conditions of use)( and (the )?privacy (policy|notice|statement))?( required)?$/;
+
+export const isTermsLabel = (label: string): boolean => TERMS_RE.test(words(label));
+
 export function isDemographicConsentLabel(label: string): boolean {
   return DEMOGRAPHIC_CONSENT_RE.test(words(label));
 }
@@ -121,6 +129,26 @@ export function chooseAffirmativeOption(options: readonly string[]): number | nu
   return hits.length === 1 ? (hits[0] ?? null) : null;
 }
 
+/* Every word a plain "what I told you is true" statement is made of. Any other word is another term, and the user's. */
+const CERTIFICATION_WORDS = new Set(
+  ("i hereby certify attest affirm confirm declare acknowledge understand agree that all of the information answers responses statements provided given furnished submitted contained in on this my application resume cv and or any supporting documents document materials is are was were true complete correct accurate truthful to best knowledge belief " +
+    "misrepresentation misrepresentations omission omissions falsification falsifications false misleading incomplete statement fact facts material may will can could shall disqualify disqualification me from further consideration for employment position hiring process result termination dismissal discharge if discovered at time later date hired employed rejection refusal offer withdrawal grounds be considered immediate an employee job a am have has been herein made such it they also").split(" "),
+);
+const FALSEHOOD_RE = /\b(misrepresent\w*|falsif\w*|omissions?|false|misleading|incomplete)\b/;
+
+/** A description that says only that the application is truthful, and what a falsehood costs. Read whole. */
+export function isPureCertification(text: string): boolean {
+  const n = words(text);
+  if (!ACCURACY_RE.test(n) || n.split(" ").some((w) => !CERTIFICATION_WORDS.has(w))) return false;
+  // "Terminated at any time" on its own is at-will employment.
+  if (/(?<!\b(?:discovered|hired|employed) )\bat any time\b/.test(n)) return false;
+  const sentences = text.split(/[.;!?]+/).map(words).filter(Boolean);
+  return sentences.every((s) => ACCURACY_RE.test(s) || FALSEHOOD_RE.test(s));
+}
+
+/** A box labelled only "I Acknowledge" (or agree, certify ...), whose description is what is acknowledged. */
+export const isBareAcknowledgment = (label: string): boolean => GENERIC_LABEL_RE.test(words(label));
+
 export interface AckQuestion {
   label: string;
   /** Text around the field; only read when the label itself is just "I agree" and the like. */
@@ -139,6 +167,7 @@ export function ackCategories(q: AckQuestion): AckCategory[] {
     return ARBITRATION_RE.test(own) ? ["ARBITRATION", "ESIGNATURE"] : ["ESIGNATURE"];
   }
   if (LIMITED_PROCESSING_RE.test(own)) return ["DATA_CONSENT"];
+  if (TERMS_RE.test(own)) return PRIVACY_RE.test(own) ? ["TERMS", "PRIVACY_NOTICE"] : ["TERMS"];
   const n = GENERIC_LABEL_RE.test(own) && q.nearbyText ? `${own} ${words(q.nearbyText)}` : own;
   if (MARKETING_RE.test(n)) return ["MARKETING_OPT_IN"];
   if (BACKGROUND_RE.test(n)) return ["BACKGROUND_CHECK_CONSENT"];

@@ -1,5 +1,5 @@
 import { citizenOption, isWorkStatusLabel, isWorkStatusQuestion } from "./work-status";
-import { hasHardTerms, helpQuestion, isAgreementLabel, isBinding, isTitleLabel } from "./field-help";
+import { hasHardTerms, helpQuestion, isAgreementLabel, isBinding, isTitleLabel, HELP_MAX } from "./field-help";
 import {
   ackAllowed,
   isDemographicConsentLabel,
@@ -9,6 +9,8 @@ import {
   isSignatureDateLabel,
   isSignatureLabel,
   type AckCategory,
+  isBareAcknowledgment,
+  isPureCertification,
 } from "./acknowledgments";
 import type { CandidateAnswers } from "./candidate-answers";
 import { homeAddressPart } from "./home-address";
@@ -1791,7 +1793,10 @@ export function mapAcknowledgment(
   }
   // Only a signature is ever typed; every other agreement is a box or a choice.
   if (typed && !isSignatureLabel(f.label)) return null;
-  const categories = ackCategories({ label: f.label, nearbyText: f.nearbyText, options: f.options });
+  let categories = ackCategories({ label: f.label, nearbyText: f.nearbyText, options: f.options });
+  // The one time a description grants anything: a bare "I Acknowledge" box, its whole text read, certifying and no more.
+  const box = f.kind === "checkbox" || (f.kind === "checkboxes" && f.options?.length === 1);
+  if (categories.length === 0 && box && f.help && f.help.length < HELP_MAX - 10 && isBareAcknowledgment(f.label) && isPureCertification(f.help)) categories = ["ACCURACY_CERTIFICATION"];
   if (categories.length === 0) return null;
   if (!ackAllowed(f.label, categories, answers)) return human;
   // What the description bundles in must be allowed on its own, and some terms never are.
