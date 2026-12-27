@@ -5,6 +5,7 @@ import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { gotoWithRetry } from "./navigation";
 import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
 import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, matchLanguageOptions, ruleChoice, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
+import { chooseSelectOption } from "@/domain/select-choice";
 import type { EeoPick } from "@/domain/eeo-mapping";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedHit } from "@/domain/learned-answers";
@@ -19,7 +20,7 @@ import { intentLabels } from "../ai/intent";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import { withCoverLetter, type CoverSlot } from "./cover-letter";
-import { ActionError, GuardedActor, RESUME_FILE_GROUP, type ActorConfig, type MenuDiag, type MenuVia } from "./greenhouse/actions";
+import { ActionError, GuardedActor, offeredOptions, RESUME_FILE_GROUP, type ActorConfig, type MenuDiag, type MenuVia } from "./greenhouse/actions";
 import { boardFromHtml, boardFromIframeSrc, embedFormUrl, ghJobId, type EmbedBoard } from "./greenhouse/embed";
 import {
   APPLICATION_FORM_SELECTOR,
@@ -493,9 +494,13 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             if (result.suggest && result.suggest.length > 0) await actor.fillTextWithSuggestion(f.selector, v, result.suggest);
             else await actor.fillText(f.selector, v, f.kind);
             break;
-          case "select":
-            await actor.selectNative(f.selector, v);
+          case "select": {
+            const texts = (await actor.selectOptions(f.selector)) ?? f.options ?? null;
+            const at = texts ? chooseSelectOption(f.label, texts, v, result) : null;
+            if (texts && at === null) throw new ActionError("NO_OPTION", offeredOptions(texts));
+            await actor.selectNative(f.selector, (at === null ? undefined : texts?.[at]) ?? v);
             break;
+          }
           case "radio": {
             const idx = (f.options ?? []).indexOf(v);
             const target = idx >= 0 ? f.optionSelectors?.[idx] : undefined;

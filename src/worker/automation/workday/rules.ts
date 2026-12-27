@@ -2,6 +2,7 @@ import type { CandidateAnswers } from "@/domain/candidate-answers";
 import { employerDetailAnswer } from "@/domain/employer-details";
 import { mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
 import { chooseSchoolOption, degreeCandidates, degreeHints, isEeoLabel, normalizeLabel, normalizeOptionText, schoolCandidates, type MappingResult, disciplineAlternates } from "@/domain/form-field-mapping";
+import { chooseSelectOption } from "@/domain/select-choice";
 import { findRegion } from "@/domain/regions";
 import type { GenericField, PageScan } from "../generic/scan";
 import { mayAcceptTerms } from "../workday-auth";
@@ -119,7 +120,13 @@ function entryField(f: GenericField, saved: number | undefined, history: History
   }
   if (/^degree/.test(n)) {
     const hints = school.degree ? [...(degreeCandidates(school.degree) ?? []), school.degree] : [];
-    return value(hints[0], f, { alt: hints.slice(1), match: "contains" });
+    const [first, ...alt] = hints;
+    // A list already in hand is judged now: two degrees of the saved level are the user's, and nothing is written.
+    if (first && f.options?.length) {
+      const at = chooseSelectOption(f.label, f.options, first, { alt, match: "contains" });
+      if (at === null && f.options.some((o) => degreeHints(o))) return unanswered(f);
+    }
+    return value(first, f, { alt, match: "contains" });
   }
   if (/field of study|area of study|^major|^discipline/.test(n)) {
     const field = school.field?.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();

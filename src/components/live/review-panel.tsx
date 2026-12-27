@@ -127,9 +127,10 @@ export function ReviewPanel({
                     {e.label}
                     <span className={muted}>
                       {" "}
-                      ({e.required ? "required" : "optional"}, {offer?.saves?.[e.label]?.gap ? "not in your profile yet" : e.outcome === "FAILED" ? "could not fill" : "left blank"})
+                      ({e.required ? "required" : "optional"}, {offer?.saves?.[e.label]?.gap ? "not in your profile yet" : e.outcome === "FAILED" && !e.note ? "could not fill" : "left blank"})
                     </span>
                   </p>
+                  {e.note ? <p className="text-sm text-warn-ink">{e.note}</p> : null}
                   {offer && input ? (
                     <InlineFixForm applicationId={offer.applicationId} primary={only === "needs" && e.label === sections.needsYou.find((x) => inlineFix(x, all))?.label} label={e.label} fix={input} prepared={offer.prepared} save={offer.saves?.[e.label]} {...(last ? { last } : {})} />
                   ) : offer && e.required ? (

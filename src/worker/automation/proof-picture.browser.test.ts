@@ -58,7 +58,7 @@ describe.skipIf(!executablePath)("proof picture", () => {
     const page = await open(form(EEO));
     const html = await page.content();
     const points = [await centre(page, "name"), await centre(page, "answer")];
-    const jpeg = await captureProofPicture(page as unknown as PageLike, ['[name="gender"]']);
+    const jpeg = (await captureProofPicture(page as unknown as PageLike, ['[name="gender"]'])).picture;
     expect(jpeg).not.toBeNull();
     expect(jpeg!.length).toBeLessThan(1_500 * 1024);
     const { colours, size } = await pixels(jpeg!, points);
@@ -73,19 +73,19 @@ describe.skipIf(!executablePath)("proof picture", () => {
   });
 
   it.each([
-    ["a password box", '<label>Password <input type="password"></label>'],
-    ["a social security box", '<label>Social Security Number <input name="x1"></label>'],
-    ["a date of birth box", '<div><p>Date of birth</p><input name="x2"></div>'],
-    ["a CAPTCHA challenge", '<div class="g-recaptcha" style="width:300px;height:80px">robot?</div>'],
-  ])("takes no picture beside %s", async (_name, extra) => {
+    ["a password box", "PASSWORD", '<label>Password <input type="password"></label>'],
+    ["a social security box", "ID_OR_BIRTH_DATE", '<label>Social Security Number <input name="x1"></label>'],
+    ["a date of birth box", "ID_OR_BIRTH_DATE", '<div><p>Date of birth</p><input name="x2"></div>'],
+    ["a CAPTCHA challenge", "CAPTCHA", '<div class="g-recaptcha" style="width:300px;height:80px">robot?</div>'],
+  ])("takes no picture beside %s", async (_name, outcome, extra) => {
     const page = await open(form(extra));
-    expect(await captureProofPicture(page as unknown as PageLike, [])).toBeNull();
+    expect(await captureProofPicture(page as unknown as PageLike, [])).toEqual({ outcome, picture: null });
     await page.close();
   });
 
   it("takes none when a field to cover cannot be found", async () => {
     const page = await open(form(""));
-    expect(await captureProofPicture(page as unknown as PageLike, ["#gone"])).toBeNull();
+    expect(await captureProofPicture(page as unknown as PageLike, ["#gone"])).toEqual({ outcome: "COVER_MISSING", picture: null });
     await page.close();
   });
 });

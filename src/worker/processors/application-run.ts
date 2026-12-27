@@ -456,7 +456,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           stored += 1;
         }
       } catch (e) {
-        log.debug({ errName: e instanceof Error ? e.name : "unknown" }, "form picture skipped");
+        log.warn({ event: "proof.picture", outcome: "ERROR", errName: e instanceof Error ? e.name : "unknown" }, "automation");
       }
     }
     try {
@@ -935,6 +935,12 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     }
     if (tailoredUsed) tailoredOnForm = await getApprovedTailoredId(d.db, app.userId, id).catch(() => null);
     personal = [basics.fullName, basics.email];
+    /** The picture of the form, and in the log why there is or is not one (a code only). */
+    const proofShot = async (at: PageLike, cover: readonly string[]): Promise<Buffer | null> => {
+      const { outcome, picture } = await captureProofPicture(at, cover);
+      autoLog("proof.picture", { outcome });
+      return picture;
+    };
     const autoLog: AutomationLog = (event, data) => {
       log.info({ event, ...data }, "automation");
       if (event.endsWith(".fields_found") || event === "agent.step") {
@@ -1096,7 +1102,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       ...(boardHint ? { boardHint } : {}),
       page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
       userEdits: () => ({ formTouched: hadControl, values: fixedValues }),
-      ...(d.storage ? { proofShot: captureProofPicture } : {}),
+      ...(d.storage ? { proofShot } : {}),
       ...(snapshot ? { snapshot } : {}),
       report: (entry) => {
         const origin = entry.source === "past_answer" ? replayed.get(entry.label) : undefined;
@@ -1164,7 +1170,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         const check = step.proof;
         const take = async (result: ProofResult, cover: readonly string[], at: PageLike) => {
           await recordProof(result, async () => {
-            const last = await captureProofPicture(at, cover);
+            const last = await proofShot(at, cover);
             return last ? [...(check?.pictures ?? []), last] : [];
           });
         };

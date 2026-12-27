@@ -699,7 +699,13 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     } else {
       if (!shown(el) || offScreen(el)) continue;
       const box = el.getBoundingClientRect();
-      if (!isCombo(el) && (box.width < 3 || box.height < 3 || transparent(el))) continue;
+      if (!isCombo(el) && (box.width < 3 || box.height < 3 || transparent(el))) {
+        // A native select drawn over by a styled box with no control of its own: its visible label vouches for it.
+        const drawn = tag === "SELECT" && attr(el, "tabindex") !== "-1" &&
+          labelElements(el).some((l) => shown(l) && !offScreen(l) && !transparent(l)) &&
+          dom.all('input:not([type=hidden]), select, [role="combobox"], [aria-haspopup]', up(el) ?? el).every((c) => c === el);
+        if (!drawn) continue;
+      }
     }
     if (type !== "file" && attr(el, "tabindex") === "-1" && !directLabel(el)) continue; // honeypot
     // A tag box only takes a tag on Enter, which is never pressed: blank when optional, the user's when not.

@@ -37,6 +37,27 @@ const SAMPLE_MAX_CHARS = 40;
 /** Where inside a field action a timeout struck. */
 export type ActionStep = "open" | "type" | "poll" | "click";
 
+/** In-page: a native select's choices as they are now. Focus only (some lists load on it): no key, click or write. */
+export function readSelectOptions(arg: { selector: string }): string[] | null {
+  const dom = (window as unknown as { __applyosDom?: { first(selector: string): Element | null } }).__applyosDom;
+  const el = dom ? dom.first(arg.selector) : document.querySelector(arg.selector);
+  if (!el || el.tagName !== "SELECT") return null;
+  const select = el as HTMLSelectElement;
+  select.focus();
+  if (document.activeElement !== select) select.dispatchEvent(new FocusEvent("focus"));
+  return Array.from(select.options)
+    .map((o) => ({ skip: o.disabled || o.value === "", text: (o.textContent ?? "").replace(/\s+/g, " ").trim() }))
+    .filter((o) => !o.skip && !/^(select\b|choose\b|please\b|--|\u2014)/i.test(o.text))
+    .map((o) => o.text)
+    .slice(0, 1000);
+}
+
+/** What a list that holds nothing fitting offered (page text, capped). */
+export const offeredOptions = (texts: readonly string[]): OptionsInfo => ({
+  optionsSeen: texts.length,
+  optionsSample: texts.slice(0, SAMPLE_MAX_OPTIONS).map((t) => t.slice(0, SAMPLE_MAX_CHARS)),
+});
+
 export class ActionError extends Error {
   readonly step?: ActionStep;
   readonly optionsSeen?: number;
@@ -455,6 +476,27 @@ export class GuardedActor {
       const stuck =
         kind === "email" ? got.trim().toLowerCase() === value.trim().toLowerCase() : got.trim() === value.trim();
       if (!stuck) throw new ActionError("NOT_STUCK");
+    });
+  }
+
+  /**
+   * A native select's choices read again now, waiting briefly for a list that loads late. Null = it could not be read
+   * here, and what was read earlier stands.
+   */
+  selectOptions(selector: string): Promise<string[] | null> {
+    return this.timed(async (page) => {
+      this.loc(page, selector);
+      const until = Date.now() + this.cfg.optionWaitMs;
+      let last = "";
+      for (;;) {
+        const texts: unknown = await page.evaluate(readSelectOptions, { selector });
+        if (!Array.isArray(texts)) return null;
+        const seen = texts.filter((t): t is string => typeof t === "string");
+        const now = JSON.stringify(seen);
+        if ((seen.length > 0 && now === last) || Date.now() >= until) return seen;
+        last = now;
+        await this.cfg.sleep(POLL_MS);
+      }
     });
   }
 

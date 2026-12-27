@@ -3,9 +3,12 @@
  * the field crops, never logged, never sent to the AI. Never taken while a password, one-time code, ID-number or birth
  * date box, or a CAPTCHA challenge is showing. Self-identification questions and answers are painted over ON THE IMAGE
  * (the page is never changed); where that cannot be done reliably there is no picture. A failure never affects the proof.
+ *
+ * The page is photographed one screenful at a time, scrolling between: a full-page screenshot over CDP resizes a headed
+ * browser (the scrollbar goes, the layout moves and stays moved), so boxes measured before it are in the wrong places.
+ * Each screenful is measured just before and after, under the layout it was taken with, then the scroll is put back.
  */
 import type { Bitmap } from "@/domain/visual-check";
-import { withTimeout } from "../abort";
 import { decodePng } from "./eyes/png";
 import { installDom, type DomWindow } from "./generic/dom";
 import { encodeJpeg } from "./jpeg";
@@ -13,8 +16,21 @@ import { installNameShim } from "./greenhouse-filler";
 import type { PageLike } from "./types";
 
 export const PROOF_PICTURE_MAX_BYTES = 1_500 * 1024;
+/** The stored picture; a bigger page is scaled down to fit. */
 const MAX_PIXELS = 12_000_000;
-const TIMEOUT_MS = 12_000;
+const MAX_SHOT_PIXELS = 24_000_000;
+const MAX_PAGE_HEIGHT = 40_000;
+const TOLERANCE_PX = 2;
+const SETTLE_MS = 400;
+const TIMEOUT_MS = 25_000;
+
+/** Why there is or is not a picture. A code only, safe to log. */
+export type ProofPictureOutcome =
+  | "TAKEN" | "PASSWORD" | "CODE" | "ID_OR_BIRTH_DATE" | "COVER_MISSING" | "CAPTCHA" | "MOVED" | "TOO_BIG" | "TOO_HEAVY" | "TIMEOUT" | "ERROR";
+export interface ProofPicture {
+  outcome: ProofPictureOutcome;
+  picture: Buffer | null;
+}
 
 interface Rect {
   x: number;
@@ -68,6 +84,36 @@ export function proofAreas(arg: { cover: string[] }): { refuse: string; rects: R
     return clean(`${own.replace(/[_\-.[\]]+/g, " ")} ${labels} ${byId(el.getAttribute("aria-labelledby") || "")} ${legend} ${around.slice(0, 600)}`);
   };
 
+  /** A styled select keeps its value beside the input the selector names: the whole widget is covered. */
+  const widgetOf = (el: Element) => el.closest('[class*="select__container"], [class*="select-shell"], [class*="Select-container"]');
+  const shown = (e: Element) => e !== document.body && e.tagName !== "FORM" && e.tagName !== "MAIN" && visible(e);
+  const find = (selector: string): Element | null => {
+    try {
+      return dom ? dom.first(selector) : document.querySelector(selector);
+    } catch {
+      return null;
+    }
+  };
+  /** The visible box of a field to cover: its own, else its container's, else the one its label sits in. Null = unsure. */
+  const coverBox = (selector: string): Element | null => {
+    let el = find(selector);
+    const id = /^#([\w-]+)$/.exec(selector)?.[1] ?? /^\[id="([^"]+)"\]$/.exec(selector)?.[1];
+    // A replaced input is found again by the label that names it.
+    if (!el && id) el = every.find((e) => (e.tagName === "LABEL" && e.getAttribute("for") === id) || e.id === `${id}-label`) ?? null;
+    if (!el) return null;
+    const widget = widgetOf(el);
+    if (widget && shown(widget)) return questionOf(widget);
+    let box: Element | null = el;
+    if (el.tagName === "LABEL" || el.id === `${id}-label` || !visible(el)) {
+      // Up to the first visible box that holds something to answer in.
+      for (box = up(el); box && !(shown(box) && within(box).some(visible)); box = up(box));
+      if (box && !shown(box)) box = null;
+    }
+    if (!box) return null;
+    const question = questionOf(box);
+    return shown(question) ? question : null;
+  };
+
   const controls = every.filter((e) => e.matches(CONTROLS));
   for (const el of controls) {
     const input = el as HTMLInputElement;
@@ -81,18 +127,25 @@ export function proofAreas(arg: { cover: string[] }): { refuse: string; rects: R
     if (EEO.test(text)) add(questionOf(el));
   }
   for (const selector of arg.cover) {
-    const el = dom ? dom.first(selector) : document.querySelector(selector);
+    const box = coverBox(selector);
     // A self-identification field that cannot be found cannot be covered.
-    if (!el) refuse ||= "COVER_MISSING";
-    else add(questionOf(el));
+    if (!box) refuse ||= "COVER_MISSING";
+    else add(box);
   }
+  /** A challenge kept ready off the page or fully see-through is not showing. */
+  const seen = (e: Element) => {
+    const r = e.getBoundingClientRect();
+    if (r.bottom + window.scrollY <= 0 || r.right + window.scrollX <= 0) return false;
+    for (let at: Element | null = e; at; at = up(at)) if (window.getComputedStyle(at).opacity === "0") return false;
+    return true;
+  };
   const headings: Element[] = [];
   for (const e of every) {
     const tag = e.tagName;
     const cls = `${e.id} ${typeof e.className === "string" ? e.className : ""}`;
     const r = e.getBoundingClientRect();
-    if (/g-recaptcha|h-captcha|cf-turnstile|arkose|funcaptcha/i.test(cls) && !/badge|response/i.test(cls) && visible(e) && r.width > 100) refuse ||= "CAPTCHA";
-    if (tag === "IFRAME" && /captcha|challenges\.cloudflare|arkoselabs|datadome|perimeterx/i.test(`${e.getAttribute("src") || ""} ${e.getAttribute("title") || ""}`) && visible(e) && r.width > 100 && r.height > 60 && !e.closest(".grecaptcha-badge")) refuse ||= "CAPTCHA";
+    if (/g-recaptcha|h-captcha|cf-turnstile|arkose|funcaptcha/i.test(cls) && !/badge|response/i.test(cls) && visible(e) && r.width > 100 && e.getAttribute("data-size") !== "invisible" && seen(e)) refuse ||= "CAPTCHA";
+    if (tag === "IFRAME" && /captcha|challenges\.cloudflare|arkoselabs|datadome|perimeterx/i.test(`${e.getAttribute("src") || ""} ${e.getAttribute("title") || ""}`) && visible(e) && r.width > 100 && r.height > 60 && !e.closest(".grecaptcha-badge") && !/[?&]size=invisible/.test(e.getAttribute("src") || "") && seen(e)) refuse ||= "CAPTCHA";
     if (!visible(e)) continue;
     // What cannot be read cannot be checked, so it is covered.
     if (/^(IFRAME|CANVAS|OBJECT|EMBED|VIDEO)$/.test(tag) || (tag.includes("-") && !e.shadowRoot && e.childNodes.length === 0)) add(e);
@@ -119,12 +172,54 @@ export function proofAreas(arg: { cover: string[] }): { refuse: string; rects: R
   return { refuse, rects, width, height };
 }
 
+/** In-page: scrolls, waits for the page to paint, and says where it is. Nothing on the page is changed. */
+export async function scrollForShot(arg: { x: number; y: number } | null): Promise<{ x: number; y: number; vw: number; vh: number; width: number; height: number }> {
+  if (arg) {
+    window.scrollTo({ left: arg.x, top: arg.y, behavior: "instant" });
+    await new Promise<void>((done) => {
+      const late = setTimeout(done, 250);
+      requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(late), done())));
+    });
+  }
+  const root = document.documentElement;
+  return { x: window.scrollX, y: window.scrollY, vw: window.innerWidth, vh: window.innerHeight, width: root.clientWidth, height: root.scrollHeight };
+}
+
 export function paint(img: Bitmap, rects: readonly Rect[]): void {
   for (const r of rects) {
     const x0 = Math.max(0, Math.floor(r.x));
     const x1 = Math.min(img.width, Math.ceil(r.x + r.w));
     for (let y = Math.max(0, Math.floor(r.y)); y < Math.min(img.height, Math.ceil(r.y + r.h)); y++) {
       for (let x = x0; x < x1; x++) img.data.set([90, 90, 96, 255], (y * img.width + x) * 4);
+    }
+  }
+}
+
+/**
+ * Copies rows [from, to) of the page (CSS pixels) from a painted screenshot, taken at `scrollY` with `dpr` image pixels
+ * per CSS pixel, into the picture, `scale` picture pixels per CSS pixel. Each target pixel averages its source pixels.
+ */
+function copyRows(out: Bitmap, shot: Bitmap, at: { scrollY: number; dpr: number; scale: number; from: number; to: number }): void {
+  const step = at.dpr / at.scale;
+  const top = Math.floor(at.from * at.scale);
+  const end = Math.min(out.height, Math.floor(at.to * at.scale));
+  for (let y = top; y < end; y++) {
+    const sy = Math.max(0, (y / at.scale - at.scrollY) * at.dpr);
+    const y1 = Math.min(shot.height, Math.max(Math.floor(sy) + 1, Math.floor(sy + step)));
+    for (let x = 0; x < out.width; x++) {
+      const sx = x * step;
+      const x1 = Math.min(shot.width, Math.max(Math.floor(sx) + 1, Math.floor(sx + step)));
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let v = Math.floor(sy); v < y1; v++) {
+        for (let u = Math.floor(sx); u < x1; u++) {
+          const i = (v * shot.width + u) * 4;
+          r += shot.data[i]!;
+          g += shot.data[i + 1]!;
+          b += shot.data[i + 2]!;
+          n++;
+        }
+      }
+      if (n > 0) out.data.set([r / n, g / n, b / n, 255], (y * out.width + x) * 4);
     }
   }
 }
@@ -142,40 +237,111 @@ function halve(img: Bitmap): Bitmap {
   return { width, height, data };
 }
 
-/** Null when a picture is not allowed or cannot be made safely. Never throws; errors are never logged in full. */
-export async function captureProofPicture(page: PageLike, cover: readonly string[]): Promise<Buffer | null> {
+type Areas = ReturnType<typeof proofAreas>;
+type View = Awaited<ReturnType<typeof scrollForShot>>;
+
+/** The boxes in the screenful at `view`, in a stable order. */
+const onScreen = (rects: readonly Rect[], view: View): Rect[] =>
+  rects
+    .filter((r) => r.y < view.y + view.vh && r.y + r.h > view.y && r.x < view.x + view.vw && r.x + r.w > view.x)
+    .sort((a, b) => a.y - b.y || a.x - b.x || a.h - b.h || a.w - b.w);
+
+function still(a: Areas, b: Areas, view: View): boolean {
+  const near = (x: number, y: number) => Math.abs(x - y) <= TOLERANCE_PX;
+  const one = onScreen(a.rects, view);
+  const two = onScreen(b.rects, view);
+  return near(a.width, b.width) && near(a.height, b.height) && one.length === two.length &&
+    one.every((r, i) => near(r.x, two[i]!.x) && near(r.y, two[i]!.y) && near(r.w, two[i]!.w) && near(r.h, two[i]!.h));
+}
+
+class NoPicture extends Error {
+  constructor(readonly outcome: ProofPictureOutcome) {
+    super(outcome);
+  }
+}
+
+const refused = (areas: Areas): void => {
+  if (areas.refuse) throw new NoPicture(areas.refuse as ProofPictureOutcome);
+};
+
+/** Says why when a picture is not allowed or cannot be made safely. Never throws; errors are never logged in full. */
+export async function captureProofPicture(page: PageLike, cover: readonly string[]): Promise<ProofPicture> {
+  const none = (outcome: ProofPictureOutcome): ProofPicture => ({ outcome, picture: null });
   const shoot = page.screenshot?.bind(page);
-  if (!shoot) return null;
+  if (!shoot) return none("ERROR");
+  let abandoned = false;
+  let timer: NodeJS.Timeout | undefined;
+  const measure = async (): Promise<Areas> => {
+    await page.evaluate(installNameShim, undefined);
+    await page.evaluate(installDom, undefined);
+    return page.evaluate(proofAreas, { cover: [...cover] });
+  };
+  const scroll = async (to: { x: number; y: number } | null): Promise<View> => {
+    if (abandoned && to) throw new NoPicture("TIMEOUT");
+    await page.evaluate(installNameShim, undefined);
+    return page.evaluate(scrollForShot, to);
+  };
+
+  const take = async (): Promise<Buffer> => {
+    const home = await scroll(null);
+    try {
+      const size = await measure();
+      refused(size);
+      const width = Math.round(Math.min(size.width, home.width));
+      if (width < 1 || size.height < 1 || home.vh < 1) throw new NoPicture("ERROR");
+      if (size.height > MAX_PAGE_HEIGHT) throw new NoPicture("TOO_BIG");
+      const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (width * size.height)));
+      const out: Bitmap = { width: Math.floor(width * scale), height: Math.floor(size.height * scale), data: new Uint8Array(Math.floor(width * scale) * Math.floor(size.height * scale) * 4) };
+      for (let done = 0; done < size.height; ) {
+        let slice: { shot: Bitmap; view: View; rects: Rect[] } | null = null;
+        for (let attempt = 0; attempt < 2 && !slice; attempt++) {
+          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+          const view = await scroll({ x: 0, y: done });
+          const before = await measure();
+          refused(before);
+          const png = await shoot({ type: "png", fullPage: false, caret: "initial" });
+          const after = await measure();
+          refused(after);
+          const now = await scroll(null);
+          const same = Math.abs(now.y - view.y) <= TOLERANCE_PX && Math.abs(before.height - size.height) <= TOLERANCE_PX && still(before, after, view);
+          // Painted where the box was and where it is: a pixel of drift never shows an edge.
+          if (same) slice = { shot: decodePng(png, MAX_SHOT_PIXELS), view, rects: [...before.rects, ...after.rects] };
+        }
+        if (!slice) throw new NoPicture("MOVED");
+        const { shot, view, rects } = slice;
+        // Image pixels per CSS pixel: the device scale factor, whatever it is.
+        const dpr = shot.width / view.vw;
+        const to = Math.min(size.height, view.y + view.vh);
+        if (Math.abs(shot.height - view.vh * dpr) > TOLERANCE_PX * dpr || view.y > done + TOLERANCE_PX || to <= done) throw new NoPicture("MOVED");
+        paint(shot, rects.map((r) => ({ x: (r.x - view.x) * dpr, y: (r.y - view.y) * dpr, w: r.w * dpr, h: r.h * dpr })));
+        copyRows(out, shot, { scrollY: view.y, dpr, scale, from: done, to });
+        done = to;
+      }
+      let img = out;
+      for (const [quality, half] of [[70, false], [45, false], [60, true]] as const) {
+        if (half) img = halve(img);
+        const jpeg = encodeJpeg(img, quality);
+        if (jpeg.length <= PROOF_PICTURE_MAX_BYTES) return jpeg;
+      }
+      throw new NoPicture("TOO_HEAVY");
+    } finally {
+      await page.evaluate(scrollForShot, { x: home.x, y: home.y }).catch(() => undefined);
+    }
+  };
+
   try {
     const host = new URL(page.url()).hostname;
-    if (/(^|\.)(linkedin\.com|indeed\.com|lnkd\.in)$/i.test(host)) return null;
-    return await withTimeout(
-      (async () => {
-        const measure = async () => {
-          await page.evaluate(installNameShim, undefined);
-          await page.evaluate(installDom, undefined);
-          return page.evaluate(proofAreas, { cover: [...cover] });
-        };
-        const before = await measure();
-        if (before.refuse || before.width * before.height > MAX_PIXELS || before.width < 1 || before.height < 1) return null;
-        const shot = await shoot({ type: "png", fullPage: true, scale: "css", caret: "initial" });
-        // The page must be the same after as before, or the boxes may be in the wrong places.
-        const after = await measure();
-        if (after.refuse || JSON.stringify(after) !== JSON.stringify(before)) return null;
-        let img = decodePng(shot, MAX_PIXELS);
-        if (Math.abs(img.width - before.width) > 2 || Math.abs(img.height - before.height) > 2) return null;
-        paint(img, before.rects);
-        for (const [quality, scale] of [[70, 1], [45, 1], [60, 2]] as const) {
-          if (scale === 2) img = halve(img);
-          const jpeg = encodeJpeg(img, quality);
-          if (jpeg.length <= PROOF_PICTURE_MAX_BYTES) return jpeg;
-        }
-        return null;
-      })(),
-      TIMEOUT_MS,
-      "proof picture",
-    );
-  } catch {
-    return null;
+    if (/(^|\.)(linkedin\.com|indeed\.com|lnkd\.in)$/i.test(host)) return none("ERROR");
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abandoned = true;
+        reject(new NoPicture("TIMEOUT"));
+      }, TIMEOUT_MS);
+    });
+    return { outcome: "TAKEN", picture: await Promise.race([take(), late]) };
+  } catch (e) {
+    return none(e instanceof NoPicture ? e.outcome : "ERROR");
+  } finally {
+    clearTimeout(timer);
   }
 }

@@ -21,6 +21,7 @@ import { chooseEeoOption } from "@/domain/eeo-mapping";
 import { isPrivateScreeningLabel } from "@/domain/saved-screening";
 import { homeAddressPart, isHomeAddressLabel, chooseZipSuggestion, isPostalCodeLabel } from "@/domain/home-address";
 import { isOpenDegreeChoice } from "@/domain/degree-choice";
+import { chooseSelectOption } from "@/domain/select-choice";
 import { chooseSavedOption, searchTextFor } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
@@ -40,7 +41,7 @@ import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draft
 import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
 import { accountSite, isAtsUrl, isForbidden, sameOrigin } from "./generic/urls";
 import { tabDecision, type TabPage } from "./tabs";
-import { ActionError } from "./greenhouse/actions";
+import { ActionError, offeredOptions } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
 import { installNameShim } from "./greenhouse-filler";
 import { readJobDescription } from "./job-description";
@@ -1431,9 +1432,21 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 // A phone box that is plain "text" is still a phone box: masks need the retry with digits only.
                 else await actor.fillText(f.selector, value, f.kind === "text" && value === profile.answers.phone ? "tel" : f.kind);
                 break;
-              case "select":
-                await actor.selectNative(f.selector, value);
+              case "select": {
+                // The list is read again right before writing; with nothing safe in it, nothing is written.
+                const texts = (await actor.selectOptions(f.selector)) ?? f.options ?? null;
+                if (!texts) {
+                  await actor.selectNative(f.selector, value);
+                  break;
+                }
+                const at = chooseSelectOption(f.label, texts, value, result);
+                const option = at === null ? undefined : texts[at];
+                if (option === undefined) throw new ActionError("NO_OPTION", offeredOptions(texts));
+                await actor.selectNative(f.selector, option);
+                // The review and the read-back hold what was actually picked.
+                if (option !== value) result.value = option;
                 break;
+              }
               case "radio":
                 await actor.checkRadio(optionAt(value));
                 break;
@@ -1613,6 +1626,17 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             addedFields = null;
           }
           const fresh = current.fields.filter((f) => f.kind !== "file" && !done.has(keyOf(f)));
+          // A select whose choices load late is read before anything is mapped to it.
+          for (const f of fresh) {
+            if (f.kind !== "select" || f.widget || f.filled || f.options?.length) continue;
+            try {
+              const texts = await actor.selectOptions(f.selector);
+              if (texts?.length) f.options = texts;
+            } catch (e) {
+              signal.throwIfAborted();
+              if (!(e instanceof ActionError) || e.code === "ACTOR_STUCK") throw e;
+            }
+          }
           const labels = current.fields.map((f) => f.label);
           for (const label of labels) seenLabels.add(normalizeLabel(label));
           await ctx.eyes?.before(fresh.filter((f) => !f.filled).map((f) => f.selector));
@@ -2200,6 +2224,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               ...(d.outcome === "FILLED" && flagOf(results.get(key)) ? { flag: flagOf(results.get(key)) } : {}),
               intent: d.outcome === "FILLED" && viaIntent.has(key) && !fromPast.has(key),
               note: FILLED_OUTCOMES.has(d.outcome) ? undefined : children.get(key)?.note,
+              // Kept with a degree left open, so it can say why even when the run is parked at once.
+              ...(!FILLED_OUTCOMES.has(d.outcome) && isOpenDegreeChoice(d.field.label, d.field.options) ? { options: d.field.options } : {}),
               matched: d.outcome === "FILLED" && matchedKeys.has(key) ? "equivalence" : undefined,
               ...(d.outcome === "ALREADY_FILLED" ? pageReport(pageHeld.get(d.field.selector)) : {}),
               ...(d.outcome === "FILLED" ? receiptFrom(readAs.get(key), closestTo.get(key)) : {}),

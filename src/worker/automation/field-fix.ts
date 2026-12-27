@@ -101,7 +101,9 @@ export function actorWrite(actor: GuardedActor, f: ActorField): (values: string[
       case "tel":
         return actor.fillText(f.selector, first, f.kind);
       case "select": {
-        const option = f.options?.[exactOptionIndex([...f.options], first) ?? -1];
+        // Read again now: a list may have loaded since the fields were enumerated.
+        const texts = (await actor.selectOptions(f.selector)) ?? f.options ?? [];
+        const option = texts[exactOptionIndex(texts, first) ?? -1];
         if (option === undefined) throw new ActionError("NO_OPTION");
         return actor.selectNative(f.selector, option);
       }

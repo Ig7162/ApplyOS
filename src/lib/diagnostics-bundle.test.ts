@@ -54,6 +54,10 @@ describe("worker log filtering", () => {
     expect(out).toContain("2026-");
   });
 
+  it("keeps why there is or is not a picture of the form", () => {
+    expect(formatLogLine(line({ event: "proof.picture", outcome: "COVER_MISSING" }), APP)).toContain("event=proof.picture outcome=COVER_MISSING");
+  });
+
   it("drops other applications, non-JSON and sensitive lines, and keeps the newest", () => {
     const text = [
       "plain text " + APP,
