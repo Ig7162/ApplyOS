@@ -9,7 +9,7 @@ const NAMES_CITIZEN_RE = /\b(citizens?|citizenship|green card|permanent residen\
 const US = "(?:(?:of )?(?:the )?(?:united states|u s a|u s|us|usa))";
 const RESIDENT = `(?:(?:a )?(?:${US} )?(?:lawful )?permanent resident(?: ${US})?(?: green card(?: holder)?)?|(?:a )?green card holder)`;
 const CITIZEN_OPTION_RE = new RegExp(
-  `^(?:[a-h] )?(?:yes )?(?:i am )?(?:an? )?(?:${US} )?(?:citizen(?: or (?:an? )?(?:${US} )?national)?)(?: ${US})?(?: (?:by birth(?: or naturali[sz]ation)?|by naturali[sz]ation|including naturali[sz]ed(?: citizens?)?))?(?: (?:and )?or ${RESIDENT})?$`,
+  `^(?:(?:[a-h]|\\d{1,2}) )?(?:yes )?(?:i am )?(?:an? )?(?:${US} )?(?:citizen(?: or (?:an? )?(?:${US} )?national)?)(?: ${US})?(?: (?:by birth(?: or naturali[sz]ation)?|by naturali[sz]ation|including naturali[sz]ed(?: citizens?)?))?(?: (?:and )?or ${RESIDENT})?$`,
 );
 
 export const isWorkStatusQuestion = (label: string, options: readonly string[]): boolean => STATUS_RE.test(label) && options.some((o) => NAMES_CITIZEN_RE.test(o));

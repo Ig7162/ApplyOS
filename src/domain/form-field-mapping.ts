@@ -21,7 +21,7 @@ import { isOneTimeCodeLabel } from "./label-safety";
 import { classifyComplianceQuestion, type ComplianceTopic } from "./compliance-answers";
 import { findRegion } from "./regions";
 import { countriesNamed, countrySpellings, findCountry } from "./countries";
-import { asksCompleted, excludesInternships, expectedText, isCompleted, monthsOutsideInternships, isExperienceYearsLabel, isHighestEducationLabel, monthsWorked, yearsOption, yearsText } from "./experience-answers";
+import { asksCompleted, excludesInternships, expectedText, isCompleted, monthsOutsideInternships, isExperienceYearsLabel, isHighestEducationLabel, monthsWorked, yearsOption, yearsText, yearsValue } from "./experience-answers";
 import { fitsOrigin, originCandidates, referralCandidates } from "./referral-source";
 import { classifyScreeningQuestion, type ScreeningQuestion } from "./saved-screening";
 import {
@@ -36,7 +36,7 @@ import {
 } from "./saved-answers";
 import { chooseSavedOption, coversAbroad, type SavedChoiceKind, searchTextFor, normalizeGpa } from "./saved-choice";
 import { isTextingQuestion, textingAnswer } from "./texting";
-import { classifySetupQuestion, CLEARANCE_TEXT, isSetupFactQuestion, setupAnswer, type SetupAnswer } from "./setup-questions";
+import { classifySetupQuestion, isSetupFactQuestion, setupAnswer, type SetupAnswer } from "./setup-questions";
 import { mapEeoOptions, planEeo, type EeoAnswers, type EeoPick } from "./eeo-mapping";
 
 /**
@@ -750,7 +750,17 @@ function rankedAnswer(n: string, f: FieldDescriptor, a: CandidateAnswers): RuleA
 }
 
 /** A checkbox group of offices or engineering interests: every matching box. Null when the label is neither. */
+/** A clearance list of tick boxes with none saved: exactly its one "None" box. */
+function mapClearanceBoxes(f: { label: string; required: boolean; options?: string[] }, a: CandidateAnswers): MappingResult | null {
+  if (a.clearanceLevel !== "none" || classifySetupQuestion(f.label, a)?.id !== "clearance") return null;
+  const at = chooseSavedOption("noClearance", f.options ?? [], "");
+  if (at !== null) return { kind: "VALUE", value: [f.options![at]!] };
+  return f.required ? { kind: "NEEDS_HUMAN", reason: "NO_MATCHING_OPTION" } : { kind: "SKIP" };
+}
+
 export function mapRankedCheckboxes(f: { label: string; required: boolean; options?: string[] }, a: CandidateAnswers): MappingResult | null {
+  const clearance = mapClearanceBoxes(f, a);
+  if (clearance) return clearance;
   const q = classifyRanked(normalizeLabel(f.label));
   if (!q) return null;
   const options = f.options ?? [];
@@ -983,7 +993,7 @@ function resolveSetup(f: FieldDescriptor, ans: SetupAnswer): MappingResult {
       const hit = ans.option(options);
       return hit === null ? unanswered(f, "NO_MATCHING_OPTION") : { kind: "VALUE", value: hit };
     }
-    return resolveAnswer(f, { text: ans.text });
+    return resolveAnswer(f, { text: ans.text, ...(f.kind === "combobox" ? { choose: "years" as const } : {}) });
   }
   const [first, ...alt] = ans.exact;
   if (first === undefined) return unanswered(f, "NO_ANSWER");
@@ -1046,9 +1056,10 @@ function mapSetupQuestion(f: FieldDescriptor, a: CandidateAnswers): MappingResul
   if (!q || !ans) return null;
   // No clearance, asked as a list: its one "None" choice says so.
   if (q.id === "clearance" && a.clearanceLevel === "none") {
-    const words = (CLEARANCE_TEXT.none ?? []).map(normalizeLabel);
-    const none = (f.options ?? []).filter((o) => words.includes(normalizeLabel(o)));
-    if (none.length === 1) return { kind: "VALUE", value: none[0]! };
+    const at = chooseSavedOption("noClearance", f.options ?? [], "");
+    if (at !== null) return { kind: "VALUE", value: f.options![at]! };
+    // A level list not opened yet: read whole on the page, never typed into first.
+    if (q.ask === "level" && f.kind === "combobox" && !f.options?.length) return { kind: "VALUE", value: "None", choose: "noClearance" };
   }
   return resolveSetup(f, ans);
 }
@@ -1207,7 +1218,9 @@ const RULES: Rule[] = [
       const months = a.history ? count(a.history.work, now) : null;
       if (months === null) return undefined;
       if (f.kind === "text" || f.kind === "textarea") return { text: yearsText(months) };
-      const option = f.options ? yearsOption(months, f.options) : null;
+      // A menu not opened yet: its whole list is read on the page and the range picked there.
+      if (!f.options?.length) return f.kind === "combobox" ? { text: yearsValue(months), choose: "years" } : undefined;
+      const option = yearsOption(months, f.options);
       return option ? { text: option } : undefined;
     },
   },
@@ -1964,7 +1977,7 @@ export function ruleChoice(field: FieldDescriptor, answers: CandidateAnswers, no
   if (field.kind !== "combobox" && resolveAnswer(field, ans).kind === "VALUE") return null;
   if ("none" in ans) return null;
   if ("yesNo" in ans) return { rule: rule.name, values: [ans.yesNo ? "Yes" : "No"], yesNo: ans.yesNo };
-  if (ans.pick || ans.several || ans.choose === "gpa" || ans.choose === "gpaNone" || ans.choose === "aiUsage") return null;
+  if (ans.pick || ans.several || ans.choose === "gpa" || ans.choose === "gpaNone" || ans.choose === "aiUsage" || ans.choose === "years" || ans.choose === "noClearance") return null;
   const yesNoText = ans.text === "Yes" ? true : ans.text === "No" ? false : undefined;
   return { rule: rule.name, values: [ans.text, ...(ans.alt ?? [])], ...(yesNoText === undefined ? {} : { yesNo: yesNoText }) };
 }

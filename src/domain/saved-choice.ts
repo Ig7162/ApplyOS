@@ -3,12 +3,13 @@
  * for. Pure. Null means no single clear option: the human chooses.
  */
 
+import { yearsChoice } from "./experience-answers";
 import { citizenOption } from "./work-status";
 import { normalizeLabel } from "./form-field-mapping";
 import { chooseAffirmativeOption } from "./acknowledgments";
 import { chooseAiUsage, chooseAttestation } from "./compliance-answers";
 
-export type SavedChoiceKind = "gpa" | "gpaNone" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation" | "citizenStatus";
+export type SavedChoiceKind = "gpa" | "gpaNone" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation" | "citizenStatus" | "years" | "noClearance";
 
 export const MAX_GPA = 5;
 const GPA_RE = /^\d(\.\d{1,2})?$/;
@@ -30,7 +31,21 @@ const AT_LEAST_RE = new RegExp(`^(?:${NUM}\\s*(?:\\+|(?:or|and) (?:higher|above|
 const BELOW_RE = new RegExp(`^(?:(?:below|under|less than)\\s*${NUM}|${NUM}\\s*(?:or|and) (?:below|under|lower|less))$`);
 /** "3.9 out of 4.0", "Below 3.0 / 4.0": the scale is not part of the value or range. */
 const SCALE_TAIL_RE = /\s*(?:\bout of\b|\bon a\b|\/)\s*[45](?:\.0{1,2})?(?: scale)?$/;
-const NONE_OPTION_RE = /^(?:not applicable|n\s*\/\s*a)\b/i;
+const NONE_OPTION_RE = /^(?:other\s*\/\s*)?(?:not applicable|n\s*\/\s*a)\b/i;
+/** "No clearance" in a list's words; a plain "not applicable" only when no option says it outright. */
+const NO_CLEARANCE_RES = [
+  /^(?:none(?: of the above)?|no (?:active |current )?(?:(?:us |government |dod |security )){0,2}clearance(?: held)?|i (?:do not|dont) (?:currently )?(?:have|hold|possess) (?:an? )?(?:(?:active|current|security) ){0,2}clearance)$/,
+  /^(?:n a|not applicable)$/,
+];
+
+function chooseNoClearance(options: readonly string[]): number | null {
+  const words = options.map(plain);
+  for (const re of NO_CLEARANCE_RES) {
+    const hits = words.flatMap((o, i) => (re.test(o) ? [i] : []));
+    if (hits.length > 0) return hits.length === 1 ? (hits[0] ?? null) : null;
+  }
+  return null;
+}
 
 /** The lowest GPA an option covers when `gpa` falls in it, else null. */
 function gpaFloor(option: string, gpa: number): number | null {
@@ -122,6 +137,9 @@ function chooseFromLanguages(options: readonly string[], value: string): number 
   return null;
 }
 
+/** Kinds whose saved value is not the option's wording: the review shows the option that was picked. */
+export const SHOWS_PICKED: ReadonlySet<SavedChoiceKind> = new Set(["codingLanguage", "years", "noClearance", "gpaNone", "citizenStatus"]);
+
 /** What to type into a searching dropdown: one language, never the whole list. */
 export const searchTextFor = (kind: SavedChoiceKind, value: string): string => (kind === "codingLanguage" ? (codingLanguages(value)[0] ?? value) : value);
 
@@ -198,6 +216,10 @@ export function chooseSavedOption(kind: SavedChoiceKind, options: readonly strin
       return chooseAffirmativeOption(options);
     case "citizenStatus":
       return citizenOption(options.map(normalizeLabel));
+    case "years":
+      return yearsChoice(value, options);
+    case "noClearance":
+      return chooseNoClearance(options);
     case "relocation":
       return chooseRelocation(options, value === "Yes");
   }

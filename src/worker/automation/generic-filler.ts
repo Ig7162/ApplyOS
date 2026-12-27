@@ -25,7 +25,7 @@ import { isPrivateScreeningLabel } from "@/domain/saved-screening";
 import { homeAddressPart, isHomeAddressLabel, chooseZipSuggestion, isPostalCodeLabel, streetRefused } from "@/domain/home-address";
 import { isOpenDegreeChoice } from "@/domain/degree-choice";
 import { chooseSelectOption } from "@/domain/select-choice";
-import { chooseSavedOption, searchTextFor } from "@/domain/saved-choice";
+import { chooseSavedOption, searchTextFor, SHOWS_PICKED } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
 import { focusField } from "./field-focus";
@@ -1565,7 +1565,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   const byChoice = (texts: string[]) => {
                     const i = chooseSavedOption(choose, texts, value);
                     // The review shows what was actually picked, not the whole saved list.
-                    if (i !== null && choose === "codingLanguage") result.value = texts[i] ?? value;
+                    if (i !== null && SHOWS_PICKED.has(choose)) result.value = texts[i] ?? value;
                     return i;
                   };
                   await actor.pickComboboxBy(f.selector, searchTextFor(choose, value), byChoice, f.multi);

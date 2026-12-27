@@ -12,7 +12,7 @@ import type { EeoPick } from "@/domain/eeo-mapping";
 import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource, REPORT_MAX_OPTIONS, REPORT_OPTION_MAX } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedHit } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
-import { chooseSavedOption, searchTextFor } from "@/domain/saved-choice";
+import { chooseSavedOption, searchTextFor, SHOWS_PICKED } from "@/domain/saved-choice";
 import { aiReviewDetail, optionalForAi, runAiStep, type AiCandidate } from "./ai-step";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
 import { focusField } from "./field-focus";
@@ -522,7 +522,15 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
                 return i;
               };
               await actor.pickComboboxBy(f.selector, v, choosePick, f.multi, false);
-            } else if (choose) await actor.pickComboboxBy(f.selector, searchTextFor(choose, v), (texts) => chooseSavedOption(choose, texts, v), f.multi);
+            } else if (choose) {
+              const byChoice = (texts: string[]) => {
+                const i = chooseSavedOption(choose, texts, v);
+                // The review shows what was actually picked.
+                if (i !== null && SHOWS_PICKED.has(choose)) result.value = texts[i] ?? v;
+                return i;
+              };
+              await actor.pickComboboxBy(f.selector, searchTextFor(choose, v), byChoice, f.multi);
+            }
             else {
               const picked = (target: string, option: string) => {
                 if (!result.checkIf?.includes(target)) return;

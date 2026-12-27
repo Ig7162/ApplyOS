@@ -894,12 +894,12 @@ describe("real Greenhouse (Affirm) option lists: react-select substring filterin
     expect(clicked(fake)).toEqual(["He/him/his"]);
   });
 
-  it("a wanted text that occurs nowhere ends in NO_OPTION (optionsSeen 0) and clicks nothing", async () => {
+  it("a wanted text that occurs nowhere ends in NO_OPTION, reports the whole list and clicks nothing", async () => {
     const fake = createFakeGreenhousePage([combo("pronouns", "Pronouns", PRONOUNS)]);
     await actorFor(fake).pickComboboxOption("#pronouns", "she/her", [], { alt: ["She/Her/Hers"], match: "contains" });
     expect(clicked(fake)).toEqual(["She/her/hers"]);
     const none = createFakeGreenhousePage([combo("pronouns", "Pronouns", PRONOUNS)]);
-    await expect(actorFor(none).pickComboboxOption("#pronouns", "Zebra", [])).rejects.toMatchObject({ code: "NO_OPTION", optionsSeen: 0 });
+    await expect(actorFor(none).pickComboboxOption("#pronouns", "Zebra", [])).rejects.toMatchObject({ code: "NO_OPTION", optionsSeen: 6 });
     expect(clicked(none)).toEqual([]);
   });
 

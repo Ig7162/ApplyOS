@@ -719,6 +719,19 @@ export class GuardedActor {
         }
       }
       await this.clearSearch(input, extra.keepSelected); // leave the search box empty so nothing half-typed remains
+      // The typed words may have filtered the answer away: the whole list is read once and matched again.
+      if (!extra.once && last) {
+        const whole = await this.settledMenu(page, input, selector, at);
+        if (whole.stable && whole.probe.texts.length > 0) {
+          const idx = matchIn(whole.probe.texts);
+          if (idx !== null) {
+            mark(at, "click");
+            await this.clickOption(page, selector, idx);
+            return;
+          }
+          if (whole.probe.texts.length > last.texts.length) last = whole.probe;
+        }
+      }
       await page.evaluate(blurCombobox, undefined); // and its list closed, so it covers nothing below
       throw this.noOption(last ?? (await this.probe(page, selector)));
     }, this.comboboxBudget(queries.length) + STALE_RECHECK_MS * queries.length, at);
@@ -737,6 +750,7 @@ export class GuardedActor {
       await this.clearSearch(input, keepSelected);
       let { probe, stable } = await this.settledMenu(page, input, selector, at);
       let idx = stable ? choose(probe.texts) : null;
+      const whole = probe;
       // A ranked rule needs the whole list: a filtered one would change which option is "second".
       if (idx === null && search) {
         ({ probe, stable } = await this.typeQuery(page, input, selector, value, keepSelected, at));
@@ -744,7 +758,8 @@ export class GuardedActor {
       }
       if (idx === null || SUBMIT_LIKE.test(probe.texts[idx] ?? "")) {
         await this.clearSearch(input, keepSelected);
-        throw this.noOption(probe);
+        // What the list held, not what the typed word left of it.
+        throw this.noOption(probe.texts.length >= whole.texts.length ? probe : whole);
       }
       mark(at, "click");
       await this.clickOption(page, selector, idx);

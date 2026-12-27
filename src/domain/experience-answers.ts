@@ -66,6 +66,15 @@ function range(option: string): { lo: number; hi: number; openHi: boolean } | nu
   return null;
 }
 
+/** A list not read yet is matched on the page against this: "0" for none, else the text a box would take. */
+export const yearsValue = (months: number): string => (months === 0 ? "0" : yearsText(months));
+
+export function yearsChoice(value: string, options: readonly string[]): number | null {
+  const months = /^less than 1\b/i.test(value) ? 6 : /^\d+$/.test(value) ? Number(value) * 12 : null;
+  const option = months === null ? null : yearsOption(months, options);
+  return option === null ? null : options.indexOf(option);
+}
+
 /** The range holding this much experience; a shared boundary takes the higher one. Null when none does. */
 export function yearsOption(months: number, options: readonly string[]): string | null {
   const years = months / 12;
