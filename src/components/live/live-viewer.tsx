@@ -1,5 +1,6 @@
 "use client";
 
+import { SECURITY_CODE_MESSAGE } from "@/domain/security-code";
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { failureWording } from "@/domain/failure-wording";
 import Link from "next/link";
@@ -446,7 +447,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
         setSubmitting(null);
         if (p?.result) {
           const why = p.reasons?.join("; ") ?? "";
-          setSubmitResult(p.result === "BLOCKED" ? `Not submitted: ${why}` : "Submit was pressed but not confirmed. Check your email first.");
+          setSubmitResult(why.includes(SECURITY_CODE_MESSAGE) ? SECURITY_CODE_MESSAGE : p.result === "BLOCKED" ? `Not submitted: ${why}` : "Submit was pressed but not confirmed. Check your email first.");
         } else if (!p || p.status === "AWAITING_HUMAN") {
           setSubmitResult("No answer yet. Look at the page to see what happened.");
         }

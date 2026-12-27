@@ -1,4 +1,5 @@
 /** Pure button logic for the live viewer. */
+import { isSecurityCodeDetail } from "@/domain/security-code";
 import { isGreyedButton, isNoticeGate } from "@/domain/block-page";
 import { isLiveStatus, type LiveConn } from "./live-reconnect";
 
@@ -66,6 +67,8 @@ export function leadAction(input: {
   /** The handoff's own words: some can only be dealt with on the page. */
   detail?: string | null;
 }): { action: LeadAction; primary: boolean } {
+  // Greenhouse's emailed code: typed and sent on the page, by the user.
+  if (isSecurityCodeDetail(input.detail)) return input.controlling ? { action: "press", primary: false } : { action: "control", primary: true };
   if (input.controlling && input.reason === "FINAL_REVIEW") return input.canSubmit ? { action: "submit-now", primary: true } : { action: "press", primary: false };
   if (input.controlling) return { action: "resume", primary: true };
   // The Workday card brings its own two buttons.

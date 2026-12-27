@@ -1,4 +1,8 @@
 /** "One link, done" through the run processor: the ready push, SUBMIT_NOW and the fast lane (PGlite, real Redis). */
+import { loadPrepared } from "@/db/prepared";
+import { submitOffer } from "@/db/ready";
+import { SECURITY_CODE_MESSAGE } from "@/domain/security-code";
+import { parseEeoKey } from "@/lib/eeo-crypto";
 import { fakeProof } from "@/test/proof";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -25,6 +29,7 @@ import type { DockerClient } from "../docker/client";
 import { loadWorkerEnv } from "../env";
 import { processApplicationRun, type RunDeps } from "./application-run";
 
+const keyring = { current: parseEeoKey("b".repeat(64)), previous: [] };
 const PORT = 7960 + Math.floor(Math.random() * 30);
 let redisProc: ChildProcess;
 let redis: Redis;
@@ -71,7 +76,10 @@ const docker: DockerClient = {
 };
 
 interface Form {
-  after?: "confirm" | "nothing";
+  /** "code": Greenhouse answers the press by asking for the code it emailed. */
+  after?: "confirm" | "nothing" | "code";
+  /** The form can be looked at while the run waits. */
+  watched?: boolean;
   captcha?: boolean;
   emptyRequired?: boolean;
   submittable?: boolean;
@@ -80,12 +88,13 @@ interface Form {
 }
 
 function fakeRun(form: Form) {
-  const state = { clicks: 0, claimsAtClick: -1 };
-  const done = () => state.clicks > 0 && (form.after ?? "confirm") === "confirm";
+  const state = { clicks: 0, claimsAtClick: -1, userPressed: false, typed: false };
+  const done = () => state.typed || (state.clicks > 0 && (form.after ?? "confirm") === "confirm");
+  const asksForCode = () => !state.typed && (state.userPressed || (state.clicks > 0 && form.after === "code"));
   const page = {
     url: () => `https://job-boards.greenhouse.io/acme/jobs/1${done() ? "/confirmation" : ""}`,
     content: async () => "<form></form>",
-    evaluate: async (fn: { name: string }) => (fn.name === "hasValidationErrors" ? false : fn.name === "visibleChallenge" ? true : fn.name === "scanSubmitButtons" ? SUBMIT_SCAN : undefined),
+    evaluate: async (fn: { name: string }) => (fn.name === "hasSecurityCodeBoxes" ? asksForCode() : fn.name === "hasValidationErrors" ? false : fn.name === "visibleChallenge" ? true : fn.name === "scanSubmitButtons" ? SUBMIT_SCAN : undefined),
     screenshot: async () => Buffer.from("jpeg"),
     locator: (selector: string) => {
       const captcha = form.captcha === true && /captcha|challenges/.test(selector);
@@ -103,6 +112,9 @@ function fakeRun(form: Form) {
   } as unknown as PageLike;
   const filler: FormFiller = {
     matches: () => true,
+    ...(form.watched
+      ? { recheck: async () => [{ label: "Security code", kind: "text", required: true, filled: true, eeo: false, value: "AB12CD34" }] }
+      : {}),
     async *run(c): AsyncGenerator<StepResult> {
       c.report?.(reportEntry({ label: "Resume", kind: "file", required: true, outcome: "FILLED", source: "profile" }));
       yield {
@@ -139,7 +151,7 @@ async function start(form: Form = {}, app: Partial<typeof applications.$inferIns
     db, redis, createBlockingRedis: () => new Redis(`redis://127.0.0.1:${PORT}`, { maxRetriesPerRequest: null }),
     docker, env, seccompProfileJson: "{}", filler: f.filler, storage: new LocalDiskStorage(dir), confirmTimeoutMs: 1000, quietWaitMs: 0,
     loadResume: async () => null, connectBrowser: async () => ({ page: async () => f.page, close: async () => {} }),
-    log: pino({ level: "silent" }), active: new Map(), push,
+    log: pino({ level: "silent" }), active: new Map(), push, recheckIntervalMs: 50, eeoKeyring: () => keyring,
   };
   const done = processApplicationRun({ data: { applicationId: seeded.app.id, attempt: 0 } } as never, undefined, deps);
   const load = async () => (await db.select().from(applications).where(eq(applications.id, seeded.app.id)))[0]!;
@@ -147,7 +159,7 @@ async function start(form: Form = {}, app: Partial<typeof applications.$inferIns
   const tap = (userId = seeded.user.id, at = new Date().toISOString()) =>
     sendRunSignal(redis, seeded.app.id, { kind: "SUBMIT_NOW", attempt: 0, actor: "USER", userId, at });
   const state = () => getSubmitState(db, seeded.user.id, seeded.app.id);
-  return { ...seeded, ...f, deps, done, load, tap, state, push };
+  return { ...seeded, ...f, state_: f.state, deps, done, load, tap, state, push };
 }
 const rows = () => db.select().from(submissions);
 
@@ -259,6 +271,43 @@ describe("SUBMIT_NOW", () => {
     await r.tap();
     await r.done;
     expect(await rows()).toEqual([]);
+  });
+});
+
+describe("Greenhouse's emailed security code", () => {
+  const pushed = (r: { push: ReturnType<typeof vi.fn> }) => JSON.stringify(r.push.mock.calls);
+
+  it("after a tap: says so, offers no Submit, never presses again, and ends when the user sends it", async () => {
+    const r = await start({ after: "code" });
+    await r.tap();
+    await waitFor(async () => (await r.state())?.securityCode === true && (await r.state())?.note != null);
+    expect((await r.state())?.note).toMatchObject({ result: "UNCONFIRMED", reasons: [SECURITY_CODE_MESSAGE] });
+    expect((await getOwnedLiveSummary(db, r.user.id, r.app.id))?.humanActionDetail).toBe(SECURITY_CODE_MESSAGE);
+    expect(submitOffer((await r.state())!, null)).toEqual({ offer: false, why: SECURITY_CODE_MESSAGE });
+    await waitFor(async () => pushed(r).includes(SECURITY_CODE_MESSAGE));
+    await r.tap();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(r.state_.clicks).toBe(1);
+    expect(await rows()).toHaveLength(1);
+    r.state_.typed = true;
+    await r.done;
+    expect((await r.load()).status).toBe("SUBMITTED");
+  });
+
+  it("after the user's own press: noticed while they drive, and nothing of the code is kept", async () => {
+    const r = await start({ watched: true });
+    r.state_.userPressed = true;
+    await waitFor(async () => (await r.state())?.securityCode === true);
+    expect((await getOwnedLiveSummary(db, r.user.id, r.app.id))?.humanActionDetail).toBe(SECURITY_CODE_MESSAGE);
+    await waitFor(async () => pushed(r).includes(SECURITY_CODE_MESSAGE));
+    await r.tap();
+    await waitFor(async () => (await r.state())?.note != null);
+    expect((await r.state())?.note).toMatchObject({ result: "BLOCKED", reasons: [SECURITY_CODE_MESSAGE] });
+    await r.done;
+    expect(r.state_.clicks).toBe(0);
+    expect(await rows()).toEqual([]);
+    expect(JSON.stringify(await loadPrepared(db, r.user.id, r.app.id, keyring))).not.toContain("AB12CD34");
+    expect(JSON.stringify(await db.select().from(applicationEvents))).not.toContain("AB12CD34");
   });
 });
 

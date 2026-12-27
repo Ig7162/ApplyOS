@@ -41,8 +41,8 @@ export async function getOwnedLiveSummary(db: Db, userId: string, applicationId:
     .where(and(
       eq(applicationEvents.applicationId, row.id),
       eq(applicationEvents.toStatus, "AWAITING_HUMAN"),
-      // Two notes do replace it: the verification inbox saying it found nothing, and "not submitted yet".
-      or(isNull(applicationEvents.fromStatus), ne(applicationEvents.fromStatus, "AWAITING_HUMAN"), sql`${applicationEvents.metadata}->>'mailLookup' is not null`, sql`${applicationEvents.metadata}->>'notSubmitted' is not null`),
+      // Three notes do replace it: the inbox finding nothing, "not submitted yet" and the site's emailed security code.
+      or(isNull(applicationEvents.fromStatus), ne(applicationEvents.fromStatus, "AWAITING_HUMAN"), sql`${applicationEvents.metadata}->>'mailLookup' is not null`, sql`${applicationEvents.metadata}->>'notSubmitted' is not null`, sql`${applicationEvents.metadata}->>'securityCode' is not null`),
     ))
     .orderBy(desc(applicationEvents.createdAt))
     .limit(1);

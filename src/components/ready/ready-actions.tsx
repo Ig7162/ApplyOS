@@ -1,5 +1,6 @@
 "use client";
 
+import { SECURITY_CODE_MESSAGE } from "@/domain/security-code";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
@@ -49,7 +50,9 @@ export function ReadyActions({ applicationId, offerSubmit, why = null }: {
       const p = await submitProgressAction(applicationId, since).catch(() => null);
       if (done) return;
       if (p?.result) {
-        setPhase({ kind: "stopped", message: p.result === "BLOCKED" ? "Not submitted. Still to do:" : "Submit was pressed but not confirmed. Check your email first.", reasons: p.reasons ?? [] });
+        const code = p.reasons?.includes(SECURITY_CODE_MESSAGE) === true;
+        const message = code ? SECURITY_CODE_MESSAGE : p.result === "BLOCKED" ? "Not submitted. Still to do:" : "Submit was pressed but not confirmed. Check your email first.";
+        setPhase({ kind: "stopped", message, reasons: code ? [] : (p.reasons ?? []) });
         router.refresh();
       } else if (p && p.status !== "AWAITING_HUMAN") {
         setPhase({ kind: "idle" });

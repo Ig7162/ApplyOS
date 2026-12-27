@@ -1,3 +1,4 @@
+import { SECURITY_CODE_MESSAGE } from "./security-code";
 import { summaryText, type NightCounts } from "./overnight";
 
 /**
@@ -68,6 +69,11 @@ export function needsYouMessage(app: ApplicationRef, answerable = false): PushMe
 }
 
 /** The account form is filled and its last step (terms box, CAPTCHA) is the user's. */
+/** Greenhouse's emailed code is the user's to type; urgent when they just pressed Submit. */
+export function securityCodeMessage(app: ApplicationRef, urgent: boolean): PushMessage {
+  return { title: `${app.company} needs you`, body: SECURITY_CODE_MESSAGE, url: `/applications/${app.applicationId}/live`, ...(urgent ? { urgent: true } : {}) };
+}
+
 export function finishWorkdayMessage(app: ApplicationRef): PushMessage {
   return { title: `${clip(app.company)}: finish the Workday account`, body: clip(app.role), url: livePath(app.applicationId) };
 }

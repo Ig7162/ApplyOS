@@ -8,6 +8,7 @@ import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
 import { applicationEvents, applications } from "@/db/schema";
+import { SECURITY_CODE_MESSAGE } from "@/domain/security-code";
 import { SUBMIT_NOTE_KEY, type SubmitNote } from "@/domain/submit-now";
 import { controlInputRecent } from "@/lib/redis";
 import type { RunSignal } from "@/queue/signals";
@@ -67,7 +68,8 @@ export async function submitForUser(d: {
   d.log.info({ outcome: result.kind }, "submit.now");
   if (result.kind === "BLOCKED") await note(`Not submitted: ${result.reasons.join("; ")}.`, { at: request.at, result: "BLOCKED", reasons: result.reasons });
   if (result.kind === "UNCONFIRMED") {
-    await note(`Submit was pressed but not confirmed: ${result.reason}. Check your email before pressing it again.`, {
+    const words = result.reason === SECURITY_CODE_MESSAGE ? result.reason : `Submit was pressed but not confirmed: ${result.reason}. Check your email before pressing it again.`;
+    await note(words, {
       at: request.at, result: "UNCONFIRMED", reasons: [result.reason],
     });
   }

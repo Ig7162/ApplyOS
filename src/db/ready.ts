@@ -11,6 +11,7 @@ import { requiredLeft } from "@/domain/fill-report";
 import { scoreFit, type FitResult } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { NO_BUTTON_REASONS, noButtonWhy, type NoButtonWhy } from "@/domain/submit-button";
+import { SECURITY_CODE_KEY, SECURITY_CODE_MESSAGE } from "@/domain/security-code";
 import { CAN_SUBMIT_KEY, SUBMIT_BUTTON_KEY, SUBMIT_NOTE_KEY, submitNoteSchema, type SubmitNote } from "@/domain/submit-now";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { draftView } from "@/lib/tailor-view";
@@ -26,6 +27,8 @@ export interface SubmitState {
   canSubmit: boolean;
   /** Submit was already pressed once on this application. */
   pressed: boolean;
+  /** Greenhouse is asking for the code it emailed: no Submit of ours. */
+  securityCode?: boolean;
   /** How the last tap of this handoff ended, when it did not submit. */
   note: SubmitNote | null;
   /** Why ApplyOS has no single Submit button to press, as last seen in this handoff. */
@@ -46,6 +49,7 @@ export async function getSubmitState(db: Db, userId: string, applicationId: stri
   if (!app) return null;
   let canSubmit = false;
   let note: SubmitNote | null = null;
+  let securityCode = false;
   /** The newest word on the button wins: undefined = nothing said. */
   let button: NoButtonWhy | null | undefined;
   if (app.status === "AWAITING_HUMAN") {
@@ -59,6 +63,7 @@ export async function getSubmitState(db: Db, userId: string, applicationId: stri
     for (const e of events) {
       const meta = (e.metadata ?? {}) as Record<string, unknown>;
       const said = meta[SUBMIT_BUTTON_KEY];
+      securityCode ||= meta[SECURITY_CODE_KEY] === true;
       const tapped = submitNoteSchema.safeParse(meta[SUBMIT_NOTE_KEY]).data;
       if (button === undefined && typeof said === "string") button = said in NO_BUTTON_REASONS ? (said as NoButtonWhy) : null;
       if (button === undefined) button = tapped?.reasons.map(noButtonWhy).find((why) => why !== null);
@@ -70,7 +75,7 @@ export async function getSubmitState(db: Db, userId: string, applicationId: stri
     }
   }
   const pressed = (await getAutoSubmitAttempt(db, applicationId)) !== null;
-  return { ...app, canSubmit, pressed, note, noButton: button ?? null, proof: await getProof(db, userId, applicationId) };
+  return { ...app, securityCode, canSubmit, pressed, note, noButton: button ?? null, proof: await getProof(db, userId, applicationId) };
 }
 
 export interface ReadyView extends SubmitState {
@@ -134,9 +139,10 @@ export const noButtonMessage = (why: NoButtonWhy): string => `${NO_BUTTON_REASON
 export type SubmitOffer = { offer: true } | { offer: false; why: string };
 
 /** Whether "Submit" may be offered. The worker reads the form again before it presses anything. */
-export function submitOffer(s: Pick<SubmitState, "status" | "humanActionReason" | "canSubmit" | "pressed" | "noButton" | "proof">, report: RunReport | null): SubmitOffer {
+export function submitOffer(s: Pick<SubmitState, "status" | "humanActionReason" | "canSubmit" | "pressed" | "noButton" | "proof" | "securityCode">, report: RunReport | null): SubmitOffer {
   const no = (why: string): SubmitOffer => ({ offer: false, why });
   if (s.status !== "AWAITING_HUMAN" || s.humanActionReason !== "FINAL_REVIEW") return no("This application isn't waiting at the final review.");
+  if (s.securityCode) return no(SECURITY_CODE_MESSAGE);
   if (s.pressed) return no("Submit was already pressed once. Check your email before pressing it again.");
   if (!s.canSubmit) return no("Submit this one in the live view.");
   if (!report?.readable) return no("The filled answers can't be read, so check the form in the live view.");

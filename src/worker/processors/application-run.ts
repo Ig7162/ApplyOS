@@ -1,3 +1,5 @@
+import { isSecurityCodeLabel, SECURITY_CODE_KEY, SECURITY_CODE_MESSAGE } from "@/domain/security-code";
+import { securityCodeShowing } from "../automation/security-code";
 import { isNoticeGate, PRIVACY_GATE_MESSAGE, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
 import { DelayedError, type Job } from "bullmq";
 import { and, desc, eq, isNull } from "drizzle-orm";
@@ -20,7 +22,7 @@ import { estimateByUrl, failAsClosed, NO_HISTORY } from "@/db/closing-soon";
 import { fastLaneAhead } from "@/db/fast-lane";
 import { hasDueLook, heldGroups, recordCanaryResult, similarity, takeCanaryTurn } from "@/db/xray-batch";
 import { batchBonusMs, canaryResultAtEnd, canaryResultAtHandoff, hostFamily, type CanaryResult } from "@/domain/batch-runs";
-import { groupHeldMessage } from "@/domain/push-messages";
+import { securityCodeMessage, groupHeldMessage } from "@/domain/push-messages";
 import { xrayHold } from "../xray/gate";
 import { failsAsClosed } from "@/domain/closing-soon";
 import { FAST_LANE_RECHECK_MS } from "@/domain/fast-lane";
@@ -503,7 +505,13 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not save the form check");
     }
   };
-  const seeForm = (fields: readonly RecheckField[]) => {
+  /** Greenhouse is asking for its emailed security code (domain/security-code.ts). */
+  let codeStep = false;
+  /** Looks for that step at the page to review; set per handoff. */
+  let watchCode: ((page: PageLike) => Promise<void>) | null = null;
+  const seeForm = (read: readonly RecheckField[]) => {
+    // Its boxes are never captured, learned or kept.
+    const fields = read.filter((f) => !isSecurityCodeLabel(f.label));
     lastFields = fields;
     capture.observe(fields, hadControl);
     const now = JSON.stringify(fields.map((f) => [f.label, f.filled, f.value ?? null]));
@@ -708,6 +716,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           // Known before the look is taken in: a change the user typed is theirs, any other is not.
           if (!hadControl && (await d.redis.get(controlInputKey(id)).catch(() => null)) !== null) hadControl = true;
           seeForm(fields);
+          if (watchCode) await watchCode(page);
           if (proofStale && reprove) {
             await dropProof();
             await reprove(page);
@@ -1227,6 +1236,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       clock.pause();
 
       let detail = step.detail;
+      codeStep = false;
+      watchCode = null;
       // The page to review: what the filler's second look found is stored before anything can call it ready.
       reprove = null;
       if (step.reason === "FINAL_REVIEW") {
@@ -1274,7 +1285,13 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           break;
         }
         if (auto.kind === "HANDOFF") {
-          detail = [auto.message, checkedDetail].filter(Boolean).join(" ").slice(0, 1500);
+          codeStep = auto.message === SECURITY_CODE_MESSAGE;
+          // A form that asks for the code is not a checked, ready one.
+          if (codeStep) {
+            await dropProof();
+            reprove = null;
+          }
+          detail = codeStep ? auto.message : [auto.message, checkedDetail].filter(Boolean).join(" ").slice(0, 1500);
           gateNotes = auto.reasons;
           // Only the user can finish this and nobody is here: park it now rather than hold a runner. Not for a run the
           // user opened themselves, and not without a key (the filled form would simply be lost).
@@ -1289,7 +1306,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
 
       // A small picture of each field left to the user, before anything can park or close the page (question-crops.ts).
-      if (d.storage && step.focusField && (step.reason === "UNKNOWN_FIELD" || step.reason === "FINAL_REVIEW")) {
+      if (d.storage && !codeStep && step.focusField && (step.reason === "UNKNOWN_FIELD" || step.reason === "FINAL_REVIEW")) {
         await untilAborted(
           captureQuestionCrops({
             page, focus: step.focusField, entries: report.entries(), storage: d.storage, userId: app.userId, applicationId: id,
@@ -1351,10 +1368,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       await checkpoint();
       await report.flush();
       // Only of a form: a login or CAPTCHA page has nothing worth keeping.
-      const handoffShot = step.reason === "FINAL_REVIEW" || step.reason === "UNKNOWN_FIELD" ? await untilAborted(timeline.snapshot(page), ac.signal) : null;
+      const handoffShot = codeStep ? null : step.reason === "FINAL_REVIEW" || step.reason === "UNKNOWN_FIELD" ? await untilAborted(timeline.snapshot(page), ac.signal) : null;
       // Looked for now (read-only) so the ready page does not offer a Submit that cannot be pressed.
       const submitAts = step.reason === "FINAL_REVIEW" && d.storage ? step.submit?.ats : undefined;
-      const noButton = submitAts ? await untilAborted(checkSubmitButton({ page, ats: submitAts, signal: ac.signal, log: autoLog }), ac.signal) : null;
+      const noButton = submitAts && !codeStep ? await untilAborted(checkSubmitButton({ page, ats: submitAts, signal: ac.signal, log: autoLog }), ac.signal) : null;
       noSubmitButton = noButton === "none";
       await transitionApplication(d.db, {
         id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: step.reason, expectedAttempt: attempt, onCommitted: publish,
@@ -1363,7 +1380,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         ...(step.workday ? { metadata: { workdayTenant: step.workday.tenantHost } } : {}),
         // The ready page offers "Submit" only when this run can press it and photograph the form first.
         ...(step.reason === "FINAL_REVIEW" && step.submit && d.storage
-          ? { metadata: { [CAN_SUBMIT_KEY]: true, ...(noButton ? { [SUBMIT_BUTTON_KEY]: noButton } : {}) } }
+          ? { metadata: codeStep ? { [SECURITY_CODE_KEY]: true } : { [CAN_SUBMIT_KEY]: true, ...(noButton ? { [SUBMIT_BUTTON_KEY]: noButton } : {}) } }
           : {}),
       });
       current = "AWAITING_HUMAN";
@@ -1374,6 +1391,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       everAwaited = true;
       const tellUser = async () => {
         told = true;
+        if (codeStep) return notify(securityCodeMessage(pushRef, app.fastLane));
         if (step.reason === "UNKNOWN_FIELD" && (await deckTells())) return;
         if (step.reason === "FINAL_REVIEW" && app.autoReturn && isProven(proofNow)) {
           // One "Ready to submit" per application, however often it comes back.
@@ -1391,6 +1409,20 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           : needsYouMessage(pushRef, step.reason === "UNKNOWN_FIELD" && answerableHere(report.entries())),
         );
       };
+      /** The step appeared while the user drives (or after their tap): said once, on the page and the phone. */
+      const noteSecurityCode = async (at: PageLike) => {
+        if (codeStep || !(await securityCodeShowing(at, step.submit?.ats))) return;
+        codeStep = true;
+        reprove = null;
+        await dropProof();
+        gateNotes = [...gateNotes, SECURITY_CODE_MESSAGE];
+        await d.db
+          .insert(applicationEvents)
+          .values({ applicationId: id, fromStatus: "AWAITING_HUMAN", toStatus: "AWAITING_HUMAN", actor: "WORKER", message: SECURITY_CODE_MESSAGE, metadata: { [SECURITY_CODE_KEY]: true } })
+          .catch(() => log.warn("could not record the security code step"));
+        notify(securityCodeMessage(pushRef, true));
+      };
+      if (step.reason === "FINAL_REVIEW") watchCode = noteSecurityCode;
       // With the inbox looking, the phone is only told if it finds nothing; with a box agreed to, only if it stays.
       if (!mailAsk && !grant) await tellUser();
 
@@ -1405,6 +1437,9 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         userActed = true;
         await report.learn();
         await keepAnswers(step.reason);
+        if (watchCode) await untilAborted(watchCode(page), ac.signal);
+        // The code is what is left: that is all there is to say.
+        if (codeStep) return false;
         if (reprove) await untilAborted(reprove(page), ac.signal);
         const empty = d.filler.recheck && lastFields.length > 0
           ? [...new Set(lastFields.filter((f) => f.required && !f.filled).map((f) => reportLabelKey(f.label)))]
@@ -1517,6 +1552,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
                     // Fold in what the form holds now before judging what is left.
                     await rechecks.now();
                     // And look over the whole form once more: a press needs a current, full proof.
+                    if (watchCode) await watchCode(page);
                     if (reprove) await reprove(page);
                     return userSubmit({
                       proven: isProven(proofNow),
@@ -1533,6 +1569,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           ac.signal,
         );
         if (result?.kind === "UNCONFIRMED") userClaimId = result.claimId || null;
+        if (watchCode && result && result.kind !== "SUBMITTED") await untilAborted(watchCode(page), ac.signal);
         activeAt = Date.now();
         return result?.kind === "SUBMITTED";
       };
@@ -1626,6 +1663,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
             if (d.drain?.draining() && drainAction("AWAITING_HUMAN") === "PARK") return parkForRestart(page, step.reason, true);
             // The look is bounded; a form is not parked in the middle of it.
             if (watch?.searching()) return false;
+            // Closing the browser would waste the emailed code: it stays open while the user fetches it.
+            if (codeStep) return false;
             if (parkAfterLook) return park(page, step.reason, userAwaited || mailUsed);
             if (cannotPark || pressedSubmit || !(await holdOver())) return false;
             // One fresh look, so typing since the last read counts.

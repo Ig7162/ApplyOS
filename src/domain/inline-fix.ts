@@ -12,6 +12,7 @@ import { isEeoLabel, normalizeLabel, isOfficeAttendanceLabel } from "./form-fiel
 import { isOneTimeCodeLabel, isSignatureBlockLabel, isUnlabelledField } from "./label-safety";
 import { exactOptionIndex } from "./learned-answers";
 import { isOwnProfileFact } from "./profile-save";
+import { isSecurityCodeLabel } from "./security-code";
 
 export const INLINE_TEXT_MAX = 2000;
 export const INLINE_VALUES_MAX = 20;
@@ -89,6 +90,8 @@ function allowedFix(e: FillReportEntry, all: readonly FillReportEntry[]): Inline
   // A cut label would not match the field again.
   // Nobody can tell what an unnamed field asks, so it is done in the browser.
   if (isUnlabelledField(e.label) || isSignatureBlockLabel(e.label)) return null;
+  // Greenhouse's "are you a person" code is typed on the page only (domain/security-code.ts).
+  if (isSecurityCodeLabel(e.label)) return null;
   if (n === "" || e.label.endsWith("…") || /captcha|not a robot|verify you are human/.test(n)) return null;
   if (isEeoLabel(e.label) || DEMOGRAPHIC_RE.test(n) || SECRET_RE.test(n)) return null;
   if (isSignatureLabel(e.label) || isSignatureDateLabel(e.label)) return null;

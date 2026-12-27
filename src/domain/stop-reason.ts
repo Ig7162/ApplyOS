@@ -2,6 +2,7 @@
 import { isGreyedButton, isNoticeGate, isPrivacyGateNotes, isSiteBlockedNotes, NOTICE_GATE_PREFIX, noticeGateNote, PRIVACY_GATE_MESSAGE } from "./block-page";
 import { endingOf, ENDING_TITLES, FINISHING } from "./ending";
 import type { HumanReason } from "./application-transition";
+import { isSecurityCodeDetail } from "./security-code";
 import { failureWording } from "./failure-wording";
 import { pipelineStage } from "./pipeline";
 
@@ -22,6 +23,7 @@ const questions = (n: number) => (n === 1 ? "1 question" : n > 1 ? `${n} questio
 export function stopReason({ reason, needsYou, labels = [], detail, proven }: StopFacts): string {
   if (isNoticeGate(detail)) return "Agree to the site's notice";
   if (isGreyedButton(detail)) return "Button greyed out";
+  if (isSecurityCodeDetail(detail)) return "Security code needed";
   switch (reason) {
     case "FINAL_REVIEW":
       return proven ? "Ready to submit" : ENDING_TITLES.CHECK;

@@ -190,6 +190,8 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
     const name = el.getAttribute("name") || "";
     if (["hidden", "submit", "button", "image", "reset", "password"].indexOf(type) >= 0 && tag === "input") continue;
     if (/^(g-recaptcha|h-captcha)/i.test(name)) continue;
+    // Greenhouse's emailed security code: never a field of ours (domain/security-code.ts).
+    if (/^security-input-/i.test(el.id) || el.closest("#email-verification, .email-verification")) continue;
 
     const role = el.getAttribute("role");
     const isCombobox = role === "combobox" || el.getAttribute("aria-haspopup") === "listbox";

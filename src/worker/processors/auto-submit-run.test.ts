@@ -1,3 +1,4 @@
+import { SECURITY_CODE_MESSAGE } from "@/domain/security-code";
 import { fakeProof } from "@/test/proof";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -72,7 +73,7 @@ const docker: DockerClient = {
 };
 
 /** "swap…": the one click replaces the page, so it and the reads right after it lose their context. */
-type AfterClick = "confirm" | "captcha" | "nothing" | "swap-confirm" | "swap-nothing";
+type AfterClick = "code" | "confirm" | "captcha" | "nothing" | "swap-confirm" | "swap-nothing";
 const LOST = "Execution context was destroyed, most likely because of a navigation";
 
 function fakePage(after: AfterClick) {
@@ -84,7 +85,7 @@ function fakePage(after: AfterClick) {
       return state.clicks > 0 && after === "swap-confirm" ? "Thank you for applying" : "<form></form>";
     },
     waitForLoadState: async () => {},
-    evaluate: async (fn: { name: string }) => (fn.name === "hasValidationErrors" ? false : fn.name === "visibleChallenge" ? true : fn.name === "scanSubmitButtons" ? SUBMIT_SCAN : undefined),
+    evaluate: async (fn: { name: string }) => (fn.name === "hasSecurityCodeBoxes" ? after === "code" && state.clicks > 0 : fn.name === "hasValidationErrors" ? false : fn.name === "visibleChallenge" ? true : fn.name === "scanSubmitButtons" ? SUBMIT_SCAN : undefined),
     screenshot: async () => Buffer.from("jpeg"),
     locator: (selector: string) => {
       const captcha = state.clicks > 0 && after === "captcha" && /captcha|challenges/.test(selector);
@@ -181,6 +182,14 @@ describe("a run at the page to review", () => {
     expect(r.rows[0]?.submittedAt).toBeNull();
     // The wait timed out: recorded as possibly submitted, never re-queued.
     expect(r.after).toMatchObject({ status: "FAILED", failureCode: "SUBMIT_UNKNOWN", failureReason: SUBMIT_UNKNOWN_MESSAGE });
+  });
+
+  it("says the site wants its emailed code, and nothing else", async () => {
+    const r = await run("code");
+    expect(r.clicks).toBe(1);
+    expect(handoffMessage(r.events)).toBe(SECURITY_CODE_MESSAGE);
+    expect(r.events.find((e) => e.toStatus === "AWAITING_HUMAN")?.metadata).toEqual({ securityCode: true });
+    expect(r.after).toMatchObject({ status: "FAILED", failureCode: "SUBMIT_UNKNOWN" });
   });
 
   it("a page lost to the one click is waited for, not clicked again", async () => {

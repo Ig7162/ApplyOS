@@ -8,6 +8,7 @@ import { withFixOptions } from "@/domain/inline-fix";
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import { degreeQuestion } from "@/domain/degree-choice";
 import { unfinishedNote } from "@/domain/form-field-mapping";
+import { isSecurityCodeLabel } from "@/domain/security-code";
 import { collectLearned, type CapturedAnswer } from "@/domain/learned-answers";
 import { loadEeoKeyring, type EeoKeyring } from "@/lib/eeo-crypto";
 
@@ -59,6 +60,8 @@ export function createReportBuffer(o: {
       savedDegree = profile.degree;
     },
     add(entry: FillReportEntry): void {
+      // The emailed security code is never a question of ours (domain/security-code.ts).
+      if (isSecurityCodeLabel(entry.label)) return;
       // A later look at the same question wins: the user filled one that was left to them (a page revisited), or an
       // answer that had gone in turned out not to have stayed (the self-check).
       const stale =

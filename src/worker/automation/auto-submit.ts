@@ -1,4 +1,6 @@
 import { installDom, type DomWindow } from "./generic/dom";
+import { securityCodeShowing } from "./security-code";
+import { SECURITY_CODE_MESSAGE } from "@/domain/security-code";
 import type { Db } from "@/db/application-transitions";
 import { claimSubmit, countAutoSubmitsToday, getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome, releaseSubmitClaim } from "@/db/submissions";
 import { evaluateAutoSubmit, formReasons, gateReasons, isForbiddenSubmitSite, onlyTheUserCanFix, type GateInput, type GatePage, type Verification } from "@/domain/auto-submit-gate";
@@ -194,7 +196,7 @@ const needsYou = (reason: string): AutoSubmitResult => ({
 type Confirmation = { confirmed: true } | { confirmed: false; reason: string };
 
 /** Waits for the adapter's confirmation. Only reads: nothing is ever clicked here. */
-async function awaitConfirmation(d: Pick<AutoSubmitDeps, "page" | "isConfirmed" | "signal" | "confirmTimeoutMs" | "sleep">): Promise<Confirmation> {
+async function awaitConfirmation(d: Pick<AutoSubmitDeps, "page" | "target" | "isConfirmed" | "signal" | "confirmTimeoutMs" | "sleep">): Promise<Confirmation> {
   const sleep = d.sleep ?? realSleep;
   const polls = Math.max(1, Math.ceil((d.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS) / CONFIRM_POLL_MS));
   let errorPolls = 0;
@@ -203,6 +205,8 @@ async function awaitConfirmation(d: Pick<AutoSubmitDeps, "page" | "isConfirmed" 
     await sleep(CONFIRM_POLL_MS);
     try {
       if (await withTimeout(d.isConfirmed(d.page), READ_TIMEOUT_MS, "confirmation read")) return { confirmed: true };
+      // Greenhouse asks for the code it emailed: nothing more will happen until the user types it.
+      if (await withTimeout(securityCodeShowing(d.page, d.target.ats), READ_TIMEOUT_MS, "security code read")) return { confirmed: false, reason: SECURITY_CODE_MESSAGE };
       if (await withTimeout(challengeShowing(d.page), READ_TIMEOUT_MS, "captcha read")) return { confirmed: false, reason: "it showed a CAPTCHA" };
       errorPolls = (await withTimeout(validationErrors(d.page), READ_TIMEOUT_MS, "error read")) ? errorPolls + 1 : 0;
       // Shown for a few seconds running, so a message that flashes while sending does not end the wait.
@@ -248,6 +252,7 @@ async function attempt(d: AutoSubmitDeps): Promise<AutoSubmitResult> {
     case "CONFIRMED":
       return { kind: "SUBMITTED" };
     case "UNCONFIRMED":
+      if (press.reason === SECURITY_CODE_MESSAGE) return { kind: "HANDOFF", message: SECURITY_CODE_MESSAGE, reasons: [SECURITY_CODE_MESSAGE], parkable: false };
       return needsYou(press.reason);
     case "BLOCKED":
       return notSubmitted([press.reason]);
@@ -370,6 +375,8 @@ export async function userSubmit(d: UserSubmitDeps): Promise<UserSubmitResult> {
   let claimId = "";
   const blocked = (reasons: string[]): UserSubmitResult => ({ kind: "BLOCKED", reasons });
   try {
+    // The site wants its emailed code: the user's to type and to press, whatever else is true.
+    if (await securityCodeShowing(d.page, d.target.ats)) return blocked([SECURITY_CODE_MESSAGE]);
     if ((await getAutoSubmitAttempt(d.db, d.applicationId)) !== null) return blocked([ALREADY_PRESSED_REASON]);
     if (isForbiddenSubmitSite([d.jobUrl, d.page.url()])) return blocked(["LinkedIn and Indeed are never submitted by ApplyOS"]);
     const { gate } = await readPage(d);
