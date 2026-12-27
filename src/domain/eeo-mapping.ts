@@ -87,6 +87,8 @@ function disabilityPick(stored: string): EeoPick {
         "No, I don't have a disability",
         "No, I do not have a disability",
         "No, I Do Not Have A Disability And Have Not Had One In The Past",
+        "I do not have a disability",
+        "I don't have a disability",
         "No",
       ],
     };
@@ -98,6 +100,7 @@ function disabilityPick(stored: string): EeoPick {
         "Yes, I have a disability (or previously had a disability)",
         "Yes, I Have A Disability, Or Have Had One In The Past",
         "Yes, I have a disability",
+        "I have a disability",
         "Yes",
       ],
     };
