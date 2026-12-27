@@ -45,3 +45,15 @@ export function chooseZipSuggestion(texts: readonly string[], saved: { postalCod
   }
   return hits.length === 1 ? (hits[0] ?? null) : null;
 }
+
+/** A message that only says the box must be filled. */
+const REQUIRED_ONLY = /\b(is required|required field|field is required|cannot be (blank|empty)|please (enter|fill|complete))\b|^\W*required\W*$/i;
+
+/**
+ * After the user's own street line was left in its box: does the site object? What it said before anything was typed is
+ * not an objection, nor is a "required" mark it already showed on the empty box.
+ */
+export function streetRefused(before: { invalid?: boolean; error?: string }, after: { invalid?: boolean; error?: string }): boolean {
+  if (after.error && after.error !== before.error) return !(REQUIRED_ONLY.test(after.error) && (before.invalid === true || before.error !== undefined));
+  return !after.error && after.invalid === true && before.invalid !== true;
+}

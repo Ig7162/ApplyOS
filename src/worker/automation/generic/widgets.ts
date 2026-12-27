@@ -168,33 +168,49 @@ export async function pickDate(page: PageLike, selector: string, value: string, 
   const pattern = datePattern(t.placeholder) ?? (t.masked ? "MM/DD/YYYY" : null);
   const written = pattern ? formatDate(value, pattern) : null;
   if (pattern && !written) throw new ActionError("REFUSED");
+  // One way of writing that the driver refuses does not end the field: the next way is tried, and its error kept.
+  let failed: unknown;
+  const attempt = async (write: () => Promise<boolean>): Promise<boolean> => {
+    try {
+      return await write();
+    } catch (e) {
+      failed ??= e;
+      return false;
+    }
+  };
+  // Read only after the box lost focus: that is when some of them empty or rewrite what they hold.
+  const held = async (wait: number): Promise<boolean> => {
+    await page.evaluate(blurActive, undefined);
+    await sleep(wait);
+    return written !== null && sameValue(written, await input.inputValue());
+  };
   if (written && !t.readonly) {
-    // Read only after the box lost focus: that is when some of them empty or rewrite what they hold.
-    const held = async (): Promise<boolean> => {
-      await page.evaluate(blurActive, undefined);
-      await sleep(150);
-      return sameValue(written, await input.inputValue());
-    };
-    await input.fill(written);
-    if (await held()) return;
+    const filled = await attempt(async () => {
+      await input.fill(written);
+      return held(150);
+    });
+    if (filled) return;
     // A masked box takes its digits one at a time, at a person's pace.
-    if (input.pressSequentially) {
+    const typed = await attempt(async () => {
+      if (!input.pressSequentially) return false;
       await input.fill("");
       await input.pressSequentially(written, { delay: KEY_DELAY_MS });
-      if (await held()) return;
-    }
+      return held(150);
+    });
+    if (typed) return;
   }
   const { year, month, day } = parts;
-  if (!month || !day) throw new ActionError("REFUSED");
+  if (!month || !day) throw failed ?? new ActionError("REFUSED");
   try {
     await pickInCalendar(page, selector, { year, month, day }, written, sleep);
   } catch (e) {
-    if (!(e instanceof ActionError) || !written || t.readonly) throw e;
+    if (!written || t.readonly) throw e;
     // No calendar that can be walked: the typed date gets one more, slower, look.
-    await input.fill(written);
-    await page.evaluate(blurActive, undefined);
-    await sleep(600);
-    if (!sameValue(written, await input.inputValue())) throw e;
+    const late = await attempt(async () => {
+      await input.fill(written);
+      return held(600);
+    });
+    if (!late) throw failed ?? e;
   }
 }
 

@@ -145,6 +145,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       const e = n as Element;
       if (depth > 0 && skip?.(e)) return;
       if (/^(SELECT|INPUT|TEXTAREA|BUTTON|SCRIPT|STYLE|NOSCRIPT|SVG)$/i.test(e.tagName) || e.getAttribute("role") === "listbox") return;
+      // A live status line ("3 results available") is not part of the question: it changes as the box is typed into.
+      if (depth > 0 && (e.getAttribute("role") === "status" || (e.hasAttribute("aria-live") && !e.querySelector("input, select, textarea, label")))) return;
       for (const c of dom.nodes(e)) walk(c, depth + 1);
     };
     walk(node, 0);

@@ -420,7 +420,9 @@ export class GenericActor extends GuardedActor {
       if ((await input.inputValue()) === value) return;
       await input.fill("");
       await raw.evaluate(blurCombobox, undefined);
-      throw new ActionError("NOT_STUCK");
+      const lost = new ActionError("NOT_STUCK");
+      lost.causeCode = "NOT_KEPT";
+      throw lost;
     });
   }
 

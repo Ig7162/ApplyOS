@@ -651,12 +651,14 @@ export class GuardedActor {
   }
 
   protected noOption(probe: MenuProbe): ActionError {
-    return new ActionError("NO_OPTION", {
+    const error = new ActionError("NO_OPTION", {
       optionsSeen: probe.texts.length,
       optionsSample: probe.texts.slice(0, SAMPLE_MAX_OPTIONS).map((t) => t.slice(0, SAMPLE_MAX_CHARS)),
       via: probe.via,
       diag: probe.diag,
     });
+    error.causeCode = probe.texts.length > 0 ? "NO_MATCH" : probe.noOptions ? "EMPTY_LIST" : "NO_LIST";
+    return error;
   }
 
   /** Clicks the option tagged by the last probe, then checks the field shows a value. */

@@ -28,9 +28,20 @@ interface Shape {
   lost?: boolean;
   /** The form is drawn anew each time the street box is left. */
   redraw?: boolean;
+  /** What the street box's status line says once something is typed. */
+  status?: string;
+  /** The empty street box is already marked invalid, and the site never takes the mark off. */
+  stale?: boolean;
+  /** Typing opens a list that says there is nothing. */
+  empty?: boolean;
+  /** Leaving the street box: the site objects to a typed line, or empties it. */
+  objects?: "message" | "empties";
   /** When the cookie banner is on the page from: the start, or only once the street is typed (then over everything). */
   banner?: "start" | "late";
 }
+
+/** The real markup: the label wraps two live status lines and the box; the list is drawn only when there is something. */
+const address = (shape: Shape) => `<div class="col-sm-6"><label for="public-site-address-address-1"><span>Address Line 1</span><div><div role="status" aria-live="polite" aria-atomic="true"></div><div role="status" aria-live="polite" aria-atomic="true"></div><input ${shape.stale ? 'aria-invalid="true" ' : ""}aria-autocomplete="list" aria-controls="public-site-address-address-1-autocomplete-list" aria-expanded="false" autocomplete="off" role="combobox" id="public-site-address-address-1" maxlength="50" required type="text" value=""></div></label></div>`;
 
 const banner = (late: boolean) => `<div id="onetrust-banner-sdk" class="otFlat bottom" style="position:fixed;left:0;right:0;bottom:0;height:${late ? "100%" : "125px"};background:#eee;z-index:2147483645">We use cookies.
 <button type="button">Cookies Settings</button><button type="button" onclick="sessionStorage.accepted=1;this.parentElement.remove()">Accept All Cookies</button><button type="button" aria-label="Close" onclick="this.parentElement.remove()">x</button></div>`;
@@ -40,7 +51,7 @@ const page = (shape: Shape) => `<!doctype html><title>Apply</title><meta charset
 <div class="col-sm-6"><label for="info.firstName">First Name</label><input id="info.firstName" required></div>
 <div class="col-sm-6"><label for="info.email">Email</label><input id="info.email" type="email" required></div>
 ${rw("info.smsConsent", "May we text you about your application?", "Yes|No")}
-<div class="col-sm-6"><div class="form-group form-required"><label for="public-site-address-address-1">Address Line 1<span><em> (required)</em></span></label><input id="public-site-address-address-1" role="combobox" aria-autocomplete="list" aria-controls="public-site-address-address-1-autocomplete-list" aria-expanded="false" autocomplete="off" type="text" maxlength="50" required></div></div>
+${address(shape)}
 <div class="col-sm-6"><label for="info.city">City</label><input id="info.city" required></div>
 <div class="col-sm-6"><label for="info.zip">Zip Code</label><input id="info.zip" required></div>
 <div class="row"><div class="col-sm-5"><div class="form-group form-required"><label>Salary Range<span><em> (required)</em></span></label><input id="info.minimumDesiredSalary" data-for="Salary Range"></div></div>
@@ -48,8 +59,7 @@ ${rw("info.smsConsent", "May we text you about your application?", "Yes|No")}
 <div class="col-sm-5"><div class="form-group"><input id="info.maximumDesiredSalary" data-for="maximumDesiredSalary"></div></div></div>
 ${rw("info.desiredSalaryType", "Desired Salary Type", "Hourly|Salary|Daily")}
 ${rw("info.haveYouWorkedWithUsBefore", "Have you worked with us before?", "Yes|No")}
-<div class="col-sm-6"><div class="form-group form-required"><label>Available to Start<span><em> (required)</em></span></label><input id="info.dateAvailableToStart" placeholder="MM/DD/YYYY" min="1920-01-01" max="" type="text"><button type="button" aria-haspopup="dialog" aria-controls="start-flyout">&#128197;</button>
-<div id="start-flyout" role="dialog" aria-hidden="true" class="flyout"></div></div></div>
+<div class="col-sm-6"><div class="form-group form-required"><label>Available to Start<span><em> (required)</em></span></label><div class="" format="MM/dd/yyyy"><div><div><input id="info.dateAvailableToStart" max="" min="1920-01-01" placeholder="MM/DD/YYYY" type="text" value=""></div><div><button type="button" data-pcty-flyout-id="info.dateAvailableToStart-flyout" id="info.dateAvailableToStart-button" aria-controls="info.dateAvailableToStart-flyout" aria-haspopup="dialog" aria-expanded="false"><svg width="16" height="16"><rect width="16" height="16"/></svg></button></div><div><div aria-expanded="false" aria-hidden="true" id="info.dateAvailableToStart-flyout" role="dialog"></div></div></div></div></div></div>
 <button type="submit">Submit Application</button>
 </form></main>
 <div style="height:40px"></div>
@@ -60,6 +70,26 @@ ${shape.banner === "start" ? banner(false) : ""}
 const form = document.querySelector('form');
 form.addEventListener('submit', () => { sessionStorage.sent = 1; });
 let lost = false, late = false;
+// A controlled date box: what is not a date in the making is put back, and leaving it reformats or empties it.
+const date = document.getElementById('info.dateAvailableToStart');
+let kept = '';
+date.addEventListener('input', () => { if (/^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(date.value)) kept = date.value; else date.value = kept; });
+date.addEventListener('blur', () => { const m = /^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})$/.exec(date.value); kept = m ? m[1].padStart(2, '0') + '/' + m[2].padStart(2, '0') + '/' + m[3] : ''; date.value = kept; });
+// The street box says what its search found; nothing ever comes.
+const street = document.getElementById('public-site-address-address-1');
+const status = street && street.parentElement.querySelector('[role=status]');
+form.addEventListener('input', (e) => { if (${shape.status !== undefined} && e.target.id === 'public-site-address-address-1') e.target.parentElement.querySelector('[role=status]').textContent = e.target.value ? '${shape.status}' : ''; });
+form.addEventListener('input', (e) => {
+  if (!${shape.empty === true} || e.target.id !== 'public-site-address-address-1' || document.getElementById('public-site-address-address-1-autocomplete-list')) return;
+  e.target.insertAdjacentHTML('afterend', '<ul id="public-site-address-address-1-autocomplete-list" role="listbox"><li>No options</li></ul>');
+  e.target.setAttribute('aria-expanded', 'true');
+});
+form.addEventListener('focusout', (e) => {
+  if (e.target.id !== 'public-site-address-address-1') return;
+  document.getElementById('public-site-address-address-1-autocomplete-list')?.remove();
+  if (${shape.objects === "empties"}) setTimeout(() => { e.target.value = ''; }, 50);
+  if (${shape.objects === "message"} && e.target.value) e.target.closest('.col-sm-6').insertAdjacentHTML('beforeend', '<div class="field-error">Please select an address from the list</div>');
+});
 if (${shape.redraw === true}) form.addEventListener('focusout', (e) => {
   if (e.target.id !== 'public-site-address-address-1') return;
   for (const i of form.querySelectorAll('input')) i.setAttribute('value', i.value);
@@ -96,7 +126,7 @@ describe.skipIf(!executablePath)("the Paylocity page that failed live", () => {
     await browser?.close();
   });
 
-  it.each<Shape>([{}, { lost: true }, { redraw: true, banner: "start" }, { banner: "late" }])("fills the pay pair, the dropdowns, the street and the date (%j)", { timeout: 120_000 }, async (shape) => {
+  it.each<Shape>([{}, { lost: true }, { redraw: true, banner: "start" }, { banner: "late" }, { status: "No results found" }, { status: "0 results available.", redraw: true }, { stale: true }, { empty: true }, { objects: "message" }, { objects: "empties" }])("fills the pay pair, the dropdowns, the street and the date (%j)", { timeout: 120_000 }, async (shape) => {
     const tab = await browser.newPage();
     tab.setDefaultTimeout(3_000);
     await tab.route("**/*", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: page(shape) }));
@@ -125,12 +155,15 @@ describe.skipIf(!executablePath)("the Paylocity page that failed live", () => {
     expect(await shown("info.smsConsent"), log).toBe("No");
     expect(await shown("info.desiredSalaryType"), log).toBe("Salary");
     expect(await shown("info.haveYouWorkedWithUsBefore"), log).toBe("No");
-    expect(await value("public-site-address-address-1"), log).toBe("12 Quimby Lane");
+    expect(await value("public-site-address-address-1"), log).toBe(shape.objects ? "" : "12 Quimby Lane");
+    if (shape.objects) expect(log).toContain(shape.objects === "message" ? '"cause":"SITE_REFUSED"' : '"cause":"NOT_KEPT"');
     expect(await value("info.zip"), log).toBe("28403");
     expect(await tab.evaluate(() => sessionStorage.accepted), log).toBeUndefined();
     if (shape.banner) expect(await tab.locator("#onetrust-banner-sdk").count(), log).toBe(0);
     expect(await value("info.dateAvailableToStart"), log).toBe("01/04/2027");
-    expect(first?.reason, log).toBe("FINAL_REVIEW");
+    // A mark the site never takes off is kept as filled, but the form is not called proven while it shows.
+    expect(first?.reason, log).toBe(shape.objects || shape.stale ? "UNKNOWN_FIELD" : "FINAL_REVIEW");
+    if (shape.stale) expect(log).toMatch(/"label":"Address Line 1"[^\n]*"outcome":"FILLED"/);
     expect(await tab.evaluate(() => sessionStorage.sent), log).toBeUndefined();
     await tab.close();
   });

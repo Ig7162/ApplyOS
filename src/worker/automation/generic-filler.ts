@@ -22,7 +22,7 @@ import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseEeoOption } from "@/domain/eeo-mapping";
 import { isPrivateScreeningLabel } from "@/domain/saved-screening";
-import { homeAddressPart, isHomeAddressLabel, chooseZipSuggestion, isPostalCodeLabel } from "@/domain/home-address";
+import { homeAddressPart, isHomeAddressLabel, chooseZipSuggestion, isPostalCodeLabel, streetRefused } from "@/domain/home-address";
 import { isOpenDegreeChoice } from "@/domain/degree-choice";
 import { chooseSelectOption } from "@/domain/select-choice";
 import { chooseSavedOption, searchTextFor } from "@/domain/saved-choice";
@@ -1409,7 +1409,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         const sameField = async (f: GenericField): Promise<GenericField | undefined> => {
           const { fields } = await scan(page, true);
           const alike = fields.filter((x) => x.label === f.label && x.kind === f.kind);
-          return fields.find((x) => keyOf(x) === keyOf(f)) ?? (alike.length === 1 ? alike[0] : undefined);
+          // The same element (its mark) before the same words: a box's own wording can change as it is typed into.
+          return fields.find((x) => keyOf(x) === keyOf(f)) ?? fields.find((x) => x.aid === f.aid && x.kind === f.kind) ?? (alike.length === 1 ? alike[0] : undefined);
         };
 
         /** The one path every rule fill, model fill and refill takes: GenericActor only. */
@@ -1584,23 +1585,25 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                     result.value = option;
                   };
                   // The user's own street in a free-text box may stay when no suggestion is it, unless the site objects.
-                  const street = !f.entry && value === profile.answers.addressLine1 && homeAddressPart(f.label) === "addressLine1";
+                  const street = !f.entry && homeAddressPart(f.label) === "addressLine1";
                   try {
                     await actor.pickComboboxOption(f.selector, value, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi, picked, once: street });
                   } catch (e) {
                     signal.throwIfAborted();
-                    if (!(e instanceof ActionError) || e.code !== "NO_OPTION" || !street) throw e;
+                    // No list, an empty one, one without this line, or one that never settled: the line itself may stay.
+                    if (!(e instanceof ActionError) || (e.code !== "NO_OPTION" && e.code !== "TIMEOUT") || !street) throw e;
                     const box = (await sameField(f)) ?? f;
                     await actor.keepTypedText(box.selector, value, () => scan(page, true));
                     // A "required" mark from before the text went in takes a moment to clear.
                     await sleep(pollMs);
                     let now = await sameField(f);
-                    if (now && (now.invalid || now.error)) {
+                    if (now && streetRefused(f, now)) {
                       await sleep(pollMs * 2);
                       now = await sameField(f);
                     }
-                    if (now && !now.invalid && !now.error) return;
-                    await actor.keepTypedText(now?.selector ?? box.selector, "", () => scan(page, true));
+                    if (!now || !streetRefused(f, now)) return;
+                    await actor.keepTypedText(now.selector, "", () => scan(page, true));
+                    e.causeCode = "SITE_REFUSED";
                     throw e;
                   }
                 }
@@ -2345,7 +2348,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (d.field.required && !FILLED_OUTCOMES.has(d.outcome)) openLabels.add(d.field.label);
           const pastId = d.outcome === "FILLED" ? fromPast.get(key) : undefined;
           if (pastId) ctx.learned?.used(pastId);
-          log("generic.field", { label: labelForLog(d.field.label), kind: d.field.kind, required: d.field.required, filled: FILLED_OUTCOMES.has(d.outcome), outcome: d.outcome, source: d.source, ...(d.outcome.startsWith("DEGRADED:") && causes.has(key) ? { cause: causes.get(key) } : {}), ...(d.outcome === "DEGRADED:NO_OPTION" ? offeredForLog(d.field, offered.get(key)) : {}) });
+          log("generic.field", { label: labelForLog(d.field.label), kind: d.field.kind, required: d.field.required, filled: FILLED_OUTCOMES.has(d.outcome), outcome: d.outcome, source: d.source, ...(d.outcome.startsWith("DEGRADED:") && (causes.has(key) || d.outcome === "DEGRADED:NO_OPTION") ? { cause: causes.get(key) ?? "NO_MATCH" } : {}), ...(d.outcome === "DEGRADED:NO_OPTION" ? offeredForLog(d.field, offered.get(key)) : {}) });
           // The model's answers were reported as they stuck.
           if (report && d.outcome !== "AI_ANSWERED" && !d.outcome.startsWith("COVER_")) {
             report(reportEntry({

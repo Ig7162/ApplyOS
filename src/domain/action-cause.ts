@@ -13,6 +13,16 @@ export type ActionCause =
   | "NOT_VISIBLE"
   | "STRICT"
   | "ACTOR_STUCK"
+  | "NOT_INPUT"
+  | "NAVIGATED"
+  | "PAGE_SCRIPT"
+  | "CLOSED"
+  // Why nothing could be chosen (NO_OPTION), or why a typed line did not stay.
+  | "NO_LIST"
+  | "EMPTY_LIST"
+  | "NO_MATCH"
+  | "NOT_KEPT"
+  | "SITE_REFUSED"
   | "OTHER";
 
 /** What lies on top, judged by the covering element's own tags. */
@@ -31,5 +41,9 @@ export function actionCause(message: string): ActionCause {
   if (covered) return coveredBy((covered[1]?.match(/<[^>]*>/g) ?? []).join(" "));
   if (/element (is|was) not attached|detached from the (dom|document)|element was detached/i.test(message)) return "DETACHED";
   if (/element is not visible|outside of the viewport/i.test(message)) return "NOT_VISIBLE";
-  return /timeout \d+ ?ms exceeded|timed? ?out/i.test(message) ? "TIMEOUT" : "OTHER";
+  if (/timeout \d+ ?ms exceeded|timed? ?out/i.test(message)) return "TIMEOUT";
+  if (/element is not an? <|node is not an? <|not an <input>|cannot be filled|malformed value/i.test(message)) return "NOT_INPUT";
+  if (/execution context was destroyed|because of a navigation|frame (was|has been) detached/i.test(message)) return "NAVIGATED";
+  if (/has been closed|target closed|session closed/i.test(message)) return "CLOSED";
+  return /(reference|type|syntax|range)error\b|is not defined|not a valid selector/i.test(message) ? "PAGE_SCRIPT" : "OTHER";
 }
