@@ -104,8 +104,8 @@ export function sourceLine(e: Traced & { signed?: true | undefined; value?: stri
   if (e.source === "eeo") return "Your voluntary self-ID answers, not shown here";
   if (e.source === "page") return e.from?.site ? `The site had ${e.from.site.had}, your profile says ${e.from.site.mine}` : "Already on the page (the site filled it)";
   if (e.from?.earlier) return "Already on the page (you typed it earlier)";
-  if (e.source === "you") return "You typed this";
   if (e.from?.again) return "Filled by ApplyOS last time";
+  if (e.source === "you") return "You typed this";
   if (e.source === "past_answer") {
     const t = e.from?.typed;
     return t ? `You typed this${t.company ? ` on ${t.company}` : ""}, ${day(t.on)}` : "You typed this on an earlier application";

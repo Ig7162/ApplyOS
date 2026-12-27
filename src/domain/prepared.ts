@@ -87,6 +87,8 @@ type Writer = Pick<PreparedAnswer, "origin" | "typed" | "was">;
 function writerOf(e: FillReportEntry, seen: PreparedAnswer | undefined): Writer {
   // Replayed: as typed, or not, as the copy it came from.
   if (e.from?.earlier) return { origin: "you", ...(seen?.typed ? { typed: true as const } : {}) };
+  // An old "you" row with nothing to show it was typed stays as it was.
+  if (e.source === "you" && e.from?.again) return { origin: "you" };
   const origin = originOf(e);
   if (origin === "you") return { origin, typed: true };
   if (origin !== "rules") return { origin };
@@ -207,6 +209,7 @@ export const PREPARED_ID_PREFIX = "prepared:";
 
 export interface PreparedHit extends LearnedHit {
   origin: PreparedOrigin;
+  typed?: true | undefined;
   was?: PreparedWas | undefined;
 }
 
@@ -233,19 +236,20 @@ export function findPrepared(
     // The candidate's own email and phone come from the profile as it is now, not from a copy a rule made earlier.
     .filter((a) => a.labelKey === key && compatible(a.kind, q.kind) && !notOurs(q.label, a.origin) && !(a.origin === "rules" && (q.kind === "email" || q.kind === "tel")))
     .sort((a, b) => Number(b.kind === q.kind) - Number(a.kind === q.kind))
-    .map((a) => ({ id: `${PREPARED_ID_PREFIX}${a.labelKey}|${a.kind}`, values: a.values, origin: a.origin, was: a.was }));
+    .map((a) => ({ id: `${PREPARED_ID_PREFIX}${a.labelKey}|${a.kind}`, values: a.values, origin: a.origin, typed: a.typed, was: a.was }));
   const limit = TYPED.has(q.kind) ? Math.min(MAX_VALUE, q.maxLength ?? MAX_VALUE) : null;
   for (const c of candidates) {
     const hit = resolveStored(q, [c], limit);
-    if (hit) return { ...hit, origin: c.origin, ...(c.was ? { was: c.was } : {}) };
+    if (hit) return { ...hit, origin: c.origin, ...(c.typed ? { typed: c.typed } : {}), ...(c.was ? { was: c.was } : {}) };
   }
   return null;
 }
 
 /** A replayed answer is reported as whoever wrote it first, not as a "past answer". */
-export function relabelReplayed(entry: FillReportEntry, origin: PreparedOrigin, was?: PreparedWas): FillReportEntry {
+export function relabelReplayed(entry: FillReportEntry, origin: PreparedOrigin, was?: PreparedWas, typed?: boolean): FillReportEntry {
   if (origin === "ai" || origin === "draft") return { ...entry, outcome: origin === "ai" ? "AI_FILLED" : "AI_DRAFT", source: "ai" };
-  if (origin === "you") return { ...entry, source: "you" };
+  // "you" without proof of typing is never claimed as typed.
+  if (origin === "you") return { ...entry, source: "you", ...(typed ? {} : { from: { ...entry.from, again: true as const } }) };
   const source: FillSource = was?.source ?? "saved_answer";
   const from = { ...entry.from, ...(was ? was.from : { again: true as const }) };
   return { ...entry, source, ...(Object.keys(from).length > 0 ? { from } : {}) };

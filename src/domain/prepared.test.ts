@@ -94,7 +94,7 @@ describe("replay", () => {
   it("is reported as whoever wrote it", () => {
     const entry = reportEntry({ label: "Why us?", kind: "textarea", required: true, outcome: "FILLED", source: "past_answer", value: "x" });
     expect(relabelReplayed(entry, "draft")).toMatchObject({ outcome: "AI_DRAFT", source: "ai" });
-    expect(relabelReplayed(entry, "you")).toMatchObject({ outcome: "FILLED", source: "you" });
+    expect(relabelReplayed(entry, "you", undefined, true)).toMatchObject({ outcome: "FILLED", source: "you" });
   });
 
   it("may auto-submit only a form nobody touched, with nothing AI-made or flagged", () => {
@@ -147,7 +147,10 @@ describe("who typed it", () => {
     expect(sourceLine(known)).toBe("Your profile: First name");
     const unknown = withReceipt(relabelReplayed(replay, "rules"), { replayed: false, past: [] });
     expect(sourceLine(unknown)).toBe("Filled by ApplyOS last time");
-    const typed = withReceipt(relabelReplayed(replay, "you"), { replayed: true, past: [] });
+    const unproven = withReceipt(relabelReplayed(replay, "you"), { replayed: false, past: [] });
+    expect(sourceLine(unproven)).toBe("Filled by ApplyOS last time");
+    expect(createPreparedCapture([{ labelKey: "first name", kind: "text", values: ["Zelda"], origin: "you" }]).answers([unproven])).toMatchObject([{ origin: "you" }]);
+    const typed = withReceipt(relabelReplayed(replay, "you", undefined, true), { replayed: true, past: [] });
     expect(sourceLine(typed)).toBe("Already on the page (you typed it earlier)");
     // The next park keeps the line it had.
     const capture = createPreparedCapture([{ labelKey: "first name", kind: "text", values: ["Zelda"], origin: "rules", was: { source: "profile", from: { rule: "firstName" } } }]);

@@ -40,7 +40,7 @@ import type { DrainController } from "../drain";
 import { approvedNeedsReading, getApprovedTailoredId, getResumeFacts, getTailoringState } from "@/db/tailored-resumes";
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
 import { usableVaultKeyring, type VaultKeyring } from "@/lib/workday-crypto";
-import { createPreparedCapture, demoteRuleCopies, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedOrigin, type PreparedWas } from "@/domain/prepared";
+import { createPreparedCapture, demoteRuleCopies, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedHit, type PreparedOrigin, type PreparedWas } from "@/domain/prepared";
 import { mappedValues } from "@/domain/profile-save";
 import { reportLabelKey, type RecheckField } from "@/domain/fill-recheck";
 import type { HumanReason } from "@/domain/application-transition";
@@ -984,7 +984,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     // "I agree" given while no form was open: this run's only, gone once read.
     let grant = await takeConsentGrant(d.db, app.userId, id, attempt, readKeyring()).catch(() => null);
     /** Who wrote each replayed answer, by report label. */
-    const replayed = new Map<string, { origin: PreparedOrigin; was?: PreparedWas | undefined }>();
+    const replayed = new Map<string, { origin: PreparedOrigin; typed?: true | undefined; was?: PreparedWas | undefined }>();
     /** The parked answers for a question, without "yours" on an old copy of what the rules say. */
     const parkedFor = (q: { label: string; kind: string; options?: readonly string[] | undefined }) =>
       demoteRuleCopies(prior?.answers ?? [], q.label, mappedValues({ ...q, required: true }, answers));
@@ -1125,22 +1125,25 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       ...(snapshot ? { snapshot } : {}),
       report: (entry) => {
         const hit = entry.source === "past_answer" ? replayed.get(entry.label) : undefined;
-        const relabeled = hit ? relabelReplayed(entry, hit.origin, hit.was) : entry;
-        const reported = withReceipt(relabeled, { corrected: verdicts.get(entry.label), replayed: hit?.origin === "you", past: pastAnswers });
+        const relabeled = hit ? relabelReplayed(entry, hit.origin, hit.was, hit.typed) : entry;
+        const reported = withReceipt(relabeled, { corrected: verdicts.get(entry.label), replayed: hit?.typed === true, past: pastAnswers });
         report.add(reported);
         timeline.field(reported);
         checkpointSoon();
       },
       prepared: (question) => {
         const hit = findPrepared(question, parkedFor(question));
-        if (hit) replayed.set(reportLabelKey(question.label), { origin: hit.origin, was: hit.was });
+        if (hit) replayed.set(reportLabelKey(question.label), { origin: hit.origin, typed: hit.typed, was: hit.was });
         return hit;
       },
       corrected: (question) => {
         const found = correctionForRun(question, corrections, parkedFor(question));
         if (!found) return null;
         const key = reportLabelKey(question.label);
-        if (found.replayed) replayed.set(key, { origin: "you" });
+        if (found.replayed) {
+          const typed = found.verdict.do === "answer" ? (found.verdict.hit as PreparedHit).typed : undefined;
+          replayed.set(key, { origin: "you", typed });
+        }
         else verdicts.set(key, found.verdict.do);
         return found.verdict;
       },
