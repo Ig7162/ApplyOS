@@ -33,6 +33,8 @@ export interface PracticeForm {
   company: string;
   /** When they were read. */
   read: string;
+  /** The job is outside the United States (a real run reads that from the posting). */
+  abroad?: true;
   /** True when some long wordings were shortened by the tool that read the page. */
   paraphrased?: true;
   questions: readonly PracticeQuestion[];

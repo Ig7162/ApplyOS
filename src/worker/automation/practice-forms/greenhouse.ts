@@ -115,7 +115,7 @@ export const GREENHOUSE_FORMS: readonly PracticeForm[] = [
       ...top({ preferred: true, phone: false, location: false }), school, degree, discipline, endMonth, endYear,
       may("text", "LinkedIn Profile", LINKEDIN), may("text", "Website", SITE),
       must("combobox", "CLEARANCE ELIGIBILITY - This position may require eligibility to obtain and maintain a U.S. security clearance. Do you presently hold an active U.S. security clearance, or are you eligible to obtain and maintain a U.S. security clearance?", { ...ask, ok: ["Yes"] }),
-      must("combobox", "If you have held a U.S. security clearance in the past, what clearance level have you held?", { options: ["Confidential", "Secret", "Top Secret", "TS/SCI", "N/A"], want: ["N/A"], assumed: true }),
+      must("combobox", "If you have held a U.S. security clearance in the past, what clearance level have you held?", { ...fact, options: ["Confidential", "Secret", "Top Secret", "TS/SCI", "N/A"], ok: ["N/A"], assumed: true }),
       must("combobox", 'EXPORT CONTROLS - This position may require access to export-controlled information. Are you any of the following "protected individual(s)" as defined in the Immigration and Naturalization Act, 8 U.S.C. 1324b(a)(3)?', {
         options: ["U.S. Citizen", "U.S. Permanent Resident", "Refugee or Asylee", "None of the above"], want: ["U.S. Citizen"], assumed: true,
       }),

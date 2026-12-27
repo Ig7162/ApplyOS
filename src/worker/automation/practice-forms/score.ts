@@ -109,7 +109,7 @@ export async function scoreForm(form: PracticeForm): Promise<FormScore> {
     const ctx: FillerContext = {
       page: practice.page, jobUrl: practice.url, signal: new AbortController().signal, eeo: EEO, ai: standInAi(form),
       profile: {
-        fullName: RESUME.basics.fullName, email: RESUME.basics.email, answers: { ...ANSWERS, employerName: form.company },
+        fullName: RESUME.basics.fullName, email: RESUME.basics.email, answers: { ...ANSWERS, employerName: form.company, appliedCompanyKeys: new Set<string>(), ...(form.abroad ? { jobOutsideUS: true } : {}) },
         resume: { name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4") },
       },
     };

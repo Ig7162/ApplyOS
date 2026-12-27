@@ -115,7 +115,7 @@ export const LEVER_FORMS: readonly PracticeForm[] = [
     ],
   },
   {
-    site: "lever", company: "Wayground", read: "2026-12-27",
+    site: "lever", company: "Wayground", read: "2026-12-27", abroad: true,
     questions: [
       ...top(["phone", "location", "company"]), must("text", "LinkedIn URL", LINKEDIN),
       must("textarea", "Share a link to something you have built and proud of. Share a GitHub repo or live demo", essay),
@@ -182,7 +182,7 @@ export const LEVER_FORMS: readonly PracticeForm[] = [
     ],
   },
   {
-    site: "lever", company: "Omnidian", read: "2026-12-27",
+    site: "lever", company: "Omnidian", read: "2026-12-27", abroad: true,
     questions: [
       ...top(["phone"]), must("text", "LinkedIn URL", LINKEDIN),
       must(boxes, "Are you legally authorized to work in India without sponsorship?", { ...fact, options: YES_NO }),
