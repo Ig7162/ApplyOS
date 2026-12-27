@@ -97,7 +97,9 @@ export function classifyAttempt(f: AttemptFacts): { outcome: SiteOutcome; code: 
   if (f.reason === "LOGIN_REQUIRED" || f.reason === "CAPTCHA" || f.reason === "WORKDAY_ACCOUNT" || f.reasonCode === "PRIVACY_NOTICE") {
     return said("USER_ONLY", "SIGN_IN");
   }
-  if (f.requiredFailed > 0) return said("COULD_NOT", "FIELD_FAILED");
+  // One or two fields that would not stick are questions the user can answer; many of them are the filler's failure.
+  const manyFailed = f.requiredFailed >= 3 && f.requiredFailed * 4 > f.filled + f.requiredFailed;
+  if (f.requiredFailed > 0 && (f.filled === 0 || manyFailed)) return said("COULD_NOT", "FIELD_FAILED");
   if (f.noButton) return said("COULD_NOT", "NO_SUBMIT_BUTTON");
   if (f.reason !== "UNKNOWN_FIELD" && f.reason !== "FINAL_REVIEW") return null;
   if (f.filled > 0) return said("FINISHED", "FILLED");

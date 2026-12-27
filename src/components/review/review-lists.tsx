@@ -54,7 +54,7 @@ function RunningRow({ item }: { item: QueueItem }) {
   );
 }
 
-export function ReviewLists({ queue, details, now, prompts, formLines, children }: {
+export function ReviewLists({ queue, details, now, prompts, formLines, notReady, children }: {
   queue: ReviewQueue;
   details: ReadonlyMap<string, ReviewCardDetail>;
   now: Date;
@@ -62,6 +62,8 @@ export function ReviewLists({ queue, details, now, prompts, formLines, children 
   prompts?: ReadonlyMap<string, ReactNode>;
   /** Under a queued row: where reading its form stands. */
   formLines?: ReadonlyMap<string, ReactNode>;
+  /** Why a queued job is being held as not ready. */
+  notReady?: ReadonlyMap<string, string>;
   /** The first of the summary boxes under the list (prepared). */
   children?: ReactNode;
 }) {
@@ -109,7 +111,7 @@ export function ReviewLists({ queue, details, now, prompts, formLines, children 
                   <span className="font-mono text-xs text-faint">{i + 1}</span>
                   <span className="flex min-w-0 flex-col gap-1">
                     <span><span className="font-medium">{r.company}</span> <span className="text-muted">{r.role}</span></span>
-                    {formLines?.get(r.id)}
+                    {notReady?.has(r.id) ? <span className="text-xs text-muted">Not ready yet · {notReady.get(r.id)}</span> : formLines?.get(r.id)}
                   </span>
                 </li>
               ))}

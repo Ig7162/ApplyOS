@@ -37,6 +37,12 @@ describe("siteKeys", () => {
     expect(siteKeys("https://www.recruitingbypaycor.com/career/Job.action?clientId=AB12").board).toBe("recruitingbypaycor.com/ab12");
     expect(siteKeys("https://www.recruitingbypaycor.com/x").family).toBe("paycor");
   });
+  it("keeps a company's own Greenhouse page on its own host", () => {
+    expect(siteKeys("https://acme.com/careers?gh_jid=1").board).toBe("acme.com");
+    expect(siteKeys("https://www.beta.com/careers/job?gh_jid=2")).toEqual({ family: "beta.com", board: "beta.com", shared: false });
+    expect(siteKeys("https://boards.greenhouse.io/embed/job_app?for=acme&token=1").board).toBe("greenhouse/acme");
+    expect(siteKeys("https://boards.greenhouse.io/careers").board).toBe("greenhouse/careers");
+  });
   it("uses the host for any other site", () => {
     expect(siteKeys(URL_A)).toEqual({ family: "careers.acme.com", board: "careers.acme.com", shared: false });
   });
@@ -62,11 +68,16 @@ describe("classifyAttempt", () => {
   it("could not", () => {
     expect(of({ reasonCode: "NO_FORM" })).toBe("COULD_NOT");
     expect(of({ reasonCode: "STUCK_FIRST_PAGE" })).toBe("COULD_NOT");
-    expect(of({ requiredFailed: 1 })).toBe("COULD_NOT");
+    expect(of({ requiredFailed: 3, filled: 5 })).toBe("COULD_NOT");
     expect(of({ noButton: true, reason: "FINAL_REVIEW" })).toBe("COULD_NOT");
     expect(of({ reason: "FINAL_REVIEW", filled: 0 })).toBe("COULD_NOT");
     expect(of({ broke: "AUTOMATION_ERROR", reason: null })).toBe("COULD_NOT");
     expect(of({ broke: "RUN_TIMEOUT" })).toBe("COULD_NOT");
+  });
+  it("a few fields that would not stick do not make it could-not", () => {
+    expect(of({ requiredFailed: 2, filled: 1 })).toBe("FINISHED");
+    expect(of({ requiredFailed: 3, filled: 9 })).toBe("FINISHED");
+    expect(of({ requiredFailed: 1, filled: 0 })).toBe("COULD_NOT");
   });
   it("blocked", () => {
     expect(of({ reasonCode: "SITE_BLOCKED" })).toBe("BLOCKED");

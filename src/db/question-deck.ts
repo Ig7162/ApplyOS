@@ -13,6 +13,7 @@ import { listPrepared, type PreparedItem } from "@/db/prepared";
 import { loadSaveSources } from "@/db/profile-save";
 import { getRunReport } from "@/db/run-reports";
 import { applications, jobPostings, preparedApplications } from "@/db/schema";
+import { heldForReadiness } from "@/db/site-readiness";
 import { loadXrayViews } from "@/db/xray";
 import { waitingForSchema } from "@/domain/auto-return";
 import { isGreyedButton, isNoticeGate } from "@/domain/block-page";
@@ -75,6 +76,9 @@ export async function loadDeck(db: Db, userId: string, keyring: EeoKeyring | nul
     return scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile).score;
   };
 
+  // Nothing is asked about a job that will not start. A failed check asks as before.
+  const held = await heldForReadiness(db, userId, { now }).catch(() => new Map<string, string>());
+
   const apps: DeckApp[] = [];
   for (const row of rows) {
     const base = {
@@ -83,7 +87,7 @@ export async function loadDeck(db: Db, userId: string, keyring: EeoKeyring | nul
     };
 
     if (row.status === "QUEUED") {
-      const view = views.find((v) => v.applicationId === row.id);
+      const view = held.has(row.id) ? undefined : views.find((v) => v.applicationId === row.id);
       if (!view) continue;
       const items = xrayItems(view.questions, sources);
       if (items.length > 0) apps.push({ ...base, mode: "queued", since: row.queuedAt, items, stuck: false, wall: null });

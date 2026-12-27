@@ -16,6 +16,7 @@ import { db } from "@/db";
 import { loadDemo } from "@/db/demo-mode";
 import { getFitProfile, getJobCriteria, listJobMatches } from "@/db/jobs";
 import { listPrepared } from "@/db/prepared";
+import { heldForReadiness } from "@/db/site-readiness";
 import { countSubmittedSince, getReviewCardDetails, getReviewQueue } from "@/db/review-queue";
 import { getPreparedWorkdayPrompt, getWorkdayPrompt } from "@/db/workday-accounts";
 import { loadForecasts } from "@/db/question-forecast";
@@ -87,6 +88,7 @@ async function ReviewContent() {
   const formLines = new Map(
     [...(await xrayLines(userId, queue.queued.map((q) => q.id)))].map(([id, line]) => [id, <XrayLineView key={id} applicationId={id} line={line} />]),
   );
+  const notReady = await heldForReadiness(db, userId);
   const batch = mergeBatch(queue.awaiting, prepared).length;
   const notify = queue.awaiting.map((a) => ({ key: `${a.id}:${a.waitingSince?.getTime() ?? 0}`, title: `${a.role} at ${a.company}` }));
   // The same number as the Review badge in the navigation: what is waiting right now.
@@ -116,7 +118,7 @@ async function ReviewContent() {
       <HeldGroups userId={userId} />
       <DeckBanner userId={userId} />
 
-      <ReviewLists queue={queue} details={details} now={now} prompts={prompts} formLines={formLines}>
+      <ReviewLists queue={queue} details={details} now={now} prompts={prompts} formLines={formLines} notReady={notReady}>
         <PreparedList items={prepared} now={now} prompts={preparedPrompts} defaultOpen={needYou === 0 || preparedPrompts.size > 0} />
       </ReviewLists>
       <ReviewNotifier items={notify} />

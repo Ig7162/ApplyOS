@@ -1,6 +1,9 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { loadDeck } from "@/db/question-deck";
 import { saveRunReport } from "@/db/run-reports";
+import { recordSiteOutcome } from "@/db/site-readiness";
+import { finishXray, requestXray } from "@/db/xray";
 import { applications } from "@/db/schema";
 import { reportEntry } from "@/domain/fill-report";
 import { parseEeoKey } from "@/lib/eeo-crypto";
@@ -81,5 +84,30 @@ describe("the deck push", () => {
     expect(first).toBeGreaterThan(0);
     await runDeckSweep({ db: t.db, redis: day.redis, push, keyring, now: new Date("2026-06-01T18:10:00Z") });
     expect(push).toHaveBeenCalledTimes(first);
+  });
+});
+
+describe("a job held as not ready", () => {
+  it("is asked about nowhere: no card, no count, no push", async () => {
+    const url = "https://careers.held.example.com/jobs/1";
+    const s = await seedApplication(t.db, { jobUrl: url, jobUrlNormalized: url });
+    await requestXray(t.db, s.user.id, s.app.id);
+    const question = { label: "Preferred team", kind: "text" as const, required: true, page: null, seen: "now" as const, options: [] };
+    await finishXray(t.db, s.user.id, s.app.id, { state: "DONE", code: null, coverage: "complete", aiOn: false, questions: [question] });
+    expect((await loadDeck(t.db, s.user.id, keyring)).deck.questions).toBe(1);
+
+    for (const n of [2, 3]) {
+      const past = `https://careers.held.example.com/jobs/${n}`;
+      const [app] = await t.db
+        .insert(applications)
+        .values({ userId: s.user.id, candidateProfileId: s.profile.id, jobUrl: past, jobUrlNormalized: past, company: "Acme", role: "Engineer", status: "FAILED", failureCode: "AUTOMATION_ERROR", failureReason: "x", failedAt: new Date(), attemptCount: 1 })
+        .returning();
+      await recordSiteOutcome(t.db, { userId: s.user.id, applicationId: app!.id, attempt: 1, url: past, outcome: "COULD_NOT", code: "NO_FORM" });
+    }
+    const { deck } = await loadDeck(t.db, s.user.id, keyring);
+    expect([deck.cards.length, deck.questions, deck.waitingJobs]).toEqual([0, 0, 0]);
+    const push = vi.fn(async () => ({ sent: 1, removed: 0, failed: 0 }));
+    expect(await pushDeck({ db: t.db, redis: store().redis, push, keyring, userId: s.user.id })).toBe(false);
+    expect(push).not.toHaveBeenCalled();
   });
 });
