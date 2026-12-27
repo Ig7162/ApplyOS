@@ -1,6 +1,7 @@
 import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, maySignDisability } from "@/domain/disability-signature";
 import { chooseSelectOption } from "@/domain/select-choice";
+import { revealer } from "./reveal";
 import { followUpState, gatedResult, notApplicableText, replayed, type ChildState } from "./follow-up-step";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { isBesideSignature, isDemographicConsentLabel, type AckCategory } from "@/domain/acknowledgments";
@@ -455,7 +456,17 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       /** What each field should hold, for the vision help (eyes/) if it will not go in. */
       const wanted = new Map<string, Plan>();
       await eyes?.before(fields.filter((f) => !f.filled && f.kind !== "file").map((f) => f.selector));
-      for (const f of fields) {
+      const queue = [...fields];
+      const reveal = revealer({
+        fields,
+        keyOf: (f) => f.selector,
+        read: () => readLeverFields(page, true),
+        written: () => filledNow.length,
+        settle: () => sleep(pollMs),
+        add: (fresh) => void queue.push(...fresh),
+      });
+      for (let next = 0; next < queue.length || (await reveal()); next++) {
+        const f = queue[next]!;
         signal.throwIfAborted();
         if (isResume(f)) continue;
         if (f.filled && !OVERWRITE.test(f.name)) {

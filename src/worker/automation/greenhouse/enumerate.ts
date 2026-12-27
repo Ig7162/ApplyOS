@@ -51,7 +51,9 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
   const esc = (s: string): string => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : s.replace(/[^\w-]/g, "\\$&"));
   const countMatches = (sel: string): number => document.querySelectorAll(sel).length;
 
+  // Marks from an earlier reading stay: a field that appeared since must not get one of them.
   let counter = 0;
+  for (const marked of Array.from(document.querySelectorAll("[data-applyos-field]"))) counter = Math.max(counter, Number((marked.getAttribute("data-applyos-field") || "f0").slice(1)) || 0);
   const selectorFor = (el: Element): string | null => {
     if (el.id) {
       const bySel = "#" + esc(el.id);

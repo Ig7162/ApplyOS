@@ -1,5 +1,6 @@
 import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
+import { revealer } from "./reveal";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
 import { findDisabilityBoxes } from "./disability-form";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
@@ -378,7 +379,8 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       // Voluntary self-ID sections are only touched with consented, readable EEO answers; otherwise they stay blank.
       // The one exception: the survey's data-consent box, under its own permission.
       const consent = (f: RawField) => profile.answers.autoDemographicConsent === true && isDemographicConsentLabel(f.label);
-      const fields = (await readFormFields(page, true)).filter((f) => !f.eeoSection || (eeo !== undefined && eeo !== null) || consent(f));
+      const mayTouch = (f: RawField) => !f.eeoSection || (eeo !== undefined && eeo !== null) || consent(f);
+      const fields = (await readFormFields(page, true)).filter(mayTouch);
       log("greenhouse.fields_found", { count: fields.length });
       if (fields.length === 0) throw new FormNotFoundError("Greenhouse form has no recognizable fields");
       yield { kind: "CONTINUE" };
@@ -551,15 +553,26 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       /** Follow-up questions: rules only, and only once the answer above meets their condition. */
       const children = new Map<string, ChildState>();
 
-      const labels = fields.map((f) => f.label);
       const replayFallback = new Map<string, MappingResult>();
       /** What each field should hold, for the vision help (eyes/) if it will not go in. */
       const wanted = new Map<string, MappingResult>();
       // The disability form's name and date are its signature: left out of everything below, signed at the end or not at all.
       const signatureBoxes = await findDisabilityBoxes(page, fields);
       await eyes?.before(fields.filter((f) => !f.filled && f.kind !== "file").map((f) => f.selector));
-      for (const [index, f] of fields.entries()) {
+      const queue = [...fields];
+      const reveal = revealer({
+        fields,
+        keyOf: (f) => f.selector,
+        read: async () => (await readFormFields(page, true)).filter(mayTouch),
+        written: () => filledNow.size,
+        settle: () => sleep(pollMs),
+        add: (fresh) => void queue.push(...fresh),
+      });
+      for (let next = 0; next < queue.length || (await reveal()); next++) {
         signal.throwIfAborted();
+        const f = queue[next]!;
+        const index = fields.indexOf(f);
+        const labels = fields.map((x) => x.label);
         if (f.filled) {
           outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
           if (!f.eeoSection && !isEeoLabel(f.label) && f.kind !== "file") {

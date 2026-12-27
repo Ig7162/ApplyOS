@@ -7,6 +7,8 @@ import type { FileUpload, LocatorLike, PageLike } from "./types";
 /** Test double for a Greenhouse page: records every action and models just enough field state. No Playwright. */
 export interface FakeFieldSpec extends Omit<RawField, "filled" | "eeoSection"> {
   eeoSection?: boolean;
+  /** A conditional question: on the page only once that combobox holds that choice. */
+  shownAfter?: { selector: string; choice: string };
   /** fill/select/check silently does nothing (a field that refuses input). */
   refuseInput?: boolean;
   /** This one value is silently dropped. */
@@ -340,7 +342,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
           for (const k of values.keys()) values.set(k, "");
           comboChosen.clear();
         }
-        return specs.flatMap((s) => (s.kind === "file" && s.fileGroup && files.has(s.selector) ? [{
+        return specs.filter((s) => !s.shownAfter || (comboChosen.has(s.shownAfter.selector) && lastPicked.get(s.shownAfter.selector) === s.shownAfter.choice)).flatMap((s) => (s.kind === "file" && s.fileGroup && files.has(s.selector) ? [{
           selector: s.fileGroup, label: s.label, kind: "file", required: s.required, filled: true, eeoSection: false,
         }] : [{
           selector: s.selector, label: s.label, kind: s.kind, required: s.required, filled: isFilled(s), eeoSection: s.eeoSection ?? false,

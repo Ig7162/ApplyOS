@@ -1,5 +1,6 @@
 import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
+import { revealer } from "./reveal";
 import { followUpState, gatedResult, notApplicableText, replayed, type ChildState } from "./follow-up-step";
 import { findDisabilityBoxes } from "./disability-form";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
@@ -414,7 +415,6 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       const readNow = async () => new Map((await readAshbyFields(page, false)).map((r) => [r.id, r]));
 
       // Resume first: if the page reacts to the upload, the fill and verify passes below come after it.
-      const labels = fields.map((f) => f.label);
       const fromPast = new Map<string, string>();
       // Wordings no rule knows: the model may name which rule's question they ask (never the answer).
       const via = await intentLabels(
@@ -431,7 +431,9 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       const hits = new Map<string, LearnedHit>();
       /** Fields the user's correction speaks for: no other route may answer them. */
       const held = new Set<string>();
-      const plans = fields.map((field, i) => {
+      const planOf = (field: AshbyField) => {
+        const i = fields.indexOf(field);
+        const labels = fields.map((f) => f.label);
         let plan = planAshbyField(field, profile.answers, eeo, isBesideSignature(labels, i));
         const canonical = via.get(field.id);
         if (plan.do === "human" && canonical) {
@@ -455,12 +457,28 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         const past = saved ?? (plan.do === "human" || plan.do === "skip" ? planFromPast(field, learned?.answers ?? []) : null);
         if (past) fromPast.set(field.id, past.id);
         return { field, plan: past?.plan ?? plan, ruled: saved ? plan : null };
-      });
+      };
+      const plans = fields.map(planOf);
       /** A replayed answer that will not go in gives way to the rule's own. */
       const fallback = new Map<string, Plan>(plans.flatMap(({ field, plan, ruled }) => (ruled && plan !== ruled && ruled.do !== "human" && ruled.do !== "skip" ? [[field.id, ruled] as const] : [])));
       const coverFields: AshbyField[] = [];
       await eyes?.before(fields.filter((f) => !f.filled && f.kind !== "file").map((f) => f.selector));
-      for (const { field: f, plan: planned, ruled } of [...plans].sort((a, b) => Number(b.plan.do === "resume") - Number(a.plan.do === "resume"))) {
+      const queue = [...plans].sort((a, b) => Number(b.plan.do === "resume") - Number(a.plan.do === "resume"));
+      const reveal = revealer({
+        fields,
+        keyOf: (f) => f.id,
+        read: () => readAshbyFields(page, true),
+        written: () => done.length,
+        settle: () => sleep(pollMs),
+        add: (fresh) => {
+          for (const added of fresh.map(planOf)) {
+            queue.push(added);
+            if (added.ruled && added.plan !== added.ruled && added.ruled.do !== "human" && added.ruled.do !== "skip") fallback.set(added.field.id, added.ruled);
+          }
+        },
+      });
+      for (let next = 0; next < queue.length || (await reveal()); next++) {
+        const { field: f, plan: planned, ruled } = queue[next]!;
         signal.throwIfAborted();
         let plan = planned;
         if (f.filled) {
