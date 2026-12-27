@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CandidateAnswers } from "./candidate-answers";
-import { chooseComboboxOption, mapField, schoolCandidates, searchQueries, matchOption, matchYesNoOption, normalizeLabel, type FieldDescriptor } from "./form-field-mapping";
+import { chooseComboboxOption, mapField, schoolCandidates, searchQueries, matchOption, matchYesNoOption, normalizeLabel, ruleNameFor, type FieldDescriptor } from "./form-field-mapping";
 
 const answers: CandidateAnswers = {
   firstName: "Ada", lastName: "Lovelace", fullName: "Ada Lovelace", email: "ada@example.com", phone: "+1 910 555 0100",
@@ -509,5 +509,23 @@ describe("one preferred office", () => {
     expect(radio(sierra, offices, elsewhere)).toEqual({ kind: "VALUE", value: "No preference" });
     expect(radio(sierra, offices, { ...elsewhere, openToAnyLocation: false }).kind).toBe("NEEDS_HUMAN");
     expect(radio(sierra, offices.slice(0, 2), elsewhere).kind).toBe("NEEDS_HUMAN");
+  });
+});
+
+describe("18 or older, worded the other way round", () => {
+  const answers: CandidateAnswers = { ...bare, is18OrOlder: true };
+  const ask = (label: string) => mapField({ key: "a", label, kind: "radio", required: true, options: ["Yes", "No"] }, answers);
+
+  it("answers by rule, so it is not one to check", () => {
+    for (const label of ["Are you over the age of 18?", "Are you over 18?", "Are you above eighteen years of age?", "Are you of the age of 18?"]) {
+      expect(ruleNameFor({ label, kind: "radio", required: true }), label).toBe("ageEighteen");
+      expect(ask(label), label).toMatchObject({ kind: "VALUE" });
+    }
+  });
+
+  it("leaves reversed wordings and other people alone", () => {
+    for (const label of ["Are you under the age of 18?", "Have you worked over 18 months in sales?", "Do any children in your household who are over 18 work here?"]) {
+      expect(ruleNameFor({ label, kind: "radio", required: true }), label).not.toBe("ageEighteen");
+    }
   });
 });

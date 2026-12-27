@@ -44,7 +44,7 @@ export async function savePreparedFix(
     const fix = entry ? answerFix(entry, entries, true) : null;
     if (!entry || !fix) return { ok: false, reason: "not_pending" };
     const values = checkFixValues(fix, input.values);
-    const answer = preparedAnswerSchema.safeParse({ labelKey: normalizeLabel(entry.label), kind: entry.kind, values, origin: "you" });
+    const answer = preparedAnswerSchema.safeParse({ labelKey: normalizeLabel(entry.label), kind: entry.kind, values, origin: "you", typed: true });
     if (!values || !answer.success) return { ok: false, reason: "invalid" };
 
     const before = row.answers === null ? [] : decryptPrepared(row.answers, { userId, applicationId }, keyring);

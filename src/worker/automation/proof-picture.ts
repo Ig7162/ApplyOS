@@ -7,6 +7,8 @@
  * The page is photographed one screenful at a time, scrolling between: a full-page screenshot over CDP resizes a headed
  * browser (the scrollbar goes, the layout moves and stays moved), so boxes measured before it are in the wrong places.
  * Each screenful is measured just before and after, under the layout it was taken with, then the scroll is put back.
+ *
+ * A form under a long job description starts the picture just above its first field.
  */
 import type { Bitmap } from "@/domain/visual-check";
 import { decodePng } from "./eyes/png";
@@ -23,6 +25,10 @@ const MAX_PAGE_HEIGHT = 40_000;
 const TOLERANCE_PX = 2;
 const SETTLE_MS = 400;
 const TIMEOUT_MS = 25_000;
+/** A first field lower than this has a description above it, which the picture leaves out. */
+const CROP_BELOW_PX = 400;
+/** Kept above the first field: its section's heading. */
+const CROP_MARGIN_PX = 48;
 
 /** Why there is or is not a picture. A code only, safe to log. */
 export type ProofPictureOutcome =
@@ -39,8 +45,11 @@ interface Rect {
   h: number;
 }
 
-/** In-page, read-only, self-contained (after installDom). Page coordinates. `refuse` = take no picture at all. */
-export function proofAreas(arg: { cover: string[] }): { refuse: string; rects: Rect[]; width: number; height: number } {
+/**
+ * In-page, read-only, self-contained (after installDom). Page coordinates. `refuse` = take no picture at all; `top` is
+ * where the first form field's question starts.
+ */
+export function proofAreas(arg: { cover: string[] }): { refuse: string; rects: Rect[]; width: number; height: number; top: number | null } {
   const dom = (window as DomWindow).__applyosDom;
   const every: Element[] = dom ? dom.all("*") : Array.from(document.querySelectorAll("*"));
   const up = (e: Element): Element | null => (dom ? dom.up(e) : e.parentElement);
@@ -114,6 +123,12 @@ export function proofAreas(arg: { cover: string[] }): { refuse: string; rects: R
     return shown(question) ? question : null;
   };
 
+  let top: number | null = null;
+  /** A page header's or footer's own boxes (search, language, newsletter) are not the form. */
+  const chrome = (e: Element) => {
+    for (let at: Element | null = e; at; at = up(at)) if (/^(HEADER|NAV|FOOTER)$/.test(at.tagName) || at.getAttribute("role") === "search") return true;
+    return false;
+  };
   const controls = every.filter((e) => e.matches(CONTROLS));
   for (const el of controls) {
     const input = el as HTMLInputElement;
@@ -123,6 +138,10 @@ export function proofAreas(arg: { cover: string[] }): { refuse: string; rects: R
       if (el.getAttribute("autocomplete") === "one-time-code") refuse ||= "CODE";
     }
     const text = describes(el);
+    if (visible(el) && input.type !== "search" && !chrome(el)) {
+      const starts = [questionOf(el), ...Array.from(input.labels || [])].filter(visible).map((e) => e.getBoundingClientRect().top + window.scrollY);
+      for (const y of starts) if (top === null || y < top) top = y;
+    }
     if (!hidden && SECRET.test(text)) refuse ||= "ID_OR_BIRTH_DATE";
     if (EEO.test(text)) add(questionOf(el));
   }
@@ -169,7 +188,7 @@ export function proofAreas(arg: { cover: string[] }): { refuse: string; rects: R
     const bottom = section && within(section).length > 0 ? section.getBoundingClientRect().bottom + window.scrollY + 4 : height;
     rects.push({ x: 0, y: top, w: width, h: bottom - top });
   }
-  return { refuse, rects, width, height };
+  return { refuse, rects, width, height, top };
 }
 
 /** In-page: scrolls, waits for the page to paint, and says where it is. Nothing on the page is changed. */
@@ -197,14 +216,15 @@ export function paint(img: Bitmap, rects: readonly Rect[]): void {
 
 /**
  * Copies rows [from, to) of the page (CSS pixels) from a painted screenshot, taken at `scrollY` with `dpr` image pixels
- * per CSS pixel, into the picture, `scale` picture pixels per CSS pixel. Each target pixel averages its source pixels.
+ * per CSS pixel, into the picture, `scale` picture pixels per CSS pixel, whose first row is page row `crop`. Each target
+ * pixel averages its source pixels.
  */
-function copyRows(out: Bitmap, shot: Bitmap, at: { scrollY: number; dpr: number; scale: number; from: number; to: number }): void {
+function copyRows(out: Bitmap, shot: Bitmap, at: { scrollY: number; dpr: number; scale: number; crop: number; from: number; to: number }): void {
   const step = at.dpr / at.scale;
-  const top = Math.floor(at.from * at.scale);
-  const end = Math.min(out.height, Math.floor(at.to * at.scale));
+  const top = Math.floor((at.from - at.crop) * at.scale);
+  const end = Math.min(out.height, Math.floor((at.to - at.crop) * at.scale));
   for (let y = top; y < end; y++) {
-    const sy = Math.max(0, (y / at.scale - at.scrollY) * at.dpr);
+    const sy = Math.max(0, (at.crop + y / at.scale - at.scrollY) * at.dpr);
     const y1 = Math.min(shot.height, Math.max(Math.floor(sy) + 1, Math.floor(sy + step)));
     for (let x = 0; x < out.width; x++) {
       const sx = x * step;
@@ -290,9 +310,11 @@ export async function captureProofPicture(page: PageLike, cover: readonly string
       const width = Math.round(Math.min(size.width, home.width));
       if (width < 1 || size.height < 1 || home.vh < 1) throw new NoPicture("ERROR");
       if (size.height > MAX_PAGE_HEIGHT) throw new NoPicture("TOO_BIG");
-      const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (width * size.height)));
-      const out: Bitmap = { width: Math.floor(width * scale), height: Math.floor(size.height * scale), data: new Uint8Array(Math.floor(width * scale) * Math.floor(size.height * scale) * 4) };
-      for (let done = 0; done < size.height; ) {
+      const crop = size.top !== null && size.top > CROP_BELOW_PX ? Math.floor(Math.min(size.top, size.height - 1) - CROP_MARGIN_PX) : 0;
+      const tall = size.height - crop;
+      const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (width * tall)));
+      const out: Bitmap = { width: Math.floor(width * scale), height: Math.floor(tall * scale), data: new Uint8Array(Math.floor(width * scale) * Math.floor(tall * scale) * 4) };
+      for (let done = crop; done < size.height; ) {
         let slice: { shot: Bitmap; view: View; rects: Rect[] } | null = null;
         for (let attempt = 0; attempt < 2 && !slice; attempt++) {
           if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
@@ -314,7 +336,7 @@ export async function captureProofPicture(page: PageLike, cover: readonly string
         const to = Math.min(size.height, view.y + view.vh);
         if (Math.abs(shot.height - view.vh * dpr) > TOLERANCE_PX * dpr || view.y > done + TOLERANCE_PX || to <= done) throw new NoPicture("MOVED");
         paint(shot, rects.map((r) => ({ x: (r.x - view.x) * dpr, y: (r.y - view.y) * dpr, w: r.w * dpr, h: r.h * dpr })));
-        copyRows(out, shot, { scrollY: view.y, dpr, scale, from: done, to });
+        copyRows(out, shot, { scrollY: view.y, dpr, scale, crop, from: done, to });
         done = to;
       }
       let img = out;

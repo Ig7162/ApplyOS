@@ -105,6 +105,7 @@ export function sourceLine(e: Traced & { signed?: true | undefined; value?: stri
   if (e.source === "page") return e.from?.site ? `The site had ${e.from.site.had}, your profile says ${e.from.site.mine}` : "Already on the page (the site filled it)";
   if (e.from?.earlier) return "Already on the page (you typed it earlier)";
   if (e.source === "you") return "You typed this";
+  if (e.from?.again) return "Filled by ApplyOS last time";
   if (e.source === "past_answer") {
     const t = e.from?.typed;
     return t ? `You typed this${t.company ? ` on ${t.company}` : ""}, ${day(t.on)}` : "You typed this on an earlier application";
@@ -162,7 +163,7 @@ export function differsFromRule(f: { label: string; kind: string }, page: string
 export interface ReceiptContext {
   /** The correction that spoke for this question. */
   corrected?: "answer" | "ask" | "blank" | undefined;
-  /** It was typed back from this application's saved answers. */
+  /** It was typed back from this application's saved answers, and the user had typed it there themselves. */
   replayed?: boolean | undefined;
   /** The past answers, for where and when one was typed. Newest first. */
   past: ReadonlyArray<{ labelKey: string; kind: string; updatedAt?: Date | undefined; company?: string | null | undefined }>;
@@ -191,7 +192,7 @@ export function routeOf(e: Traced & Pick<FillReportEntry, "intent" | "matched">)
   if (e.outcome === "AI_DRAFT" || e.outcome === "AI_FILLED" || e.source === "ai") return "ai";
   if (e.matched !== undefined || e.from?.closest) return "equivalence";
   if (e.intent) return "intent";
-  if (e.from?.earlier) return "replay";
+  if (e.from?.earlier || e.from?.again) return "replay";
   if (e.source === "past_answer") return "learned";
   if (e.source === "page" || e.source === "you" || e.source === "eeo" || e.source === "none") return e.source;
   const from = { ...traceRule(e), ...e.from };

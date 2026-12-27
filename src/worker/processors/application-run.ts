@@ -40,7 +40,8 @@ import type { DrainController } from "../drain";
 import { approvedNeedsReading, getApprovedTailoredId, getResumeFacts, getTailoringState } from "@/db/tailored-resumes";
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
 import { usableVaultKeyring, type VaultKeyring } from "@/lib/workday-crypto";
-import { createPreparedCapture, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedOrigin } from "@/domain/prepared";
+import { createPreparedCapture, demoteRuleCopies, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedOrigin, type PreparedWas } from "@/domain/prepared";
+import { mappedValues } from "@/domain/profile-save";
 import { reportLabelKey, type RecheckField } from "@/domain/fill-recheck";
 import type { HumanReason } from "@/domain/application-transition";
 import type { ObjectStorage } from "@/lib/storage";
@@ -481,7 +482,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   };
   const seeForm = (fields: readonly RecheckField[]) => {
     lastFields = fields;
-    capture.observe(fields);
+    capture.observe(fields, hadControl);
     const now = JSON.stringify(fields.map((f) => [f.label, f.filled, f.value ?? null]));
     if (formSeen !== undefined && now !== formSeen) {
       activeAt = Date.now();
@@ -501,6 +502,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       if (pressedSubmit || (await getAutoSubmitAttempt(d.db, id)) !== null) return false;
       // No page: it is gone or in an unknown state, so what was already read is what is kept.
       if (page && d.filler.recheck) {
+        if (!hadControl && (await d.redis.get(controlInputKey(id)).catch(() => null)) !== null) hadControl = true;
         await withTimeout(d.filler.recheck(page, app.jobUrl), RECHECK_TIMEOUT_MS, "form recheck")
           .then(seeForm)
           .catch((e: unknown) => log.debug({ errName: e instanceof Error ? e.name : "unknown" }, "form recheck skipped"));
@@ -664,6 +666,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       last = withTimeout(read, RECHECK_TIMEOUT_MS, "form recheck")
         .then(async (fields) => {
           if (ac.signal.aborted) return;
+          // Known before the look is taken in: a change the user typed is theirs, any other is not.
+          if (!hadControl && (await d.redis.get(controlInputKey(id)).catch(() => null)) !== null) hadControl = true;
           seeForm(fields);
           if (proofStale && reprove) {
             await dropProof();
@@ -980,7 +984,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     // "I agree" given while no form was open: this run's only, gone once read.
     let grant = await takeConsentGrant(d.db, app.userId, id, attempt, readKeyring()).catch(() => null);
     /** Who wrote each replayed answer, by report label. */
-    const replayed = new Map<string, PreparedOrigin>();
+    const replayed = new Map<string, { origin: PreparedOrigin; was?: PreparedWas | undefined }>();
+    /** The parked answers for a question, without "yours" on an old copy of what the rules say. */
+    const parkedFor = (q: { label: string; kind: string; options?: readonly string[] | undefined }) =>
+      demoteRuleCopies(prior?.answers ?? [], q.label, mappedValues({ ...q, required: true }, answers));
 
     // The app stores no job posting text for an application, so only the company and title are sent.
     const facts = d.ai
@@ -1117,23 +1124,23 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       ...(d.storage ? { proofShot } : {}),
       ...(snapshot ? { snapshot } : {}),
       report: (entry) => {
-        const origin = entry.source === "past_answer" ? replayed.get(entry.label) : undefined;
-        const relabeled = origin ? relabelReplayed(entry, origin) : entry;
-        const reported = withReceipt(relabeled, { corrected: verdicts.get(entry.label), replayed: origin !== undefined, past: pastAnswers });
+        const hit = entry.source === "past_answer" ? replayed.get(entry.label) : undefined;
+        const relabeled = hit ? relabelReplayed(entry, hit.origin, hit.was) : entry;
+        const reported = withReceipt(relabeled, { corrected: verdicts.get(entry.label), replayed: hit?.origin === "you", past: pastAnswers });
         report.add(reported);
         timeline.field(reported);
         checkpointSoon();
       },
       prepared: (question) => {
-        const hit = findPrepared(question, prior?.answers ?? []);
-        if (hit) replayed.set(reportLabelKey(question.label), hit.origin);
+        const hit = findPrepared(question, parkedFor(question));
+        if (hit) replayed.set(reportLabelKey(question.label), { origin: hit.origin, was: hit.was });
         return hit;
       },
       corrected: (question) => {
-        const found = correctionForRun(question, corrections, prior?.answers ?? []);
+        const found = correctionForRun(question, corrections, parkedFor(question));
         if (!found) return null;
         const key = reportLabelKey(question.label);
-        if (found.replayed) replayed.set(key, "you");
+        if (found.replayed) replayed.set(key, { origin: "you" });
         else verdicts.set(key, found.verdict.do);
         return found.verdict;
       },

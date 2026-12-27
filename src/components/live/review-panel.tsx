@@ -5,7 +5,7 @@ import { CopyButton } from "./copy-button";
 import { CheckChip } from "./check-chip";
 import { inlineFix } from "@/domain/inline-fix";
 import { needsCheck } from "@/domain/answer-source";
-import { SourceLine, WrongControl, type WrongOffer } from "@/components/corrections/receipt";
+import { SourceLine, WrongControl, type WrongOffer, onlySourceLine } from "@/components/corrections/receipt";
 import { CorrectionNotice } from "@/components/corrections/wrong-answer";
 import { BUSY_NOTE, FAILED_NOTE, InlineFixForm } from "./inline-fix";
 
@@ -82,7 +82,7 @@ export function ReviewPanel({
         ) : (
           <p className={muted}>Answer not saved. Read it in the form.</p>
         )
-      ) : (
+      ) : onlySourceLine(e) ? null : (
         <p className="break-words">
           {e.value ?? <span className={muted}>(value not shown)</span>}
           {e.fix?.state === "FILLED" ? <span className="text-link"> · Filled ✓</span> : null}

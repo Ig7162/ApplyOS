@@ -72,6 +72,23 @@ describe.skipIf(!executablePath)("proof picture", () => {
     await page.close();
   });
 
+  it("starts just above the first field under a job description, with the cover still on its answer", async () => {
+    const description = `<header><input type="search"></header><div style="height:1500px;background:#ffff00">About the job</div>`;
+    const page = await open(form(EEO).replace("<form", `${description}<form`));
+    const points = [await centre(page, "name"), await centre(page, "answer")];
+    const formTop = (await page.locator("#name").boundingBox())!.y;
+    const jpeg = (await captureProofPicture(page as unknown as PageLike, ['[name="gender"]'])).picture;
+    const full = await page.evaluate(() => document.documentElement.scrollHeight);
+    const crop = Math.floor(formTop - 48);
+    const { colours, size } = await pixels(jpeg!, points.map(([x, y]) => [x, y - crop] as [number, number]));
+    expect(Math.abs(size[1]! - (full - crop))).toBeLessThanOrEqual(2);
+    const [name, answer] = colours as [number[], number[]];
+    expect(name[1]).toBeGreaterThan(200);
+    expect(name[0]).toBeLessThan(60);
+    expect(Math.abs(answer[0]! - answer[1]!)).toBeLessThan(20);
+    await page.close();
+  });
+
   it.each([
     ["a password box", "PASSWORD", '<label>Password <input type="password"></label>'],
     ["a social security box", "ID_OR_BIRTH_DATE", '<label>Social Security Number <input name="x1"></label>'],

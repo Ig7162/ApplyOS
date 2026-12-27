@@ -44,8 +44,10 @@ export const answerFromSchema = z.object({
   closest: fromText.optional(),
   /** When (and where) the user typed the learned answer. */
   typed: z.object({ company: z.string().max(100).optional(), on: z.string().max(10) }).optional(),
-  /** Replayed from this application's parked form. */
+  /** Replayed from this application's parked form, and the user typed it. */
   earlier: z.literal(true).optional(),
+  /** Replayed from this application's parked form, where ApplyOS wrote it and how it was chosen was not kept. */
+  again: z.literal(true).optional(),
   /** The user's own correction ("This is wrong"). */
   corrected: z.literal(true).optional(),
   /** The page already held something else than the saved answer. */

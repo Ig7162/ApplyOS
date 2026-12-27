@@ -657,7 +657,9 @@ interface Rule {
 const TEXT_KINDS: ReadonlySet<FieldKind> = new Set(["text", "textarea", "email", "tel", "url"]);
 const EEO_RE =
   /\b(gender|gender identity|race|racial|ethnic\w*|hispanic|latino|latina|latinx|veteran|disabilit\w*|sexual orientation|transgender|demographic|self identif\w*|protected class)\b/;
-const AGE_RE = /\b(18|eighteen)\b.*\b(years?|age|older)\b|\bat least 18\b|\blegal age\b/;
+/** "Are you over the age of 18?" counts, with "you" before the age so another person's age never does. */
+const AGE_RE =
+  /\b(18|eighteen)\b.*\b(years?|age|older)\b|\bat least 18\b|\blegal age\b|\byou\b.*\b(age of (18|eighteen)\b|(over|above) (18|eighteen)( years( of age| old)?)?$)/;
 /** Reversed ("under 18"), about something else (experience) or bundled with work authorization: the human answers. */
 const NOT_AGE_RE = /\b(under|younger|below|less than|not|experience|authori[sz]ed|eligible to work|sponsor\w*|visa)\b/;
 const GPA_LABEL_RE = /\bgpa\b|grade point average|\boverall average grade\b/;

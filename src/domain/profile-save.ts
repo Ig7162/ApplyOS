@@ -6,7 +6,7 @@
  */
 import type { ApplicationPreferences, CommonAnswers, ResumeData } from "@/db/types";
 import { ackCategories, isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
-import { buildCandidateAnswers, type SetupInput } from "./candidate-answers";
+import { buildCandidateAnswers, type SetupInput, type CandidateAnswers } from "./candidate-answers";
 import { companyKey } from "./company-match";
 import { employerDetailField, employerKey, type EmployerField } from "./employer-details";
 import { chooseSelectOption } from "./select-choice";
@@ -175,12 +175,14 @@ function readsBack(e: FillReportEntry, s: SaveSources, typed: string): boolean {
 /** "Sponsorship now or in the future": one wording about two saved facts. */
 export const COMBINED_RE = /\bat any point\b|\bmaintain\b|\b(now|current\w*)\b.*\bfuture\b|\bfuture\b.*\b(now|current\w*)\b/;
 
-/** What the fillers' mapper would put in this field from these sources, as one of its options where it has them. */
-export function formAnswer(e: FillReportEntry, s: SaveSources): string[] | null {
-  const answers = buildCandidateAnswers(s.resume, s.preferences, s.common, { facts: s.facts, private: s.private, grants: s.grants ?? {} });
-  const kind = (e.kind === "date" ? "text" : e.kind === "yesno" ? "radio" : e.kind) as FieldKind;
-  const options = e.options ?? (e.kind === "yesno" ? ["Yes", "No"] : undefined);
-  const result = mapField({ key: "deck", label: e.label, kind, required: e.required, ...(options ? { options } : {}) }, answers);
+/** What the fillers' mapper puts in this field, as one of its options where it has them. */
+export function mappedValues(
+  field: { label: string; kind: string; required: boolean; options?: readonly string[] | undefined },
+  answers: CandidateAnswers,
+): string[] | null {
+  const kind = (field.kind === "date" ? "text" : field.kind === "yesno" ? "radio" : field.kind) as FieldKind;
+  const options = field.options ? [...field.options] : field.kind === "yesno" ? ["Yes", "No"] : undefined;
+  const result = mapField({ key: "deck", label: field.label, kind, required: field.required, ...(options ? { options } : {}) }, answers);
   if (result.kind !== "VALUE") return null;
   if (Array.isArray(result.value)) return result.value.length > 0 ? [...result.value] : null;
   if (typeof result.value === "boolean") {
@@ -188,8 +190,13 @@ export function formAnswer(e: FillReportEntry, s: SaveSources): string[] | null 
     return options ? (at === null ? null : [at]) : [result.value ? "Yes" : "No"];
   }
   if (!options || options.length === 0) return [result.value];
-  const at = chooseSelectOption(e.label, options, result.value, result);
+  const at = chooseSelectOption(field.label, options, result.value, result);
   return at === null ? null : [options[at]!];
+}
+
+/** What the fillers' mapper would put in this field from these sources. */
+export function formAnswer(e: FillReportEntry, s: SaveSources): string[] | null {
+  return mappedValues(e, buildCandidateAnswers(s.resume, s.preferences, s.common, { facts: s.facts, private: s.private, grants: s.grants ?? {} }));
 }
 
 export function planSave(e: FillReportEntry, target: SaveTarget, values: readonly string[], s: SaveSources): SaveWrite | null {

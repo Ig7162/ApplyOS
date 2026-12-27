@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { RecheckField } from "./fill-recheck";
 import { reportEntry } from "./fill-report";
 import { normalizeLabel } from "./form-field-mapping";
-import { createPreparedCapture, findPrepared, relabelReplayed, replayMayAutoSubmit, type PreparedAnswer } from "./prepared";
+import { sourceLine, withReceipt } from "./answer-source";
+import { correctionForRun } from "./corrections";
+import { createPreparedCapture, demoteRuleCopies, findPrepared, relabelReplayed, replayMayAutoSubmit, type PreparedAnswer } from "./prepared";
 
 const field = (label: string, kind: string, value: string | undefined, over: Partial<RecheckField> = {}): RecheckField => ({
   label, kind, required: true, filled: value !== undefined, eeo: false, ...(value !== undefined ? { value } : {}), ...over,
@@ -101,5 +103,71 @@ describe("replay", () => {
     expect(replayMayAutoSubmit({ ...clean, humanTouched: true })).toBe(false);
     expect(replayMayAutoSubmit({ ...clean, answers: saved })).toBe(false);
     expect(replayMayAutoSubmit({ ...clean, notes: ["The double-check flagged: City"] })).toBe(false);
+  });
+});
+
+describe("who typed it", () => {
+  const rules = reportEntry({ label: "First Name", kind: "text", required: true, outcome: "FILLED", source: "profile", value: "Zelda", from: { rule: "firstName" } });
+  const masked = reportEntry({ label: "Email", kind: "email", required: true, outcome: "FILLED", source: "profile", value: "zelda@example.com" });
+
+  it("does not call a value the user's because a wait read it back", () => {
+    const capture = createPreparedCapture();
+    capture.observe([field("First Name", "text", "Zelda"), field("Job Title", "text", "Engineer")]);
+    capture.observe([field("First Name", "text", "Zelda"), field("Job Title", "text", "Engineer")], true);
+    expect(capture.answers([rules])).toEqual([
+      { labelKey: "first name", kind: "text", values: ["Zelda"], origin: "rules", was: { source: "profile", from: { rule: "firstName" } } },
+      { labelKey: "job title", kind: "text", values: ["Engineer"], origin: "rules" },
+    ]);
+  });
+
+  it("knows ApplyOS's own value when the user had the keyboard before the first look, masked or not", () => {
+    const capture = createPreparedCapture();
+    capture.observe([field("First Name", "text", "Zelda"), field("Email", "email", "zelda@example.com")], true);
+    expect(capture.answers([rules, masked]).map((a) => [a.labelKey, a.origin, a.typed])).toEqual([["first name", "rules", undefined], ["email", "rules", undefined]]);
+  });
+
+  it("is the user's once they change it, and ApplyOS's again if they put it back", () => {
+    const capture = createPreparedCapture();
+    capture.observe([field("First Name", "text", "Zelda")]);
+    capture.observe([field("First Name", "text", "Zee")], true);
+    expect(capture.answers([rules])).toEqual([{ labelKey: "first name", kind: "text", values: ["Zee"], origin: "you", typed: true }]);
+    capture.observe([field("First Name", "text", "Zelda")], true);
+    expect(capture.answers([rules])).toMatchObject([{ origin: "rules" }]);
+  });
+
+  it("is the user's when they changed it before the first look", () => {
+    const capture = createPreparedCapture();
+    capture.observe([field("First Name", "text", "Zee")], true);
+    expect(capture.answers([rules])).toMatchObject([{ origin: "you", typed: true, values: ["Zee"] }]);
+  });
+
+  it("shows a replay's original source line, or says ApplyOS filled it", () => {
+    const replay = reportEntry({ label: "First Name", kind: "text", required: true, outcome: "FILLED", source: "past_answer", value: "Zelda" });
+    const known = withReceipt(relabelReplayed(replay, "rules", { source: "profile", from: { rule: "firstName" } }), { replayed: false, past: [] });
+    expect(sourceLine(known)).toBe("Your profile: First name");
+    const unknown = withReceipt(relabelReplayed(replay, "rules"), { replayed: false, past: [] });
+    expect(sourceLine(unknown)).toBe("Filled by ApplyOS last time");
+    const typed = withReceipt(relabelReplayed(replay, "you"), { replayed: true, past: [] });
+    expect(sourceLine(typed)).toBe("Already on the page (you typed it earlier)");
+    // The next park keeps the line it had.
+    const capture = createPreparedCapture([{ labelKey: "first name", kind: "text", values: ["Zelda"], origin: "rules", was: { source: "profile", from: { rule: "firstName" } } }]);
+    expect(capture.answers([known])).toMatchObject([{ origin: "rules", was: { source: "profile" } }]);
+  });
+
+  it("treats an old 'you' row that says what the rules say as the rules'", () => {
+    const old: PreparedAnswer = { labelKey: "are you willing to relocate to london", kind: "select", values: ["Yes"], origin: "you" };
+    const q = { label: "Are you willing to relocate to London?", kind: "select" as const, options: ["Yes", "No"] };
+    expect(findPrepared(q, demoteRuleCopies([old], q.label, ["Yes"]))).toMatchObject({ origin: "rules" });
+    expect(findPrepared(q, demoteRuleCopies([old], q.label, ["No"]))).toMatchObject({ origin: "you" });
+    expect(findPrepared(q, demoteRuleCopies([{ ...old, typed: true }], q.label, ["Yes"]))).toMatchObject({ origin: "you" });
+    // Another person's box: the old copy is gone once it is known to be the rules'.
+    const referee: PreparedAnswer = { labelKey: "referrer name", kind: "text", values: ["Zelda"], origin: "you" };
+    expect(findPrepared({ label: "Referrer name", kind: "text" }, demoteRuleCopies([referee], "Referrer name", ["Zelda"]))).toBeNull();
+    // A correction of "ask me" gives way only to an answer the user gave.
+    const ask = [{ id: "c1", labelKey: "preferred name", kind: "text", effect: "ASK" as const, values: [] as string[], optionsHash: null }] as never;
+    const name: PreparedAnswer = { labelKey: "preferred name", kind: "text", values: ["Zee"], origin: "you" };
+    const asked = (kept: PreparedAnswer[]) => correctionForRun({ label: "Preferred name", kind: "text" }, ask, demoteRuleCopies(kept, "Preferred name", ["Zee"]));
+    expect(asked([name])).toMatchObject({ verdict: { do: "ask" }, replayed: false });
+    expect(asked([{ ...name, typed: true }])).toMatchObject({ verdict: { do: "answer" }, replayed: true });
   });
 });

@@ -12,7 +12,7 @@ import { OutcomeSection } from "@/components/applications/outcome-section";
 import { Presence } from "@/components/presence/presence";
 import { OpenPreparedForm } from "@/components/review/prepared-list";
 import { ChangeControl } from "@/components/live/change-control";
-import { SourceLine, WrongControl } from "@/components/corrections/receipt";
+import { AnswerText, SourceLine, WrongControl } from "@/components/corrections/receipt";
 import { CorrectionNotice } from "@/components/corrections/wrong-answer";
 import { needsCheck } from "@/domain/answer-source";
 import { ProofLine } from "@/components/proof/proof-line";
@@ -76,7 +76,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
           {byAi.has(e) ? <span className="text-xs font-medium text-link">AI wrote</span> : null}
           <CheckChip entry={e} />
         </p>
-        <p className="whitespace-pre-wrap break-words">{e.value ?? <span className="text-muted">Not saved. Read it in the live view.</span>}</p>
+        <AnswerText entry={e} />
         <SourceLine entry={e} />
         <div className="flex flex-wrap items-start gap-x-2">
           <ChangeControl entry={e} all={all} offer={change} />

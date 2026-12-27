@@ -10,6 +10,15 @@ export function SourceLine({ entry }: { entry: FillReportEntry }) {
   return line ? <p className="break-words text-xs text-muted">{line}</p> : null;
 }
 
+/** A self-ID row: its answer is never kept, so the source line says all there is to say. */
+export const onlySourceLine = (entry: FillReportEntry): boolean => entry.source === "eeo" && entry.value === undefined && sourceLine(entry) !== "";
+
+/** The answer as kept, or what stands in for one that was not. */
+export function AnswerText({ entry }: { entry: FillReportEntry }) {
+  if (onlySourceLine(entry)) return null;
+  return <p className="whitespace-pre-wrap break-words">{entry.value ?? <span className="text-muted">Not saved. Read it in the live view.</span>}</p>;
+}
+
 export interface WrongOffer {
   applicationId: string;
   /** The form is waiting or prepared, so a correction fixes it now. */
