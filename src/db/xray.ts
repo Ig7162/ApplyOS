@@ -14,6 +14,7 @@ import { applications, candidateProfiles, formXrays, questionBank, userSettings 
 import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, type ResumeData } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { siteOf } from "@/domain/question-bank";
+import { FILLER_GENERATION } from "@/domain/site-readiness";
 import { siteMatch } from "@/domain/question-forecast";
 import {
   cleanQuestion,
@@ -96,7 +97,7 @@ export async function finishXray(db: Db, userId: string, applicationId: string, 
   await db
     .update(formXrays)
     .set({
-      state: found.state, code: found.code, coverage: found.coverage, aiOn: found.aiOn,
+      state: found.state, code: found.code, coverage: found.coverage, aiOn: found.aiOn, generation: FILLER_GENERATION,
       questions: xrayQuestionsSchema.parse(found.questions), waitUntil: new Date(now.getTime() + waitMinutes * 60_000), updatedAt: now,
     })
     .where(and(eq(formXrays.applicationId, applicationId), eq(formXrays.userId, userId)));

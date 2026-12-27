@@ -3,7 +3,7 @@
  * Every query is scoped by the user. Nothing here starts a browser or submits; it only decides when a queued run may
  * be claimed, and the run then meets capacity, the daily cap and the submit gate like any other.
  */
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, notInArray } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { retryApplication } from "@/db/applications";
 import { getOvernightSettings } from "@/db/overnight-settings";
@@ -108,11 +108,12 @@ export async function returnNightSlot(db: Db, userId: string, night: string): Pr
 }
 
 /** Tonight's released applications that are still queued or running. */
-export async function countInFlight(db: Db, userId: string, night: string): Promise<number> {
+export async function countInFlight(db: Db, userId: string, night: string, except: readonly string[] = []): Promise<number> {
   const [row] = await db
     .select({ n: count() })
     .from(applications)
-    .where(and(eq(applications.userId, userId), eq(applications.overnightNight, night), inArray(applications.status, ["QUEUED", "RUNNING"])));
+    .where(and(eq(applications.userId, userId), eq(applications.overnightNight, night), inArray(applications.status, ["QUEUED", "RUNNING"]),
+      except.length > 0 ? notInArray(applications.id, [...except]) : undefined));
   return row?.n ?? 0;
 }
 

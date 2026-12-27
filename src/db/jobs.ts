@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
+import { notReadyCheck } from "@/db/site-readiness";
 import { createApplication } from "@/db/applications";
 import { withRunSlot } from "@/db/run-quota";
 import {
@@ -422,7 +423,7 @@ export async function queueJobMatches(
   userId: string,
   matchIds: readonly string[],
   now = new Date(),
-  opts: { fastLane?: boolean; overnightHold?: boolean; openOnly?: boolean } = {},
+  opts: { fastLane?: boolean; overnightHold?: boolean; openOnly?: boolean; skipNotReady?: boolean } = {},
 ): Promise<QueueMatchesResult> {
   const result: QueueMatchesResult = { queued: [], skipped: 0, capped: 0, noProfile: false };
   if (matchIds.length === 0) return result;
@@ -437,8 +438,14 @@ export async function queueJobMatches(
   const byId = new Map(found.map((r) => [r.matchId, r]));
   const rows = [...new Set(matchIds)].flatMap((id) => byId.get(id) ?? []);
   result.skipped = matchIds.length - rows.length;
+  // Automatic callers never fill the queue with jobs that would not be started.
+  const notReady = opts.skipNotReady ? await notReadyCheck(db, userId, now).catch(() => null) : null;
 
   for (const row of rows) {
+    if (notReady?.(row.url)) {
+      result.skipped += 1;
+      continue;
+    }
     const r = await withRunSlot(
       db,
       userId,

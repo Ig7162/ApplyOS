@@ -22,6 +22,7 @@ import type { WaitingFor } from "../domain/auto-return";
 import type { OutcomeStage } from "../domain/outcomes";
 import type { OvernightSource } from "../domain/overnight";
 import type { ProofResult } from "../domain/proof";
+import type { OutcomeCode, SiteOutcome } from "../domain/site-readiness";
 import type { SkillPlanStatus, StoredPlan } from "../domain/skill-plan";
 import { WORKDAY_ACCOUNT_STATUSES } from "../domain/workday-account";
 import {
@@ -282,6 +283,8 @@ export const applications = pgTable(
     queuedAt: tstz("queued_at").notNull().defaultNow(),
     /** "Do it now" on the paste box: claimed before other queued work (domain/fast-lane.ts). */
     fastLane: boolean("fast_lane").notNull().default(false),
+    /** The user chose "Run anyway" on a job held as not ready. */
+    runAnyway: boolean("run_anyway").notNull().default(false),
     /** "Queued for tonight": the run is only claimed inside the user's overnight window, once released for that night. */
     overnightHold: boolean("overnight_hold").notNull().default(false),
     /** The night (overnight_runs.night) it was last released for. */
@@ -1525,6 +1528,8 @@ export const formXrays = pgTable(
     /** Why it could not be read, or could only be read in part (domain/xray.ts). */
     code: text("code"),
     coverage: text("coverage").$type<"complete" | "first_page" | "remembered" | "not_readable">(),
+    /** The filler generation that read it (domain/site-readiness.ts). */
+    generation: integer("generation").notNull().default(0),
     /** Whether an AI provider was configured when the form was read. */
     aiOn: boolean("ai_on").notNull().default(false),
     questions: jsonb("questions").$type<XrayQuestion[]>().notNull().default(sql`'[]'::jsonb`),
@@ -1540,6 +1545,31 @@ export const formXrays = pgTable(
     index("form_xrays_user_idx").on(t.userId),
     check("form_xrays_state", sql`${t.state} in ('QUEUED', 'LOOKING', 'DONE', 'FAILED')`),
     check("form_xrays_coverage", sql`${t.coverage} is null or ${t.coverage} in ('complete', 'first_page', 'remembered', 'not_readable')`),
+  ],
+);
+
+/** How each attempt ended, per site (domain/site-readiness.ts). Hosts and codes only; kept 90 days. */
+export const siteOutcomes = pgTable(
+  "site_outcomes",
+  {
+    applicationId: uuid("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    attempt: integer("attempt").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    family: text("family").notNull(),
+    board: text("board").notNull(),
+    outcome: text("outcome").$type<SiteOutcome>().notNull(),
+    code: text("code").$type<OutcomeCode>().notNull(),
+    generation: integer("generation").notNull(),
+    at: tstz("at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.applicationId, t.attempt] }),
+    index("site_outcomes_user_idx").on(t.userId),
+    check("site_outcomes_outcome", sql`${t.outcome} in ('FINISHED', 'USER_ONLY', 'COULD_NOT', 'BLOCKED')`),
   ],
 );
 

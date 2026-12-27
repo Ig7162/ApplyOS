@@ -35,7 +35,7 @@ export async function queueFirstHour(deps: ActDeps, userId: string, matches: rea
   let queued = 0;
   for (const match of eligible) {
     if (!(await reserveFirstHourSlot(counter, userId, settings.maxPerDay, now))) break;
-    const result = await queueJobMatches(db, userId, [match.matchId], now, { fastLane: !night, overnightHold: night, openOnly: true });
+    const result = await queueJobMatches(db, userId, [match.matchId], now, { fastLane: !night, overnightHold: night, openOnly: true, skipNotReady: true });
     const [app] = result.queued;
     if (!app) {
       await returnFirstHourSlot(counter, userId, now);

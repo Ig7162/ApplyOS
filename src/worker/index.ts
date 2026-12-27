@@ -79,6 +79,7 @@ import { sweepReturns } from "@/db/returns";
 import { heartbeatKey } from "@/lib/redis";
 import { recoverLostRuns } from "./processors/recover-startup";
 import { deleteOldXrays } from "@/db/xray";
+import { deleteOldSiteOutcomes } from "@/db/site-readiness";
 import { createLookTurns } from "@/domain/look-turns";
 import { processXrayLook, removeLeftoverLooks, sweepXrays } from "./xray/processor";
 import { createFormKeeper } from "./xray/form-copy";
@@ -233,7 +234,7 @@ async function main() {
       drain.track(
         processApplicationRun(job, token, {
           db, redis, createBlockingRedis: () => createRedis(env.REDIS_URL, { blocking: true }), docker, env, seccompProfileJson,
-          filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, coverLetters, storage, push, drain, mail, batch: true, xray: { keyring: reportKeyring(), enqueueLook }, turns: lookTurns,
+          filler, ai, loadResume: (key) => loadResumeFile(storage, key), connectBrowser, log: logger, active, shutdown: stopSignal.signal, tailoring, coverLetters, storage, push, drain, mail, batch: true, readiness: true, xray: { keyring: reportKeyring(), enqueueLook }, turns: lookTurns,
         }),
       ),
     { connection: bullConn, concurrency: env.MAX_RUNNERS, lockDuration: 60_000, maxStalledCount: 0 },
@@ -272,6 +273,7 @@ async function main() {
           if (back.length > 0) logger.info({ returned: back.length }, "returns.sweep");
         })().catch((e: unknown) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "return sweep failed"));
       }
+      await deleteOldSiteOutcomes(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "site record retention failed"));
       await deleteOldXrays(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form read retention failed"));
       await runDeckSweep({ db, redis, push, keyring: reportKeyring() }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "question deck reminder failed"));
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));

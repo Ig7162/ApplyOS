@@ -7,6 +7,8 @@ import { applicationEvents, applications, candidateProfiles, preparedApplication
 import { saveFailureSnapshot } from "@/db/failure-snapshots";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
 import { listCorrections } from "@/db/corrections";
+import { heldForReadiness, recordSiteOutcome } from "@/db/site-readiness";
+import { classifyAttempt, HOLD_RECHECK_MS } from "@/domain/site-readiness";
 import { CORRECTION_ID_PREFIX, correctionForRun } from "@/domain/corrections";
 import { withReceipt } from "@/domain/answer-source";
 import { createFailureCapture } from "../automation/failure-snapshot";
@@ -158,6 +160,8 @@ export interface RunDeps {
   xray?: { keyring: EeoKeyring | null; enqueueLook(applicationId: string): Promise<void> };
   /** How long a "Submit" tap waits for the user's own input to settle (tests shorten it). */
   quietWaitMs?: number;
+  /** Only forms it can finish: how each attempt ends is kept, and a new job on a failing site is held. */
+  readiness?: boolean;
   /** Similar runs go back to back, and the first of a group is a test (domain/batch-runs.ts). */
   batch?: boolean;
   /** Shared with the form reader: a read that has waited takes the next free runner (domain/look-turns.ts). */
@@ -242,6 +246,16 @@ async function batchBonus(d: Pick<RunDeps, "db" | "redis">, app: { id: string; u
   }
 }
 
+/** Any failure answers "no": the check can never lose or block a run. */
+async function isNotReady(d: Pick<RunDeps, "db" | "now">, userId: string, id: string, log: Logger): Promise<boolean> {
+  try {
+    return (await heldForReadiness(d.db, userId, { ids: [id], now: d.now?.() ?? new Date() })).has(id);
+  } catch (e) {
+    log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "readiness.check_failed");
+    return false;
+  }
+}
+
 export async function processApplicationRun(job: Job, token: string | undefined, d: RunDeps): Promise<void> {
   const payload = applicationRunPayload.parse(job.data);
   const { applicationId: id, attempt, autoRetries } = payload;
@@ -289,6 +303,12 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       await job.moveToDelayed(Date.now() + delay, token);
       throw new DelayedError();
     }
+  }
+  // A site that keeps ending unfinished: the job stays queued and looks again later (domain/site-readiness.ts). Before
+  // the form read's wait, so nothing is asked about a job that will not start.
+  if (d.readiness && (await isNotReady(d, app.userId, id, log))) {
+    await job.moveToDelayed(Date.now() + HOLD_RECHECK_MS, token);
+    throw new DelayedError();
   }
   // Its form is being read ahead, or the answers are being waited for (never for long, and never on a failure).
   if (d.xray) {
@@ -753,6 +773,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   let everAwaited = false;
   /** The latest handoff's reason. */
   let waitingFor: HumanReason | undefined;
+  /** For the site's track record: the latest handoff's code, a missing Submit button, and what stopped the filler. */
+  let handoffCode: string | undefined;
+  let noSubmitButton = false;
+  let broke: { code: string; transient: boolean } | null = null;
   /** The run ended by something thrown, not by a result. */
   let thrown: unknown;
   // A wait the user ended (or may have), as against one the verification inbox ended.
@@ -1182,6 +1206,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         await judge(canaryResultAtHandoff({ code: step.code, failedFields: report.entries().filter((e) => e.outcome === "FAILED").length }));
       }
       waitingFor = step.reason;
+      handoffCode = step.code;
       // NEEDS_HUMAN: stop all input, only observe.
       clock.pause();
 
@@ -1311,6 +1336,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       // Looked for now (read-only) so the ready page does not offer a Submit that cannot be pressed.
       const submitAts = step.reason === "FINAL_REVIEW" && d.storage ? step.submit?.ats : undefined;
       const noButton = submitAts ? await untilAborted(checkSubmitButton({ page, ats: submitAts, signal: ac.signal, log: autoLog }), ac.signal) : null;
+      noSubmitButton = noButton === "none";
       await transitionApplication(d.db, {
         id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: step.reason, expectedAttempt: attempt, onCommitted: publish,
         ...(detail ? { message: detail } : {}),
@@ -1649,6 +1675,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     if (reason instanceof RunAbort) outcome = { to: "FAILED", code: reason.code, reason: reason.message };
     else outcome = { to: "FAILED", code: "AUTOMATION_ERROR", reason: reason instanceof Error ? reason.message : String(reason) };
     log.warn({ code: (outcome as { code?: string }).code }, "run failed");
+    // Only an error while the filler was working counts against the site, and never one of our own making.
+    if (current === "RUNNING" && outcome.to === "FAILED" && !(reason instanceof RunAbort && reason.final) && !endedOutside) {
+      broke = { code: outcome.code, transient: classifyRunFailure(outcome.code, outcome.reason).transient };
+    }
   } finally {
     stopWatcher();
     inboxWatch?.stop();
@@ -1755,6 +1785,26 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       snapshotKey: submittedShot,
     });
     await timeline.close();
+    // Not waited for, and never able to fail the run.
+    if (d.readiness) {
+      const entries = report.entries();
+      const verdict = classifyAttempt({
+        submitted: outcome.to === "SUBMITTED",
+        failureCode: outcome.to === "FAILED" ? outcome.code : null,
+        broke: broke?.code ?? null,
+        transient: broke?.transient ?? false,
+        reason: waitingFor ?? null,
+        reasonCode: handoffCode ?? null,
+        proven: isProven(proofNow),
+        noButton: noSubmitButton,
+        filled: entries.filter((e) => e.outcome === "FILLED" || e.outcome === "AI_FILLED" || e.outcome === "AI_DRAFT").length,
+        requiredFailed: entries.filter((e) => e.required && e.outcome === "FAILED").length,
+      });
+      if (verdict) {
+        void recordSiteOutcome(d.db, { userId: app.userId, applicationId: id, attempt, url: app.jobUrl, ...verdict }, d.now?.() ?? new Date())
+          .catch(() => log.warn("could not record how the site went"));
+      }
+    }
     let recorded = false;
     try {
       if (outcome.to === "SUBMITTED") {

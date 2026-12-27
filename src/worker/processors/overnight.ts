@@ -7,6 +7,7 @@ import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
 import { matchFreshPostings, topMatchIds } from "@/db/feed";
 import { queueJobMatches } from "@/db/jobs";
+import { heldForReadiness } from "@/db/site-readiness";
 import {
   countInFlight,
   ensureNight,
@@ -55,11 +56,14 @@ async function enqueue(deps: OvernightDeps, applicationId: string, attempt: numb
 async function releaseForUser(deps: OvernightDeps, userId: string, s: OvernightSettings, night: string): Promise<number> {
   await ensureNight(deps.db, userId, night);
   const parallel = Math.min(s.parallel, deps.maxActiveRuns, deps.maxRunners);
-  let free = parallel - (await countInFlight(deps.db, userId, night));
+  // Jobs that are not ready stay held: they take no night slot and no parallel place. A failed check holds nothing.
+  const notReady = await heldForReadiness(deps.db, userId, { now: deps.now() }).catch(() => new Map<string, string>());
+  let free = parallel - (await countInFlight(deps.db, userId, night, [...notReady.keys()]));
   if (free <= 0) return 0;
   let released = 0;
 
-  for (const app of await listHeld(deps.db, userId, night, free)) {
+  const due = (await listHeld(deps.db, userId, night, free + notReady.size)).filter((a) => !notReady.has(a.applicationId));
+  for (const app of due.slice(0, free)) {
     if (!(await reserveNightSlot(deps.db, userId, night, s.maxPerNight))) return released;
     if (!(await markReleased(deps.db, userId, app.applicationId, night))) {
       await returnNightSlot(deps.db, userId, night);
@@ -76,7 +80,7 @@ async function releaseForUser(deps: OvernightDeps, userId: string, s: OvernightS
     if (free <= 0) break;
     if (!(await reserveNightSlot(deps.db, userId, night, s.maxPerNight))) break;
     // The ordinary queue path: daily cap, duplicates, refused sites.
-    const result = await queueJobMatches(deps.db, userId, [matchId], deps.now());
+    const result = await queueJobMatches(deps.db, userId, [matchId], deps.now(), { skipNotReady: true });
     const [app] = result.queued;
     if (!app || !(await markReleased(deps.db, userId, app.applicationId, night))) {
       await returnNightSlot(deps.db, userId, night);
