@@ -52,6 +52,8 @@ describe.skipIf(!executablePath)("a JazzHR application with its Submit drawn as 
 
   it("presses nothing that sends it, and ends on the final review", { timeout: 90_000 }, async () => {
     const tab = await browser.newPage();
+    // As in the worker: the driver's own limit is 15 s.
+    tab.setDefaultTimeout(15_000);
     await tab.route("**/*", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: route.request().url().includes("recaptcha") ? '<div style="width:300px;height:70px">I\'m not a robot</div>' : PAGE }));
     const events: Array<Record<string, unknown>> = [];
     const ctx: FillerContext = {
@@ -63,13 +65,17 @@ describe.skipIf(!executablePath)("a JazzHR application with its Submit drawn as 
       log: (event, data) => void events.push({ event, ...data }),
     };
     let first: Extract<StepResult, { kind: "NEEDS_HUMAN" }> | undefined;
-    for await (const result of createGenericFiller(fast).run(ctx)) {
+    const started = Date.now();
+    for await (const result of createGenericFiller({ ...fast, fieldTimeoutMs: 8_000 }).run(ctx)) {
       if (result.kind !== "NEEDS_HUMAN") continue;
       first = result;
       break;
     }
     const pressed = await tab.evaluate(() => (window as unknown as { pressed: string[] }).pressed);
     const log = events.map((e) => JSON.stringify(e)).join("\n") + "\n" + first?.detail + "\n" + JSON.stringify(pressed);
+    // The covered "Continue" is given a few seconds, not fifteen, and the log says what it was and why.
+    expect(Date.now() - started, log).toBeLessThan(12_000);
+    expect(events.find((e) => e.event === "generic.click_failed"), log).toMatchObject({ text: "Continue", cause: expect.stringMatching(/^COVERED_|^NOT_VISIBLE$|^TIMEOUT$/) });
     expect(pressed, log).not.toContain("Submit Application");
     expect(first?.reason, log).toBe("FINAL_REVIEW");
     expect(first?.detail, log).toContain("Tick I'm not a robot, then submit");
