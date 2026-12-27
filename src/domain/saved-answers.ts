@@ -13,7 +13,9 @@ export type PickSpec =
   /** How much of the time the user can travel; `yes` is what a bare Yes / No question gets. */
   | { kind: "travel"; percent: number; yes?: boolean }
   /** The yearly pay the user asks for, against a list of ranges. */
-  | { kind: "payRange"; amount: number };
+  | { kind: "payRange"; amount: number }
+  /** The saved figure is a yearly one: the option that means yearly, never an hourly or other one. */
+  | { kind: "yearlyPay" };
 
 export interface OfferDeadlineAnswer {
   hasDeadline: boolean;
@@ -313,6 +315,10 @@ function payBounds(option: string): { low: number; high: number } | null {
 export function pickSavedAnswer(spec: PickSpec, options: readonly string[]): number | null {
   if (spec.kind === "startDate") return startDateIndex(options, spec);
   if (spec.kind === "travel") return travelIndex(options, spec);
+  if (spec.kind === "yearlyPay") {
+    const hits = options.flatMap((o, i) => (/^(salary|salaried|annual(ly)?|yearly|per (year|annum))( salary| pay)?$/i.test(o.trim()) ? [i] : []));
+    return hits.length === 1 ? (hits[0] ?? null) : null;
+  }
   if (spec.kind === "payRange") {
     const hits = options.flatMap((o, i) => {
       const b = payBounds(o);

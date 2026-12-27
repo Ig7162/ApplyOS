@@ -43,6 +43,8 @@ const fieldSchema = z.object({
   hint: z.string().max(200).optional(),
   /** dropdown / prompt / date: Workday's, for workday/actor.ts. datepicker / range / rating: generic/widgets.ts. */
   /** choice: a yes/no or radio pair built from buttons or ARIA radios. menu: a pick-only custom select. autocomplete: typed, then picked from suggestions. */
+  /** A box with no label of its own, joined to the one before by "to" and the like (refine.ts names the pair). */
+  joined: z.boolean().optional(),
   widget: z.enum(["dropdown", "prompt", "date", "datepicker", "range", "rating", "choice", "menu", "autocomplete"]).optional(),
   /** The box's placeholder, and the validation message beside it. Page text: never log. */
   placeholder: z.string().max(200).optional(),
@@ -217,6 +219,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     if (!/^[A-Za-z0-9_-]{8,}$/.test(bare)) return false;
     return (/[a-z]/.test(bare) && /[A-Z]/.test(bare) && /\d/.test(bare)) || (/[A-Za-z]/.test(bare) && !/[aeiouy]/i.test(bare));
   };
+  /** Set while one field's label is looked for, when a lone connector word stood where the question would. */
+  let sawConnector = false;
   /** A role, a tag, a menu's placeholder or an uploader's status says nothing about the question either. */
   const generic = (t: string): boolean => {
     // "*" alone is a required mark, not a label.
@@ -288,6 +292,11 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
         // Far up, a page heading is not this field's question.
         if (climbed >= 4 && s.matches("h1, h2, h3")) break;
         const t = textOf(s);
+        // A lone "to" between two boxes asks nothing: this box belongs to the one before it.
+        if (/^\s*(to|and|or|through|thru|-|\u2013|\u2014|&|~)\s*[*:]?\s*$/i.test(t)) {
+          sawConnector = true;
+          return "";
+        }
         if (t && t.length <= 300 && readable(t)) return t;
       }
       if (!parent) break;
@@ -883,6 +892,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       // A description is only the question when the field's own label is a machine id.
       const described = machine(clean(labelElements(el).map((n) => textOf(n)).join(" ")) || clean(attr(el, "aria-label"))) ? readable(byIds(attr(el, "aria-describedby"), el)) : "";
       const zone = type === "file" ? (choiceResume(el) ? { zone: "resume" as const, name: "Resume", required: true } : fileZone(el)) : null;
+      sawConnector = false;
       const resolved =
         directLabel(el) || described || (role === "radiogroup" ? readable(textOf(dom.first("legend", el))) : "") || (isCombo(el) && comboShell(el) !== el ? nearbyText(comboShell(el), [el]) : "") || nearbyText(el, [el]) ||
         wrapperLabel(el) || readable(clean(attr(el, "placeholder")), clean(attr(el, "title"))) || rawLabel(el);
@@ -895,7 +905,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       const required = isRequired(label, el) || (zone?.zone === "resume" && zone.required) || concealed;
       const value = clean((el as HTMLInputElement).value);
       const limit = Number(attr(el, "maxlength"));
-      const base = { label, required, ...(Number.isInteger(limit) && limit > 0 ? { maxLength: limit } : {}) };
+      const base = { label, required, ...(sawConnector && !named ? { joined: true } : {}), ...(Number.isInteger(limit) && limit > 0 ? { maxLength: limit } : {}) };
       // Inside an autocomplete component a plain box is one too.
       let suggests = false;
       let menu = false;
@@ -1061,6 +1071,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   const dialogOver = (): Record<string, unknown> | null => {
     const boxes = all('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]').filter((e) => {
       if (!shown(e) || offScreen(e) || inCookieBanner(e) || chatted(e) || window.getComputedStyle(e).visibility === "hidden") return false;
+      // A closed flyout: hidden from readers and holding nothing.
+      if (attr(e, "aria-hidden") === "true" && !dom.first("input, select, textarea, button, a", e) && clean(e.textContent) === "") return false;
       const r = e.getBoundingClientRect();
       return attr(e, "aria-modal") === "true" || (r.left <= window.innerWidth / 2 && r.right >= window.innerWidth / 2 && r.top <= window.innerHeight / 2 && r.bottom >= window.innerHeight / 2);
     });

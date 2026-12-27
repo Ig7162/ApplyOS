@@ -37,3 +37,12 @@ export const isUnlabelledField = (label: string): boolean => /^unlabelled field 
 export function isSignatureBlockLabel(label: string): boolean {
   return /^((your )?name|date|signature date|date signed|today ?s date|todays date|today s date|date of signature)$/.test(normalizeLabel(label));
 }
+
+/** A word that only joins two boxes ("to" between a minimum and a maximum) is no question. */
+const CONNECTOR_RE = /^(to|and|or|through|thru|from|until|-|\u2013|\u2014|&|~|\/)$/i;
+
+/** A label too short or too empty to say what is asked: never a model's, never remembered. */
+export function isMeaninglessLabel(label: string): boolean {
+  const bare = label.replace(/\([^)]*\)/g, " ").replace(/[*\u2731:?]/g, " ").trim();
+  return CONNECTOR_RE.test(bare) || (bare.match(/\p{L}/gu)?.length ?? 0) < 2;
+}

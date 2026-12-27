@@ -1376,6 +1376,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           else needHuman.set(keyOf(field), field);
         };
 
+        /** The field as the page holds it now, also when it was drawn anew (then the only one of its label and kind). */
+        const sameField = async (f: GenericField): Promise<GenericField | undefined> => {
+          const { fields } = await scan(page, true);
+          const alike = fields.filter((x) => x.label === f.label && x.kind === f.kind);
+          return fields.find((x) => keyOf(x) === keyOf(f)) ?? (alike.length === 1 ? alike[0] : undefined);
+        };
+
         /** The one path every rule fill, model fill and refill takes: GenericActor only. */
         const apply = async (f: GenericField, result: MappingResult): Promise<void> => {
           if (result.kind === "EEO_PICKS") {
@@ -1440,7 +1447,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             const [value] = values;
             if (typeof value !== "string") throw new ActionError("REFUSED");
             const { pick, choose } = result;
-            await actor.pickFromMenu(f.selector, (texts) => {
+            const select = (selector: string) => actor.pickFromMenu(selector, (texts) => {
               if (pick) return pickSavedAnswer(pick, texts);
               if (choose) return chooseSavedOption(choose, texts, value);
               for (const target of [value, ...(result.alt ?? [])]) {
@@ -1449,6 +1456,17 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               }
               return null;
             });
+            try {
+              await select(f.selector);
+            } catch (e) {
+              signal.throwIfAborted();
+              if (!(e instanceof ActionError) || e.code === "NO_OPTION" || e.code === "ACTOR_STUCK") throw e;
+              // The page may have redrawn it, or something left open lay over it: read it again and try once more.
+              await sleep(pollMs);
+              const again = await sameField(f);
+              if (!again) throw e;
+              await select(again.selector);
+            }
             return;
           }
           const city = profile.answers.city;
@@ -1544,7 +1562,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                     await actor.keepTypedText(f.selector, value);
                     // A "required" mark from before the text went in takes a moment to clear.
                     await sleep(pollMs);
-                    const now = (await scan(page, false)).fields.find((x) => keyOf(x) === keyOf(f));
+                    let now = await sameField(f);
+                    if (now && (now.invalid || now.error)) {
+                      await sleep(pollMs * 2);
+                      now = await sameField(f);
+                    }
                     if (now && !now.invalid && !now.error) return;
                     await actor.keepTypedText(f.selector, "");
                     throw e;

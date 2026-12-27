@@ -29,7 +29,7 @@ import {
   isWorkModelQuestion,
   normalizeLabel,
 } from "./form-field-mapping";
-import { isOneTimeCodeLabel, isUnlabelledField } from "./label-safety";
+import { isMeaninglessLabel, isOneTimeCodeLabel, isUnlabelledField } from "./label-safety";
 
 /**
  * Pure rules of the AI step: what may be asked, what is sent, and what of the reply is believed. No I/O, no logging.
@@ -161,7 +161,7 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   const options = q.options ?? [];
   if (q.eeoSection || isEeoLabel(q.label) || EEO_EXTRA_RE.test(n) || options.some((o) => DECLINE_RE.test(o) || EEO_OPTION_RE.test(normalizeLabel(o)))) return "EEO";
   if (isComplianceTopic(n)) return "ATTESTATION";
-  if (isOneTimeCodeLabel(q.label) || isUnlabelledField(q.label)) return "PERSONAL";
+  if (isOneTimeCodeLabel(q.label) || isUnlabelledField(q.label) || isMeaninglessLabel(q.label)) return "PERSONAL";
   // A screen-out notice without its question cannot be answered by anyone here, or remembered.
   if (isScreenOut(q.label) && !screenedQuestion(q.label)) return "PERSONAL";
   if (isTextingQuestion(q.label)) return "ATTESTATION";

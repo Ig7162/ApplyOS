@@ -186,6 +186,20 @@ export async function pickDate(page: PageLike, selector: string, value: string, 
   }
   const { year, month, day } = parts;
   if (!month || !day) throw new ActionError("REFUSED");
+  try {
+    await pickInCalendar(page, selector, { year, month, day }, written, sleep);
+  } catch (e) {
+    if (!(e instanceof ActionError) || !written || t.readonly) throw e;
+    // No calendar that can be walked: the typed date gets one more, slower, look.
+    await input.fill(written);
+    await page.evaluate(blurActive, undefined);
+    await sleep(600);
+    if (!sameValue(written, await input.inputValue())) throw e;
+  }
+}
+
+async function pickInCalendar(page: PageLike, selector: string, { year, month, day }: { year: string; month: string; day: string }, written: string | null, sleep: (ms: number) => Promise<void>): Promise<void> {
+  const input = page.locator(selector);
   await input.click();
   for (let step = 0, waits = 0; step <= MAX_CALENDAR_STEPS; ) {
     const parsed = calendarSchema.safeParse(await page.evaluate(probeCalendar, undefined));

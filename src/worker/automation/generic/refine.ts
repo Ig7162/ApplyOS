@@ -82,6 +82,24 @@ export function withDateParts(fields: readonly GenericField[]): GenericField[] {
   return fields.map((f, i) => (shared(i, i - 1) || shared(i, i + 1) ? { ...f, label: `${f.label.slice(0, MAPPING_LABEL_MAX - 10)} (${parts[i]})` } : f));
 }
 
+const PAY_RE = /\b(salary|pay|compensation|wage|rate)\b/i;
+
+/** Two boxes joined by "to": the second has no label of its own and belongs to the first one's question. */
+export function withPairs(fields: readonly GenericField[]): GenericField[] {
+  const named = fields.map((f) => ({ ...f }));
+  named.forEach((f, i) => {
+    const first = named[i - 1];
+    if (!f.joined || !first || first.joined || !isUnlabelledField(f.label)) return;
+    const stem = first.label.replace(/\(\s*required\s*\)|[*\u2731]/gi, " ").replace(/\s+/g, " ").trim().slice(0, MAPPING_LABEL_MAX - 12);
+    // "From [ ] To [ ]": the words on the page already name them.
+    if (/^from\b/i.test(stem)) return void (f.label = stem.replace(/^from/i, "To"));
+    const [low, high] = PAY_RE.test(stem) ? ["minimum", "maximum"] : ["from", "to"];
+    first.label = `${stem} (${low})`;
+    f.label = `${stem} (${high})`;
+  });
+  return named;
+}
+
 const HAS_DISABILITY_RE = /\byes\b.*\bdisabilit/i;
 const NO_DISABILITY_RE = /\bno\b.*\b(do not|don['’]?t)\b.*\b(disabilit|have one)/i;
 export const DISABILITY_GROUP_LABEL = "Disability status (voluntary self-identification)";
@@ -97,7 +115,7 @@ function withSelfId(fields: GenericField[]): GenericField[] {
 }
 
 export function refineScan(scan: PageScan): PageScan {
-  const fields = withSelfId(withEntries(withDateParts(scan.fields.map(({ current, ...f }) => ({ ...f, label: cleanLabel({ ...f, current }) })))));
+  const fields = withSelfId(withEntries(withDateParts(withPairs(scan.fields.map(({ current, ...f }) => ({ ...f, label: cleanLabel({ ...f, current }) }))))));
   const count = (section: "experience" | "education") => Math.max(0, ...fields.map((f) => (f.entry?.section === section ? f.entry.index : 0)));
   const panels = { experience: count("experience"), education: count("education") };
   return { ...scan, fields, ...(!scan.entries && (panels.experience || panels.education) ? { panels } : {}) };

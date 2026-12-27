@@ -1441,12 +1441,21 @@ const RULES: Rule[] = [
     },
   },
   {
+    name: "salaryType",
+    test: (n) => /\b(salary|pay|compensation) (type|basis|period)\b/.test(n),
+    // A figure this large is a yearly one; an hourly or daily wish is never guessed.
+    answer: (n, f, a) =>
+      a.salaryMin === undefined || a.salaryMin < 10_000 || PAST_PAY_RE.test(n) || TEXT_KINDS.has(f.kind) ? undefined : { text: "Salary", pick: { kind: "yearlyPay" } },
+  },
+  {
     name: "salary",
     test: (n) => /\b(salary|compensation|pay expectations?|(desired|expected) pay|pay requirements?)\b/.test(n),
     // Only questions asking for a number ("desired salary", "salary expectations"). "Are you comfortable with the
     // compensation range advertised?" is a yes/no judgement for the human, never a number to type.
     answer: (n, f, a) =>
-      a.salaryMin === undefined || /\b(comfortable|okay|ok|agree|range advertised|advertised|accept)\b/.test(n) || PAST_PAY_RE.test(n) || !/\b(desired|expect\w*|requirements?|target|minimum|what)\b/.test(n)
+      a.salaryMin === undefined || /\b(comfortable|okay|ok|agree|range advertised|advertised|accept)\b/.test(n) || PAST_PAY_RE.test(n) || !/\b(desired|expect\w*|requirements?|target|minimum|what|range maximum)\b/.test(n) ||
+      // The upper box of a pair takes the one saved figure only when the form insists on it.
+      (/\bmaximum$/.test(n) && !f.required)
         ? undefined
         : TEXT_KINDS.has(f.kind)
           ? { text: String(a.salaryMin) }
