@@ -587,6 +587,15 @@ Paste a job link, get "Ready: tap to review" on the phone, submit with one tap.
 - A plain saved "willing to relocate" never covers a move abroad (`coversAbroad`): such an option is never picked (rules, saved-choice, equivalence), a single US option is preferred, else the user; a question about moving abroad is the user's.
 - Screen-out notices (`preamble.ts` `isScreenOut`: an answer gets the application screened out): the rules answer only the label's one question sentence; a notice without its question is the user's (no AI, learned or replayed answer); never equivalence.
 
+## Test round 2 rules
+
+- GPA lists (`saved-choice.ts`): "X or under / below", "Below / Under / Less than X", "X or above / +" and "out of 4.0" are read; a one-decimal value also takes what rounds DOWN to it, never up; a gap between ranges is the user's. "GPA (Graduate / Doctorate)" takes "Not applicable" only when every school entry is readable and none is of that level; "Undergraduate" is the bachelor's entry.
+- "Citizenship Status" lists are work-status lists (saved citizen only, private, never AI). An unquoted "If <...> Other, explain" is a follow-up; under a citizenship list a REQUIRED text box gets "N/A", flagged check.
+- "Years of experience (excluding internships)": months of jobs whose title is not intern / co-op / trainee / apprentice; none = 0.
+- A degree is completed only once its end month is over: a /setup "highest completed" level a dated, running degree contradicts is not used, and the report says when the profile says it finishes.
+- A terms box worded as a whole "I agree with the terms and conditions" is the terms permission's. A bare "I Acknowledge" box is the one place help text grants: the whole description read, and every word of it a truthfulness certification (`isPureCertification`).
+- A menu's own "Apply Now" is waited for (look and run): its page may come late.
+
 ## Run reports (review screen)
 
 - A parked row with no report (deleted after 30 days) has an unknown filled count, never "Nothing was filled".
