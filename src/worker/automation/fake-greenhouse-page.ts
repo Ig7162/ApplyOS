@@ -1,12 +1,15 @@
 import { blurCombobox, fieldShowsValue, RESUME_FILE_GROUP, RESUME_INPUT_SELECTOR, RESUME_REMOVE_SELECTOR, resolveOwnMenu, type ResolveMenuArg } from "./greenhouse/actions";
 import { APPLICATION_FORM_SELECTOR, APPLY_SELECTOR, enumerateFormFields, tagApplyControl, visibleChallenge, type RawField } from "./greenhouse/enumerate";
 import { readHeldFile, readShownFileName } from "./resume-swap";
+import { readFieldHelp } from "./field-help";
 import { readFieldValues } from "./recheck";
 import type { FileUpload, LocatorLike, PageLike } from "./types";
 
 /** Test double for a Greenhouse page: records every action and models just enough field state. No Playwright. */
 export interface FakeFieldSpec extends Omit<RawField, "filled" | "eeoSection"> {
   eeoSection?: boolean;
+  /** The description under the question. */
+  help?: string;
   /** A conditional question: on the page only once that combobox holds that choice. */
   shownAfter?: { selector: string; choice: string };
   /** fill/select/check silently does nothing (a field that refuses input). */
@@ -114,7 +117,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     if (s.alwaysLost && !humanSet.has(s.selector)) return false;
     if (s.kind === "file") return files.has(s.selector);
     if (s.kind === "combobox") return comboChosen.has(s.selector);
-    if (s.kind === "radio") return (s.optionSelectors ?? []).some((o) => checked.has(o));
+    if (s.kind === "radio" || s.kind === "checkboxes") return (s.optionSelectors ?? []).some((o) => checked.has(o));
     if (s.kind === "checkbox") return checked.has(s.selector);
     return (values.get(s.selector) ?? "") !== "";
   };
@@ -368,6 +371,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
           return held ? [held] : [];
         });
       }
+      if (fn === readFieldHelp) return (arg as { selectors: string[] }).selectors.map((selector) => bySelector(selector)?.help ?? "");
       if (fn === tagApplyControl) return state.applyControl;
       if (fn === visibleChallenge) return state.challengeVisible;
       if (fn === readHeldFile) {
@@ -385,6 +389,8 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
 
   return {
     page, state, actions, values, files, checked,
+    /** What each combobox shows, by selector. */
+    picked: lastPicked,
     setUrl: (u: string) => void (url = u),
     /** Simulates the human typing into a field. */
     humanFills: (selector: string, v = "x") => {

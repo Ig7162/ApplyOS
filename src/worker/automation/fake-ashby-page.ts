@@ -1,3 +1,6 @@
+import { readFieldHelp } from "./field-help";
+import { installDom } from "./generic/dom";
+import { readFieldValues } from "./recheck";
 import type { FileUpload, LocatorLike, PageLike } from "./types";
 
 /**
@@ -14,6 +17,8 @@ export class FakeEl {
   checked = false;
   required = false;
   files: FileUpload[] = [];
+  /** A combobox with a list of its own: opens on click, narrowed by what is typed. */
+  choices?: readonly string[];
 
   constructor(
     readonly tagName: string,
@@ -186,13 +191,17 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
   const visited: string[] = [];
   const record = (type: FakeAction["type"], e: FakeEl) => actions.push({ type, tag: e.tagName, elType: e.getAttribute("type"), text: e.textContent.trim() });
   let url = "about:blank";
+  /** The combobox whose suggestions are showing. */
+  let menuOf: FakeEl | null = null;
 
   const openMenu = (input: FakeEl) => {
     for (const c of [...listbox.children]) c.remove();
     const city = input.value.split(",")[0]?.toLowerCase() ?? "";
     const offered = typeof opts.suggestions === "function" ? opts.suggestions(input.value) : (opts.suggestions ?? []);
     const all = city === "" ? [] : offered;
-    const hits = opts.filterSuggestions ? all.filter((s) => s.toLowerCase().includes(input.value.toLowerCase())) : all;
+    menuOf = input;
+    const typed = input.value.toLowerCase();
+    const hits = input.choices ? input.choices.filter((s) => s.toLowerCase().includes(typed)) : opts.filterSuggestions ? all.filter((s) => s.toLowerCase().includes(input.value.toLowerCase())) : all;
     input.setAttribute("aria-expanded", hits.length > 0 ? "true" : "false");
     input.setAttribute("aria-controls", ":r0:");
     hits.forEach((text, i) => listbox.append(h("div", { id: `:r${i + 3}:`, role: "option" }, text)));
@@ -205,12 +214,13 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
       for (const b of group.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b === e));
     }
     if (e.getAttribute("role") === "option") {
-      const input = body.querySelector('input[role="combobox"]');
+      const input = menuOf ?? body.querySelector('input[role="combobox"]');
       if (input) {
         input.value = e.textContent.trim();
         input.setAttribute("aria-expanded", "false");
       }
     }
+    if (e.choices && e.value === "") openMenu(e);
     if (e === submit) {
       for (const c of [...body.children]) c.remove();
       body.append(h("div", { class: "ashby-application-form-success-container" }, "Your application was successfully submitted."));
@@ -273,6 +283,18 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
     };
   };
 
+  /** What one question holds, as readFieldValues tells it (that one needs a real window). */
+  const heldBy = (e: FakeEl | null): string[] => {
+    if (!e) return [];
+    const pressed = e.querySelectorAll('button[aria-pressed="true"]').map((b) => b.textContent.trim());
+    if (pressed.length > 0) return pressed;
+    const ticked = e.querySelectorAll("input").filter((i) => i.checked);
+    if (ticked.length > 0) return ticked.map((i) => e.querySelectorAll("label").find((l) => l.attrs.for === i.attrs.id)?.textContent.trim() ?? "");
+    const box = e.querySelector("textarea") ?? e.querySelectorAll("input").find((i) => !["radio", "checkbox"].includes(i.attrs.type ?? "text"));
+    const value = box?.files[0]?.name ?? box?.value ?? "";
+    return value.trim() === "" ? [] : [value];
+  };
+
   const page: PageLike = {
     url: () => url,
     goto: async (u) => {
@@ -283,6 +305,12 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
     locator,
     waitForLoadState: async () => undefined,
     evaluate: async <A, R>(fn: (arg: A) => R, arg: A) => {
+      if ((fn as unknown) === readFieldHelp) {
+        const { selectors } = arg as { selectors: string[] };
+        return selectors.map((s) => body.querySelector(s)?.querySelector(".ashby-application-form-question-description")?.textContent ?? "") as R;
+      }
+      if ((fn as unknown) === installDom) return undefined as R;
+      if ((fn as unknown) === readFieldValues) return (arg as { selectors: string[] }).selectors.map((s) => heldBy(s ? body.querySelector(s) : null)) as R;
       const before = Object.getOwnPropertyDescriptor(globalThis, "document");
       Object.defineProperty(globalThis, "document", { value: document, configurable: true });
       try {
@@ -301,5 +329,5 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
     return found;
   };
 
-  return { page, body, actions, visited, question, submit: () => click(submit) };
+  return { page, body, actions, heldBy, visited, question, submit: () => click(submit) };
 }
