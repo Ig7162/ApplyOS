@@ -33,6 +33,7 @@ export function setupText(label: string): string {
     .replace(/\(\s*(required|optional)\s*\)/g, " ")
     .replace(/['\u2019\u2018`]/g, "")
     .replace(/\b(relative|family member|member)\(s\)/g, "$1s")
+    .replace(/\bclearance\(s\)/g, "clearance")
     .replace(/[*\u2731]/g, " ")
     .replace(/\bu\.s\.a?\.?/g, "us")
     .replace(/[,;:()]/g, " ")
