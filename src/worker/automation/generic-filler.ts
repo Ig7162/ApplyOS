@@ -1808,7 +1808,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             if (child) children.set(keyOf(f), child);
             else children.delete(keyOf(f));
             let result: MappingResult = special ?? (modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f))));
-            if (child) result = gatedResult(child, f, result);
+            if (child) result = gatedResult(child, f, result, profile.answers.referralSource);
             const found = ctx.corrected?.({ ...f, eeoSection: eeo }) ?? null;
             // A corrected answer still waits for a follow-up's condition.
             const fixed = found?.do === "answer" && child && child.gate !== "MET" ? null : found;

@@ -604,7 +604,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         const child = await followUpState(page, fields, index);
         if (child) children.set(f.selector, child);
         let result = byRules(f);
-        if (child) result = gatedResult(child, f, result);
+        if (child) result = gatedResult(child, f, result, profile.answers.referralSource);
         const canonical = child ? undefined : via.get(f.selector);
         if (result.kind === "NEEDS_HUMAN" && canonical) {
           const again = byRules({ ...f, label: canonical });

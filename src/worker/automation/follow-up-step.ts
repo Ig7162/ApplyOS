@@ -1,6 +1,6 @@
 import { isWorkStatusLabel } from "@/domain/work-status";
-import { normalizeLabel } from "@/domain/form-field-mapping";
-import { answersItsOwn, followUpAt, followUpGate, skipNote, type Gate } from "@/domain/follow-up";
+import { isReferralSourceLabel, normalizeLabel } from "@/domain/form-field-mapping";
+import { answersItsOwn, followUpAt, followUpGate, isOtherOption, skipNote, type Gate } from "@/domain/follow-up";
 import { ruleNameFor, type MappingResult } from "@/domain/form-field-mapping";
 import type { LearnedHit } from "@/domain/learned-answers";
 import { withValues, type LocatedField } from "./recheck";
@@ -12,6 +12,8 @@ export interface ChildState {
   note?: string;
   /** "If citizenship status Other, explain" with another status chosen: a box that insists gets "N/A". */
   notOtherStatus?: boolean;
+  /** "Please specify" under "How did you hear" with its Other chosen: the saved source goes there in words. */
+  askedSource?: boolean;
 }
 
 /**
@@ -29,17 +31,24 @@ export async function followUpState(page: PageLike, fields: readonly LocatedFiel
     const value = read?.value ?? (typeof mine === "string" || Array.isArray(mine) ? (mine as string | string[]) : undefined);
     answer = value === undefined ? null : [value].flat();
   }
-  const gate = followUpGate(found.condition, parent, answer);
+  const askedSource = parent !== undefined && isReferralSourceLabel(parent.label) && (answer ?? []).some(isOtherOption) && (found.condition.on === "other" || found.condition.on === "unclear");
+  const gate = askedSource ? "MET" : followUpGate(found.condition, parent, answer);
   const notOtherStatus = gate === "UNMET" && found.condition.on === "other" && parent !== undefined && isWorkStatusLabel(normalizeLabel(parent.label));
-  return { gate, ...(gate === "UNMET" ? { note: skipNote(answer) } : {}), ...(notOtherStatus ? { notOtherStatus } : {}) };
+  return { gate, ...(gate === "UNMET" ? { note: skipNote(answer) } : {}), ...(notOtherStatus ? { notOtherStatus } : {}), ...(askedSource ? { askedSource } : {}) };
 }
 
 /** The answer a required text box takes when its "Other" does not apply; null otherwise. */
 export const notApplicableText = (state: ChildState, field: { required: boolean; kind: string; options?: readonly string[] | undefined }): string | null =>
   state.notOtherStatus && field.required && !field.options && (field.kind === "text" || field.kind === "textarea") ? "N/A" : null;
 
+/** The saved source, in words, for the box under an "Other" source; null otherwise. Rules only: never a guess. */
+export const otherSourceText = (state: ChildState, field: { kind: string; options?: readonly string[] | undefined }, source: string | undefined): string | null =>
+  state.askedSource && source && !/^others?$/i.test(source.trim()) && !field.options && (field.kind === "text" || field.kind === "textarea") ? source : null;
+
 /** What the rules may do with a follow-up, given where its condition stands. */
-export function gatedResult(state: ChildState, field: LocatedField, result: MappingResult): MappingResult {
+export function gatedResult(state: ChildState, field: LocatedField, result: MappingResult, source?: string): MappingResult {
+  const heard = otherSourceText(state, field, source);
+  if (heard) return { kind: "VALUE", value: heard };
   const left: MappingResult = field.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
   const na = notApplicableText(state, field);
   if (na) return { kind: "VALUE", value: na, flag: "check" };

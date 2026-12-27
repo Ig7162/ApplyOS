@@ -2,7 +2,7 @@ import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, maySignDisability } from "@/domain/disability-signature";
 import { chooseSelectOption } from "@/domain/select-choice";
 import { revealer } from "./reveal";
-import { followUpState, gatedResult, notApplicableText, replayed, type ChildState } from "./follow-up-step";
+import { followUpState, gatedResult, notApplicableText, otherSourceText, replayed, type ChildState } from "./follow-up-step";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { isBesideSignature, isDemographicConsentLabel, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
@@ -488,7 +488,9 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           const value = plan.kind === "TEXT" || plan.kind === "SELECT" ? plan.value : "";
           const gated = gatedResult(child, f, plan.kind === "HUMAN" || plan.kind === "SKIP" ? { kind: "SKIP" } : { kind: "VALUE", value });
           const na = notApplicableText(child, f);
-          if (na) plan = { kind: "TEXT", value: na, flag: "check" };
+          const heard = otherSourceText(child, f, profile.answers.referralSource);
+          if (heard) plan = { kind: "TEXT", value: heard };
+          else if (na) plan = { kind: "TEXT", value: na, flag: "check" };
           else if (child.gate !== "MET") plan = f.required ? { kind: "HUMAN" } : { kind: "SKIP" };
           else if (gated.kind !== "VALUE" && plan.kind !== "HUMAN") plan = f.required ? { kind: "HUMAN" } : { kind: "SKIP" };
         }

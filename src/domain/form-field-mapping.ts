@@ -1555,7 +1555,7 @@ const RULES: Rule[] = [
   },
   {
     name: "source",
-    test: (n) => /\bhow did you (first )?(hear|find|learn)\b|\bwhere did you (first )?(hear|find|learn)\b|\bhow you heard\b/.test(n),
+    test: (n) => isReferralSourceLabel(n),
     answer: (_n, f, a) => {
       // A saved answer wins; with comboboxes the actor tries each candidate in order.
       // The second choice is for menus that do not offer the first; a text box takes the source itself.
@@ -1936,6 +1936,11 @@ export function rulesRecognize(f: { label: string; kind: string; required: boole
 }
 
 /** Which rule speaks about this question (for the question bank), by name. */
+/** "How did you hear about us?", in normalized words. */
+export function isReferralSourceLabel(label: string): boolean {
+  return /\bhow did you (first )?(hear|find|learn)\b|\bwhere did you (first )?(hear|find|learn)\b|\bhow you heard\b/.test(normalizeLabel(label));
+}
+
 export function ruleNameFor(f: { label: string; kind: string; required: boolean }): string | null {
   const field: FieldDescriptor = { key: "", label: f.label, kind: f.kind as FieldKind, required: f.required };
   if (isSpokenLanguageLabel(f.label)) return "spokenLanguages";

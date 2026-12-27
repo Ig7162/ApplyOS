@@ -54,7 +54,7 @@ export interface FollowUpField {
 
 const isYesNo = (f: FollowUpField): boolean =>
   f.kind === "yesno" || (f.options !== undefined && f.options.some((o) => /^yes\b/i.test(o.trim())) && f.options.some((o) => /^no\b/i.test(o.trim())));
-const isOtherOption = (o: string): boolean => /^(?:\(?[a-h][).]\s*)?others?\b|\(please (specify|describe)\)|\bnot listed\b|\bself[- ]describe\b/i.test(o.trim());
+export const isOtherOption = (o: string): boolean => /^(?:\(?[a-h][).]\s*)?others?\b|\(please (specify|describe)\)|\bnot listed\b|\bself[- ]describe\b/i.test(o.trim());
 
 export interface FollowUp {
   condition: Condition;

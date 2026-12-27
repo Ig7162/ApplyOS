@@ -1,7 +1,7 @@
 import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
 import { revealer } from "./reveal";
-import { followUpState, gatedResult, notApplicableText, replayed, type ChildState } from "./follow-up-step";
+import { followUpState, gatedResult, notApplicableText, otherSourceText, replayed, type ChildState } from "./follow-up-step";
 import { findDisabilityBoxes } from "./disability-form";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import {
@@ -507,7 +507,9 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             const open = plan.do !== "human" && plan.do !== "skip";
             const refused = child.gate !== "MET" || (open && gatedResult(child, f, { kind: "VALUE", value }).kind !== "VALUE");
             const na = notApplicableText(child, f);
-            if (na) plan = { do: "text", value: na, flag: "check" };
+            const heard = otherSourceText(child, f, profile.answers.referralSource);
+            if (heard) plan = { do: "text", value: heard };
+            else if (na) plan = { do: "text", value: na, flag: "check" };
             else if (refused) plan = f.required ? { do: "human" } : { do: "skip" };
           }
         }

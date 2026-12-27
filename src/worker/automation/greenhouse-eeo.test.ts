@@ -181,3 +181,18 @@ describe("resume upload", () => {
     expect(reasons).toContain("UNKNOWN_FIELD");
   });
 });
+
+describe("how did you hear: Other (indicate below)", () => {
+  it("writes the saved source in the box it brings up", async () => {
+    const list: FakeFieldSpec[] = [
+      ...specs(),
+      { selector: "#heard", label: "How did you hear about us?", kind: "combobox", required: true, allOptions: ["LinkedIn", "Career Fair", "Other (indicate below)"] },
+      { selector: "#heard_more", label: "Please specify", kind: "text", required: false, shownAfter: { selector: "#heard", choice: "Other (indicate below)" } },
+    ];
+    const { fake, ctx } = setup({ specs: list });
+    ctx.profile.answers = { ...answers, referralSource: "Hacker News" };
+    await drive(createGreenhouseFiller(fast).run(ctx), fake);
+    expect(clicked(fake)).toContain("Other (indicate below)");
+    expect(fake.values.get("#heard_more")).toBe("Hacker News");
+  });
+});
