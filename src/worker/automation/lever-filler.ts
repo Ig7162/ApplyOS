@@ -498,7 +498,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           if (mine) fromPast.set(f.selector, mine.id);
         }
         // A parked form's own answer beats the rules.
-        const hit = found || f.kind === "file" ? null : replayed(child, f.required, prepared?.({ ...f, label: FIXED_LABELS[f.name] ?? f.label }) ?? null);
+        const hit = found || f.kind === "file" ? null : replayed(child, f.required, prepared?.({ ...f, label: FIXED_LABELS[f.name] ?? f.label }) ?? null, plan.kind !== "HUMAN" && plan.kind !== "SKIP");
         const saved = hit ? planFromHit(f, hit) : null;
         const ruled = saved && plan.kind !== "HUMAN" && plan.kind !== "SKIP" ? plan : null;
         if (ruled) fallback.set(f.selector, ruled);

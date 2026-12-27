@@ -34,6 +34,8 @@ export interface ButtonFacts {
   form: number;
   /** Header / nav / footer, cookie banner or CAPTCHA widget, subscribe or search form, or a link elsewhere. */
   excluded: boolean;
+  /** An <a> that goes nowhere ("#", "javascript:" or no address). */
+  link?: boolean | undefined;
 }
 
 /** Lower case, one line, without the arrows and icons around it. */
@@ -59,9 +61,14 @@ export type Choice =
 
 const RANK: Record<ButtonFacts["scope"], number> = { app: 0, near: 1, none: 2, other: 3 };
 
+/** A link sends the application only when it says exactly this and no button could. */
+const LINK_SEND = /^submit (?:(?:my|your|the|this) )?application$/;
+
 /** `buttons` in page order. `hasApp`: one filled application form (or container) was recognised. */
 export function chooseSubmit(buttons: readonly ButtonFacts[], hasApp: boolean): Choice {
+  const real = buttons.some((b) => !b.link && submitFamily(b) !== null);
   const matches = buttons.flatMap((b) => {
+    if (b.link && (real || !LINK_SEND.test(clean(b.text) || clean(b.aria)))) return [];
     const family = submitFamily(b);
     if (!family || b.excluded || b.scope === "other") return [];
     // "Apply" only sends where it closes a form this run filled: elsewhere it opens or scrolls to one.

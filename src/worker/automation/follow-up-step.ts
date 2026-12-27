@@ -41,8 +41,15 @@ export function gatedResult(state: ChildState, field: LocatedField, result: Mapp
 export const mayReplay = (state: ChildState | null, required: boolean, origin: string): boolean =>
   state === null || state.gate === "MET" || (required && origin === "you");
 
-/** The parked answer, unless the follow-up's gate refuses it. */
-export function replayed<T extends LearnedHit>(state: ChildState | null, required: boolean, hit: T | null): T | null {
-  const origin = hit && "origin" in hit && typeof hit.origin === "string" ? hit.origin : "you";
-  return hit && mayReplay(state, required, origin) ? hit : null;
+/**
+ * The parked answer, unless today it would not go there: the follow-up's gate refuses it, or it was a rule's and
+ * today's rules (`ruled`: they have an answer) no longer give the field the candidate's data. An unmarked "you" row
+ * (stamped by a page read) does not count as typed at a gate.
+ */
+export function replayed<T extends LearnedHit>(state: ChildState | null, required: boolean, hit: T | null, ruled: boolean): T | null {
+  if (!hit) return null;
+  const origin = "origin" in hit && typeof hit.origin === "string" ? hit.origin : null;
+  const typed = origin === null || ("typed" in hit && hit.typed === true);
+  if (origin === "rules" && !ruled) return null;
+  return mayReplay(state, required, typed ? "you" : origin === "you" ? "rules" : origin) ? hit : null;
 }

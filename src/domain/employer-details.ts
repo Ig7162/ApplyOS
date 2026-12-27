@@ -20,7 +20,7 @@ const PATTERNS: ReadonlyArray<readonly [EmployerField, RegExp]> = [
   ["addressLine2", new RegExp(`^${WHOSE}(?:street )?address(?: line)? 2$`)],
   ["city", new RegExp(`^${WHOSE}(?:city|town)$`)],
   ["state", new RegExp(`^${WHOSE}(?:state|province|state province|state or province)$`)],
-  ["zip", new RegExp(`^${WHOSE}(?:zip|zip code|zipcode|postal code|postcode|zip postal code)$`)],
+  ["zip", new RegExp(`^${WHOSE}(?:zip|zip code|zipcode|postal code|postcode|zip postal code|postal|postal zip)$`)],
   ["county", new RegExp(`^${WHOSE}county$`)],
   ["country", new RegExp(`^${WHOSE}country$`)],
   ["reasonForLeaving", /^reason (?:for )?(?:leaving|departure)$|^reason you left$|^why did you leave(?: this (?:job|position|company|employer))?$/],

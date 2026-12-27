@@ -42,6 +42,7 @@ import type { DrainController } from "../drain";
 import { approvedNeedsReading, getApprovedTailoredId, getResumeFacts, getTailoringState } from "@/db/tailored-resumes";
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
 import { usableVaultKeyring, type VaultKeyring } from "@/lib/workday-crypto";
+import { stillAllowed } from "@/domain/replay";
 import { createPreparedCapture, demoteRuleCopies, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedHit, type PreparedOrigin, type PreparedWas } from "@/domain/prepared";
 import { mappedValues } from "@/domain/profile-save";
 import { reportLabelKey, type RecheckField } from "@/domain/fill-recheck";
@@ -1014,20 +1015,16 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       demoteRuleCopies(prior?.answers ?? [], q.label, mappedValues({ ...q, required: true }, answers));
 
     // The app stores no job posting text for an application, so only the company and title are sent.
-    const facts = d.ai
-      ? await getResumeFacts(d.db, app.userId, prof.profileId).catch((e: unknown) => {
-          log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load the resume facts");
-          return undefined;
-        })
-      : undefined;
-    const ai = d.ai?.createSession(
-      app.userId,
-      buildAiContext({
-        resume, answers, ...(commonParsed.success ? { common: commonParsed.data } : {}), ...(facts ? { facts } : {}),
-        job: { company: app.company, title: app.role },
-      }),
-      knownFacts(answers),
-    );
+    const facts = await getResumeFacts(d.db, app.userId, prof.profileId).catch((e: unknown) => {
+      log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load the resume facts");
+      return undefined;
+    });
+    /** What a model would be told today, and what a parked answer of one is judged against. */
+    const today = buildAiContext({
+      resume, answers, ...(commonParsed.success ? { common: commonParsed.data } : {}), ...(facts ? { facts } : {}),
+      job: { company: app.company, title: app.role },
+    });
+    const ai = d.ai?.createSession(app.userId, today, knownFacts(answers));
 
     await questions.load(setup ? { facts: setup.facts, certificationNames: answers.certificationNames ?? [] } : undefined);
     if (ai) ai.intents = questions.intents;
@@ -1156,7 +1153,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         checkpointSoon();
       },
       prepared: (question) => {
-        const hit = findPrepared(question, parkedFor(question));
+        const found = findPrepared(question, parkedFor(question));
+        const hit = found && stillAllowed(question, found, today, knownFacts(profile.answers)) ? found : null;
         if (hit) replayed.set(reportLabelKey(question.label), { origin: hit.origin, typed: hit.typed, was: hit.was });
         return hit;
       },

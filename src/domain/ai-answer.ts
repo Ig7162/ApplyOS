@@ -238,6 +238,9 @@ export function scrubContact(text: string, max = 600): string {
 /** The full data a context was cut from, for checking drafts. Never serialized, so never sent. */
 const EVIDENCE = new WeakMap<AiContext["candidate"], DraftEvidence>();
 
+/** The honesty checks a new draft passes, for one written earlier: the first claim the candidate's data does not back. */
+export const unsupportedDraft = (text: string, context: AiContext): DraftClaim | null => unsupportedClaim(text, evidenceOf(context), context.job);
+
 /** A context made by hand (tests) is checked against what it holds. */
 function evidenceOf(context: AiContext): DraftEvidence {
   const known = EVIDENCE.get(context.candidate);

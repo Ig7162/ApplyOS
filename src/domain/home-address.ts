@@ -23,7 +23,7 @@ export function isHomeAddressLabel(label: string): boolean {
   return homeAddressPart(label) !== null || /\b(street|address line|(home|mailing|residential|current|permanent) address)\b|^address\b|\bcounty (do|are) you\b|^(your )?county\b/.test(n);
 }
 
-export const isPostalCodeLabel = (label: string): boolean => /\b(postal code|zip|zip ?code|postcode)\b/i.test(label);
+export const isPostalCodeLabel = (label: string): boolean => /\b(postal code|zip|zip ?code|postcode|postal zip)\b|^\s*postal\b[\s*:]*(\(.*\))?[\s*]*$/i.test(label.replace(/\//g, " "));
 
 const plain = (t: string): string => ` ${t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 

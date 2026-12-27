@@ -102,6 +102,7 @@ const MSG = {
   captcha: " The page has a CAPTCHA: solve it yourself when you submit.",
   stepCap: "This application has too many steps to continue automatically. Finish and submit it yourself.",
   done: "Everything is filled. Review the application and press Submit yourself.",
+  robot: "Everything is filled. Tick I'm not a robot, then submit.",
   partly: "Some fields may still be empty. Review the application and press Submit yourself.",
   setPassword: "Choose a password for this site, then submit. The earlier pages are filled in.",
   rejected: "The site did not accept this page. Fix the highlighted fields, then press I'm done, resume.",
@@ -713,7 +714,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         } catch (e) {
           signal.throwIfAborted();
           if (!(e instanceof ActionError)) throw e;
-          log("generic.click_failed", { code: e.code });
+          // Which control, so a failure on a live site can be traced. A click that timed out reached nothing.
+          log("generic.click_failed", { code: e.code, text: labelForLog(c.text), role: c.role });
           return false;
         }
         await settle();
@@ -1808,7 +1810,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               result = f.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
             }
             // A parked form's own answer beats the rules.
-            const saved = found || eeo || modelOnly.has(keyOf(f)) ? null : replayed(child, f.required, ctx.prepared?.(f) ?? null);
+            const saved = found || eeo || modelOnly.has(keyOf(f)) ? null : replayed(child, f.required, ctx.prepared?.(f) ?? null, result.kind === "VALUE");
             if (fixed?.do === "answer") fromPast.set(keyOf(f), fixed.hit.id);
             if (saved) {
               fromPast.set(keyOf(f), saved.id);
@@ -2483,7 +2485,16 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           await sleep(pollMs);
           after = await scan(page, false);
         }
-        if (!spent && !next.href && !pressed) nextFailed = true;
+        if (!spent && !next.href && !pressed) {
+          // The "Next" that could not be pressed stands beside the button that sends it, and nothing is left: review.
+          if (!needs && requiredEmpty(after.fields).length === 0 && after.controls.some(isSubmitControl) && !movedOn(before, after, page.url())) {
+            step("final_review", actions, "none", "done");
+            cappedOut = false;
+            atReview = !after.password;
+            break;
+          }
+          nextFailed = true;
+        }
         // A dialog came up instead of the next page: it is looked at first (above), whatever else seems to have changed.
         if (!spent && (offersToSendCode(after.dialog) || (blocksThePage(after.dialog) && !after.controls.some((c) => c.overlay && classify(after, c) !== null)))) {
           step(pageState, actions, "next", "dialog");
@@ -2662,9 +2673,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (proof.askedUser) continue;
         // A field the site is complaining about is never "all filled".
         const named = siteErrors(end.fields);
+        // A box to tick beside a finished form: the last step is the user's, said as such.
+        const told = end.challenge && detail.startsWith(MSG.done) ? `${MSG.robot}${detail.slice(MSG.done.length).replace(MSG.captcha.trim(), "").trimEnd()}` : detail;
         yield {
           kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", proof, isResolved: confirmationShown,
-          detail: named ? `${named} Fix it before you submit. ${detail === MSG.done || detail.startsWith(MSG.done) ? detail.slice(MSG.done.length).trim() : detail}`.trim().slice(0, 1500) : detail,
+          detail: named ? `${named} Fix it before you submit. ${detail === MSG.done || detail.startsWith(MSG.done) ? detail.slice(MSG.done.length).trim() : detail}`.trim().slice(0, 1500) : told,
           ...(atReview && !unfinished && filledAny && !named ? { submit: { ats: "generic" as const, recheck: async (p: PageLike) => withValues(p, (await scan(p, false)).fields) } } : {}),
         };
       }

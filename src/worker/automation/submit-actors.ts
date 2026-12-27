@@ -28,6 +28,7 @@ const buttonSchema = z.object({
   after: z.boolean(),
   form: z.number().int().nonnegative(),
   excluded: z.boolean(),
+  link: z.boolean().optional(),
 });
 export const submitScanSchema = z.object({ hasApp: z.boolean(), buttons: z.array(buttonSchema).max(300) });
 
@@ -83,7 +84,10 @@ export function scanSubmitButtons(arg: { formSelector: string | null; tag: boole
   }
   const isForm = root?.tagName === "FORM";
 
-  const every = dom.all('button, input[type="submit"], input[type="button"], [role="button"]');
+  const every = dom.all('button, input[type="submit"], input[type="button"], [role="button"], a').filter(
+    // A link counts only where it goes nowhere: one with an address is a way elsewhere.
+    (el) => el.tagName !== "A" || attr(el, "role") === "button" || /^(#?$|javascript:)/i.test(attr(el, "href").trim()),
+  );
   const clickables = every.filter((el) => !every.some((o) => o !== el && dom.contains(el, o)));
   const srOnly = (e: Element): boolean => {
     const st = window.getComputedStyle(e);
@@ -146,6 +150,7 @@ export function scanSubmitButtons(arg: { formSelector: string | null; tag: boole
       scope,
       after: filled.length > 0 && !!(filled[0]!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING),
       form: form ? forms.indexOf(form) + 1 : 0,
+      ...(el.tagName === "A" && attr(el, "role") !== "button" ? { link: true } : {}),
       excluded: type === "reset" || type === "image" || leaves || cookie(el) || captcha(el) || aside || (chrome && scope !== "app"),
     };
   });

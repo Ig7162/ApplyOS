@@ -608,7 +608,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         }
         // What this form held when it was parked beats the rules; the rule answer is the fallback if it will not go in.
         const ruled = result;
-        const saved = found || result.kind === "FILE" || f.eeoSection ? null : replayed(child, f.required, prepared?.(f) ?? null);
+        const saved = found || result.kind === "FILE" || f.eeoSection ? null : replayed(child, f.required, prepared?.(f) ?? null, result.kind === "VALUE");
         if (saved && ruled.kind === "VALUE") replayFallback.set(f.selector, ruled);
         if (saved) {
           fromPast.set(f.selector, saved.id);

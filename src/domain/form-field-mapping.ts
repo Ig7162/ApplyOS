@@ -1343,7 +1343,7 @@ const RULES: Rule[] = [
       return { text: all[0], alt, match: "contains" };
     },
   },
-  { name: "postalCode", test: (n) => /\b(postal code|zip|zip ?code|postcode)\b/.test(n), answer: (_n, _f, a) => text(a.postalCode) },
+  { name: "postalCode", test: (n) => /\b(postal code|zip|zip ?code|postcode|postal zip)\b|^postal( optional)?$/.test(n), answer: (_n, _f, a) => text(a.postalCode) },
   { name: "addressLine1", test: (_n, f) => homeAddressPart(f.label) === "addressLine1", answer: (_n, f, a) => addressAnswer(a.addressLine1, f, a) },
   { name: "addressLine2", test: (_n, f) => homeAddressPart(f.label) === "addressLine2", answer: (_n, _f, a) => text(a.addressLine2) },
   {

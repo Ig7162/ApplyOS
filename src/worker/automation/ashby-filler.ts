@@ -449,7 +449,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
           return { field, plan: mine?.plan ?? ({ do: field.required ? "human" : "skip" } satisfies Plan), ruled: null };
         }
         // A parked form's own answer beats the rules.
-        const hit = plan.do === "resume" ? null : (prepared?.(field) ?? null);
+        const hit = plan.do === "resume" ? null : replayed(null, field.required, prepared?.(field) ?? null, plan.do !== "human" && plan.do !== "skip");
         if (hit) hits.set(field.id, hit);
         const saved = hit ? planFromHit(field, hit) : null;
         const past = saved ?? (plan.do === "human" || plan.do === "skip" ? planFromPast(field, learned?.answers ?? []) : null);
@@ -480,7 +480,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         const child = plan.do === "resume" ? null : await followUpState(page, fields, fields.indexOf(f));
         if (child) {
           children.set(f.id, child);
-          const own = fromPast.has(f.id) && (held.has(f.id) ? child.gate === "MET" : replayed(child, f.required, hits.get(f.id) ?? null) !== null);
+          const own = fromPast.has(f.id) && (held.has(f.id) ? child.gate === "MET" : replayed(child, f.required, hits.get(f.id) ?? null, true) !== null);
           if (!own) {
             plan = ruled ?? planned;
             fromPast.delete(f.id);
