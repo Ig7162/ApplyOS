@@ -27,7 +27,7 @@ const reportEntries = async (db: Db, userId: string, applicationId: string, keyr
 };
 
 /** Would a saved answer or a rule settle this report entry today? The fillers' own judgement (domain/xray.ts). */
-function readyNow(entry: FillReportEntry, context: AnswerContext): boolean {
+export function readyNow(entry: FillReportEntry, context: AnswerContext): boolean {
   const q = cleanQuestion({ label: entry.wording ?? entry.label, kind: entry.kind, required: true, options: entry.options, page: null, seen: "now" });
   if (!q || isCoverLetterField({ label: q.label, kind: q.kind })) return false;
   return questionStatus(q, context).status === "ready";

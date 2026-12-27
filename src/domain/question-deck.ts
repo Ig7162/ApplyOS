@@ -53,6 +53,8 @@ export interface DeckItem {
   /** The wording names the employer, so it is only shared within that employer. */
   ofCompany?: boolean | undefined;
   note?: string | undefined;
+  /** The site did not take the user's answer: asked again, on its own. */
+  again?: boolean | undefined;
   why?: string | undefined;
   link?: AskLink | undefined;
 }
@@ -197,6 +199,9 @@ const notAQuestion = (e: Pick<FillReportEntry, "label" | "kind" | "source">): bo
   );
 };
 
+/** Simply left open: nothing was tried or said about it, so a saved answer may settle it. */
+export const maySettle = (e: FillReportEntry): boolean => e.outcome === "NEEDS_YOU" && !e.note && !e.fix && e.kind !== "file";
+
 export function reportItems(
   entries: readonly FillReportEntry[],
   o: { prepared: boolean; refused?: readonly string[]; corrections?: readonly Correction[]; sources?: SaveSources | null },
@@ -219,7 +224,7 @@ export function reportItems(
     out.items.push({
       label: e.label, text: e.wording ?? e.label, kind: e.kind, type, fix, fact, entry: e,
       perJob: consent || refused || corrected || type === "form" || dependsOnForm(normalizeLabel(e.label), e.kind) || hasPersonalData(e.label),
-      ...(refused ? { note: REJECTED_NOTE } : corrected ? { note: ASK_NOTE } : e.note ? { note: e.note } : {}),
+      ...(refused ? { again: true, note: e.note ?? REJECTED_NOTE } : corrected ? { note: ASK_NOTE } : e.note ? { note: e.note } : {}),
       ...(blocked ? { why: blocked.why, ...(blocked.link ? { link: blocked.link } : {}) } : {}),
     });
   }
@@ -273,7 +278,7 @@ function keyOf(app: DeckApp, item: DeckItem): string {
   if (item.fact) return `fact|${item.fact.id}`;
   const family = `${normalizeLabel(item.label)}|${kindFamily(item.kind)}`;
   // A refused or corrected question is its own card, so it shows up as a new one.
-  if (item.perJob) return `job|${app.applicationId}|${family}|${item.note === REJECTED_NOTE ? "again" : ""}`;
+  if (item.perJob) return `job|${app.applicationId}|${family}|${item.again ? "again" : ""}`;
   return item.ofCompany ? `q|${family}|${companyKey(app.company)}` : `q|${family}`;
 }
 

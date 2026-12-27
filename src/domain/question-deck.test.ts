@@ -110,6 +110,12 @@ describe("what is in the deck", () => {
     expect(deck.cards.find((c) => c.note === REJECTED_NOTE)?.members.map((m) => m.applicationId)).toEqual(["a"]);
   });
 
+  it("shows the run's own note on a refused answer", () => {
+    const note = "Your profile says Bachelor's. Which one is it?";
+    const [item] = reportItems([{ ...open("Degree"), note }], { prepared: true, sources, refused: ["Degree"] }).items;
+    expect(item).toMatchObject({ again: true, note });
+  });
+
   it("takes a read-ahead form's open questions and nothing answered", () => {
     const q = (label: string, extra: Partial<XrayQuestion> = {}): XrayQuestion => ({ label, kind: "text", required: true, options: [], page: null, seen: "now", eeo: false, ...extra });
     const items = xrayItems(

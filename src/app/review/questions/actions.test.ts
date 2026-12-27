@@ -6,6 +6,7 @@ import { loadPrepared, savePrepared } from "@/db/prepared";
 import { cardId, loadDeck } from "@/db/question-deck";
 import { recordWaiting } from "@/db/returns";
 import { saveRunReport } from "@/db/run-reports";
+import { saveSetupAnswer } from "@/db/setup-answers";
 import { applications, candidateProfiles, formXrays, preparedApplications } from "@/db/schema";
 import { resumeDataSchema } from "@/db/types";
 import { reportEntry } from "@/domain/fill-report";
@@ -144,9 +145,51 @@ describe("answerDeckAction", () => {
       .update(preparedApplications)
       .set({ waiting: { v: 1, parkedAt: new Date().toISOString(), asked: [], returned: ["Preferred team"], refused: ["Preferred team"], wall: false } })
       .where(eq(preparedApplications.applicationId, s.ids[0]!));
+    // Listed as refused, but the user never answered it: still the one question.
+    expect((await s.cards()).cards).toMatchObject([{ jobs: 2, note: undefined }]);
+    const tried = { ...reportEntry({ label: TEAM.label, kind: "select", required: true, outcome: "NEEDS_YOU", source: "none", options: TEAM.options }), fix: { state: "FAILED" as const, at: new Date().toISOString() } };
+    await saveRunReport(t.db, { userId: s.userId, applicationId: s.ids[0]!, attempt: 0, entries: [tried] }, keyring);
     const deck = await s.cards();
     expect(deck.cards).toHaveLength(2);
     expect(deck.cards.find((c) => c.note === REJECTED_NOTE)?.members.map((m) => m.applicationId)).toEqual([s.ids[0]]);
+  });
+
+  const SMS: Ask = { label: "We may use SMS during the hiring process. Do you give us permission to text you? (required)", kind: "radio", options: ["Yes", "No"] };
+
+  it("asks the texting fact while unset, and nothing once /setup answers it", async () => {
+    const s = await seed(["prepared", SMS], ["prepared", TEAM]);
+    await t.db
+      .update(preparedApplications)
+      .set({ waiting: { v: 1, parkedAt: new Date().toISOString(), asked: [{ label: SMS.label, readyThen: false }], returned: [], refused: [SMS.label], wall: false } })
+      .where(eq(preparedApplications.applicationId, s.ids[0]!));
+    expect((await s.cards()).cards.find((c) => c.members[0]!.applicationId === s.ids[0])).toMatchObject({ type: "fact", note: undefined, finishes: 1 });
+    expect(await saveSetupAnswer(t.db, s.userId, "textsOk", ["no"], keyring)).toMatchObject({ ok: true });
+    expect((await s.cards()).cards).toMatchObject([{ members: [{ applicationId: s.ids[1] }] }]);
+  });
+
+  it("counts a job as one question from done once the rest is covered, but keeps an open form's", async () => {
+    const s = await seed(["prepared", SMS], ["waiting", SMS]);
+    const entries = [SMS, TEAM].map((a) => reportEntry({ label: a.label, kind: a.kind!, required: true, outcome: "NEEDS_YOU", source: "none", options: a.options }));
+    await saveRunReport(t.db, { userId: s.userId, applicationId: s.ids[0]!, attempt: 0, entries }, keyring);
+    await saveSetupAnswer(t.db, s.userId, "textsOk", ["no"], keyring);
+    const deck = await s.cards();
+    const byJob = deck.cards.map((c) => c.members.map((m) => [m.applicationId, m.item.label]));
+    expect(byJob).toContainEqual([[s.ids[0], TEAM.label]]);
+    expect(byJob).toContainEqual([[s.ids[1], SMS.label]]);
+    expect(deck.cards.find((c) => c.title === TEAM.label)).toMatchObject({ finishes: 1 });
+  });
+
+  it("shows what this attempt said instead of calling an unanswered question refused", async () => {
+    const note = "Your profile says Bachelor's. Which one is it?";
+    const degree = { label: "Degree", kind: "select", options: ["Bachelor of Arts", "Bachelor of Science"] };
+    const s = await seed(["waiting", degree]);
+    const entry = reportEntry({ ...degree, required: true, outcome: "NEEDS_YOU", source: "none", note });
+    await saveRunReport(t.db, { userId: s.userId, applicationId: s.ids[0]!, attempt: 0, entries: [entry] }, keyring);
+    await t.db.insert(preparedApplications).values({
+      applicationId: s.ids[0]!, userId: s.userId, attempt: 0, needs: ["Degree"], notes: [], humanTouched: false, autoEligible: false, reason: "UNKNOWN_FIELD",
+      waiting: { v: 1, parkedAt: new Date().toISOString(), asked: [], returned: ["Degree"], refused: [], wall: false },
+    });
+    expect((await s.cards()).cards).toMatchObject([{ note }]);
   });
 
   it("does nothing for another user, and nothing in demo mode", async () => {

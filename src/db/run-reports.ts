@@ -78,6 +78,23 @@ export async function getRunReport(db: Db, userId: string, applicationId: string
   return { readable: false, counts: reportCountsSchema.parse(row.counts), savedAt: row.savedAt };
 }
 
+/** Labels the user answered on any attempt of this application (their own fix, or typed on the page). */
+export async function listUserAnswered(db: Db, userId: string, applicationId: string, keyring: EeoKeyring | null): Promise<Set<string>> {
+  const rows = await db
+    .select({ attempt: runReports.attempt, entries: runReports.entries })
+    .from(runReports)
+    .where(and(eq(runReports.applicationId, applicationId), eq(runReports.userId, userId)));
+  return new Set(
+    rows.flatMap(({ attempt, entries: stored }) => {
+      const envelope = reportEnvelopeSchema.safeParse(stored);
+      const entries = envelope.success
+        ? decryptReport(envelope.data, { userId, applicationId, attempt }, keyring)
+        : fillReportEntriesSchema.safeParse(stored).data;
+      return (entries ?? []).filter((e) => e.fix || e.source === "you").map((e) => e.label);
+    }),
+  );
+}
+
 const PAST_REPORTS_MAX = 200;
 
 /**
