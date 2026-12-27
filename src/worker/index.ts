@@ -69,7 +69,7 @@ import { recordOpsEvent } from "@/db/ops-events";
 import { pausedForUpdateMessage } from "@/domain/push-messages";
 import { createSmtpMailer } from "./mail/mailer";
 import { runOvernight } from "./processors/overnight";
-import { runHandoffKillerPush } from "./processors/handoff-killer-push";
+import { runDeckSweep } from "./processors/deck-push";
 import { reportKeyring } from "@/lib/report-keyring";
 import { processOutreachSend } from "./processors/outreach-send";
 import { runOutreachReconcile } from "./processors/reconcile-outreach";
@@ -273,7 +273,7 @@ async function main() {
         })().catch((e: unknown) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "return sweep failed"));
       }
       await deleteOldXrays(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form read retention failed"));
-      await runHandoffKillerPush({ db, redis, push, keyring: reportKeyring() }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "handoff killer reminder failed"));
+      await runDeckSweep({ db, redis, push, keyring: reportKeyring() }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "question deck reminder failed"));
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));
       await deleteOldQuestions(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "question bank retention failed"));
       await deleteOldFormCopies(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form copy retention failed"));

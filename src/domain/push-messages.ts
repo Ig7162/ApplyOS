@@ -40,29 +40,18 @@ export function pausedForUpdateMessage(count: number): PushMessage {
   return { title: "ApplyOS", body: `${what} for an update — tap to finish`, url: "/review" };
 }
 
-/** The weekly "answer them once" reminder. Counts only; never urgent, so quiet hours hold it. */
-export function stoppedQuestionsMessage(questions: number, applications: number): PushMessage {
+/** The question deck (domain/question-deck.ts). Counts only; never urgent, so quiet hours hold it. */
+export function questionsMessage(questions: number, applications: number, finishable: number): PushMessage {
   const q = questions === 1 ? "1 question" : `${questions} questions`;
-  const a = applications === 1 ? "1 application" : `${applications} applications`;
-  return { title: "ApplyOS", body: `${q} stopped ${a} this week — answer them once`, url: "/review/questions" };
-}
-
-/** Forms read ahead asked things nothing saved answers. Counts only; never urgent. */
-export function xrayQuestionsMessage(questions: number, applications: number): PushMessage {
-  const q = questions === 1 ? "1 question" : `${questions} questions`;
-  const a = applications === 1 ? "1 job" : `${applications} jobs`;
-  return { title: "ApplyOS", body: `Answer ${q} to unblock ${a}`, url: "/review/xray" };
+  const jobs = (n: number) => (n === 1 ? "1 job" : `${n} jobs`);
+  const body = finishable > 0 ? `${q} would finish ${jobs(finishable)}` : `${q} waiting in ${jobs(applications)}`;
+  return { title: "ApplyOS", body, url: "/review/questions" };
 }
 
 /** The first of a group of similar applications went wrong, so the rest wait. A count only; never urgent. */
 export function groupHeldMessage(applications: number): PushMessage {
   const a = applications === 1 ? "1 application is" : `${applications} applications are`;
   return { title: "ApplyOS", body: `A test run didn't work, so ${a} on hold`, url: "/applications" };
-}
-
-/** A question several applications are stopped on. A count only; never urgent. */
-export function handoffGroupMessage(applications: number): PushMessage {
-  return { title: "ApplyOS", body: `One answer clears ${applications} applications`, url: "/review" };
 }
 
 /** Counts only, so neither company is named on the lock screen. Never urgent. */

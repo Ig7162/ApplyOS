@@ -16,8 +16,6 @@ import { xrayUnfinished, xrayUnread } from "@/db/xray-batch";
 import { accountSite } from "../automation/generic/urls";
 import { DUE_LOOK_RECHECK_MS, LOOK_DUE_AFTER_MS, type LookTurns } from "@/domain/look-turns";
 import { mergeRemembered, neverRead, XRAY_LOOK_TIMEOUT_MS, type XrayCode, type XrayQuestion } from "@/domain/xray";
-import { buildAskBoard } from "@/domain/xray-board";
-import { xrayQuestionsMessage } from "@/domain/push-messages";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { fetchGreenhouseQuestions, greenhouseRef } from "@/lib/greenhouse-questions";
 import type { SendPush } from "@/lib/push";
@@ -26,6 +24,7 @@ import type { DockerClient } from "../docker/client";
 import { runnerCdpUrl, runnerHealthUrl } from "../docker/spec";
 import type { WorkerEnv } from "../env";
 import { loadBoardHint } from "../processors/board-hint";
+import { pushDeck } from "../processors/deck-push";
 import type { BrowserHandle } from "../processors/application-run";
 import { claimIfFree, hasFreeSlot } from "../processors/run-capacity";
 import { buildLookContainerSpec, lookContainerName } from "./container";
@@ -35,12 +34,11 @@ import { lookAtForm, type LookResult } from "./look";
 
 const RECHECK_MS = 15_000;
 const WATCH_MS = 2000;
-const PUSH_EVERY_S = 60 * 60;
 const WAIT_LOG_EVERY_S = 60;
 
 export interface XrayDeps {
   db: Db;
-  redis: Pick<Redis, "set" | "incr" | "decr" | "expire">;
+  redis: Pick<Redis, "set" | "get" | "del" | "incr" | "decr" | "expire">;
   docker: DockerClient;
   env: Pick<WorkerEnv, "MAX_ACTIVE_RUNS" | "MAX_RUNNERS" | "WORKER_HOST_ID" | "RUNNER_IMAGE" | "RUNNER_NETWORK" | "RUNNER_SECRET_KEY" | "RUNNER_CHROMIUM_NO_SANDBOX" | "RUNNER_EGRESS_PROXY" | "RUNNER_PROXY_BYPASS">;
   seccompProfileJson: string;
@@ -101,19 +99,11 @@ async function conclude(d: XrayDeps, app: App, read: Read): Promise<void> {
   await askPush(d, app.userId);
 }
 
-/** At most one an hour per user, counts only. */
+/** The deck's own message: counts only, at most one an hour. */
 async function askPush(d: XrayDeps, userId: string): Promise<void> {
   if (!d.push) return;
   try {
-    const board = buildAskBoard(
-      (await loadXrayViews(d.db, userId, d.keyring, { queuedWaiting: true })).map((v) => ({
-        applicationId: v.applicationId, company: v.company, role: v.role, requestedAt: v.row.requestedAt, questions: v.questions,
-      })),
-    );
-    if (board.ask.length === 0) return;
-    const fresh = await d.redis.set(`applyos:xray:push:${userId}`, "1", "EX", PUSH_EVERY_S, "NX");
-    if (fresh !== "OK") return;
-    await d.push(userId, xrayQuestionsMessage(board.ask.length, new Set(board.ask.flatMap((q) => q.members.map((m) => m.applicationId))).size));
+    await pushDeck({ db: d.db, redis: d.redis, push: d.push, keyring: d.keyring, userId });
   } catch (e) {
     d.log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "xray.push_failed");
   }

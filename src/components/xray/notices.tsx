@@ -1,29 +1,16 @@
-/** Server components: the banner, the held groups and each application's "Form read" line. */
+/** Server components: the held groups and each application's "Form read" line. */
 import Link from "next/link";
 import { liftHoldAction, runAnywayAction } from "@/app/review/xray/actions";
 import { buttonClass } from "@/components/ui/button";
 import { db } from "@/db";
 import { loadDemo } from "@/db/demo-mode";
 import { loadXrayViews, type XrayView } from "@/db/xray";
-import { loadAskBoard } from "@/db/xray-ask";
 import { heldGroups } from "@/db/xray-batch";
 import { listApplications } from "@/db/applications";
 import { formLine, type FormLine } from "@/domain/xray-line";
 import { reportKeyring } from "@/lib/report-keyring";
 
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
-
-/** "Answer 6 questions for 9 jobs". `userId` must come from verifySession(). */
-export async function XrayBanner({ userId }: { userId: string }) {
-  const board = await loadAskBoard(db, userId, reportKeyring());
-  if (board.ask.length === 0) return null;
-  return (
-    <Link href="/review/xray" className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-line-strong bg-card px-4 py-3 text-sm font-medium">
-      <span>Answer {plural(board.ask.length, "question")} for {plural(board.applications, "job")}</span>
-      <span aria-hidden>→</span>
-    </Link>
-  );
-}
 
 /** Groups held after a test run went wrong, with the two ways on. */
 export async function HeldGroups({ userId }: { userId: string }) {
@@ -59,7 +46,7 @@ export function XrayLineView({ applicationId, line }: { applicationId: string; l
       <span>{line.text}</span>
       {line.waiting ? (
         <>
-          <Link href="/review/xray" className="tap text-link underline">Answer</Link>
+          <Link href="/review/questions" className="tap text-link underline">Answer</Link>
           <form action={runAnywayAction}>
             <input type="hidden" name="id" value={applicationId} />
             <button type="submit" className="tap min-h-11 text-link underline">Run anyway</button>

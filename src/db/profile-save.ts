@@ -17,7 +17,7 @@ import type { EeoKeyring } from "@/lib/eeo-crypto";
 /** Present = it can be saved. `gap` = the profile holds nothing there yet. */
 export type SaveOffers = Record<string, { gap: boolean }>;
 
-async function loadSources(db: Db, userId: string, keyring: EeoKeyring | null): Promise<SaveSources | null> {
+export async function loadSaveSources(db: Db, userId: string, keyring: EeoKeyring | null): Promise<SaveSources | null> {
   const view = await loadSetupView(db, userId, keyring);
   const { resume } = view.sources;
   if (!resume) return null;
@@ -27,7 +27,7 @@ async function loadSources(db: Db, userId: string, keyring: EeoKeyring | null): 
 export async function loadSaveOffers(db: Db, userId: string, entries: readonly FillReportEntry[], keyring: EeoKeyring | null): Promise<SaveOffers> {
   const open = entries.filter((e) => e.outcome === "NEEDS_YOU" || e.outcome === "FAILED");
   if (open.length === 0) return {};
-  const sources = await loadSources(db, userId, keyring);
+  const sources = await loadSaveSources(db, userId, keyring);
   if (!sources) return {};
   return Object.fromEntries(
     open.flatMap((e) => {
@@ -69,7 +69,7 @@ export async function peekSaved(
     return saved ? { store: "learned", name: "answer", current: saved.values.join(", ") } : null;
   }
   if (entry.source !== "profile" && entry.source !== "saved_answer") return null;
-  const sources = await loadSources(db, userId, keyring);
+  const sources = await loadSaveSources(db, userId, keyring);
   if (!sources) return null;
   const target = saveTargetFor(entry, entries, sources);
   if (!target || !planSave(entry, target, input.values, sources)) return null;
@@ -87,7 +87,7 @@ export async function saveForNextTime(
   const { needsYou, ai, filled, autoAck, skipped } = report.view;
   const entries = [...needsYou, ...ai, ...filled, ...autoAck, ...skipped];
   const entry = entries.find((e) => e.label === input.label) ?? entries.find((e) => normalizeLabel(e.label) === normalizeLabel(input.label));
-  const sources = await loadSources(db, userId, keyring);
+  const sources = await loadSaveSources(db, userId, keyring);
   if (!entry || !sources) return NOT_HERE;
   const target = saveTargetFor(entry, entries, sources);
   const write = target ? planSave(entry, target, input.values, sources) : null;

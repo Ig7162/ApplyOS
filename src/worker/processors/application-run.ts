@@ -59,7 +59,7 @@ import type { SendPush } from "@/lib/push";
 import type { AiRuntime } from "../ai/session";
 import type { RunTailoring } from "./resume-tailor";
 import { eeoForFill } from "./eeo-for-fill";
-import { pushHandoffGroup } from "./handoff-group-push";
+import { pushDeck } from "./deck-push";
 import { createReportBuffer } from "./report-buffer";
 import { createRunRecorder } from "./run-recorder";
 import { createQuestionRecorder } from "./question-recorder";
@@ -85,6 +85,7 @@ import { isWorkdayFinishDetail } from "@/domain/workday-account";
 import { takePendingChoice } from "@/lib/workday-pending-choice";
 import { capacityRecheckMs, claimIfFree, hasFreeSlot } from "./run-capacity";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
+import { sendRunSignal } from "@/queue/enqueue";
 import { applicationRunPayload } from "@/queue/payloads";
 import { classifyRunFailure, networkFailureMessage } from "@/domain/run-failure";
 import { APP_STATUS_CHANNEL, cancelRequestKey, controlInputKey, controlInputRecent, heartbeatKey, signalsStreamKey, viewerKey } from "@/lib/redis";
@@ -314,6 +315,17 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
   const notify = (message: PushMessage) => void d.push?.(app.userId, message).catch(() => log.warn("push notification failed"));
   const pushRef = { applicationId: id, company: app.company, role: app.role };
+  /** The question deck speaks for this application's questions, unless the user is looking at it right now. */
+  const deckTells = async (): Promise<boolean> => {
+    if (!d.push) return false;
+    try {
+      if ((await d.redis.get(viewerKey(id))) !== null) return false;
+      return await pushDeck({ db: d.db, redis: d.redis, push: d.push, keyring: readKeyring(), userId: app.userId, applicationId: id });
+    } catch {
+      log.warn("question deck push failed");
+      return false;
+    }
+  };
 
   const publish = (a: { id: string; status: string; attemptCount: number }) =>
     void d.redis.publish(APP_STATUS_CHANNEL, JSON.stringify({ id: a.id, status: a.status, attempt: a.attemptCount }));
@@ -1307,6 +1319,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       everAwaited = true;
       const tellUser = async () => {
         told = true;
+        if (step.reason === "UNKNOWN_FIELD" && (await deckTells())) return;
         if (step.reason === "FINAL_REVIEW" && app.autoReturn && isProven(proofNow)) {
           // One "Ready to submit" per application, however often it comes back.
           const first = await d.db
@@ -1325,10 +1338,6 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       };
       // With the inbox looking, the phone is only told if it finds nothing; with a box agreed to, only if it stays.
       if (!mailAsk && !grant) await tellUser();
-      if (d.push) {
-        void pushHandoffGroup({ db: d.db, redis: d.redis, push: d.push, keyring: readKeyring(), userId: app.userId, applicationId: id })
-          .catch(() => log.warn("handoff group push failed"));
-      }
 
       // "I'm done" on the page to review with no confirmation there: nothing is handed back. The same wait goes on,
       // with one note of what is missing (written again only when that changes).
@@ -1418,6 +1427,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         }
         if (result === "FILLED" || result === "FAILED") {
           timeline.step(result === "FILLED" ? "FIELD_FILLED" : "WAITING_FOR_YOU", { label: request.label, counts: tallyEntries(report.entries()), acted: true });
+        }
+        // Answered from the deck, and that was the last one: the run goes on without another tap.
+        if (result === "FILLED" && request.resume && step.reason === "UNKNOWN_FIELD" && neededLabels(report.entries()).length === 0) {
+          await sendRunSignal(d.redis, id, { kind: "RESUME", attempt, actor: "USER", userId: app.userId, at: new Date().toISOString() })
+            .catch(() => log.warn("could not resume after the last answer"));
         }
       };
 
@@ -1772,7 +1786,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       // Waited on: say this one is ready, and open it. Others get the count. A restart sends one push per user instead.
       // Told at the handoff already: parking it is not news.
       if (!drainParked && !told && app.fastLane && parkedForReview) notify(isProven(proofNow) ? readyMessage(pushRef, true) : uncheckedMessage(pushRef));
-      else if (!drainParked && !told && ready > 0) notify(preparedMessage(ready));
+      else if (!drainParked && !told && ready > 0 && !(waitingFor === "UNKNOWN_FIELD" && (await deckTells()))) notify(preparedMessage(ready));
       if (recorded) await absorbAnswers();
     }
     clearInterval(heartbeat);

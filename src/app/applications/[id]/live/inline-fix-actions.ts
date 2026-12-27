@@ -36,7 +36,7 @@ const INVALID = "Check the answer and try again.";
  * One answer for one "Needs you" field, or a change to one already answered. The field's kind and options come from the saved report, never the browser.
  * Waiting run: the worker is asked to fill it (FILL_FIELD). Prepared application: saved for "Open & finish".
  */
-export async function submitInlineFixAction(applicationId: string, label: string, values: string[]): Promise<InlineFixResult> {
+export async function submitInlineFixAction(applicationId: string, label: string, values: string[], resume?: boolean): Promise<InlineFixResult> {
   const { userId } = await verifySession();
   const input = inputSchema.safeParse({ applicationId, label, values });
   if (!input.success) return { ok: false, error: INVALID };
@@ -76,7 +76,7 @@ export async function submitInlineFixAction(applicationId: string, label: string
   if (!checked) return { ok: false, error: INVALID };
   const redis = getRedis();
   if (await controlInputRecent(redis, id)) return { ok: false, error: BUSY };
-  await sendRunSignal(redis, id, { kind: "FILL_FIELD", label: entry.label, fieldKind: entry.kind, values: checked, attempt: app.attemptCount, actor: "USER", userId, at });
+  await sendRunSignal(redis, id, { kind: "FILL_FIELD", label: entry.label, fieldKind: entry.kind, values: checked, attempt: app.attemptCount, actor: "USER", userId, at, ...(resume === true ? { resume: true } : {}) });
   return { ok: true, saved: false, at };
 }
 
@@ -85,7 +85,7 @@ export async function submitInlineFixAction(applicationId: string, label: string
  * must be exactly the report's. A waiting run ticks it now; a prepared application keeps it for its very next run only
  * (db/consent-grants.ts). Never learned or reused.
  */
-export async function tickConsentAction(applicationId: string, label: string, wording: string): Promise<InlineFixResult> {
+export async function tickConsentAction(applicationId: string, label: string, wording: string, resume?: boolean): Promise<InlineFixResult> {
   const { userId } = await verifySession();
   const input = z.object({ applicationId: z.string().uuid(), label: z.string().min(1).max(200), wording: z.string().min(1).max(MAPPING_LABEL_MAX) })
     .safeParse({ applicationId, label, wording });
@@ -113,7 +113,7 @@ export async function tickConsentAction(applicationId: string, label: string, wo
   const redis = getRedis();
   if (await controlInputRecent(redis, id)) return { ok: false, error: BUSY };
   const at = new Date().toISOString();
-  await sendRunSignal(redis, id, { kind: "FILL_FIELD", label: entry.label, fieldKind: "checkbox", values: [CONSENT_VALUE], attempt: app.attemptCount, actor: "USER", userId, at });
+  await sendRunSignal(redis, id, { kind: "FILL_FIELD", label: entry.label, fieldKind: "checkbox", values: [CONSENT_VALUE], attempt: app.attemptCount, actor: "USER", userId, at, ...(resume === true ? { resume: true } : {}) });
   return { ok: true, saved: false, at };
 }
 

@@ -3,7 +3,7 @@ import type { ResumeData } from "@/db/types";
 import { aiBlockReason } from "./ai-answer";
 import { buildCandidateAnswers } from "./candidate-answers";
 import { mapField } from "./form-field-mapping";
-import { groupHandoffs } from "./handoff-groups";
+import { reportItems } from "./question-deck";
 import { topQuestions } from "./handoff-killer";
 import { inlineFix } from "./inline-fix";
 import { isOneTimeCodeLabel, scrubLabel } from "./label-safety";
@@ -61,8 +61,7 @@ describe("personal data and one-time codes in labels", () => {
     const history = [report("1", "https://jobs.lever.co/a/1", "A", CODE), report("2", "https://jobs.lever.co/a/2", "A", CODE)];
     expect(forecastQuestions({ target: { jobUrl: "https://jobs.lever.co/a/3", company: "A" }, history, learned: [], answers })).toEqual([]);
     expect(topQuestions({ history, learned: [], answers })).toEqual([]);
-    const candidate = (id: string) => ({ applicationId: id, company: "A", role: "R", mode: "waiting" as const, since: new Date(0), entries: [left(CODE)] });
-    expect(groupHandoffs([candidate("1"), candidate("2")])).toEqual([]);
+    expect(reportItems([left(CODE)], { prepared: false }).items).toEqual([]);
     expect(isLearnableQuestion({ label: CODE, kind: "text" })).toBe(false);
     expect(mapField({ key: "k", label: CODE, kind: "text", required: true }, answers).kind).toBe("NEEDS_HUMAN");
   });
@@ -135,8 +134,8 @@ describe("signature block under a self-identification form", () => {
     const history = [report("1", "https://jobs.lever.co/a/1", "A", label), report("2", "https://jobs.lever.co/a/2", "A", label)];
     expect(forecastQuestions({ target: { jobUrl: "https://jobs.lever.co/a/3", company: "A" }, history, learned: [], answers: null })).toEqual([]);
     expect(topQuestions({ history, learned: [], answers: null })).toEqual([]);
-    const candidate = (id: string) => ({ applicationId: id, company: "A", role: "R", mode: "waiting" as const, since: new Date(0), entries: [left(label)] });
-    expect(groupHandoffs([candidate("1"), candidate("2")])).toEqual([]);
+    // Never answerable from the deck: at most "do this one on the form".
+    expect(reportItems([left(label)], { prepared: false }).items.filter((i) => i.type !== "form")).toEqual([]);
   });
 
   it("leaves an earliest start date alone", () => {

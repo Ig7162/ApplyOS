@@ -167,13 +167,13 @@ export async function answerContexts(db: Db, userId: string, keyring: EeoKeyring
 
 /**
  * The user's read forms, each question judged against what is saved NOW. Applications without a row are left out.
- * `queuedWaiting` keeps only queued ones still being held or able to be answered ahead.
+ * `queuedWaiting` keeps only queued ones still being held; `queuedNew` every queued one that has not run yet.
  */
 export async function loadXrayViews(
   db: Db,
   userId: string,
   keyring: EeoKeyring | null,
-  filter: { applicationIds?: readonly string[]; queuedWaiting?: boolean } = {},
+  filter: { applicationIds?: readonly string[]; queuedWaiting?: boolean; queuedNew?: boolean } = {},
 ): Promise<XrayView[]> {
   if (filter.applicationIds && filter.applicationIds.length === 0) return [];
   const rows = await db
@@ -188,6 +188,8 @@ export async function loadXrayViews(
         eq(formXrays.userId, userId),
         filter.applicationIds ? inArray(formXrays.applicationId, [...filter.applicationIds]) : undefined,
         filter.queuedWaiting ? and(eq(applications.status, "QUEUED"), isNull(formXrays.releasedAt), eq(formXrays.state, "DONE")) : undefined,
+        // Read ahead and never run: its questions are still to be answered, held or not.
+        filter.queuedNew ? and(eq(applications.status, "QUEUED"), eq(applications.attemptCount, 0), eq(formXrays.state, "DONE")) : undefined,
       ),
     )
     .orderBy(asc(formXrays.requestedAt))

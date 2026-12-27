@@ -3,8 +3,8 @@ import { Suspense } from "react";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { FreshMatches } from "@/components/review/fresh-matches";
-import { AnswerOnce } from "@/components/review/answer-once";
-import { HeldGroups, XrayBanner, XrayLineView, xrayLines } from "@/components/xray/notices";
+import { DeckBanner } from "@/components/review/deck-banner";
+import { HeldGroups, XrayLineView, xrayLines } from "@/components/xray/notices";
 import { PreparedList } from "@/components/review/prepared-list";
 import { ReviewLists } from "@/components/review/review-lists";
 import { ReviewNotifier } from "@/components/review/review-notifier";
@@ -114,8 +114,7 @@ async function ReviewContent() {
       />
 
       <HeldGroups userId={userId} />
-      <XrayBanner userId={userId} />
-      <AnswerOnce userId={userId} />
+      <DeckBanner userId={userId} />
 
       <ReviewLists queue={queue} details={details} now={now} prompts={prompts} formLines={formLines}>
         <PreparedList items={prepared} now={now} prompts={preparedPrompts} defaultOpen={needYou === 0 || preparedPrompts.size > 0} />

@@ -4,10 +4,8 @@ import { eq, inArray } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { listLearnedAnswers } from "@/db/learned-answers";
-import { applications, batchCanaries, formXrays, learnedAnswers } from "@/db/schema";
+import { applications, batchCanaries, formXrays } from "@/db/schema";
 import { getXray, loadXrayViews, releaseXray, saveXraySettings } from "@/db/xray";
-import { loadAskBoard, saveAskAnswer } from "@/db/xray-ask";
 import { heldGroups, liftHold, recordCanaryResult, takeCanaryTurn, xrayWaitingIds } from "@/db/xray-batch";
 import type { XrayQuestion } from "@/domain/xray";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
@@ -98,7 +96,7 @@ describe("look-only job", () => {
     expect(d.docker.stopAndRemove).toHaveBeenCalledWith("look-cid");
     expect(wakeRun).not.toHaveBeenCalled();
     expect(push).toHaveBeenCalledTimes(1);
-    expect(push).toHaveBeenCalledWith(user.id, { title: "ApplyOS", body: "Answer 1 question to unblock 1 job", url: "/review/xray" });
+    expect(push).toHaveBeenCalledWith(user.id, { title: "ApplyOS", body: "1 question would finish 1 job", url: "/review/questions" });
     const spec = vi.mocked(d.docker.createAndStart).mock.calls[0] as unknown as [{ name: string; Labels: Record<string, string> }];
     expect(spec[0].name).toBe(`applyos-look-${app.id}`);
     expect(spec[0].Labels["applyos.app_id"]).toBeUndefined();
@@ -301,27 +299,12 @@ describe("waiting, release and ownership", () => {
     expect(await xrayHold({ db, enqueueLook: async () => { throw new Error("redis down"); }, ...gate }, gated(s))).toBeNull();
   });
 
-  it("saves one answer for every application and releases them; another user can do nothing", async () => {
+  it("lets only the owner read or release a read form", async () => {
     const a = await queued(1);
-    const b = await seedApplication(db, { ...lever(2), userId: a.user.id, candidateProfileId: a.profile.id });
-    await db.insert(formXrays).values({ applicationId: b.app.id, userId: a.user.id });
-    for (const id of [a.app.id, b.app.id]) {
-      await db.update(formXrays).set({ state: "DONE", coverage: "complete", questions: [question(SHIFT)], waitUntil: new Date(Date.now() + 60_000) }).where(eq(formXrays.applicationId, id));
-    }
+    await db.update(formXrays).set({ state: "DONE", coverage: "complete", questions: [question(SHIFT)], waitUntil: new Date(Date.now() + 60_000) }).where(eq(formXrays.applicationId, a.app.id));
     const stranger = await seedApplication(db, { ...lever(3), status: "FAILED", failureCode: "CANCELLED", failureReason: "test" });
-    const [ask] = (await loadAskBoard(db, a.user.id, null)).ask;
-    expect(ask!.members).toHaveLength(2);
-
-    expect(await saveAskAnswer(db, stranger.user.id, null, ask!.key, ["Nights"])).toEqual({ ok: false, error: "gone" });
     expect(await releaseXray(db, stranger.user.id, a.app.id)).toBe(false);
     expect(await loadXrayViews(db, stranger.user.id, null, { applicationIds: [a.app.id] })).toEqual([]);
-
-    const saved = await saveAskAnswer(db, a.user.id, null, ask!.key, ["Nights"]);
-    expect(saved.ok && saved.woken.map((w) => w.applicationId).sort()).toEqual([a.app.id, b.app.id].sort());
-    expect(await listLearnedAnswers(db, a.user.id)).toHaveLength(1);
-    // The answer lives with the saved answers only, never in the form read.
-    expect(JSON.stringify(await db.select().from(formXrays))).not.toContain("Nights");
-    await db.delete(learnedAnswers);
   });
 });
 

@@ -9,9 +9,10 @@ import { ackCategories, isSignatureDateLabel, isSignatureLabel } from "./acknowl
 import { buildCandidateAnswers, type SetupInput } from "./candidate-answers";
 import { companyKey } from "./company-match";
 import { employerDetailField, employerKey, type EmployerField } from "./employer-details";
+import { chooseSelectOption } from "./select-choice";
 import { DEMOGRAPHIC_RE, SECRET_RE, type FillReportEntry } from "./fill-report";
 import { isFollowUpLabel } from "./follow-up";
-import { degreeHints, degreeName, isCodingLanguagePreference, isEeoLabel, mapField, normalizeLabel, ruleNameFor, type FieldKind } from "./form-field-mapping";
+import { degreeHints, degreeName, isCodingLanguagePreference, isEeoLabel, mapField, matchYesNoOption, normalizeLabel, ruleNameFor, type FieldKind } from "./form-field-mapping";
 import { homeAddressPart, isPostalCodeLabel } from "./home-address";
 import { isOneTimeCodeLabel, isSignatureBlockLabel } from "./label-safety";
 import { isAboutAnotherParty } from "./other-party";
@@ -171,7 +172,25 @@ function readsBack(e: FillReportEntry, s: SaveSources, typed: string): boolean {
   return got.some((g) => fold(g) === fold(typed) || (date !== undefined && date !== null && isoDate(g)?.day === date));
 }
 
-const COMBINED_RE = /\bat any point\b|\bmaintain\b|\b(now|current\w*)\b.*\bfuture\b|\bfuture\b.*\b(now|current\w*)\b/;
+/** "Sponsorship now or in the future": one wording about two saved facts. */
+export const COMBINED_RE = /\bat any point\b|\bmaintain\b|\b(now|current\w*)\b.*\bfuture\b|\bfuture\b.*\b(now|current\w*)\b/;
+
+/** What the fillers' mapper would put in this field from these sources, as one of its options where it has them. */
+export function formAnswer(e: FillReportEntry, s: SaveSources): string[] | null {
+  const answers = buildCandidateAnswers(s.resume, s.preferences, s.common, { facts: s.facts, private: s.private, grants: s.grants ?? {} });
+  const kind = (e.kind === "date" ? "text" : e.kind === "yesno" ? "radio" : e.kind) as FieldKind;
+  const options = e.options ?? (e.kind === "yesno" ? ["Yes", "No"] : undefined);
+  const result = mapField({ key: "deck", label: e.label, kind, required: e.required, ...(options ? { options } : {}) }, answers);
+  if (result.kind !== "VALUE") return null;
+  if (Array.isArray(result.value)) return result.value.length > 0 ? [...result.value] : null;
+  if (typeof result.value === "boolean") {
+    const at = options ? matchYesNoOption(options, result.value) : null;
+    return options ? (at === null ? null : [at]) : [result.value ? "Yes" : "No"];
+  }
+  if (!options || options.length === 0) return [result.value];
+  const at = chooseSelectOption(e.label, options, result.value, result);
+  return at === null ? null : [options[at]!];
+}
 
 export function planSave(e: FillReportEntry, target: SaveTarget, values: readonly string[], s: SaveSources): SaveWrite | null {
   if (values.length !== 1) return null;

@@ -4,7 +4,6 @@ import {
   cleanQuestion, coverageWords, mergeRemembered, namesCompany, neverRead, questionStatus, summarize, xrayEligible, xrayGate,
   type AnswerContext, type XrayGateRow, type XrayQuestion,
 } from "./xray";
-import { buildAskBoard, type BoardApp } from "./xray-board";
 import { formLine } from "./xray-line";
 
 const answers = buildCandidateAnswers(
@@ -101,32 +100,6 @@ describe("xrayGate", () => {
     expect(xrayGate(row({ state: "LOOKING" }), 0, 30, now).action).toBe("wait");
     expect(xrayGate(row({ state: "QUEUED" }), 0, 30, later(31)).action).toBe("go");
     expect(xrayGate(row({ releasedAt: now }), 2, 30, now)).toEqual({ action: "go", release: false });
-  });
-});
-
-describe("buildAskBoard", () => {
-  const app = (id: string, company: string, questions: XrayQuestion[], at = 0): BoardApp => ({
-    applicationId: id, company, role: "Engineer", requestedAt: new Date(at),
-    questions: questions.map((question) => ({ question, status: questionStatus(question, context({ company })) })),
-  });
-
-  it("asks a shared question once, most blocking first, and keeps employer ones apart", () => {
-    const board = buildAskBoard([
-      app("1", "Acme", [q("Which shift can you cover?"), q("How did you learn about Acme?")]),
-      app("2", "Globex", [q("Which shift can you cover"), q("How did you learn about Globex?"), q("Signature")], 1),
-    ]);
-    expect(board.ask[0]!.members.map((m) => m.applicationId)).toEqual(["1", "2"]);
-    expect(board.ask.filter((a) => a.company).map((a) => a.company).sort()).toEqual(["Acme", "Globex"]);
-    expect(board.applications).toBe(2);
-    expect(board.yours.map((y) => y.label)).toEqual(["Signature"]);
-  });
-
-  it("keeps only options every form offers, and splits forms that share none", () => {
-    const pick = (options: string[]) => q("Which office suits you best?", { kind: "select", options });
-    const shared = buildAskBoard([app("1", "Acme", [pick(["Austin", "Boston"])]), app("2", "Globex", [pick(["Boston", "Denver"])])]);
-    for (const a of shared.ask) expect(a.options).toEqual(["Boston"]);
-    const apart = buildAskBoard([app("1", "Acme", [pick(["Austin"])]), app("2", "Globex", [pick(["Denver"])])]);
-    expect(apart.ask.length === 2 || apart.ask.length === 0).toBe(true);
   });
 });
 

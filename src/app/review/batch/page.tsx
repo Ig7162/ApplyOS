@@ -8,7 +8,7 @@ import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { BatchCardBody } from "@/components/review/batch-card";
 import { BatchDeck } from "@/components/review/batch-deck";
-import { HandoffGroupsSection } from "@/components/review/handoff-groups-section";
+import { DeckBanner } from "@/components/review/deck-banner";
 import { db } from "@/db";
 import { getBatch } from "@/db/batch-review";
 import { loadDemo } from "@/db/demo-mode";
@@ -39,7 +39,7 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
           cards={cards.map((c) => ({ id: c.id, kind: c.kind, name: `${c.role} at ${c.company}`, body: <BatchCardBody card={c} now={now} proof={proofs.get(c.id)} demo={demo.on} /> }))}
         />
       </LinkTabs>
-      <HandoffGroupsSection userId={userId} />
+      <DeckBanner userId={userId} />
     </main>
   );
 }
