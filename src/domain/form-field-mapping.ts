@@ -32,7 +32,7 @@ import {
   rankLocationOptions,
   type PickSpec,
 } from "./saved-answers";
-import { chooseSavedOption, coversAbroad, type SavedChoiceKind, searchTextFor } from "./saved-choice";
+import { chooseSavedOption, coversAbroad, type SavedChoiceKind, searchTextFor, normalizeGpa } from "./saved-choice";
 import { isTextingQuestion, textingAnswer } from "./texting";
 import { classifySetupQuestion, CLEARANCE_TEXT, isSetupFactQuestion, setupAnswer, type SetupAnswer } from "./setup-questions";
 import { mapEeoOptions, planEeo, type EeoAnswers, type EeoPick } from "./eeo-mapping";
@@ -670,7 +670,7 @@ const GPA_LABEL_RE = /\bgpa\b|grade point average|\boverall average grade\b/;
 /** Still another GPA even when the latest education is named. */
 const NOT_LATEST_GPA_RE = /\b(high school|major|at least|minimum|above|below)\b/;
 /** A different GPA than the cumulative college one, or a threshold to judge. */
-const NOT_GPA_RE = /\b(high school|major|graduate|masters?|at least|minimum|above|below|higher|scale of your)\b/;
+const NOT_GPA_RE = /\b(high school|major|graduate|masters?|doctora\w*|ph ?d|at least|minimum|above|below|higher|scale of your)\b/;
 const CODING_LANGUAGE_RE = /preferred (coding|programming) language|language (do|would) you (prefer|like) to (code|use)|coding language/;
 const NOT_CODING_CHOICE_RE = /\b(speak|spoken|communicat\w*|sign|years?|how many|why|describe|explain)\b/;
 /** A choice field is judged by its first question: instructions after it do not change what is being picked. */
@@ -878,6 +878,38 @@ const isGpaQuestion = (n: string): boolean => {
   const rest = n.replace(/\bhigher education\b/g, "");
   return !(latest ? NOT_LATEST_GPA_RE : NOT_GPA_RE).test(rest);
 };
+
+/** The degree level a school entry is, for GPA questions that name one; undefined = can't tell. */
+function schoolLevel(degree: string): "school" | "associate" | "bachelor" | "master" | "doctorate" | undefined {
+  if (/\b(high school|secondary|ged)\b/i.test(degree)) return "school";
+  const first = degreeHints(degree)?.[0];
+  if (!first) return undefined;
+  return first.startsWith("Doctor") ? "doctorate" : first.startsWith("Master") ? "master" : first.startsWith("Bachelor") ? "bachelor" : "associate";
+}
+
+/** "GPA (Graduate)", "Doctorate GPA": the higher levels the question is about, else undefined. */
+function higherGpaLevels(n: string): ReadonlyArray<"master" | "doctorate"> | undefined {
+  if (!GPA_LABEL_RE.test(n) || /\b(undergraduate|bachelor\w*|college|high school|major|at least|minimum|above|below|higher|latest|last|recent|highest)\b/.test(n)) return undefined;
+  const doctorate = /\b(doctora\w*|ph ?d)\b/.test(n);
+  const master = /\bmaster(s| s)?\b/.test(n);
+  if (/\bgraduate\b/.test(n) || (doctorate && master)) return ["master", "doctorate"];
+  return doctorate ? ["doctorate"] : master ? ["master"] : undefined;
+}
+
+/** No school of that level on the profile: the list's "Not applicable" is the answer. Every entry must be readable. */
+function noHigherGpa(n: string, a: CandidateAnswers): RuleAnswer {
+  const levels = higherGpaLevels(n);
+  const mine = (a.history?.education ?? []).map((e) => schoolLevel(e.degree ?? ""));
+  if (!levels || mine.length === 0 || mine.some((l) => l === undefined || (levels as readonly string[]).includes(l))) return undefined;
+  return { text: "Not applicable", choose: "gpaNone" };
+}
+
+/** "Undergraduate GPA" is the bachelor's entry's, whatever came after it. */
+function gpaFor(n: string, a: CandidateAnswers): string | undefined {
+  if (!/\bundergraduate\b/.test(n) || !a.history) return a.gpa;
+  const gpa = a.history.education.find((e) => schoolLevel(e.degree ?? "") === "bachelor")?.gpa;
+  return gpa ? (normalizeGpa(gpa) ?? undefined) : undefined;
+}
 
 /** A link or a GPA asked for in a big box is still one short fact, not an essay. */
 export function isShortFactLabel(label: string): boolean {
@@ -1198,7 +1230,15 @@ const RULES: Rule[] = [
   {
     name: "gpa",
     test: (n, f) => isGpaQuestion(n) && (f.kind !== "textarea" || isShortFactLabel(f.label)),
-    answer: (_n, _f, a) => (a.gpa ? { text: a.gpa, choose: "gpa" } : undefined),
+    answer: (n, _f, a) => {
+      const gpa = gpaFor(n, a);
+      return gpa ? { text: gpa, choose: "gpa" } : undefined;
+    },
+  },
+  {
+    name: "gpaOtherLevel",
+    test: (n, f) => (f.kind === "select" || f.kind === "radio" || f.kind === "combobox") && higherGpaLevels(n) !== undefined,
+    answer: (n, _f, a) => noHigherGpa(n, a),
   },
   {
     name: "codingLanguage",
@@ -1879,7 +1919,7 @@ export function ruleChoice(field: FieldDescriptor, answers: CandidateAnswers, no
   if (field.kind !== "combobox" && resolveAnswer(field, ans).kind === "VALUE") return null;
   if ("none" in ans) return null;
   if ("yesNo" in ans) return { rule: rule.name, values: [ans.yesNo ? "Yes" : "No"], yesNo: ans.yesNo };
-  if (ans.pick || ans.several || ans.choose === "gpa" || ans.choose === "aiUsage") return null;
+  if (ans.pick || ans.several || ans.choose === "gpa" || ans.choose === "gpaNone" || ans.choose === "aiUsage") return null;
   const yesNoText = ans.text === "Yes" ? true : ans.text === "No" ? false : undefined;
   return { rule: rule.name, values: [ans.text, ...(ans.alt ?? [])], ...(yesNoText === undefined ? {} : { yesNo: yesNoText }) };
 }

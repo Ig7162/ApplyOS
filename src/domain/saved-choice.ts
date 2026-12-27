@@ -8,7 +8,7 @@ import { normalizeLabel } from "./form-field-mapping";
 import { chooseAffirmativeOption } from "./acknowledgments";
 import { chooseAiUsage, chooseAttestation } from "./compliance-answers";
 
-export type SavedChoiceKind = "gpa" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation" | "citizenStatus";
+export type SavedChoiceKind = "gpa" | "gpaNone" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation" | "citizenStatus";
 
 export const MAX_GPA = 5;
 const GPA_RE = /^\d(\.\d{1,2})?$/;
@@ -26,13 +26,21 @@ export function normalizeGpa(value: string): string | null {
 
 const NUM = String.raw`(\d(?:\.\d{1,2})?)`;
 const RANGE_RE = new RegExp(`^${NUM}\\s*(?:-|\u2013|\u2014|to)\\s*${NUM}$`);
-const AT_LEAST_RE = new RegExp(`^(?:${NUM}\\s*(?:\\+|(?:or|and) (?:higher|above|greater|more))|(?:above|over|at least|greater than)\\s*${NUM})$`);
-const BELOW_RE = new RegExp(`^(?:(?:below|under|less than)\\s*${NUM}|${NUM}\\s*(?:or|and) (?:below|lower|less))$`);
+const AT_LEAST_RE = new RegExp(`^(?:${NUM}\\s*(?:\\+|(?:or|and) (?:higher|above|over|greater|more))|(?:above|over|at least|greater than)\\s*${NUM})$`);
+const BELOW_RE = new RegExp(`^(?:(?:below|under|less than)\\s*${NUM}|${NUM}\\s*(?:or|and) (?:below|under|lower|less))$`);
+/** "3.9 out of 4.0", "Below 3.0 / 4.0": the scale is not part of the value or range. */
+const SCALE_TAIL_RE = /\s*(?:\bout of\b|\bon a\b|\/)\s*[45](?:\.0{1,2})?(?: scale)?$/;
+const NONE_OPTION_RE = /^(?:not applicable|n\s*\/\s*a)\b/i;
 
 /** The lowest GPA an option covers when `gpa` falls in it, else null. */
 function gpaFloor(option: string, gpa: number): number | null {
-  const o = option.toLowerCase().replace(/\s+/g, " ").trim();
-  if (GPA_RE.test(o)) return Number(o) === gpa ? gpa : null;
+  const o = option.toLowerCase().replace(/\s+/g, " ").trim().replace(SCALE_TAIL_RE, "");
+  if (GPA_RE.test(o)) {
+    if (Number(o) === gpa) return gpa;
+    // A one-decimal choice also stands for what rounds DOWN to it (3.87 is "3.8"), never up.
+    const tenth = Math.floor(Math.round(gpa * 100) / 10) / 10;
+    return /^\d\.\d$/.test(o) && Number(o) === tenth ? tenth : null;
+  }
   const range = RANGE_RE.exec(o);
   if (range) {
     const [low, high] = [Number(range[1]), Number(range[2])].sort((a, b) => a - b);
@@ -176,6 +184,10 @@ export function chooseSavedOption(kind: SavedChoiceKind, options: readonly strin
   switch (kind) {
     case "gpa":
       return chooseGpa(options, value);
+    case "gpaNone": {
+      const hits = options.flatMap((o, i) => (NONE_OPTION_RE.test(o.trim()) ? [i] : []));
+      return hits.length === 1 ? (hits[0] ?? null) : null;
+    }
     case "codingLanguage":
       return chooseFromLanguages(options, value);
     case "attestation":
