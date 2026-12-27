@@ -401,7 +401,7 @@ export function buildChoiceMessages(context: AiContext, questions: AiQuestion[])
 
 /** The drafting rules, shared by the one-question and the batch prompt. */
 export const CIRCUMSTANCE_RULE =
-  "Never say the candidate worked in remote, distributed or async teams or across time zones, on safety- or mission-critical systems, led or mentored people, was on call, worked at large scale, with startup or enterprise customers, in agile teams or with stakeholders, won awards, contributed to open source or wrote hand-off documentation unless DATA.candidate shows it. When asked about experience they do not have, say so plainly or speak of what they did do. A degree whose end date is still ahead is expected, never held.";
+  "Never say the candidate worked in remote, distributed or async teams or across time zones, on safety- or mission-critical systems, led or mentored people, was on call, worked at large scale, with startup or enterprise customers, in agile teams or with stakeholders, won awards, contributed to open source or wrote hand-off documentation unless DATA.candidate shows it. Never say what the candidate has not done or lacks, and never say they worked on-site, in person or alone, unless DATA.candidate says so. If a question asks about an experience DATA.candidate does not show, answer null: it is the candidate's to answer. A degree whose end date is still ahead is expected, never held.";
 
 function writeRules(context: AiContext, shape: string, length: string): string {
   return [
@@ -455,7 +455,7 @@ const CORRECTIONS: Record<DraftClaim, string> = {
   UNSUPPORTED_NUMBER: "it stated a number that DATA.candidate does not contain. Write it again with no numbers at all, as digits or words.",
   UNSUPPORTED_TECH: "it named a technology that DATA.candidate does not list. Write it again naming only technologies DATA.candidate lists.",
   UNSUPPORTED_ATTRIBUTION: "it tied a technology to a job or internship whose highlights do not show it. Write it again naming a technology for a role only when that role's own highlights name it.",
-  UNSUPPORTED_CIRCUMSTANCE: "it claimed a way of working (such as a distributed team, time zones, leading people, scale, on-call, agile, stakeholders, documentation or critical systems) that DATA.candidate does not show. Write it again without that claim: say plainly that they have not done it, or speak of what they did do.",
+  UNSUPPORTED_CIRCUMSTANCE: "it claimed a way of working (such as a distributed team, time zones, leading people, scale, on-call, agile, stakeholders, documentation or critical systems) that DATA.candidate does not show. Write it again without that claim, and without saying what they have not done or that they worked on-site, in person or alone. If the question asks about that experience itself, answer null.",
   UNFINISHED_DEGREE: "it stated a degree as finished that is not finished yet. Write it again calling it expected, with its end date.",
 };
 

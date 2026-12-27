@@ -1,7 +1,8 @@
 /**
  * Claims about HOW the candidate has worked (remote teams, leading people, scale, on call ...) and about a degree not yet
  * finished. Pure. Such a phrase about their own past needs their own data to show it; what they want to do, and what the
- * company or role does, is not a claim. Patterns, not proof.
+ * company or role does, is not a claim. Saying they have NOT done something, or worked on-site, in person or alone, is a
+ * claim like any other. Patterns, not proof.
  */
 
 interface Circumstance {
@@ -15,6 +16,8 @@ const PEOPLE = "(?:team|teams|people|engineers|developers|interns?|students|memb
 const CIRCUMSTANCES: readonly Circumstance[] = [
   { claim: /\b(remote(ly)?|distributed|async(hronous(ly)?)?)[ -]+(team|teams|work|working|environment|setting|collaboration|colleagues|teammates)\b|\b(worked|working|collaborated|collaborating) (remotely|asynchronously)\b/i, backing: /\b(remote(ly)?|async(hronous(ly)?)?|distributed(?![ -]?(systems?|comput|cach|train|databas)))\b/i },
   { claim: /\btime[ -]?zones?\b/i, backing: /\btime[ -]?zones?\b/i },
+  { claim: /\b(on[ -]?site|in[ -]person|in[ -]office|face[ -]to[ -]face)\b[^.;]{0,30}\b(roles?|internships?|jobs?|work|environment|setting|teams?|communication|collaboration)\b|\b(communication|collaboration|work(ed|ing)?|roles?|internships?|experience)\b[^.;]{0,50}\b(in[ -]person|on[ -]?site|in[ -]office|face[ -]to[ -]face)\b/i, backing: /\b(on[ -]?site|in[ -]person|in[ -]office|face[ -]to[ -]face)\b/i },
+  { claim: /\b(work(ed|ing)?|built|did|developed|wrote)\b[^.;,]{0,30}\b(alone|by myself|on my own|solo|independently)\b/i, backing: /\b(alone|solo|independent\w*|by myself|on my own)\b/i },
   { claim: /\b(safety|mission|life)[ -]critical\b/i, backing: /\b(safety|mission|life)[ -]critical\b/i },
   { claim: new RegExp(`\\b(led|lead|leading|managed|managing|mentored|mentoring|supervised|supervising|coached|coaching|headed)\\b[^.;,]{0,40}\\b${PEOPLE}\\b|\\b(people|team) (management|leadership)\\b`, "i"), backing: /\b(led|lead|leader|leading|managed|manager|mentor\w*|supervis\w*|coach\w*|headed|captain|president|chair)\b/i },
   { claim: /\bon[ -]call\b/i, backing: /\bon[ -]call\b/i },
@@ -31,12 +34,14 @@ const CIRCUMSTANCES: readonly Circumstance[] = [
 
 /** What someone wants or will do, and what is said to or about the employer. */
 const INTENT_RE =
-  /\b(i( am|'m|’m)? (would|will|want|wish|hope|love|look(ing)?|excited|eager|keen|interested|drawn|aim\w*|plan\w*|intend\w*|ready)|i('d|’d|'ll|’ll)|look(ing)? forward|want to|would like|excit(es|ed|ing)|appeals?|interests me|opportunity to|chance to|you(r|rs)?\b|the (company|team|role|position)\b)/i;
+  /\b(i( am|'m|’m)? (would|will|want|wish|hope|love|look(ing)?|excited|eager|keen|interested|happy to|glad to|willing|able to|open to|comfortable|available|drawn|aim\w*|plan\w*|intend\w*|ready)|i('d|’d|'ll|’ll)|look(ing)? forward|want to|would like|excit(es|ed|ing)|appeals?|interests me|opportunity to|chance to|you(r|rs)?\b|the (company|team|role|position)\b)/i;
 /** The candidate's own past or standing. */
 const OWN_RE =
   /\b(i|my|we|our)\b[^.]*?\b(\w+ed|built|led|ran|wrote|won|taught|made|grew|was|were|have|had|did|do|bring|am|experience|background|internship|work)\b|\b(experience|experienced|background|skilled) (in|with|working|at|of)\b|^(led|worked|collaborated|managed|mentored|built|wrote|coordinated|shipped|maintained)\b|\btaught me\b/i;
 
-const DENIED_RE = /\b(not(?! only)|never|no(?: prior| direct| formal)? experience|haven['’]?t|hadn['’]?t|without|yet to)\b/i;
+/** What the candidate says they have not done. "I have never been more excited" and "not only" are not that. */
+const DENIAL_RE =
+  /\b(?:i|i['’]ve)\b[^.;]{0,25}?\b(?:(?:have|had)(?: not|n['’]t)(?! only)|haven['’]t|hadn['’]t|(?:have|had) never(?! been (?:more|so))|never (?:worked|used|built|led|managed|had|done|deployed|written|been (?:on|in|part|a)\b)|(?:have|had) (?:yet to|no\b[^.;]{0,30}\bexperience)|lack(?:ed)? (?:direct |prior |formal |professional |hands[ -]on )?experience|(?:do not|don['’]t|did not|didn['’]t) (?:have\b[^.;]{0,30}\bexperience|work|use|build|lead)|(?:am|was) not (?:experienced|familiar))|\bi['’]ve (?:not(?! only)|never(?! been (?:more|so)))\b|\bmy (?:\w+ ){0,3}experience (?:has not|hasn['’]t|does not|doesn['’]t|did not|didn['’]t) includ/i;
 
 /** Clauses that can stand alone: "... , and I'm excited to" is judged apart from what came before it. */
 const clauses = (text: string): string[] =>
@@ -44,13 +49,13 @@ const clauses = (text: string): string[] =>
 
 /** A circumstance stated as the candidate's own that `own` (their bullets, projects, impacts, summary) does not show. */
 export function unsupportedCircumstance(text: string, own: string): boolean {
+  const denied = DENIAL_RE.test(own);
+  if (!denied && clauses(text).some((clause) => DENIAL_RE.test(clause))) return true;
   return clauses(text).some((clause) =>
     CIRCUMSTANCES.some(({ claim, backing }) => {
       const hit = claim.exec(clause);
       if (!hit || backing.test(own)) return false;
       const before = clause.slice(0, hit.index);
-      // "I have not been on a distributed team" says they lack it.
-      if (DENIED_RE.test(before.slice(-60))) return false;
       // "I want to work with distributed teams" is a wish; "I have led teams and want to" is still a claim.
       if (INTENT_RE.test(before) && !/\bi( have|'ve|’ve| had)\b|\bmy (experience|background|internship|time)\b/i.test(before)) return false;
       if (INTENT_RE.test(clause) && !OWN_RE.test(clause)) return false;

@@ -8,7 +8,7 @@ import { isTitleLabel } from "./field-help";
 import { blockedHere, consentTick, type AskLink } from "./ask-flow";
 import { companyKey } from "./company-match";
 import { ASK_NOTE, findCorrection, type Correction } from "./corrections";
-import { DEMOGRAPHIC_RE, reportEntry, type FillReportEntry } from "./fill-report";
+import { UNKNOWN_ABOUT_YOU, DEMOGRAPHIC_RE, reportEntry, type FillReportEntry } from "./fill-report";
 import { isFollowUpLabel } from "./follow-up";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
 import { dependsOnForm, kindFamily, sharedInput } from "./handoff-groups";
@@ -203,7 +203,7 @@ const notAQuestion = (e: Pick<FillReportEntry, "label" | "kind" | "source">): bo
 };
 
 /** Simply left open: nothing was tried or said about it, so a saved answer may settle it. */
-export const maySettle = (e: FillReportEntry): boolean => e.outcome === "NEEDS_YOU" && !e.note && !e.fix && e.kind !== "file";
+export const maySettle = (e: FillReportEntry): boolean => e.outcome === "NEEDS_YOU" && (!e.note || e.note === UNKNOWN_ABOUT_YOU) && !e.fix && e.kind !== "file";
 
 export function reportItems(
   entries: readonly FillReportEntry[],

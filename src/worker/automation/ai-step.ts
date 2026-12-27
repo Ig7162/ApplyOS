@@ -57,6 +57,8 @@ export interface AiCandidate {
 export interface AiStepResult {
   /** Ids whose field now holds the AI's answer. */
   answered: Set<string>;
+  /** Ids for the UNKNOWN_ABOUT_YOU note. */
+  unknown: Set<string>;
   /** Their labels, for the review message. */
   labels: string[];
   /** What was written per answered id, so the last check before the handoff can compare and write it once more. */
@@ -124,6 +126,11 @@ export async function runAiStep(
   // A follow-up belongs to the answer above it (domain/follow-up.ts): never the model's.
   candidates = candidates.filter((c) => !isFollowUpLabel(c.question.label));
   const answered = new Set<string>();
+  /** Required written questions the model was asked and left, or could only answer with something invented. */
+  const unknown = new Set<string>();
+  const leftToUser = (q: AiQuestion) => {
+    if (isTextKind(q.kind) && q.required) unknown.add(q.id);
+  };
   const labels: string[] = [];
   const written: AiStepResult["written"] = new Map();
   const counts = { filled: 0, drafted: 0, declined: 0 };
@@ -212,7 +219,10 @@ export async function runAiStep(
       signal.throwIfAborted();
       const verdict = verdicts.get(question.id) ?? { kind: "DECLINED" };
       if (verdict.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check);
-      else if (verdict.kind === "DECLINED") report(candidate.question, "AI_DECLINED", res.provider);
+      else if (verdict.kind === "DECLINED") {
+        leftToUser(question);
+        report(candidate.question, "AI_DECLINED", res.provider);
+      }
       else if (verdict.kind === "UNSUPPORTED" && batch.blocked) batch.blocked({ candidate, question }, verdict.code, res.provider);
       else if (verdict.kind === "UNSUPPORTED") report(candidate.question, "AI_BLOCKED", res.provider, verdict.code);
       else report(candidate.question, "AI_ERROR", res.provider, "INVALID_REPLY");
@@ -315,7 +325,10 @@ export async function runAiStep(
       signal.throwIfAborted();
       const verdict = verdicts?.get(question.id);
       if (res.ok && verdict?.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check);
-      else report(candidate.question, "AI_BLOCKED", res.provider ?? provider, verdict?.kind === "UNSUPPORTED" ? verdict.code : code);
+      else {
+        leftToUser(question);
+        report(candidate.question, "AI_BLOCKED", res.provider ?? provider, verdict?.kind === "UNSUPPORTED" ? verdict.code : code);
+      }
     }
   }
 
@@ -354,7 +367,7 @@ export async function runAiStep(
 
   const usage = ai.usage();
   log("ai.summary", { calls: usage.calls, ...counts, byProvider: Object.entries(usage.byProvider).map(([p, n]) => `${p}:${n}`) });
-  return { answered, labels, written };
+  return { answered, unknown, labels, written };
 }
 
 const DETAIL_MAX_CHARS = 1500;

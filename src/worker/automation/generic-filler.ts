@@ -16,7 +16,7 @@ import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowled
 import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind, withCorrection } from "@/domain/ai-answer";
 import type { DraftClaim } from "@/domain/draft-claims";
 import { isWorkdayFinishDetail, isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
-import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
+import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { chooseComboboxOption, isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mootFollowUp, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
@@ -502,6 +502,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       /** Follow-up questions (domain/follow-up.ts). */
       const children = new Map<string, ChildState>();
       const matchedKeys = new Set<string>();
+      /** Required written questions the model could not answer from the candidate's data. */
+      const unknownToUs = new Set<string>();
       /** Fields filled from the user's past answer (field key -> answer id). */
       const fromPast = new Map<string, string>();
       /** The rule's own answer behind a replayed one, used if the replayed one will not go in. */
@@ -2072,6 +2074,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               pageState = reply.pageState;
               const applied = new Map<string, { field: GenericField; question: AiQuestion; answer: string[]; result: MappingResult; provider: ProviderName | "none"; confidence?: AgentAction["confidence"] }>();
               const refused = new Map<string, DraftClaim>();
+              /** Answers that failed for another reason: the page, or a reply that could not be used. */
+              const unwritten = new Set<string>();
               const take = async (answered: typeof reply, only?: ReadonlyMap<string, DraftClaim>) => {
                 for (const action of answered.actions) {
                   signal.throwIfAborted();
@@ -2094,6 +2098,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   const answer = acceptValue(action, question, ai.context);
                   if (!answer) {
                     const claim = draftRefusal(action, question, ai.context);
+                    if (!claim) unwritten.add(action.aid);
                     if (claim && !only) refused.set(action.aid, claim);
                     else log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: claim ? "AI_BLOCKED" : "AI_ERROR", provider, code: claim ?? "INVALID_REPLY" });
                     continue;
@@ -2105,6 +2110,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   } catch (e) {
                     signal.throwIfAborted();
                     if (!(e instanceof ActionError)) throw e;
+                    unwritten.add(action.aid);
                     log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_ERROR", provider, code: e.code });
                   }
                 }
@@ -2121,6 +2127,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   // What the second reply answered or was refused for is logged already.
                   if (question && !again?.actions.some((a) => a.aid === aid)) log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_BLOCKED", provider: again?.provider ?? reply.provider ?? "none", code });
                 }
+              }
+              for (const [aid, { field, ask }] of askable) {
+                if (isTextKind(ask.question.kind) && field.required && !applied.has(aid) && !unwritten.has(aid)) unknownToUs.add(keyOf(field));
               }
               // Read back, refill a lost value once, read again.
               if (applied.size > 0) {
@@ -2334,7 +2343,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               ...(onPage.signed.has(key) ? { signed: true } : {}),
               ...(d.outcome === "FILLED" && flagOf(results.get(key)) ? { flag: flagOf(results.get(key)) } : {}),
               intent: d.outcome === "FILLED" && viaIntent.has(key) && !fromPast.has(key),
-              note: FILLED_OUTCOMES.has(d.outcome) ? undefined : children.get(key)?.note,
+              note: FILLED_OUTCOMES.has(d.outcome) ? undefined : (children.get(key)?.note ?? (unknownToUs.has(key) ? UNKNOWN_ABOUT_YOU : undefined)),
               // Kept with a degree left open, so it can say why even when the run is parked at once.
               ...(!FILLED_OUTCOMES.has(d.outcome) && isOpenDegreeChoice(d.field.label, d.field.options) ? { options: d.field.options } : {}),
               matched: d.outcome === "FILLED" && matchedKeys.has(key) ? "equivalence" : undefined,

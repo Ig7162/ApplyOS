@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { UNKNOWN_ABOUT_YOU } from "@/domain/fill-report";
 import { resumeDataSchema, type ResumeData } from "@/db/types";
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
@@ -456,6 +457,17 @@ describe("generic filler", () => {
       expect(site.values.get("g4")).toBe(filled ? second : undefined);
       expect(res.reasons).toEqual(filled ? ["FINAL_REVIEW"] : ["UNKNOWN_FIELD", "FINAL_REVIEW"]);
       if (!filled) expect(res.logged).toContain("UNSUPPORTED_TECH");
+    }
+  });
+
+  it("leaves an experience the data does not show to the user, with a note, never a denial", async () => {
+    const fields: FakeField[] = [...basics, { id: "g4", kind: "textarea", label: "Describe your experience working in a remote or async setting.", required: true }];
+    for (const draft of ["I have not worked in a remote or async setting before.", null]) {
+      const site = createFakeSite({ [JOB]: { fields } });
+      const { ai } = makeAi((req) => reply(draft === null ? [] : pageOf(req).elements.map((e) => ({ type: "fill", aid: e.aid, value: draft }))));
+      const res = await run(site, JOB, { ai });
+      expect(site.values.has("g4")).toBe(false);
+      expect(res.report.find((r) => r.label.startsWith("Describe"))).toMatchObject({ outcome: "NEEDS_YOU", kind: "textarea", note: UNKNOWN_ABOUT_YOU });
     }
   });
 

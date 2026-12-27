@@ -39,13 +39,30 @@ describe("claims about circumstances", () => {
       "I would love to mentor other engineers one day.",
       "Your team works across time zones and builds mission-critical tools.",
       "The role involves being on call.",
-      "I have not been on a distributed team, but I built a React dashboard with Supabase at Initech.",
       "I built a React dashboard backed by Supabase and wrote unit tests for the billing service.",
       "Acme's large-scale platform is what draws me to this role.",
       "I am pursuing a BS in Computer Science, expected May 2027.",
       "I will graduate with a Bachelor of Science in May.",
       "As a Computer Science student, I built a campus map app.",
     ]) expect(judge(text), text).toBeNull();
+  });
+
+  it("never says what the candidate has not done, or that they were on-site, in person or alone", () => {
+    for (const text of [
+      "I have not worked in a remote or async setting before.",
+      "I haven't deployed anything to production.",
+      "I've never led a project.",
+      "I have no prior experience with mentoring.",
+      "I lack professional experience in that area.",
+      "I don't have direct experience in that area, but I built a React dashboard at Initech.",
+      "My experience has been in on-site internship roles where communication was in person.",
+      "I worked alone on the billing tests.",
+    ]) expect(judge(text), text).toBe("UNSUPPORTED_CIRCUMSTANCE");
+    for (const text of ["I have never been more excited about a role.", "I have not only built a React dashboard but also tested it.", "I am happy to work in person at your office.", "I would love to work on-site with your team."]) {
+      expect(judge(text), text).toBeNull();
+    }
+    const onSite = draftEvidence({ ...resume, work: [{ ...resume.work[0]!, highlights: ["Worked on-site with the billing team"] }] }, undefined, [], now);
+    expect(unsupportedClaim("My internship work was on-site.", onSite, job)).toBeNull();
   });
 
   it("allows what the data shows", () => {

@@ -129,6 +129,9 @@ export function sanitizeReportValue(input: ReportValueInput): string | undefined
 }
 
 /** A validated, sanitized entry. Every filler builds its entries with this. */
+/** The note on a written question the model was asked and could not answer honestly from the candidate's data. */
+export const UNKNOWN_ABOUT_YOU = "ApplyOS doesn't know this about you. Answer it in a sentence or two.";
+
 export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined; flag?: "check" | undefined; signed?: boolean | undefined; wording?: string | undefined; help?: string | undefined; note?: string | undefined; from?: AnswerFrom | undefined }): FillReportEntry {
   // An entry read back has a cut label; its whole question is in `wording`, and saving it again must keep it.
   const full = (input.wording ?? input.label).replace(/\s+/g, " ").trim();

@@ -24,7 +24,7 @@ import { fitsOrigin, originCandidates } from "@/domain/referral-source";
 import { formatSignatureDate, isBesideSignature, isSignatureDateLabel, type AckCategory } from "@/domain/acknowledgments";
 import { mapCombinedRaceOption, type EeoAnswers } from "@/domain/eeo-mapping";
 import type { CandidateAnswers } from "@/domain/candidate-answers";
-import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
+import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
 import { aiReviewDetail, optionalForAi, runAiStep, type AiCandidate } from "./ai-step";
 import { intentLabels } from "../ai/intent";
@@ -615,6 +615,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       }
 
       const aiRedo = new Map<string, Redo>();
+      const aiUnknown = new Set<string>();
       // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
       let aiDetail: string | undefined;
       if (ai) {
@@ -665,6 +666,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
               return new Set(ids.filter((id) => latest.get(id)?.filled === true));
             },
           });
+          for (const id of result.unknown) aiUnknown.add(id);
           for (const id of result.answered) {
             needHuman.delete(id);
             outcomes.set(id, { outcome: "AI_ANSWERED" });
@@ -782,7 +784,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             intent: o.outcome === "FILLED" && (viaIntent.has(f.id) || (matched.has(f.id) && via.has(f.id))) && !fromPast.has(f.id),
             matched: o.outcome === "FILLED" && matched.has(f.id) ? "equivalence" : undefined,
             flag: o.outcome === "FILLED" && filledPlan?.do === "check" ? filledPlan.flag : undefined,
-            note: o.outcome === "FILLED" ? undefined : children.get(f.id)?.note,
+            note: o.outcome === "FILLED" ? undefined : (children.get(f.id)?.note ?? (aiUnknown.has(f.id) ? UNKNOWN_ABOUT_YOU : undefined)),
             ...(o.outcome === "ALREADY_FILLED" ? pageReport(onPage.get(f.selector)) : {}),
             ...(o.outcome === "FILLED" ? receiptFrom(viaIntent.has(f.id) || matched.has(f.id) ? via.get(f.id) : undefined, matched.has(f.id) ? closest.get(f.id) : undefined) : {}),
           }));

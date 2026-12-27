@@ -19,6 +19,13 @@ describe("a parked answer is typed back only if it would be allowed today", () =
     expect(stillAllowed(essay, { origin: "draft", value: "I built a Playwright test suite and would like to build more." }, context, facts)).toBe(true);
   });
 
+  it("drops an old AI draft that denies an experience or says where they worked", () => {
+    for (const value of ["I have not worked in a remote or async setting before.", "My experience has been in on-site internship roles where communication was in person."]) {
+      expect(stillAllowed(essay, { origin: "draft", value }, context, facts), value).toBe(false);
+      expect(stillAllowed(essay, { origin: "you", value }, context, facts)).toBe(true);
+    }
+  });
+
   it("drops a model's work status choice even before the menu is opened", () => {
     const q = { label: "Citizenship status", kind: "combobox" };
     expect(stillAllowed(q, { origin: "ai", value: "U.S. Permanent Resident" }, context, facts)).toBe(false);

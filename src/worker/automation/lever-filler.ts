@@ -8,7 +8,7 @@ import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo
 import { classifySetupQuestion } from "@/domain/setup-questions";
 import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, matchOption, pronounCandidates, ruleChoice, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import type { Place } from "@/domain/location-suggestions";
-import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
+import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
 import { aiReviewDetail, optionalForAi, runAiStep, type AiCandidate } from "./ai-step";
 import { intentLabels } from "../ai/intent";
@@ -626,6 +626,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       }
 
       const aiRedo = new Map<string, Redo>();
+      const aiUnknown = new Set<string>();
       // ---- AI step: what the rules could not answer (blocked categories are filtered inside runAiStep) ----
       let aiDetail: string | undefined;
       if (ai) {
@@ -672,6 +673,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
               return new Set(ids.filter((id) => latest.get(id)?.filled === true));
             },
           });
+          for (const id of result.unknown) aiUnknown.add(id);
           for (const id of result.answered) {
             needHuman.delete(id);
             outcomes.set(id, { outcome: "AI_ANSWERED" });
@@ -785,7 +787,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
             intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
             matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
             flag: o.outcome === "FILLED" && done && (done.kind === "SELECT" || done.kind === "CHECK") ? done.flag : undefined,
-            note: o.outcome === "FILLED" ? undefined : children.get(f.selector)?.note,
+            note: o.outcome === "FILLED" ? undefined : (children.get(f.selector)?.note ?? (aiUnknown.has(f.selector) ? UNKNOWN_ABOUT_YOU : undefined)),
             ...(o.outcome === "ALREADY_FILLED" ? pageReport(onPage.get(f.selector)) : {}),
             ...(o.outcome === "FILLED" ? receiptFrom(viaIntent.has(f.selector) || matched.has(f.selector) ? via.get(f.selector) : undefined, matched.has(f.selector) ? closest.get(f.selector) : undefined) : {}),
           }));
