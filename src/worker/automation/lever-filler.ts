@@ -1,4 +1,5 @@
 import { disabilitySignatureValue, maySignDisability } from "@/domain/disability-signature";
+import { chooseSelectOption } from "@/domain/select-choice";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { isBesideSignature, isDemographicConsentLabel, type AckCategory } from "@/domain/acknowledgments";
@@ -16,7 +17,7 @@ import { focusField } from "./field-focus";
 import { pageReport, readPageAnswers, receiptFrom } from "./page-value";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import { withCoverLetter, type CoverSlot } from "./cover-letter";
-import { ActionError } from "./greenhouse/actions";
+import { ActionError, offeredOptions } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
 import { challengeShowing, installNameShim, loginWall } from "./greenhouse-filler";
 import { LEVER_DESCRIPTION, visitForDescription } from "./job-description";
@@ -270,7 +271,9 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         if (f.name === "location" || (values.length !== 1 && f.kind !== "checkboxes")) throw new ActionError("REFUSED");
         if (f.kind === "text" || f.kind === "textarea" || f.kind === "url" || f.kind === "email" || f.kind === "tel") return actor.fillText(f.selector, first);
         if (f.kind === "select") {
-          const option = f.options?.[at(first)];
+          // Read again now: a list may have loaded since the fields were enumerated.
+          const texts = (await actor.selectOptions(f.selector)) ?? f.options ?? [];
+          const option = texts[exactOptionIndex(texts, first) ?? -1];
           if (option === undefined) throw new ActionError("NO_OPTION");
           return actor.selectOption(f.selector, option);
         }
@@ -401,9 +404,13 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           case "TEXT":
             await actor.fillText(f.selector, plan.value); // checked by the verify pass below
             return;
-          case "SELECT":
-            await actor.selectOption(f.selector, plan.value);
+          case "SELECT": {
+            const texts = (await actor.selectOptions(f.selector)) ?? f.options ?? [];
+            const option = texts[chooseSelectOption(f.label, texts, plan.value) ?? -1];
+            if (option === undefined) throw new ActionError("NO_OPTION", offeredOptions(texts));
+            await actor.selectOption(f.selector, option);
             return;
+          }
           case "CHECK":
             for (const s of plan.selectors) await actor.check(s);
             return;

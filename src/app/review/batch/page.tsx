@@ -36,7 +36,7 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
         {total > cards.length ? <p className="text-xs text-muted">{cards.length} of {total} are loaded.</p> : null}
         <BatchDeck
           key={sort}
-          cards={cards.map((c) => ({ id: c.id, kind: c.kind, name: `${c.role} at ${c.company}`, body: <BatchCardBody card={c} now={now} proof={proofs.get(c.id)} /> }))}
+          cards={cards.map((c) => ({ id: c.id, kind: c.kind, name: `${c.role} at ${c.company}`, body: <BatchCardBody card={c} now={now} proof={proofs.get(c.id)} demo={demo.on} /> }))}
         />
       </LinkTabs>
       <HandoffGroupsSection userId={userId} />

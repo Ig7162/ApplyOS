@@ -12,7 +12,7 @@ const ATS: Readonly<Record<string, string>> = { greenhouse: "Greenhouse", lever:
 const RESUME = { DRAFT: "Tailored resume: ready to review", APPROVED: "Tailored resume: approved", REJECTED: "Tailored resume: using your original" };
 
 /** The body of one batch review card. Server component. */
-export function BatchCardBody({ card, now, proof }: { card: BatchCard; now: Date; proof?: ProofView | null | undefined }) {
+export function BatchCardBody({ card, now, proof, demo = false }: { card: BatchCard; now: Date; proof?: ProofView | null | undefined; demo?: boolean }) {
   return (
     <div className="flex flex-col gap-4">
       <header className="flex flex-col gap-1">
@@ -30,7 +30,11 @@ export function BatchCardBody({ card, now, proof }: { card: BatchCard; now: Date
       {card.prepared ? <PreparedDetails item={card.prepared} now={now} /> : null}
       {!card.prepared || card.prepared.reason === "FINAL_REVIEW" ? <ProofLine view={proof ?? null} /> : null}
       {card.detail ? <p className="whitespace-pre-wrap break-words rounded-lg border border-line p-3 text-sm">{card.detail}</p> : null}
-      <ReviewPanel report={card.report} awaiting={false} />
+      <ReviewPanel
+        report={card.report}
+        awaiting={false}
+        wrong={demo ? undefined : { applicationId: card.id, open: true, prepared: card.kind === "prepared" }}
+      />
     </div>
   );
 }

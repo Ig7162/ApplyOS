@@ -360,3 +360,14 @@ describe("done tapped before the form is sent", () => {
     expect(fake.actions.length).toBe(filled);
   });
 });
+
+describe("Lever selects", () => {
+  it("reads the options again before writing and writes nothing that is not listed", async () => {
+    const fake = createFakeLeverPage(fields(), { liveOptions: { [SCHOOL.selector]: ["Somewhere Else"] } });
+    const actor = new LeverActor(fake.page, { fieldTimeoutMs: 100, optionWaitMs: 20, sleep: async () => undefined });
+    expect(await actor.selectOptions(SCHOOL.selector)).toEqual(["Somewhere Else"]);
+    const { ctx, fake: run_ } = setup(fields(), { suggestions: SUGGESTIONS, liveOptions: { [SCHOOL.selector]: ["Somewhere Else"] } });
+    await run(ctx, run_);
+    expect(run_.actions.filter((a) => a.type === "selectOption" && a.selector === SCHOOL.selector)).toEqual([]);
+  });
+});

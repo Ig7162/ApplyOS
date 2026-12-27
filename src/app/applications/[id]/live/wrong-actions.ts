@@ -33,6 +33,7 @@ const deps = () => ({
 function refresh(applicationId: string): void {
   revalidatePath(`/applications/${applicationId}/live`);
   revalidatePath(`/applications/${applicationId}/ready`);
+  revalidatePath("/review/batch");
   revalidatePath("/profile");
 }
 

@@ -1,5 +1,5 @@
 import { locationQueries, matchLocations, type Place } from "@/domain/location-suggestions";
-import { abortablePage, ActionError, ActionQueue, runTimed, type ActorConfig } from "../greenhouse/actions";
+import { readSelectOptions, abortablePage, ActionError, ActionQueue, runTimed, type ActorConfig } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { controlInfoSchema, inspectControl, probeLocationSuggestions, suggestionsSchema } from "./enumerate";
 
@@ -50,6 +50,24 @@ export class LeverActor {
   fillText(selector: string, value: string): Promise<void> {
     return this.timed(async (page) => {
       await (await this.target(page, selector)).fill(value);
+    });
+  }
+
+  /** A select's choices read again now, waiting briefly for a list that loads late. Null = it could not be read. */
+  selectOptions(selector: string): Promise<string[] | null> {
+    return this.timed(async (page) => {
+      await this.target(page, selector);
+      const until = Date.now() + this.cfg.optionWaitMs;
+      let last = "";
+      for (;;) {
+        const texts: unknown = await page.evaluate(readSelectOptions, { selector });
+        if (!Array.isArray(texts)) return null;
+        const seen = texts.filter((t): t is string => typeof t === "string");
+        const now = JSON.stringify(seen);
+        if ((seen.length > 0 && now === last) || Date.now() >= until) return seen;
+        last = now;
+        await this.cfg.sleep(SUGGESTION_POLL_MS);
+      }
     });
   }
 

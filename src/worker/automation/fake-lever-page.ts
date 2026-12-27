@@ -1,4 +1,5 @@
 import { visibleChallenge } from "./greenhouse/enumerate";
+import { readSelectOptions } from "./greenhouse/actions";
 import { enumerateLeverFields, inspectControl, probeLocationSuggestions, type LeverField } from "./lever/enumerate";
 import type { FileUpload, LocatorLike, PageLike } from "./types";
 
@@ -21,6 +22,8 @@ export interface FakeLeverOptions {
   suggestions?: string[] | ((typed: string) => string[]);
   /** Clicking a suggestion does not set the hidden input. */
   hiddenNeverSet?: boolean;
+  /** What a select offers when read again right before writing, by selector (default: unreadable). */
+  liveOptions?: Record<string, string[]>;
 }
 
 export const LOCATION = 'input[name="location"]';
@@ -118,6 +121,7 @@ export function createFakeLeverPage(specs: LeverFieldSpec[], init: FakeLeverOpti
         return { found: true, tag, type: tag === "input" ? (s.kind === "checkboxes" ? "checkbox" : s.kind) : "", inButton: false };
       }
       if (fn === probeLocationSuggestions) return { texts: typedLocation ? offered() : [], same: typedLocation };
+      if (fn === readSelectOptions) return init.liveOptions?.[(arg as { selector: string }).selector] ?? null;
       if (fn === visibleChallenge) return false;
       return undefined;
     }) as PageLike["evaluate"],
