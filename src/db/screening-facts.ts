@@ -1,4 +1,4 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, isNotNull } from "drizzle-orm";
 import { companyKey } from "@/domain/company-match";
 import { classifyLocation } from "@/domain/job-location";
 import type { JobOrigin } from "@/domain/referral-source";
@@ -17,6 +17,25 @@ export async function getJobOrigin(db: Db, userId: string, applicationId: string
     .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
     .where(and(eq(jobMatches.userId, userId), eq(jobMatches.applicationId, applicationId)));
   return rows.length > 0 && rows.every((r) => r.ats === "SIMPLIFY") ? "job_board" : "company_site";
+}
+
+/** getJobOrigin for every application of this user, from one query. */
+export async function jobOrigins(db: Db, userId: string): Promise<(applicationId: string) => JobOrigin> {
+  const rows = await db
+    .select({ applicationId: jobMatches.applicationId, ats: jobSources.ats })
+    .from(jobMatches)
+    .innerJoin(jobPostings, eq(jobPostings.id, jobMatches.postingId))
+    .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
+    .where(and(eq(jobMatches.userId, userId), isNotNull(jobMatches.applicationId)));
+  const onList = new Map<string, boolean>();
+  for (const r of rows) if (r.applicationId) onList.set(r.applicationId, (onList.get(r.applicationId) ?? true) && r.ats === "SIMPLIFY");
+  return (applicationId) => (onList.get(applicationId) ? "job_board" : "company_site");
+}
+
+/** Every application of this user with its company's key: the input of getAppliedCompanyKeys for many at once. */
+export async function listAppliedCompanies(db: Db, userId: string): Promise<Array<{ id: string; key: string }>> {
+  const rows = await db.select({ id: applications.id, company: applications.company }).from(applications).where(eq(applications.userId, userId));
+  return rows.map((r) => ({ id: r.id, key: companyKey(r.company) }));
 }
 
 /** True only when every stored copy of this application's posting names a place outside the United States. */

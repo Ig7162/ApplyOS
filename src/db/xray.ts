@@ -8,7 +8,7 @@ import { getCoverSettings } from "@/db/cover-letters";
 import { listCorrections } from "@/db/corrections";
 import { listLearnedAnswers } from "@/db/learned-answers";
 import { listPastReports } from "@/db/run-reports";
-import { getAppliedCompanyKeys, getJobOrigin } from "@/db/screening-facts";
+import { jobOrigins, listAppliedCompanies } from "@/db/screening-facts";
 import { loadSetupInput } from "@/db/setup-answers";
 import { applications, candidateProfiles, formXrays, questionBank, userSettings } from "@/db/schema";
 import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, type ResumeData } from "@/db/types";
@@ -144,6 +144,10 @@ export async function answerContexts(db: Db, userId: string, keyring: EeoKeyring
     .from(candidateProfiles)
     .where(and(eq(candidateProfiles.userId, userId), inArray(candidateProfiles.id, [...new Set(profileIds)])));
 
+  // Read once for every form, not once per form.
+  const originOf = await jobOrigins(db, userId).catch(() => undefined);
+  const companies = await listAppliedCompanies(db, userId).catch(() => undefined);
+
   return async (a: { applicationId: string; company: string; profileId: string; aiOn: boolean }): Promise<AnswerContext | null> => {
     const profile = profiles.find((p) => p.id === a.profileId);
     if (!profile) return null;
@@ -157,8 +161,8 @@ export async function answerContexts(db: Db, userId: string, keyring: EeoKeyring
     const prefs = applicationPreferencesSchema.safeParse(profile.preferences);
     const answers = buildCandidateAnswers(resume, prefs.success ? prefs.data : {}, common.success ? common.data : undefined, setup);
     answers.employerName = a.company.trim() || undefined;
-    answers.jobOrigin = await getJobOrigin(db, userId, a.applicationId).catch(() => undefined);
-    if (answers.noOutsideApplications) answers.appliedCompanyKeys = await getAppliedCompanyKeys(db, userId, a.applicationId).catch(() => undefined);
+    answers.jobOrigin = originOf?.(a.applicationId);
+    if (answers.noOutsideApplications && companies) answers.appliedCompanyKeys = new Set(companies.filter((c) => c.id !== a.applicationId).map((c) => c.key));
     return {
       answers, learned, aiOn: a.aiOn, hasResume: profile.baseResumeKey !== null, eeoConsented: isEeoEnvelope(profile.eeoDefaults),
       coverMode: cover.mode, company: a.company, corrections,

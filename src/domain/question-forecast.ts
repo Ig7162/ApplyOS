@@ -68,12 +68,51 @@ export const MAX_ATS_FORECAST = 4;
 const JOB_SPECIFIC_RE =
   /\bwhy\b|\bwhat (excites|interests|draws|attracts|motivates)\b|\b(llms?|large language models?|gen ?ai|generative ai|ai|artificial intelligence|machine learning|agentic)\b|\b(our|this (role|position|job|team|company))\b|\b(the )?posting\b/;
 
-/** Does the label name this company, however it is spaced ("Shield AI" / "shieldai")? */
-function namesCompany(labelKey: string, name: string): boolean {
-  const key = companyKey(name);
-  if (key.length < 3) return false;
+/** Every name a label could be naming, however it is spaced ("Shield AI" / "shieldai"). */
+function namedKeys(labelKey: string): string[] {
   const words = labelKey.split(" ");
-  return words.some((_, i) => [1, 2, 3, 4].some((n) => companyKey(words.slice(i, i + n).join(" ")) === key));
+  const keys = new Set(words.flatMap((_, i) => [1, 2, 3, 4].map((n) => companyKey(words.slice(i, i + n).join(" ")))));
+  return [...keys].filter((key) => key.length >= 3);
+}
+
+/** What one past entry says, whatever the job it is read for. Null = it is never forecast. */
+interface EntryFacts {
+  labelKey: string;
+  formKey: string;
+  names: string[];
+  jobSpecific: boolean;
+}
+
+function factsOf(entry: PastEntry): EntryFacts | null {
+  // "you": it was left to the user, who then filled it in.
+  if (!openToUser(entry) || entry.kind === "file" || isOneTimeCodeLabel(entry.label) || isUnlabelledField(entry.label) || isSignatureBlockLabel(entry.label)) return null;
+  const labelKey = normalizeLabel(scrubLabel(entry.label));
+  if (labelKey === "") return null;
+  return { labelKey, formKey: normalizeLabel(entry.label), names: namedKeys(labelKey), jobSpecific: JOB_SPECIFIC_RE.test(labelKey) };
+}
+
+/**
+ * Shared between the targets of one reading of the history: each label is worked out once, not once per job. Good for
+ * one history and one set of answers per profile only.
+ */
+export class ForecastMemo {
+  private readonly entries = new Map<PastEntry, EntryFacts | null>();
+  private readonly profile = new Map<CandidateAnswers, Map<string, boolean>>();
+
+  facts(entry: PastEntry): EntryFacts | null {
+    let found = this.entries.get(entry);
+    if (found === undefined) this.entries.set(entry, (found = factsOf(entry)));
+    return found;
+  }
+
+  answered(entry: PastEntry, answers: CandidateAnswers): boolean {
+    let of = this.profile.get(answers);
+    if (!of) this.profile.set(answers, (of = new Map()));
+    const key = `${entry.kind}|${entry.required}|${entry.label}`;
+    let known = of.get(key);
+    if (known === undefined) of.set(key, (known = profileAnswers(entry, answers)));
+    return known;
+  }
 }
 
 /** Would the profile and saved common answers fill it? Options are not known, so a plain text answer counts too. */
@@ -91,25 +130,26 @@ export function forecastQuestions(input: {
   answers: CandidateAnswers | null;
   /** normalizeLabel()s already on the form (the current run's report). */
   exclude?: ReadonlySet<string>;
+  memo?: ForecastMemo;
 }): ForecastQuestion[] {
+  const memo = input.memo ?? new ForecastMemo();
   const company = companyKey(input.target.company);
   const targetSlug = boardSlug(input.target.jobUrl)?.slug ?? "";
   // Every other employer in the history, by name and by board.
-  const others = [...new Set(input.history.flatMap((r) => [r.company, boardSlug(r.jobUrl)?.slug ?? ""]))].filter(
-    (name) => companyKey(name) !== company && companyKey(name) !== companyKey(targetSlug),
-  );
+  const others = new Set([...new Set(input.history.flatMap((r) => [r.company, boardSlug(r.jobUrl)?.slug ?? ""]))].map(companyKey));
+  others.delete(company);
+  others.delete(companyKey(targetSlug));
   const found = new Map<string, { entry: PastEntry; match: "host" | "ats"; seen: Set<string>; order: number }>();
   for (const report of input.history) {
     const match = siteMatch(input.target.jobUrl, report.jobUrl);
     if (!match) continue;
     for (const entry of report.entries) {
-      // "you": it was left to the user, who then filled it in.
-      if (!openToUser(entry) || entry.kind === "file" || isOneTimeCodeLabel(entry.label) || isUnlabelledField(entry.label) || isSignatureBlockLabel(entry.label)) continue;
-      const labelKey = normalizeLabel(scrubLabel(entry.label));
-      if (labelKey === "" || input.exclude?.has(normalizeLabel(entry.label))) continue;
+      const facts = memo.facts(entry);
+      if (!facts || input.exclude?.has(facts.formKey)) continue;
       // A question naming another employer will not be asked here.
-      if (others.some((name) => namesCompany(labelKey, name))) continue;
-      if (match === "ats" && JOB_SPECIFIC_RE.test(labelKey)) continue;
+      if (facts.names.some((key) => others.has(key))) continue;
+      if (match === "ats" && facts.jobSpecific) continue;
+      const { labelKey } = facts;
       const known = found.get(labelKey);
       if (!known) found.set(labelKey, { entry, match, seen: new Set([report.applicationId]), order: found.size });
       else {
@@ -125,7 +165,7 @@ export function forecastQuestions(input: {
     // A cut-off label could never be matched to the form's question again.
     const answerable = kind.success && !entry.label.endsWith("…") && isLearnableQuestion({ label: entry.label, kind: entry.kind });
     if (answerable && input.learned.some((a) => a.labelKey === labelKey && compatible(a.kind, entry.kind))) return [];
-    if (input.answers && profileAnswers(entry, input.answers)) return [];
+    if (input.answers && memo.answered(entry, input.answers)) return [];
     const base = { label: scrubLabel(entry.label), labelKey, match };
     const question: ForecastQuestion = answerable
       ? { ...base, answerable: true, kind: kind.data }
