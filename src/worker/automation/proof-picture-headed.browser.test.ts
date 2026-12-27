@@ -101,6 +101,9 @@ describe.skipIf(!chrome || !xvfb)("proof picture, headed over CDP", () => {
   it.each([
     ["at scale 1", []],
     ["at device scale 1.5", ["--force-device-scale-factor=1.5"]],
+    // Scales that leave the viewport a fraction of a CSS pixel high.
+    ["at device scale 1.25", ["--force-device-scale-factor=1.25"]],
+    ["at device scale 1.75", ["--force-device-scale-factor=1.75"]],
   ])("pictures the whole tall page %s with the self-ID answers covered, and leaves it where it was", async (_name, flags) => {
     await withPage(flags, embed(), async (page, browser) => {
       await page.evaluate(() => scrollTo(0, 120));

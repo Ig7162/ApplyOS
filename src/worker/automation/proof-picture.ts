@@ -224,7 +224,8 @@ function copyRows(out: Bitmap, shot: Bitmap, at: { scrollY: number; dpr: number;
   const top = Math.floor((at.from - at.crop) * at.scale);
   const end = Math.min(out.height, Math.floor((at.to - at.crop) * at.scale));
   for (let y = top; y < end; y++) {
-    const sy = Math.max(0, (at.crop + y / at.scale - at.scrollY) * at.dpr);
+    // Rounding can ask for a row just past the screenshot: its last row, painted like the rest, stands in.
+    const sy = Math.min(shot.height - 1, Math.max(0, (at.crop + y / at.scale - at.scrollY) * at.dpr));
     const y1 = Math.min(shot.height, Math.max(Math.floor(sy) + 1, Math.floor(sy + step)));
     for (let x = 0; x < out.width; x++) {
       const sx = x * step;
@@ -333,7 +334,10 @@ export async function captureProofPicture(page: PageLike, cover: readonly string
         const { shot, view, rects } = slice;
         // Image pixels per CSS pixel: the device scale factor, whatever it is.
         const dpr = shot.width / view.vw;
-        const to = Math.min(size.height, view.y + view.vh);
+        // Where the viewport is not a whole number of CSS pixels, vh is rounded: the end of the page can then be a
+        // fraction short, with no scroll left to reach it. That sliver is part of this (painted) screenful.
+        const end = view.y + view.vh;
+        const to = end >= size.height - TOLERANCE_PX ? size.height : end;
         if (Math.abs(shot.height - view.vh * dpr) > TOLERANCE_PX * dpr || view.y > done + TOLERANCE_PX || to <= done) throw new NoPicture("MOVED");
         paint(shot, rects.map((r) => ({ x: (r.x - view.x) * dpr, y: (r.y - view.y) * dpr, w: r.w * dpr, h: r.h * dpr })));
         copyRows(out, shot, { scrollY: view.y, dpr, scale, crop, from: done, to });
