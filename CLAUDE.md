@@ -498,6 +498,7 @@ A form is "Ready to submit" only with a proof of THIS attempt in which everythin
 
 ## Things in the way of a form
 
+- **A resume-only pop-up** (`isResumeGate`: one file input, no other input or tick, no agreement / terms / sign-in wording, only upload or close buttons): its own input gets the resume once (`setInputFiles`, no click), the loop waits for it to close, then saved answers are written over what the site parsed and the form's own upload is filled as usual. Still open = the user's, saying so (`agent.resume_gate`).
 - **A dialog over the form** (`coversTheForm`, `scan.ts` `covers`; also a large fixed layer over several fields): looked for before filling and when 2 field actions in a row fail. Nothing is filled or pressed under it. One that asks for agreement = `PRIVACY_NOTICE` "Agree to the site's notice first: <heading>" (the X-ray look stops the same way); the `privacyGate` switch still covers only a plain privacy notice. Once it is gone the same run fills the page, with a fresh actor.
 - **A disabled Next with nothing required left**: with a visible CAPTCHA = `CAPTCHA` "Tick I'm not a robot", resolved when the button is enabled, then the loop presses it; without one the handoff names the greyed-out button. The CAPTCHA is never touched.
 - "Press Submit yourself" is said only at `FINAL_REVIEW`.

@@ -96,7 +96,7 @@ export const pageScanSchema = z.object({
   /** A CAPTCHA the person can see and has to deal with (not an invisible one or its badge). */
   challenge: z.boolean().optional(),
   /** A dialog over the page (domain/ready-check.ts). Page text: never log. */
-  dialog: z.object({ heading: z.string().max(200), text: z.string().max(4000), buttons: z.array(z.string().max(400)).max(40), filled: z.boolean(), boxes: z.number().int().optional(), covers: z.number().int().optional() }).optional(),
+  dialog: z.object({ heading: z.string().max(200), text: z.string().max(4000), buttons: z.array(z.string().max(400)).max(40), filled: z.boolean(), boxes: z.number().int().optional(), covers: z.number().int().optional(), uploads: z.number().int().optional(), others: z.number().int().optional(), upload: z.string().max(100).optional() }).optional(),
   /** Workday only: which page of the application, how many entry panels it shows, and whether it is still loading. */
   step: z.enum(["my_information", "my_experience", "application_questions", "voluntary_disclosures", "self_identify", "review", "other"]).optional(),
   entries: z.object({ experience: z.number().int(), education: z.number().int() }).optional(),
@@ -670,6 +670,13 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     if ((el as HTMLInputElement).disabled || attr(el, "aria-disabled") === "true" || closest(el, "fieldset[disabled]")) continue;
     // A password box shown as text ("show password") is still a password: its value is never read.
     if (tag === "INPUT" && /password/i.test(`${attr(el, "autocomplete")} ${attr(el, "name")} ${el.id} ${attr(el, "data-automation-id")}`)) continue;
+    // The upload of a dialog that has been closed is not on the page any more.
+    if (type === "file") {
+      const modal = closest(el, '[role="dialog"], [role="alertdialog"], dialog, [aria-modal="true"], [class*="modal" i]');
+      let closed = false;
+      for (let e = modal; e && !closed; e = up(e)) closed = window.getComputedStyle(e).display === "none" || window.getComputedStyle(e).visibility === "hidden" || e.hasAttribute("hidden");
+      if (closed) continue;
+    }
     // Upload components often mark their own hidden file input aria-hidden.
     if (type === "file" && matchTool(el)) continue;
     const concealed = type === "file" && hiddenResume(el);
@@ -1058,7 +1065,12 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     }).length;
     const heading = dom.first('h1, h2, h3, h4, [role="heading"]', box);
     const buttons = dom.all('a, button, [role="button"], input[type="button"], input[type="submit"]', box).filter(shown);
+    const files = dom.all('input[type="file"]', box);
+    const only = files.length === 1 ? aidOf(files[0]!) : "";
     return {
+      uploads: files.length,
+      others: dom.all('input:not([type=hidden]):not([type=file]):not([type=button]):not([type=submit]), select, textarea', box).length,
+      ...(only ? { upload: selectorOf(only) } : {}),
       heading: clean(heading ? drawn(heading, 0) : attr(box, "aria-label")).slice(0, 200),
       text: clean(drawn(box, 0)).slice(0, 4000),
       buttons: buttons.slice(0, 40).map((c) => (clean(drawn(c, 0)) || clean((c as HTMLInputElement).value || attr(c, "aria-label"))).slice(0, 400)).filter(Boolean),

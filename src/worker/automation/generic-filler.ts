@@ -1,6 +1,6 @@
 import { disabilityBox, disabilitySignatureValue, isDisabilityQuestion, maySignDisability, type DisabilityBox } from "@/domain/disability-signature";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
-import { asksToAgree, blocksThePage, coversTheForm, dialogMessage, offersToSendCode, SEND_CODE_MESSAGE } from "@/domain/ready-check";
+import { asksToAgree, blocksThePage, coversTheForm, dialogMessage, offersToSendCode, isResumeGate, RESUME_GATE_STUCK, SEND_CODE_MESSAGE } from "@/domain/ready-check";
 import { findDisabilityBoxes } from "./disability-form";
 import { isOneTimeCodeLabel } from "@/domain/label-safety";
 import { holdsCandidate } from "@/domain/application-like";
@@ -558,6 +558,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let filledAny = false;
       /** The candidate's name, email, phone or resume has been on a form of this run (domain/application-like.ts). */
       let candidateSeen = false;
+      /** A resume pop-up was given the file: the fields that already held something before it (the rest is the site's guess). */
+      let resumeGate: { held: ReadonlySet<string>; page: number | null } | null = null;
+      let resumeGateUsed = false;
       /** The user had the page and something is filled now that was not when it was handed to them. */
       let userFilled = false;
       let handedOver = false;
@@ -1006,6 +1009,41 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           yield { ...human("UNKNOWN_FIELD", PRIVACY_GATE_MESSAGE, async (p) => privacyGate((await scan(p, true)).controls) === null), code: "PRIVACY_NOTICE" };
           continue;
         }
+        // A pop-up that asks for the resume and nothing else: its own input takes the file, once.
+        if (s.dialog && profile.resume && isResumeGate(s.dialog) && s.dialog.upload) {
+          if (!resumeGateUsed) {
+            resumeGateUsed = true;
+            const held = new Set(s.fields.filter((f) => f.filled && f.kind !== "file").map((f) => normalizeLabel(f.label)));
+            let closed = false;
+            try {
+              await actor.uploadFile(s.dialog.upload, profile.resume);
+              for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && !closed; i++) {
+                signal.throwIfAborted();
+                await sleep(pollMs);
+                closed = !isResumeGate((await scan(page, false)).dialog);
+              }
+            } catch (e) {
+              signal.throwIfAborted();
+              if (!(e instanceof ActionError)) throw e;
+              log("generic.click_failed", { code: e.code });
+            }
+            log("agent.resume_gate", { outcome: closed ? "CLOSED" : "OPEN" });
+            if (closed) {
+              filledAny = true;
+              candidateSeen = true;
+              resumeGate = { held, page: null };
+              report?.(reportEntry({ label: "Resume", kind: "file", required: false, outcome: "FILLED", source: "profile", value: profile.resume.name }));
+              // The site reads the file and writes its guesses into the form.
+              await boundedWait(() => page.waitForLoadState("networkidle"), settleIdleMs);
+              await sleep(parsePauseMs);
+              continue;
+            }
+          }
+          reachHandoff();
+          step("landing", 0, "none", "handoff");
+          yield human("UNKNOWN_FIELD", RESUME_GATE_STUCK, async (p) => !isResumeGate((await scan(p, false)).dialog));
+          continue;
+        }
         // A dialog over the form: nothing under it is filled, and nothing in it is pressed.
         if (s.dialog && coversTheForm(s.dialog) && !asksForCode(s) && !s.password && !offersToSendCode(s.dialog) && !s.controls.some((c) => c.overlay && classify(s, c) !== null)) {
           reachHandoff();
@@ -1320,6 +1358,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         }
         memory.url = here;
         const onPage = memory;
+        if (resumeGate) resumeGate.page ??= onPage.number;
         const done = new Map<string, Done>();
         /** What a dropdown offered when nothing in it fitted: page text, for the log only. */
         const offered = new Map<string, { optionsSeen: number; optionsSample: string[] }>();
@@ -1728,7 +1767,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             // Workday's parsed guess in an entry is overwritten, once, with the saved value.
             const overwrite = !revisiting && f.entry !== undefined && result.kind === "VALUE" && !onPage.written.has(keyOf(f));
             // A value that appeared with the upload is the site's guess from the resume: our saved answer beats it.
-            const parsed = !revisiting && uploaded && f.filled && emptyBefore.has(keyOf(f)) && result.kind === "VALUE";
+            const guessed = (uploaded && emptyBefore.has(keyOf(f))) || (resumeGate?.page === onPage.number && !resumeGate.held.has(normalizeLabel(f.label)));
+            const parsed = !revisiting && guessed && f.filled && result.kind === "VALUE";
             if (f.filled && !parsed && !overwrite) {
               ruledFilled.set(keyOf(f), result);
               record(f, "ALREADY_FILLED", "page");
@@ -2196,6 +2236,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             }
           }
         }
+        // The guesses are written over once; what the user types from here on is theirs.
+        if (resumeGate?.page === onPage.number) resumeGate.page = -1;
         yield { kind: "CONTINUE" };
 
         // ---- diagnostics and review report ----

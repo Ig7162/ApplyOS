@@ -47,6 +47,17 @@ const CAPGEMINI = doc(`<main>
 /** A page whose only box says nothing about the candidate: never "filled". */
 const NOBODY = doc(`<main><form><label for="ref">How did you hear about us?</label><select id="ref"><option value="">Select</option><option selected>Online Job Board</option></select><button type="submit">Submit application</button></form></main>`);
 
+// Paylocity: a dialog over step 1 that takes only the resume, with no close or skip; the form has its own upload and tick.
+const paylocity = (closes: boolean) => doc(`<style>.modal{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10}.modal>div{margin:100px auto;width:400px;background:#fff;padding:20px}</style>
+<main><form><p>Step 1 of 5</p><label for="fn">First Name*</label><input id="fn" required><label for="ln">Last Name*</label><input id="ln" required><label for="em">Email*</label><input id="em" type="email" required>
+<label for="btn-resume">Select Resume to Upload</label><input type="file" id="btn-resume" onchange="sessionStorage.main = 1">
+<label><input type="checkbox" id="useAttachedResumeToFillOutApplication" checked> Fill out application with my resume</label>
+<button type="submit">Submit application</button></form></main>
+<div class="modal" role="dialog" aria-modal="true" id="gate"><div><h2>Apply with resume</h2><p>Upload your resume and we'll automatically fill out your application</p>
+<button type="button" onclick="sessionStorage.chooser = 1">Upload Resume</button><input type="file" id="btn-forceResume" style="display:none"></div></div>
+<script>document.getElementById('btn-forceResume').onchange = () => { sessionStorage.gate = Number(sessionStorage.gate || 0) + 1;
+  ${closes ? "setTimeout(() => { document.getElementById('gate').style.display = 'none'; document.getElementById('fn').value = 'ZELDA Q'; document.getElementById('ln').value = 'Parsed'; }, 100);" : ""} };</script>`);
+
 describe.skipIf(!executablePath)("ten live jobs", () => {
   let browser: Browser;
   beforeAll(async () => {
@@ -98,6 +109,26 @@ describe.skipIf(!executablePath)("ten live jobs", () => {
     expect(new URL(page.url()).pathname, log).toBe("/apply");
     expect(stored.alert, log).toBeUndefined();
     expect(first.reason, log).toBe("FINAL_REVIEW");
+    await page.close();
+  });
+
+  it("gives a resume-only pop-up the file once, then writes the saved answers over its guesses", { timeout: 90_000 }, async () => {
+    const { page, first, log, stored } = await run("https://ats.example.test/apply", () => paylocity(true));
+    expect(stored.gate, log).toBe("1");
+    expect(stored.chooser).toBeUndefined();
+    expect(await page.inputValue("#fn"), log).toBe("Zelda");
+    expect(await page.inputValue("#ln"), log).toBe("Quimby");
+    expect(stored.main, log).toBe("1");
+    expect(await page.isChecked("#useAttachedResumeToFillOutApplication")).toBe(false);
+    expect(first.reason, log + first.detail).toBe("FINAL_REVIEW");
+    await page.close();
+  });
+
+  it("hands a resume pop-up that stays open to the user, saying so", { timeout: 90_000 }, async () => {
+    const { page, first, log, stored } = await run("https://ats.example.test/apply", () => paylocity(false));
+    expect(first.detail, log).toMatch(/resume pop-up stayed open/);
+    expect(stored.gate).toBe("1");
+    expect(await page.inputValue("#fn")).toBe("");
     await page.close();
   });
 
