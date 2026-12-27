@@ -139,3 +139,18 @@ describe("failure snapshots in the digest", () => {
     expect(small).toContain("| snapshot s0");
   });
 });
+
+describe("answers users marked wrong", () => {
+  it("lists wording, route and reason, never a self-ID question", () => {
+    const digest = buildImprovementDigest({
+      generatedAt: new Date("2026-12-26T00:00:00Z"), applications: [], reports: [], logs: [], logsRead: true, privateTerms: ["Zelda Quimby"],
+      corrections: [
+        { ats: "greenhouse", host: "job-boards.greenhouse.io", label: "Where did Zelda Quimby study?", route: "rule:school", reason: "MISREAD" },
+        { ats: "lever", host: "jobs.lever.co", label: "What is your gender?", route: "rules", reason: "MISREAD" },
+      ],
+    });
+    expect(digest.empty).toBe(false);
+    expect(digest.text).toContain("greenhouse job-boards.greenhouse.io | route rule:school | MISREAD | field: Where did (name) study?");
+    expect(digest.text).not.toMatch(/gender|Zelda/i);
+  });
+});

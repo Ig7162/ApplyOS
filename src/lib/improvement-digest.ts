@@ -65,6 +65,16 @@ export interface DigestInput {
   privateTerms: readonly string[];
   /** Already scrubbed structures of failed fields (domain/failure-snapshot.ts). */
   snapshots?: readonly DigestSnapshot[];
+  /** "This is wrong" reports: question wording, route and reason only. */
+  corrections?: readonly DigestCorrection[];
+}
+
+export interface DigestCorrection {
+  ats: string;
+  host: string;
+  label: string;
+  route: string;
+  reason: string;
 }
 
 export interface DigestSnapshot {
@@ -309,7 +319,12 @@ export function buildImprovementDigest(input: DigestInput, maxBytes = DIGEST_MAX
     });
   }
 
-  const issues = groups.length + failures.size;
+  const corrected = [...new Set(
+    (input.corrections ?? []).filter((c) => !EEO_RE.test(c.label)).map((c) =>
+      `- ${clean(c.ats, 30, null) || "unknown"} ${safeHost(c.host)} | route ${code(c.route) ?? "unknown"} | ${code(c.reason) ?? "UNKNOWN"} | field: ${clean(c.label, LABEL_MAX, privateRe)}`),
+  )].slice(0, GROUPS_MAX);
+
+  const issues = groups.length + failures.size + corrected.length;
   // Most useful first: when the cap is reached, whole lines are dropped from the end.
   const lines = [
     `ApplyOS digest, 24 hours up to ${input.generatedAt.toISOString().slice(0, 16)}Z`,
@@ -328,6 +343,7 @@ export function buildImprovementDigest(input: DigestInput, maxBytes = DIGEST_MAX
         g.options.size ? ` | options offered: ${[...g.options].join("; ")}` : "",
       ].join(""),
     ),
+    ...(corrected.length > 0 ? ["", "Answers users marked wrong:", ...corrected] : []),
     "",
     "Run totals by site:",
     ...[...totals].map(([k, t]) => `- ${k}: ${t.runs} run(s), ${t.filled} filled, ${t.ai} AI, ${t.needsYou} needed the user, ${t.skipped} skipped`),

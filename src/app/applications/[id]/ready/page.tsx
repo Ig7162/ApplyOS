@@ -12,6 +12,9 @@ import { OutcomeSection } from "@/components/applications/outcome-section";
 import { Presence } from "@/components/presence/presence";
 import { OpenPreparedForm } from "@/components/review/prepared-list";
 import { ChangeControl } from "@/components/live/change-control";
+import { SourceLine, WrongControl } from "@/components/corrections/receipt";
+import { CorrectionNotice } from "@/components/corrections/wrong-answer";
+import { needsCheck } from "@/domain/answer-source";
 import { ProofLine } from "@/components/proof/proof-line";
 import { loadProofViews } from "@/lib/proof-load";
 import { CheckChip } from "@/components/live/check-chip";
@@ -55,9 +58,10 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
   const all = report?.readable ? [...report.view.needsYou, ...report.view.skipped, ...report.view.autoAck, ...answered] : [];
   // Demo mode shows masked values, so nothing is offered for editing there.
   const change = !demo.on && (view.status === "AWAITING_HUMAN" || (prepared && report?.readable === true && report.valuesStored)) ? { applicationId: id, prepared } : null;
+  const wrong = demo.on ? null : { applicationId: id, open: view.status === "AWAITING_HUMAN" || prepared, prepared };
   // Read before submitting: what the model wrote or was unsure of. The rest is folded away.
   const byAi = new Set(report?.readable ? report.view.ai : []);
-  const toRead = answered.filter((e) => byAi.has(e) || e.flag === "check");
+  const toRead = answered.filter((e) => byAi.has(e) || needsCheck(e));
   const rest = answered.filter((e) => !toRead.includes(e));
   const flagged = answered.filter((e) => e.flag === "check").length;
   const optionalBlank = blank.filter((e) => !e.required);
@@ -73,7 +77,11 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
           <CheckChip entry={e} />
         </p>
         <p className="whitespace-pre-wrap break-words">{e.value ?? <span className="text-muted">Not saved. Read it in the live view.</span>}</p>
-        <ChangeControl entry={e} all={all} offer={change} />
+        <SourceLine entry={e} />
+        <div className="flex flex-wrap items-start gap-x-2">
+          <ChangeControl entry={e} all={all} offer={change} />
+          <WrongControl entry={e} all={all} offer={wrong} />
+        </div>
       </li>
     ));
 
@@ -139,6 +147,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
         </div>
 
         <div className="flex min-w-0 flex-col gap-4">
+          {wrong ? <CorrectionNotice applicationId={id} /> : null}
           {requiredBlank > 0 ? (
             <div className={`${cardClass} border-danger-solid/40 text-sm`}>
               <p className="font-medium text-danger-ink">{requiredBlank} required {requiredBlank === 1 ? "field is" : "fields are"} blank</p>
@@ -149,7 +158,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
           ) : null}
           {toRead.length > 0 ? (
             <section aria-labelledby="read-title" className="flex flex-col gap-2">
-              <h2 id="read-title" className="text-sm font-semibold">{view.status === "SUBMITTED" ? "AI and flagged answers" : "Read before submitting"}</h2>
+              <h2 id="read-title" className="text-sm font-semibold">{view.status === "SUBMITTED" ? "Worth checking" : "Check these"}</h2>
               <ul className={`${cardClass} divide-y divide-line p-0!`}>{rows(toRead)}</ul>
             </section>
           ) : report && !report.readable ? (

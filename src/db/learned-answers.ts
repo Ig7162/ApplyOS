@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { applications, learnedAnswers } from "@/db/schema";
 import {
@@ -47,13 +47,16 @@ export interface SavedAnswerRow extends LearnedAnswer {
   label: string;
   optionsSeen: string[];
   timesUsed: number;
+  /** The employer of the application it was typed on, when that is still known. */
+  company?: string | null | undefined;
 }
 
 /** Newest first. Rows that no longer validate are skipped. */
 export async function listLearnedAnswers(db: Db, userId: string): Promise<SavedAnswerRow[]> {
   const rows = await db
-    .select()
+    .select({ ...getTableColumns(learnedAnswers), company: applications.company })
     .from(learnedAnswers)
+    .leftJoin(applications, and(eq(applications.id, learnedAnswers.sourceApplicationId), eq(applications.userId, learnedAnswers.userId)))
     .where(eq(learnedAnswers.userId, userId))
     .orderBy(desc(learnedAnswers.updatedAt))
     .limit(500);
@@ -64,7 +67,7 @@ export async function listLearnedAnswers(db: Db, userId: string): Promise<SavedA
     if (!kind.success || !answer.success) return [];
     return [{
       id: r.id, label: r.label, labelKey: r.labelKey, kind: kind.data, values: answer.data.values,
-      optionsSeen: options.success ? options.data : [], timesUsed: r.timesUsed, updatedAt: r.updatedAt,
+      optionsSeen: options.success ? options.data : [], timesUsed: r.timesUsed, updatedAt: r.updatedAt, company: r.company,
     }];
   });
 }

@@ -4,6 +4,7 @@
  * rules a run uses (form-field-mapping, learned answers, permissions, cover letter rule, AI blocklist). A run never
  * trusts this: it reads and maps the live form again.
  */
+import { applyCorrection, ASK_NOTE, BLANK_NOTE, type Correction } from "./corrections";
 import { isFollowUpLabel } from "./follow-up";
 import { z } from "zod";
 import { ackCategories, isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
@@ -150,6 +151,8 @@ export interface AnswerContext {
   eeoConsented: boolean;
   coverMode: CoverLetterMode;
   company: string;
+  /** "This is wrong" corrections: they speak before anything else. */
+  corrections?: readonly Correction[] | undefined;
 }
 
 export type QuestionStatus =
@@ -225,6 +228,11 @@ export function questionStatus(q: XrayQuestion, c: AnswerContext): QuestionStatu
   if (q.kind === "file") {
     if (!/\b(resume|cv|curriculum vitae)\b/.test(normalizeLabel(q.label))) return skipOr({ status: "yours", reason: "Attachments are yours to add" });
     return c.hasResume ? { status: "ready" } : skipOr({ status: "yours", reason: "No resume uploaded yet", fix: { field: "Resume", href: "/profile?tab=experience" } });
+  }
+  const corrected = applyCorrection({ label: q.label, kind: q.kind, options: q.options, multi: q.multi, eeoSection: q.eeo }, c.corrections ?? []);
+  if (corrected) {
+    if (corrected.do === "answer") return { status: "ready" };
+    return skipOr({ status: "yours", reason: corrected.do === "ask" ? ASK_NOTE : BLANK_NOTE });
   }
   if (q.eeo || isEeoLabel(q.label)) {
     if (c.eeoConsented) return { status: "ready" };

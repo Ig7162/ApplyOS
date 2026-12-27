@@ -427,6 +427,33 @@ export const learnedAnswers = pgTable(
   (t) => [uniqueIndex("learned_answers_user_label_kind_uq").on(t.userId, t.labelKey, t.kind)],
 );
 
+/** "This is wrong": the user's correction of one question (domain/corrections.ts). */
+export const answerCorrections = pgTable(
+  "answer_corrections",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The question, scrubbed of links, emails and phones (display only). */
+    label: text("label").notNull(),
+    labelKey: text("label_key").notNull(),
+    kind: text("kind").notNull(),
+    effect: text("effect").$type<"ANSWER" | "ASK" | "BLANK">().notNull(),
+    reason: text("reason").$type<"OUT_OF_DATE" | "MISREAD" | "WRONG_CHOICE" | "UNTRUE">().notNull(),
+    /** Which route gave the wrong answer: a code such as "rule:school" or "ai", never a value. */
+    route: text("route").notNull(),
+    optionsHash: text("options_hash"),
+    /** AES-256-GCM with the report key ring (lib/correction-crypto.ts). ANSWER only. */
+    answer: jsonb("answer").$type<PreparedEnvelope>(),
+    ats: text("ats").notNull(),
+    host: text("host").notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex("answer_corrections_user_label_kind_uq").on(t.userId, t.labelKey, t.kind), index("answer_corrections_updated_idx").on(t.updatedAt)],
+);
+
 /* -------------------------------------------------------------------------- */
 /* setup answers and question bank                                            */
 /* -------------------------------------------------------------------------- */

@@ -4,7 +4,7 @@ import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { isBesideSignature, isDemographicConsentLabel, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
 import { classifySetupQuestion } from "@/domain/setup-questions";
-import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, matchOption, pronounCandidates, ruleChoice, type FieldKind } from "@/domain/form-field-mapping";
+import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, matchOption, pronounCandidates, ruleChoice, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import type { Place } from "@/domain/location-suggestions";
 import { reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
@@ -13,6 +13,7 @@ import { intentLabels } from "../ai/intent";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { fixField, withFieldFix } from "./field-fix";
 import { focusField } from "./field-focus";
+import { pageReport, readPageAnswers, receiptFrom } from "./page-value";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import { withCoverLetter, type CoverSlot } from "./cover-letter";
 import { ActionError } from "./greenhouse/actions";
@@ -293,7 +294,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot: keepStructure, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, corrected, snapshot: keepStructure, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
@@ -431,11 +432,15 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         ai,
         profile.answers,
         fields
-          .filter((f) => !f.filled && !isEeoName(f.name) && f.name !== "location" && !FIXED_LABELS[f.name])
+          .filter((f) => !f.filled && !isEeoName(f.name) && f.name !== "location" && !FIXED_LABELS[f.name] && !corrected?.(f))
           .map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options })),
         { signal, log },
       );
       const viaIntent = new Set<string>();
+      /** Fields the user's correction speaks for: no other route may answer them. */
+      const held = new Set<string>();
+      /** Already filled when the run looked, with what the rules would have written. */
+      const alreadyFilled: Array<{ field: LeverField; ruled: MappingResult }> = [];
       /** Follow-up questions: rules only, and only once the answer above meets their condition. */
       const children = new Map<string, ChildState>();
       const fallback = new Map<string, Plan>();
@@ -447,6 +452,10 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         if (isResume(f)) continue;
         if (f.filled && !OVERWRITE.test(f.name)) {
           outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
+          if (!isEeoName(f.name) && f.kind !== "file") {
+            const mine = planLeverField(f, profile, null, false);
+            alreadyFilled.push({ field: f, ruled: mine.kind === "TEXT" || mine.kind === "SELECT" ? { kind: "VALUE", value: mine.value } : { kind: "SKIP" } });
+          }
           continue;
         }
         if (cover.on && !f.filled && !isEeoName(f.name) && isCoverLetterField(f)) {
@@ -470,15 +479,25 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
             viaIntent.add(f.selector);
           }
         }
+        const label = FIXED_LABELS[f.name] ?? f.label;
+        const found = f.kind === "file" ? null : (corrected?.({ ...f, label, eeoSection: isEeoName(f.name) }) ?? null);
+        if (found) held.add(f.selector);
+        // A corrected answer still waits for a follow-up's condition.
+        const fixed = found?.do === "answer" && child && child.gate !== "MET" ? null : found;
+        if (fixed) {
+          const mine = fixed.do === "answer" ? planFromHit(f, fixed.hit) : null;
+          plan = mine?.plan ?? (f.required ? { kind: "HUMAN" } : { kind: "SKIP" });
+          if (mine) fromPast.set(f.selector, mine.id);
+        }
         // A parked form's own answer beats the rules.
-        const hit = f.kind === "file" ? null : replayed(child, f.required, prepared?.({ ...f, label: FIXED_LABELS[f.name] ?? f.label }) ?? null);
+        const hit = found || f.kind === "file" ? null : replayed(child, f.required, prepared?.({ ...f, label: FIXED_LABELS[f.name] ?? f.label }) ?? null);
         const saved = hit ? planFromHit(f, hit) : null;
         const ruled = saved && plan.kind !== "HUMAN" && plan.kind !== "SKIP" ? plan : null;
         if (ruled) fallback.set(f.selector, ruled);
         if (saved) {
           fromPast.set(f.selector, saved.id);
           plan = saved.plan;
-        } else if (!child && (plan.kind === "HUMAN" || plan.kind === "SKIP") && !f.filled) {
+        } else if (!found && !child && (plan.kind === "HUMAN" || plan.kind === "SKIP") && !f.filled) {
           const past = planFromPast(f, learned?.answers ?? []);
           if (past) {
             fromPast.set(f.selector, past.id);
@@ -488,6 +507,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         if (plan.kind === "HUMAN" || plan.kind === "SKIP") {
           outcomes.set(f.selector, { outcome: f.filled ? "ALREADY_FILLED" : plan.kind === "HUMAN" ? "NEEDS_HUMAN_MAPPER" : "SKIPPED" });
           if (plan.kind === "HUMAN" && !f.filled) needHuman.add(f.selector);
+          if (f.filled && !isEeoName(f.name) && f.kind !== "file") alreadyFilled.push({ field: f, ruled: { kind: "SKIP" } });
           continue;
         }
         wanted.set(f.selector, plan);
@@ -519,7 +539,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
       // ---- the saved answer is worded unlike every option ----
       const equivalents = fields.flatMap((f): EquivalenceItem[] => {
         const outcome = outcomes.get(f.selector)?.outcome;
-        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || isEeoName(f.name) || f.name === "location" || children.has(f.selector)) return [];
+        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || isEeoName(f.name) || f.name === "location" || children.has(f.selector) || held.has(f.selector)) return [];
         if (f.kind !== "select" && f.kind !== "radio") return [];
         const label = FIXED_LABELS[f.name] ?? via.get(f.selector) ?? f.label;
         if (/\bclearance\b/i.test(label)) return [];
@@ -604,7 +624,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         const candidates = fields.flatMap((f): AiCandidate[] => {
           const outcome = outcomes.get(f.selector)?.outcome;
           const required = needHuman.has(f.selector) && outcome === "NEEDS_HUMAN_MAPPER";
-          if (children.has(f.selector) || isEeoName(f.name) || (!required && (f.filled || !optionalForAi(f, outcome)))) return [];
+          if (children.has(f.selector) || held.has(f.selector) || isEeoName(f.name) || (!required && (f.filled || !optionalForAi(f, outcome)))) return [];
           if (f.kind !== "text" && f.kind !== "textarea" && f.kind !== "select" && f.kind !== "radio" && f.kind !== "checkboxes" && f.kind !== "checkbox") return [];
           const kind = f.kind;
           const selectorFor = (option: string): string => {
@@ -728,6 +748,9 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
         if (signed.size > 0) latest = await snapshot();
       }
 
+      const onPage = await readPageAnswers(page, signal, alreadyFilled);
+      const closest = new Map(equivalents.map((e) => [e.key, e.choice.values[0]]));
+
       const counts: Record<string, number> = {};
       for (const f of fields) {
         const o = outcomes.get(f.selector) ?? { outcome: "SKIPPED" };
@@ -754,6 +777,8 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
             matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
             flag: o.outcome === "FILLED" && done && (done.kind === "SELECT" || done.kind === "CHECK") ? done.flag : undefined,
             note: o.outcome === "FILLED" ? undefined : children.get(f.selector)?.note,
+            ...(o.outcome === "ALREADY_FILLED" ? pageReport(onPage.get(f.selector)) : {}),
+            ...(o.outcome === "FILLED" ? receiptFrom(viaIntent.has(f.selector) || matched.has(f.selector) ? via.get(f.selector) : undefined, matched.has(f.selector) ? closest.get(f.selector) : undefined) : {}),
           }));
         }
         if (!isEeoName(f.name)) await keepStructure?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });

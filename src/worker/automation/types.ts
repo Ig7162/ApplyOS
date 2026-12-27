@@ -2,6 +2,7 @@ import type { StepProof, UserEdits } from "./proof";
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import type { EeoAnswers } from "@/domain/eeo-mapping";
 import type { FieldFocusOutcome } from "@/domain/field-focus";
+import type { CorrectionVerdict } from "@/domain/corrections";
 import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
 import type { LearnedAnswer, LearnedHit, LearnedQuestion } from "@/domain/learned-answers";
@@ -202,6 +203,12 @@ export interface FillerContext {
     /** Reads them again: the user may have answered "Questions coming up" since the run started. Never throws. */
     reload?(): Promise<readonly LearnedAnswer[]>;
   };
+  /**
+   * "This is wrong" (domain/corrections.ts): what the user said to do with this question. Comes BEFORE the rules, the
+   * intent classifier, the equivalence picker, past answers, replay and the model. New fillers must call it. Ids of its
+   * answers start with "correction:".
+   */
+  corrected?: (question: LearnedQuestion & { multi?: boolean | undefined; maxLength?: number | undefined }) => CorrectionVerdict | null;
   /** normalizeLabel()s of the questions this site is expected to leave to the user (question-forecast.ts). Never throws. */
   upcoming?: () => Promise<readonly string[]>;
   /**

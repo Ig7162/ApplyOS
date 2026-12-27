@@ -1,12 +1,14 @@
 /** Loads what domain/handoff-killer.ts needs. Scoped by `userId` throughout; never selects the EEO column. */
 import { desc, eq } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
+import { listCorrections } from "@/db/corrections";
 import { listLearnedAnswers } from "@/db/learned-answers";
 import { loadSetupInput } from "@/db/setup-answers";
 import { listPastReports, REPORT_RETENTION_DAYS } from "@/db/run-reports";
 import { candidateProfiles } from "@/db/schema";
 import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
+import { findCorrection } from "@/domain/corrections";
 import { topQuestions, type TopQuestion } from "@/domain/handoff-killer";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 
@@ -35,5 +37,8 @@ export async function loadTopQuestions(
         setup,
       )
     : null;
-  return topQuestions({ history, learned: await listLearnedAnswers(db, userId), answers });
+  const top = topQuestions({ history, learned: await listLearnedAnswers(db, userId), answers });
+  // A corrected question is answered by its correction: an answer saved here would never be used.
+  const corrections = await listCorrections(db, userId, keyring);
+  return top.filter((q) => !("kind" in q) || !findCorrection(q, corrections));
 }

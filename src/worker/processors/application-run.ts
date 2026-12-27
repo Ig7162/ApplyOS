@@ -6,6 +6,9 @@ import type { Logger } from "pino";
 import { applicationEvents, applications, candidateProfiles, preparedApplications } from "@/db/schema";
 import { saveFailureSnapshot } from "@/db/failure-snapshots";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
+import { listCorrections } from "@/db/corrections";
+import { CORRECTION_ID_PREFIX, correctionForRun } from "@/domain/corrections";
+import { withReceipt } from "@/domain/answer-source";
 import { createFailureCapture } from "../automation/failure-snapshot";
 import { knownValues } from "@/domain/failure-snapshot-known";
 import { isAnswered } from "@/domain/inline-fix";
@@ -980,15 +983,26 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     await questions.load(setup ? { facts: setup.facts, certificationNames: answers.certificationNames ?? [] } : undefined);
     if (ai) ai.intents = questions.intents;
 
-    const pastAnswers = await listLearnedAnswers(d.db, app.userId).catch((e: unknown) => {
+    let pastAnswers = await listLearnedAnswers(d.db, app.userId).catch((e: unknown) => {
       log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load learned answers");
       return [];
     });
+    /** "This is wrong": outranks every other route. */
+    let corrections = await listCorrections(d.db, app.userId, readKeyring()).catch((e: unknown) => {
+      log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load corrections");
+      return [];
+    });
+    /** What a correction said about each question it spoke for, by report label. */
+    const verdicts = new Map<string, "answer" | "ask" | "blank">();
     const learned = {
       answers: pastAnswers,
-      reload: () => listLearnedAnswers(d.db, app.userId).catch(() => pastAnswers),
+      reload: async () => {
+        corrections = await listCorrections(d.db, app.userId, readKeyring()).catch(() => corrections);
+        pastAnswers = await listLearnedAnswers(d.db, app.userId).catch(() => pastAnswers);
+        return pastAnswers;
+      },
       used: (answerId: string) => {
-        if (answerId.startsWith(PREPARED_ID_PREFIX)) return;
+        if (answerId.startsWith(PREPARED_ID_PREFIX) || answerId.startsWith(CORRECTION_ID_PREFIX)) return;
         void markLearnedAnswerUsed(d.db, app.userId, answerId).catch(() => log.warn("could not count a learned answer"));
       },
     };
@@ -1086,7 +1100,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       ...(snapshot ? { snapshot } : {}),
       report: (entry) => {
         const origin = entry.source === "past_answer" ? replayed.get(entry.label) : undefined;
-        const reported = origin ? relabelReplayed(entry, origin) : entry;
+        const relabeled = origin ? relabelReplayed(entry, origin) : entry;
+        const reported = withReceipt(relabeled, { corrected: verdicts.get(entry.label), replayed: origin !== undefined, past: pastAnswers });
         report.add(reported);
         timeline.field(reported);
         checkpointSoon();
@@ -1095,6 +1110,14 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         const hit = findPrepared(question, prior?.answers ?? []);
         if (hit) replayed.set(reportLabelKey(question.label), hit.origin);
         return hit;
+      },
+      corrected: (question) => {
+        const found = correctionForRun(question, corrections, prior?.answers ?? []);
+        if (!found) return null;
+        const key = reportLabelKey(question.label);
+        if (found.replayed) replayed.set(key, "you");
+        else verdicts.set(key, found.verdict.do);
+        return found.verdict;
       },
       profile,
       eeo: eeoRead.eeo,
@@ -1368,7 +1391,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         activeAt = Date.now();
         const result = await untilAborted(
           fillFieldForUser({
-            db: d.db, redis: d.redis, userId: app.userId, applicationId: id, attempt, request, report, signal: ac.signal, log,
+            db: d.db, redis: d.redis, userId: app.userId, applicationId: id, attempt, request, report, signal: ac.signal, log, keyring: readKeyring(),
             ...(step.fillField ? { fill: step.fillField } : {}),
           }),
           ac.signal,

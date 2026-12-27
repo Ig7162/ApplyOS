@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
+import { refreshCorrection } from "@/db/corrections";
 import { savePreparedConsent, savePreparedFix } from "@/db/inline-fix";
 import { saveLearnedAnswers } from "@/db/learned-answers";
 import { getRunReport } from "@/db/run-reports";
@@ -49,6 +50,7 @@ export async function submitInlineFixAction(applicationId: string, label: string
     if (!saved.ok) {
       return { ok: false, error: saved.reason === "no_key" ? "Answers can't be saved without the encryption key." : saved.reason === "invalid" ? INVALID : GONE };
     }
+    await refreshCorrection(db, userId, { label: saved.label, kind: saved.kind, options: saved.options, values: saved.values }, reportKeyring());
     const kind = learnedKindSchema.safeParse(saved.kind);
     if (kind.success) {
       await saveLearnedAnswers(db, userId, id, [

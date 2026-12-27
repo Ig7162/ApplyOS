@@ -31,6 +31,28 @@ export type FillSource = z.infer<typeof fillSourceSchema>;
 const fixSchema = z.object({ state: z.enum(["FILLED", "FAILED", "BUSY", "SAVED"]), at: z.string().max(40) });
 export type FixMark = z.infer<typeof fixSchema>;
 
+const fromText = z.string().max(200);
+/** Where the answer came from, recorded at fill time (answer-source.ts words it). All optional: old reports still read. */
+export const answerFromSchema = z.object({
+  /** The rule that answered (form-field-mapping.ts). */
+  rule: z.string().max(40).optional(),
+  /** The /setup question it matched, in our words. */
+  ask: fromText.optional(),
+  /** The wording it was read as: the intent classifier's or a preamble's one question. */
+  readAs: fromText.optional(),
+  /** The saved answer that a differently worded option was matched to. */
+  closest: fromText.optional(),
+  /** When (and where) the user typed the learned answer. */
+  typed: z.object({ company: z.string().max(100).optional(), on: z.string().max(10) }).optional(),
+  /** Replayed from this application's parked form. */
+  earlier: z.literal(true).optional(),
+  /** The user's own correction ("This is wrong"). */
+  corrected: z.literal(true).optional(),
+  /** The page already held something else than the saved answer. */
+  site: z.object({ had: fromText, mine: fromText }).optional(),
+});
+export type AnswerFrom = z.infer<typeof answerFromSchema>;
+
 export const fillReportEntrySchema = z.object({
   label: z.string().max(REPORT_LABEL_MAX),
   kind: z.string().max(40),
@@ -55,6 +77,7 @@ export const fillReportEntrySchema = z.object({
   signed: z.literal(true).optional(),
   /** Why the field was deliberately left alone, in our words. */
   note: z.string().max(120).optional(),
+  from: answerFromSchema.optional(),
 });
 export type FillReportEntry = z.infer<typeof fillReportEntrySchema>;
 export const fillReportEntriesSchema = z.array(fillReportEntrySchema).max(REPORT_MAX_ENTRIES);
@@ -101,7 +124,7 @@ export function sanitizeReportValue(input: ReportValueInput): string | undefined
 }
 
 /** A validated, sanitized entry. Every filler builds its entries with this. */
-export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined; flag?: "check" | undefined; signed?: boolean | undefined; wording?: string | undefined; note?: string | undefined }): FillReportEntry {
+export function reportEntry(input: ReportValueInput & { required: boolean; options?: string[] | undefined; fix?: FixMark | undefined; intent?: boolean | undefined; matched?: "equivalence" | undefined; flag?: "check" | undefined; signed?: boolean | undefined; wording?: string | undefined; note?: string | undefined; from?: AnswerFrom | undefined }): FillReportEntry {
   // An entry read back has a cut label; its whole question is in `wording`, and saving it again must keep it.
   const full = (input.wording ?? input.label).replace(/\s+/g, " ").trim();
   const label = truncate(full, REPORT_LABEL_MAX);
@@ -140,7 +163,23 @@ export function reportEntry(input: ReportValueInput & { required: boolean; optio
     ...(flag && acks.length === 0 ? { flag } : {}),
     ...(input.signed ? { signed: true as const } : {}),
     ...(input.note ? { note: input.note.slice(0, 120) } : {}),
+    ...cleanFrom(input),
   };
+}
+
+/** The values inside `from` pass the same sanitizer as the answer itself; a hidden one takes its line with it. */
+function cleanFrom(input: ReportValueInput & { from?: AnswerFrom | undefined }): { from?: AnswerFrom } {
+  if (!input.from) return {};
+  const { closest, site, ...rest } = input.from;
+  const clean = (value: string): string | undefined => {
+    const shown = sanitizeReportValue({ label: input.label, kind: input.kind, outcome: "FILLED", source: input.source, value });
+    return shown === undefined ? undefined : truncate(shown, 200);
+  };
+  const c = closest === undefined ? undefined : clean(closest);
+  const had = site ? clean(site.had) : undefined;
+  const mine = site ? clean(site.mine) : undefined;
+  const from: AnswerFrom = { ...rest, ...(c !== undefined ? { closest: c } : {}), ...(had !== undefined && mine !== undefined ? { site: { had, mine } } : {}) };
+  return Object.values(from).some((v) => v !== undefined) ? { from } : {};
 }
 
 const SAVED_ANSWER_RE =

@@ -4,22 +4,14 @@ import { ChangeControl } from "./change-control";
 import { CopyButton } from "./copy-button";
 import { CheckChip } from "./check-chip";
 import { inlineFix } from "@/domain/inline-fix";
+import { needsCheck } from "@/domain/answer-source";
+import { SourceLine, WrongControl, type WrongOffer } from "@/components/corrections/receipt";
+import { CorrectionNotice } from "@/components/corrections/wrong-answer";
 import { BUSY_NOTE, FAILED_NOTE, InlineFixForm } from "./inline-fix";
 
 const heading = "text-sm font-semibold";
 const list = "flex flex-col divide-y divide-line x";
 const muted = "text-xs text-muted";
-
-const SOURCES: Record<FillReportEntry["source"], string> = {
-  profile: "from your profile",
-  saved_answer: "from your saved answers",
-  past_answer: "from your past answer",
-  eeo: "from your voluntary self-ID answers, not shown",
-  ai: "AI",
-  page: "already on the page",
-  you: "filled by you",
-  none: "",
-};
 
 function Section({ title, entries, children, danger, collapsed }: { title: string; entries: FillReportEntry[]; children: (e: FillReportEntry) => React.ReactNode; danger?: boolean; collapsed?: boolean }) {
   if (entries.length === 0) return null;
@@ -53,7 +45,7 @@ function Section({ title, entries, children, danger, collapsed }: { title: strin
 
 /** What the run filled, to read before pressing Submit. Server-rendered from an owner-scoped load. */
 export function ReviewPanel({
-  report, awaiting, submitted = false, fix, finalReview, bare = false, only,
+  report, awaiting, submitted = false, fix, finalReview, bare = false, only, wrong,
 }: {
   report: RunReport | null;
   awaiting: boolean;
@@ -66,12 +58,44 @@ export function ReviewPanel({
   finalReview?: boolean;
   /** The live page splits the panel: what needs the user sits in the task card, the rest below. */
   only?: "needs" | "rest";
+  /** Offers "This is wrong" on each answer. Never in demo mode. */
+  wrong?: WrongOffer | undefined;
 }) {
   const all = report?.readable ? [...report.view.needsYou, ...report.view.ai, ...report.view.filled, ...report.view.autoAck, ...report.view.skipped] : [];
   // Saving for later needs the key; filling a live form does not.
   const offer = fix && report?.readable && (awaiting || (fix.prepared && report.valuesStored)) ? fix : null;
   const sections = report?.readable ? reviewSections(report.view) : null;
   const done = finalReview === true && awaiting && report?.readable === true && requiredLeft(report.view) === 0;
+  // Read these first: what the model wrote, a guessed wording, a closest match, or a page value that differs.
+  const check = report?.readable ? [...report.view.ai, ...report.view.filled.filter(needsCheck)] : [];
+  const rest = report?.readable ? report.view.filled.filter((e) => !needsCheck(e)) : [];
+  const byAi = new Set(report?.readable ? report.view.ai : []);
+  const answer = (e: FillReportEntry) => (
+    <>
+      <p className="break-words font-medium">{e.label} <CheckChip entry={e} /></p>
+      {byAi.has(e) ? (
+        e.value ? (
+          <>
+            <p className="whitespace-pre-wrap break-words">{e.value}</p>
+            <CopyButton text={e.value} label={e.label} />
+          </>
+        ) : (
+          <p className={muted}>Answer not saved. Read it in the form.</p>
+        )
+      ) : (
+        <p className="break-words">
+          {e.value ?? <span className={muted}>(value not shown)</span>}
+          {e.fix?.state === "FILLED" ? <span className="text-link"> · Filled ✓</span> : null}
+          {e.fix?.state === "SAVED" ? <span className="text-link"> · Saved ✓, goes in when you open it</span> : null}
+        </p>
+      )}
+      <SourceLine entry={e} />
+      <div className="flex flex-wrap items-start gap-x-2">
+        <ChangeControl entry={e} all={all} offer={offer} />
+        <WrongControl entry={e} all={all} offer={wrong ?? null} />
+      </div>
+    </>
+  );
   if (!report) return <p className="text-sm text-muted">What was filled appears here when automation pauses or finishes.</p>;
   return (
     <section aria-label="Review" className="flex flex-col gap-4">
@@ -122,21 +146,9 @@ export function ReviewPanel({
           )}
           {only === "needs" ? null : (
           <>
-          <Section title={submitted ? "AI wrote these" : "AI wrote these — read before submitting"} entries={report.view.ai}>
-            {(e) => (
-              <>
-                <p className="font-medium">{e.label} <CheckChip entry={e} /></p>
-                {e.value ? (
-                  <>
-                    <p className="whitespace-pre-wrap break-words">{e.value}</p>
-                    <CopyButton text={e.value} label={e.label} />
-                  </>
-                ) : (
-                  <p className={muted}>Answer not saved. Read it in the form.</p>
-                )}
-                <ChangeControl entry={e} all={all} offer={offer} />
-              </>
-            )}
+          {wrong ? <CorrectionNotice applicationId={wrong.applicationId} /> : null}
+          <Section title={submitted ? "Worth checking" : "Check these"} entries={check}>
+            {answer}
           </Section>
           <Section title="You agreed to these automatically" entries={report.view.autoAck}>
             {(e) => (
@@ -146,18 +158,8 @@ export function ReviewPanel({
               </p>
             )}
           </Section>
-          <Section title="Filled" entries={report.view.filled} collapsed>
-            {(e) => (
-              <>
-              <p className="break-words">
-                <span className="font-medium">{e.label}</span> <CheckChip entry={e} /> → {e.value ?? <span className={muted}>(value not shown)</span>}
-                {e.fix?.state === "FILLED" ? <span className="text-link"> · Filled ✓</span> : null}
-                {e.fix?.state === "SAVED" ? <span className="text-link"> · Saved ✓, goes in when you open it</span> : null}
-                {SOURCES[e.source] ? <span className={muted}> · {SOURCES[e.source]}</span> : null}
-              </p>
-              <ChangeControl entry={e} all={all} offer={offer} />
-              </>
-            )}
+          <Section title="Filled" entries={rest} collapsed>
+            {answer}
           </Section>
           <Section title="Skipped (optional)" entries={sections.skipped} collapsed>
             {(e) => <p>{e.label}{e.note ? <span className={muted}> · {e.note}</span> : null}</p>}

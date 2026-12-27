@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
+import { refreshCorrection } from "@/db/corrections";
 import { saveLearnedAnswers } from "@/db/learned-answers";
 import { applications } from "@/db/schema";
 import { reportEntry, type FillReportEntry, type FixMark } from "@/domain/fill-report";
@@ -10,6 +11,7 @@ import { CONSENT_VALUE, consentTick } from "@/domain/ask-flow";
 import { answerFix, checkFixValues, isAnswered } from "@/domain/inline-fix";
 import { learnedKindSchema } from "@/domain/learned-answers";
 import { normalizeLabel } from "@/domain/form-field-mapping";
+import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { controlInputRecent } from "@/lib/redis";
 import type { RunSignal } from "@/queue/signals";
 import type { FieldFixRequest } from "../automation/types";
@@ -25,6 +27,8 @@ export async function fillFieldForUser(d: {
   /** Absent = this handoff cannot be filled into. */
   fill?: (request: FieldFixRequest) => Promise<boolean>;
   report: ReturnType<typeof createReportBuffer>;
+  /** For keeping a correction of this question up to date. */
+  keyring?: EeoKeyring | null | undefined;
   signal: AbortSignal;
   log: Logger;
 }): Promise<"FILLED" | "FAILED" | "BUSY" | "REFUSED"> {
@@ -79,6 +83,10 @@ export async function fillFieldForUser(d: {
       return "FAILED";
     }
     await record({ ...base, outcome: "FILLED", source: "you", value: values, fix: mark("FILLED") });
+    if (!consent) {
+      await refreshCorrection(db, userId, { label: entry.label, kind: entry.kind, options: entry.options, values }, d.keyring ?? null)
+        .catch((e: unknown) => d.log.warn({ errName: errName(e) }, "could not update the correction"));
+    }
     // A consent is for this one form: never learned.
     const kind = learnedKindSchema.safeParse(entry.kind);
     if (kind.success && !consent) {

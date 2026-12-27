@@ -13,6 +13,7 @@ import { chooseSavedOption, searchTextFor } from "@/domain/saved-choice";
 import { aiReviewDetail, optionalForAi, runAiStep, type AiCandidate } from "./ai-step";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
 import { focusField } from "./field-focus";
+import { pageReport, readPageAnswers, receiptFrom } from "./page-value";
 import { detectCaptcha } from "./detect";
 import { intentLabels } from "../ai/intent";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
@@ -288,7 +289,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, snapshot, boardHint, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, corrected, snapshot, boardHint, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
@@ -532,10 +533,14 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       const via = await intentLabels(
         ai,
         profile.answers,
-        fields.filter((f) => !f.filled && !f.eeoSection).map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options })),
+        fields.filter((f) => !f.filled && !f.eeoSection && !corrected?.(f)).map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options })),
         { signal, log },
       );
       const viaIntent = new Set<string>();
+      /** Fields the user's correction speaks for: no other route may answer them. */
+      const held = new Set<string>();
+      /** Already filled when the run looked, with what the rules would have written. */
+      const alreadyFilled: Array<{ field: RawField; ruled: MappingResult }> = [];
       /** Follow-up questions: rules only, and only once the answer above meets their condition. */
       const children = new Map<string, ChildState>();
 
@@ -550,6 +555,9 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         signal.throwIfAborted();
         if (f.filled) {
           outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
+          if (!f.eeoSection && !isEeoLabel(f.label) && f.kind !== "file") {
+            alreadyFilled.push({ field: f, ruled: hasKind(f) ? mapField(toDescriptor(f), profile.answers, null) : mapCheckboxGroup(f, profile.answers) });
+          }
           continue; // never overwrite something already there
         }
         if (signatureBoxes.has(f.selector)) {
@@ -578,14 +586,27 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
           }
         }
         if (f.eeoSection || isEeoLabel(f.label)) eeoFields.add(f.selector);
+        const found = f.kind === "file" ? null : (corrected?.(f) ?? null);
+        // A corrected answer still waits for a follow-up's condition.
+        const fixed = found?.do === "answer" && child && child.gate !== "MET" ? null : found;
+        if (found) held.add(f.selector);
+        if (fixed && fixed.do !== "answer") {
+          outcomes.set(f.selector, { outcome: f.required ? "NEEDS_HUMAN_MAPPER" : "SKIPPED" });
+          flagHuman(f);
+          continue;
+        }
+        if (fixed) {
+          fromPast.set(f.selector, fixed.hit.id);
+          result = { kind: "VALUE", value: fixed.hit.value };
+        }
         // What this form held when it was parked beats the rules; the rule answer is the fallback if it will not go in.
         const ruled = result;
-        const saved = result.kind === "FILE" || f.eeoSection ? null : replayed(child, f.required, prepared?.(f) ?? null);
+        const saved = found || result.kind === "FILE" || f.eeoSection ? null : replayed(child, f.required, prepared?.(f) ?? null);
         if (saved && ruled.kind === "VALUE") replayFallback.set(f.selector, ruled);
         if (saved) {
           fromPast.set(f.selector, saved.id);
           result = { kind: "VALUE", value: saved.value };
-        } else if (!child && (result.kind === "NEEDS_HUMAN" || result.kind === "SKIP")) {
+        } else if (!found && !child && (result.kind === "NEEDS_HUMAN" || result.kind === "SKIP")) {
           const hit = pastAnswer(f);
           if (hit) {
             fromPast.set(f.selector, hit.id);
@@ -651,7 +672,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       // ---- the saved answer is worded unlike every option ----
       const equivalents: EquivalenceItem[] = fields.flatMap((f): EquivalenceItem[] => {
         const outcome = outcomes.get(f.selector)?.outcome;
-        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || eeoFields.has(f.selector) || children.has(f.selector) || !hasKind(f)) return [];
+        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || eeoFields.has(f.selector) || children.has(f.selector) || held.has(f.selector) || !hasKind(f)) return [];
         if (f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
         const rule = ruleChoice({ ...toDescriptor(f), label: via.get(f.selector) ?? f.label }, profile.answers);
         const past = rule ? null : pastAnswer(f);
@@ -781,11 +802,11 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       let aiDetail: string | undefined;
       if (ai) {
         const aiEligible = new Set(["NEEDS_HUMAN_MAPPER", "DEGRADED:NO_OPTION"]);
-        const optional = fields.filter((f) => !f.filled && optionalForAi(f, outcomes.get(f.selector)?.outcome));
+        const optional = fields.filter((f) => !f.filled && !held.has(f.selector) && optionalForAi(f, outcomes.get(f.selector)?.outcome));
         const candidates = [...needHuman.values(), ...optional].flatMap((f): AiCandidate[] => {
           if (f.required && !aiEligible.has(outcomes.get(f.selector)?.outcome ?? "")) return [];
           if (f.kind !== "text" && f.kind !== "textarea" && f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
-          if (eeoFields.has(f.selector) || signatureBoxes.has(f.selector) || children.has(f.selector)) return [];
+          if (eeoFields.has(f.selector) || signatureBoxes.has(f.selector) || children.has(f.selector) || held.has(f.selector)) return [];
           const kind = f.kind;
           const candidate: AiCandidate = {
             question: {
@@ -901,6 +922,9 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         return ["FILLED", fromPast.has(f.selector) ? "past_answer" : ruleSource(f.label), typeof v === "string" || Array.isArray(v) ? v : undefined];
       }
 
+      const onPage = await readPageAnswers(page, signal, alreadyFilled);
+      const closest = new Map(equivalents.map((e) => [e.key, e.choice.values[0]]));
+
       // ---- per-field diagnostics: one event per enumerated field, then a summary ----
       const counts: Record<string, number> = {};
       for (const f of fields) {
@@ -928,6 +952,8 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
             flag: o.outcome === "FILLED" && filledResult?.kind === "VALUE" ? filledResult.flag : undefined,
             note: o.outcome === "FILLED" ? undefined : children.get(f.selector)?.note,
+            ...(o.outcome === "ALREADY_FILLED" ? pageReport(onPage.get(f.selector)) : {}),
+            ...(o.outcome === "FILLED" ? receiptFrom(viaIntent.has(f.selector) || matched.has(f.selector) ? via.get(f.selector) : undefined, matched.has(f.selector) ? closest.get(f.selector) : undefined) : {}),
           }));
         }
         if (!eeoFields.has(f.selector) && !f.eeoSection) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });

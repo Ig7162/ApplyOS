@@ -121,3 +121,52 @@ export async function savePreparedConsent(
     return { ok: true, label: entry.label, kind: entry.kind, values: [], options: undefined };
   });
 }
+
+/**
+ * "It should be blank" / "Ask me next time" on a prepared application: the remembered answer is taken out, so the next
+ * run cannot type it back, and the field is the user's again. False when the application is not theirs or not prepared.
+ */
+export async function clearPreparedAnswer(
+  db: Db,
+  userId: string,
+  applicationId: string,
+  input: { label: string; note: string },
+  keyring: EeoKeyring | null,
+): Promise<boolean> {
+  if (!keyring) return false;
+  return db.transaction(async (tx) => {
+    const [app] = await tx
+      .select({ attempt: applications.attemptCount })
+      .from(applications)
+      .where(and(eq(applications.id, applicationId), eq(applications.userId, userId), eq(applications.status, "FAILED"), eq(applications.failureCode, "PREPARED")))
+      .for("update");
+    const mine = and(eq(preparedApplications.applicationId, applicationId), eq(preparedApplications.userId, userId));
+    const [row] = await tx.select().from(preparedApplications).where(mine);
+    const report = app && row ? await getRunReport(tx, userId, applicationId, keyring) : null;
+    if (!app || !row || !report?.readable) return false;
+    const { needsYou, ai, filled, autoAck, skipped } = report.view;
+    const entries = [...needsYou, ...ai, ...filled, ...autoAck, ...skipped];
+    const entry = entries.find((e) => e.label === input.label);
+    if (!entry) return false;
+    const before = row.answers === null ? [] : decryptPrepared(row.answers, { userId, applicationId }, keyring);
+    if (!before) return false;
+    const key = normalizeLabel(entry.label);
+    await tx
+      .update(preparedApplications)
+      .set({
+        answers: encryptPrepared(before.filter((a) => a.labelKey !== key), { userId, applicationId }, keyring),
+        needs: entry.required ? [...new Set([...row.needs, entry.label])].slice(0, 20) : row.needs.filter((n) => n !== entry.label),
+        humanTouched: true,
+        autoEligible: false,
+        createdAt: new Date(),
+      })
+      .where(mine);
+    const cleared = reportEntry({
+      label: entry.wording ?? entry.label, kind: entry.kind, required: entry.required, outcome: entry.required ? "NEEDS_YOU" : "SKIPPED",
+      source: "none", options: entry.options, note: input.note,
+    });
+    await saveRunReport(tx, { userId, applicationId, attempt: app.attempt, entries: entries.map((e) => (e === entry ? cleared : e)) }, keyring);
+    await deleteProof(tx, userId, applicationId);
+    return true;
+  });
+}

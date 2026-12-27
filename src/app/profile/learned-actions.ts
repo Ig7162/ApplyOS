@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/db";
+import { deleteCorrection } from "@/db/corrections";
+import { getDemoSettings } from "@/db/demo-mode";
 import { deleteLearnedAnswer, updateLearnedAnswer } from "@/db/learned-answers";
 import { verifySession } from "@/lib/session";
 
@@ -23,5 +25,12 @@ export async function deleteLearnedAnswerAction(formData: FormData): Promise<voi
   const { userId } = await verifySession();
   const id = idSchema.safeParse(formData.get("id"));
   if (id.success) await deleteLearnedAnswer(db, userId, id.data);
+  revalidatePath("/profile");
+}
+
+export async function deleteCorrectionAction(formData: FormData): Promise<void> {
+  const { userId } = await verifySession();
+  const id = idSchema.safeParse(formData.get("id"));
+  if (id.success && !(await getDemoSettings(db, userId)).on) await deleteCorrection(db, userId, id.data);
   revalidatePath("/profile");
 }

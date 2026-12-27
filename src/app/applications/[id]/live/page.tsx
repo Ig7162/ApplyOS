@@ -129,6 +129,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
       finalReview={app.humanActionReason === "FINAL_REVIEW"}
       bare={needsNow || report !== null}
       fix={fix}
+      wrong={demo.on ? undefined : { applicationId: app.id, open: needsNow, prepared: prepared !== undefined }}
       {...(only ? { only } : {})}
     />
   );

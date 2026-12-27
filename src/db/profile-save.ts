@@ -3,6 +3,8 @@
  * the report that user owns. Nothing here runs without the user's tick, and no value is logged.
  */
 import type { Db } from "@/db/application-transitions";
+import { listLearnedAnswers } from "@/db/learned-answers";
+import { compatible } from "@/domain/learned-answers";
 import { getRunReport } from "@/db/run-reports";
 import { loadSetupView, saveEmployerDetails, saveResumeFact, saveSetupAnswer } from "@/db/setup-answers";
 import { commonAnswersSchema } from "@/db/types";
@@ -44,6 +46,35 @@ export type ProfileSaveResult =
 const NOT_HERE: ProfileSaveResult = { status: "unsaved", error: "Not saved: add this one on your profile or on Setup." };
 
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * "My saved answer is out of date": what is saved where this answer came from, for the old -> new confirm. A learned
+ * answer for a past answer, else the profile or /setup place the answer belongs in. Null = nowhere to update.
+ */
+export async function peekSaved(
+  db: Db,
+  userId: string,
+  keyring: EeoKeyring | null,
+  input: { applicationId: string; label: string; values: readonly string[] },
+): Promise<{ store: "profile" | "learned"; name: string; current: string } | null> {
+  const report = await getRunReport(db, userId, input.applicationId, keyring);
+  if (!report?.readable) return null;
+  const { needsYou, ai, filled, autoAck, skipped } = report.view;
+  const entries = [...needsYou, ...ai, ...filled, ...autoAck, ...skipped];
+  const entry = entries.find((e) => e.label === input.label);
+  if (!entry) return null;
+  if (entry.source === "past_answer") {
+    const key = normalizeLabel(entry.label);
+    const saved = (await listLearnedAnswers(db, userId)).find((a) => a.labelKey === key && compatible(a.kind, entry.kind));
+    return saved ? { store: "learned", name: "answer", current: saved.values.join(", ") } : null;
+  }
+  if (entry.source !== "profile" && entry.source !== "saved_answer") return null;
+  const sources = await loadSources(db, userId, keyring);
+  if (!sources) return null;
+  const target = saveTargetFor(entry, entries, sources);
+  if (!target || !planSave(entry, target, input.values, sources)) return null;
+  return { store: "profile", name: targetName(target), current: currentValue(target, sources) ?? "nothing" };
+}
 
 export async function saveForNextTime(
   db: Db,

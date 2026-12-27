@@ -1,7 +1,9 @@
 /** Loads what domain/question-forecast.ts needs. Scoped by `userId` throughout. */
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
+import { listCorrections } from "@/db/corrections";
 import { listLearnedAnswers } from "@/db/learned-answers";
+import { findCorrection } from "@/domain/corrections";
 import { loadSetupInput } from "@/db/setup-answers";
 import { getRunReport, listPastReports } from "@/db/run-reports";
 import { applications, candidateProfiles } from "@/db/schema";
@@ -43,6 +45,7 @@ export async function loadForecasts(db: Db, userId: string, applicationIds: read
   const history = await listPastReports(db, userId, keyring, (url) => targets.some((t) => siteMatch(t.jobUrl, url) !== null));
   if (history.length === 0) return out;
   const learned = await listLearnedAnswers(db, userId);
+  const corrections = await listCorrections(db, userId, keyring);
   const setup = await loadSetupInput(db, userId, keyring);
 
   for (const t of targets) {
@@ -53,7 +56,7 @@ export async function loadForecasts(db: Db, userId: string, applicationIds: read
     const questions = forecastQuestions({
       target: t, history, learned, answers: answersOf(t, setup),
       exclude: new Set(onForm.map((e) => normalizeLabel(e.label))),
-    });
+    }).filter((q) => !findCorrection(q, corrections));
     if (questions.length > 0) out.set(t.id, questions);
   }
   return out;

@@ -25,6 +25,7 @@ import { chooseSavedOption, searchTextFor } from "@/domain/saved-choice";
 import type { ProviderName } from "../ai/providers";
 import { actorWrite, fixField, withFieldFix } from "./field-fix";
 import { focusField } from "./field-focus";
+import { pageReport, readPageAnswers, receiptFrom } from "./page-value";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import { reformatValue, sameValue } from "@/domain/field-format";
 import { withCoverLetter, type CoverOutcome, type CoverSlot } from "./cover-letter";
@@ -484,6 +485,13 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const added = { education: 0, experience: 0 };
       /** Fields whose rule was found by classifying the wording, and ones matched to a differently worded option. */
       const viaIntent = new Set<string>();
+      /** For the answer receipt: the wording each classified field was read as, and the saved answer an option was matched to. */
+      const readAs = new Map<string, string>();
+      const closestTo = new Map<string, string>();
+      /** Fields the user's correction speaks for: no other route may answer them. */
+      const held = new Set<string>();
+      /** What the rules would have written into a field that was already filled. */
+      const ruledFilled = new Map<string, MappingResult>();
       /** Follow-up questions (domain/follow-up.ts). */
       const children = new Map<string, ChildState>();
       const matchedKeys = new Set<string>();
@@ -1626,7 +1634,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             ai,
             profile.answers,
             fresh
-              .filter((f) => !f.filled && !f.entry && f.eeoSection !== true && !modelOnly.has(keyOf(f)) && !THIRD_PARTY.test(normalizeLabel(f.label)) && !OPEN_QUESTION.test(normalizeLabel(f.label)))
+              .filter((f) => !f.filled && !ctx.corrected?.(f) && !f.entry && f.eeoSection !== true && !modelOnly.has(keyOf(f)) && !THIRD_PARTY.test(normalizeLabel(f.label)) && !OPEN_QUESTION.test(normalizeLabel(f.label)))
               .map((f) => ({ key: keyOf(f), label: f.label, kind: f.kind, required: f.required, options: f.options })),
             { signal, log },
           );
@@ -1669,12 +1677,19 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             else children.delete(keyOf(f));
             let result: MappingResult = special ?? (modelOnly.has(keyOf(f)) && !eeo ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNKNOWN_QUESTION" } : { kind: "SKIP" }) : mapGeneric(f, ctx, isBesideSignature(labels, current.fields.indexOf(f))));
             if (child) result = gatedResult(child, f, result);
-            const canonical = child ? undefined : via.get(keyOf(f));
+            const found = ctx.corrected?.({ ...f, eeoSection: eeo }) ?? null;
+            // A corrected answer still waits for a follow-up's condition.
+            const fixed = found?.do === "answer" && child && child.gate !== "MET" ? null : found;
+            if (found) held.add(keyOf(f));
+            if (fixed?.do === "answer") result = { kind: "VALUE", value: fixed.hit.value };
+            else if (fixed) result = f.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
+            const canonical = child || found ? undefined : via.get(keyOf(f));
             if (!special && canonical && result.kind === "NEEDS_HUMAN") {
               const again = mapGeneric({ ...f, label: canonical }, ctx, false);
               if (again.kind === "VALUE") {
                 result = again;
                 viaIntent.add(keyOf(f));
+                readAs.set(keyOf(f), canonical);
               }
             }
             if (!f.filled && result.kind !== "VALUE" && dayMayBeBlank(f)) {
@@ -1686,6 +1701,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             // A value that appeared with the upload is the site's guess from the resume: our saved answer beats it.
             const parsed = !revisiting && uploaded && f.filled && emptyBefore.has(keyOf(f)) && result.kind === "VALUE";
             if (f.filled && !parsed && !overwrite) {
+              ruledFilled.set(keyOf(f), result);
               record(f, "ALREADY_FILLED", "page");
               continue;
             }
@@ -1695,13 +1711,14 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               result = f.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
             }
             // A parked form's own answer beats the rules.
-            const saved = eeo || modelOnly.has(keyOf(f)) ? null : replayed(child, f.required, ctx.prepared?.(f) ?? null);
+            const saved = found || eeo || modelOnly.has(keyOf(f)) ? null : replayed(child, f.required, ctx.prepared?.(f) ?? null);
+            if (fixed?.do === "answer") fromPast.set(keyOf(f), fixed.hit.id);
             if (saved) {
               fromPast.set(keyOf(f), saved.id);
               if (result.kind === "VALUE") behind.set(keyOf(f), result);
               result = { kind: "VALUE", value: saved.value };
             // An entry's "Company" is not a general question: past answers and the model never speak for it.
-            } else if (!child && (result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") && !eeo && !f.entry && !modelOnly.has(keyOf(f))) {
+            } else if (!found && !child && (result.kind === "NEEDS_HUMAN" || result.kind === "SKIP") && !eeo && !f.entry && !modelOnly.has(keyOf(f))) {
               let hit = findLearned(f, pastAnswers);
               // Before a required question can reach the user: they may have answered it since the run started.
               if (!hit && f.required && !onPage.reloaded && ctx.learned?.reload) {
@@ -1753,11 +1770,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 }
                 if (e.optionsSeen !== undefined) offered.set(keyOf(f), { optionsSeen: e.optionsSeen, optionsSample: (e.optionsSample ?? []).slice(0, 6).map((t) => t.slice(0, 60)) });
                 stuck.set(keyOf(f), result);
-                if (e.code === "NO_OPTION" && !eeo && !f.entry && !child) unanswered.set(keyOf(f), f);
+                if (e.code === "NO_OPTION" && !eeo && !f.entry && !child && !found) unanswered.set(keyOf(f), f);
               }
             } else {
               record(f, result.kind === "NEEDS_HUMAN" ? "NEEDS_HUMAN_MAPPER" : "SKIPPED", "none");
-              if (!eeo && !f.entry && !child) unanswered.set(keyOf(f), f);
+              if (!eeo && !f.entry && !child && !found) unanswered.set(keyOf(f), f);
             }
           }
           if (covered) break;
@@ -1770,7 +1787,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             const key = keyOf(f);
             const outcome = done.get(key)?.outcome;
             if (outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") return [];
-            if (f.eeoSection === true || isEeoLabel(f.label) || f.entry || modelOnly.has(key) || THIRD_PARTY.test(normalizeLabel(f.label))) return [];
+            if (f.eeoSection === true || isEeoLabel(f.label) || f.entry || modelOnly.has(key) || held.has(key) || THIRD_PARTY.test(normalizeLabel(f.label))) return [];
             if (f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
             const rule = ruleChoice({ key, label: via.get(key) ?? f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}) }, profile.answers);
             const past = rule ? null : findLearned(f, pastAnswers);
@@ -1796,6 +1813,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   if (f.kind === "combobox" && f.widget !== "menu") await actor.pickComboboxBy(f.selector, option, (texts) => exactOptionIndex(texts, option), f.multi);
                   else await apply(f, result);
                   if (past) fromPast.set(key, past.id);
+                  if (choice.values[0]) closestTo.set(key, choice.values[0]);
                   results.set(key, result);
                   record(f, "FILLED", past ? "past" : "rules", option);
                 },
@@ -1804,7 +1822,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           });
           for (const key of (await runEquivalenceStep(ai, equivalents, { signal, log })).keys()) {
             matchedKeys.add(key);
-            if (via.has(key)) viaIntent.add(key);
+            const asked = via.get(key);
+            if (asked) {
+              viaIntent.add(key);
+              readAs.set(key, asked);
+            }
             unanswered.delete(key);
           }
           if (fresh.length === 0 || (round >= 1 && gone.size === 0)) break;
@@ -2148,6 +2170,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         yield { kind: "CONTINUE" };
 
         // ---- diagnostics and review report ----
+        const pageHeld = await readPageAnswers(page, signal, [...done].flatMap(([key, d]) => {
+          if (d.outcome !== "ALREADY_FILLED" || d.field.eeoSection || isEeoLabel(d.field.label) || d.field.kind === "file" || isCodeField(d.field) || d.field.maxLength === 1) return [];
+          return [{ field: d.field, ruled: ruledFilled.get(key) ?? { kind: "SKIP" as const } }];
+        }));
         for (const [key, d] of done) {
           const seen = `${onPage.id}:${key}`;
           if (reported.has(seen)) continue;
@@ -2175,6 +2201,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               intent: d.outcome === "FILLED" && viaIntent.has(key) && !fromPast.has(key),
               note: FILLED_OUTCOMES.has(d.outcome) ? undefined : children.get(key)?.note,
               matched: d.outcome === "FILLED" && matchedKeys.has(key) ? "equivalence" : undefined,
+              ...(d.outcome === "ALREADY_FILLED" ? pageReport(pageHeld.get(d.field.selector)) : {}),
+              ...(d.outcome === "FILLED" ? receiptFrom(readAs.get(key), closestTo.get(key)) : {}),
             }));
           }
           if (!d.field.eeoSection && !isEeoLabel(d.field.label) && !d.field.entry) {

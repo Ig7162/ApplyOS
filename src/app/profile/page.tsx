@@ -26,6 +26,7 @@ import { TailorSettings } from "@/components/resume/tailor-settings";
 import { CoverLetterSettings } from "@/components/cover-letter/cover-letter-settings";
 import { getCoverSettings } from "@/db/cover-letters";
 import { listLearnedAnswers } from "@/db/learned-answers";
+import { Corrections } from "@/components/profile/corrections";
 import { loadTopQuestions } from "@/db/handoff-killer";
 import { reportKeyring } from "@/lib/report-keyring";
 import { cardClass } from "@/components/ui/card";
@@ -196,6 +197,7 @@ async function ProfileContent() {
                 <TabSection tab="answers">
                   <AnswerGroup id="runs" note="What you filled in yourself when a run needed you. The same question is answered this way next time.">
                     <LearnedAnswers userId={session.userId} />
+                    <Corrections userId={session.userId} />
                   </AnswerGroup>
                 </TabSection>
               </AnswerLayout>

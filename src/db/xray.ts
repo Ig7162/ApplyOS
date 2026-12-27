@@ -5,6 +5,7 @@
 import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { getCoverSettings } from "@/db/cover-letters";
+import { listCorrections } from "@/db/corrections";
 import { listLearnedAnswers } from "@/db/learned-answers";
 import { listPastReports } from "@/db/run-reports";
 import { getAppliedCompanyKeys, getJobOrigin } from "@/db/screening-facts";
@@ -131,6 +132,7 @@ export interface XrayView {
 /** What would answer a question of this user's application now: the fillers' own inputs. Null = no usable profile. */
 export async function answerContexts(db: Db, userId: string, keyring: EeoKeyring | null, profileIds: readonly string[]) {
   const learned = await listLearnedAnswers(db, userId);
+  const corrections = await listCorrections(db, userId, keyring);
   const cover = await getCoverSettings(db, userId);
   const setup = await loadSetupInput(db, userId, keyring).catch(() => undefined);
   const profiles = await db
@@ -158,7 +160,7 @@ export async function answerContexts(db: Db, userId: string, keyring: EeoKeyring
     if (answers.noOutsideApplications) answers.appliedCompanyKeys = await getAppliedCompanyKeys(db, userId, a.applicationId).catch(() => undefined);
     return {
       answers, learned, aiOn: a.aiOn, hasResume: profile.baseResumeKey !== null, eeoConsented: isEeoEnvelope(profile.eeoDefaults),
-      coverMode: cover.mode, company: a.company,
+      coverMode: cover.mode, company: a.company, corrections,
     };
   };
 }

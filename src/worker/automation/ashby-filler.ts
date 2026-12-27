@@ -34,6 +34,7 @@ import { withCoverLetter, type CoverSlot } from "./cover-letter";
 import { ashbyConfirmation, ashbyFieldsSchema, enumerateAshbyFields, FIELD_ENTRY_SELECTOR, type AshbyField } from "./ashby/enumerate";
 import { fixField, withFieldFix } from "./field-fix";
 import { focusField } from "./field-focus";
+import { pageReport, readPageAnswers, receiptFrom } from "./page-value";
 import { ActionError } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
 import { ASHBY_DESCRIPTION, visitForDescription } from "./job-description";
@@ -312,7 +313,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, snapshot, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, corrected, snapshot, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
@@ -417,7 +418,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       const via = await intentLabels(
         ai,
         profile.answers,
-        fields.filter((f) => !f.filled && !f.eeoSection).map((f) => ({ key: f.id, label: f.label, kind: f.kind, required: f.required, options: f.options })),
+        fields.filter((f) => !f.filled && !f.eeoSection && !corrected?.(f)).map((f) => ({ key: f.id, label: f.label, kind: f.kind, required: f.required, options: f.options })),
         { signal, log },
       );
       const viaIntent = new Set<string>();
@@ -426,6 +427,8 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       /** Follow-up questions: rules only, and only once the answer above meets their condition. */
       const children = new Map<string, ChildState>();
       const hits = new Map<string, LearnedHit>();
+      /** Fields the user's correction speaks for: no other route may answer them. */
+      const held = new Set<string>();
       const plans = fields.map((field, i) => {
         let plan = planAshbyField(field, profile.answers, eeo, isBesideSignature(labels, i));
         const canonical = via.get(field.id);
@@ -435,6 +438,13 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             plan = again;
             viaIntent.add(field.id);
           }
+        }
+        const found = plan.do === "resume" ? null : (corrected?.(field) ?? null);
+        if (found) {
+          held.add(field.id);
+          const mine = found.do === "answer" ? planFromHit(field, found.hit) : null;
+          if (mine) fromPast.set(field.id, mine.id);
+          return { field, plan: mine?.plan ?? ({ do: field.required ? "human" : "skip" } satisfies Plan), ruled: null };
         }
         // A parked form's own answer beats the rules.
         const hit = plan.do === "resume" ? null : (prepared?.(field) ?? null);
@@ -468,7 +478,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         const child = plan.do === "resume" ? null : await followUpState(page, fields, fields.indexOf(f));
         if (child) {
           children.set(f.id, child);
-          const own = fromPast.has(f.id) && replayed(child, f.required, hits.get(f.id) ?? null) !== null;
+          const own = fromPast.has(f.id) && (held.has(f.id) ? child.gate === "MET" : replayed(child, f.required, hits.get(f.id) ?? null) !== null);
           if (!own) {
             plan = ruled ?? planned;
             fromPast.delete(f.id);
@@ -541,7 +551,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       // ---- the saved answer is worded unlike every option ----
       const equivalents = fields.flatMap((f): EquivalenceItem[] => {
         const outcome = outcomes.get(f.id)?.outcome;
-        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || f.kind !== "radio" || f.eeoSection || isEeoLabel(f.label) || children.has(f.id)) return [];
+        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || f.kind !== "radio" || f.eeoSection || isEeoLabel(f.label) || children.has(f.id) || held.has(f.id)) return [];
         const choice = ruleChoice({ key: f.id, label: via.get(f.id) ?? f.label, kind: "radio", required: f.required, ...(f.options ? { options: f.options } : {}) }, profile.answers);
         if (!choice) return [];
         return [
@@ -607,7 +617,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       let aiDetail: string | undefined;
       if (ai) {
         const candidates = fields.flatMap((f): AiCandidate[] => {
-          if (signatureBoxes.has(f.selector) || children.has(f.id)) return [];
+          if (signatureBoxes.has(f.selector) || children.has(f.id) || held.has(f.id)) return [];
           const outcome = outcomes.get(f.id)?.outcome;
           const required = needHuman.has(f.id) && (outcome === "NEEDS_HUMAN_MAPPER" || outcome === "DEGRADED:NO_OPTION");
           if (!required && (f.filled || f.eeoSection || isEeoLabel(f.label) || !optionalForAi(f, outcome))) return [];
@@ -731,6 +741,18 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         return ["FILLED", fromPast.has(f.id) ? "past_answer" : ruleSource(f.label), value];
       }
 
+      const onPage = await readPageAnswers(
+        page,
+        signal,
+        fields.flatMap((f) => {
+          if (outcomes.get(f.id)?.outcome !== "ALREADY_FILLED" || f.eeoSection || isEeoLabel(f.label) || f.kind === "file") return [];
+          const mine = planAshbyField(f, profile.answers, null, false);
+          const value = mine.do === "text" || mine.do === "location" || mine.do === "school" ? mine.value : mine.do === "yesno" ? (mine.yes ? "Yes" : "No") : null;
+          return [{ field: f, ruled: value === null ? { kind: "SKIP" as const } : { kind: "VALUE" as const, value } }];
+        }),
+      );
+      const closest = new Map(equivalents.map((e) => [e.key, e.choice.values[0]]));
+
       const counts: Record<string, number> = {};
       for (const f of fields) {
         const o = outcomes.get(f.id) ?? { outcome: "SKIPPED" };
@@ -758,6 +780,8 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             matched: o.outcome === "FILLED" && matched.has(f.id) ? "equivalence" : undefined,
             flag: o.outcome === "FILLED" && filledPlan?.do === "check" ? filledPlan.flag : undefined,
             note: o.outcome === "FILLED" ? undefined : children.get(f.id)?.note,
+            ...(o.outcome === "ALREADY_FILLED" ? pageReport(onPage.get(f.selector)) : {}),
+            ...(o.outcome === "FILLED" ? receiptFrom(viaIntent.has(f.id) || matched.has(f.id) ? via.get(f.id) : undefined, matched.has(f.id) ? closest.get(f.id) : undefined) : {}),
           }));
         }
         if (!f.eeoSection && !isEeoLabel(f.label)) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });

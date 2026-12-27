@@ -14,6 +14,53 @@ const POLLS = 20;
 
 export const CHANGE_FAILED_NOTE = "Couldn't change it — check this field in the browser";
 
+/** The input for one answer: the field's own kind, and its option list where it has one. */
+export function FixControl({ fix, label, values, onChange, disabled }: {
+  fix: InlineFix;
+  label: string;
+  values: string[];
+  onChange: (values: string[]) => void;
+  disabled: boolean;
+}) {
+  const shared = { "aria-label": label, className: fieldClass, disabled, required: true } as const;
+  if (fix.input === "textarea") {
+    return <textarea {...shared} rows={4} maxLength={2000} value={values[0] ?? ""} onChange={(e) => onChange([e.target.value])} />;
+  }
+  if (fix.input === "select") {
+    return (
+      <select {...shared} value={values[0] ?? ""} onChange={(e) => onChange([e.target.value])}>
+        <option value="">Choose…</option>
+        {fix.options.map((o, i) => (
+          <option key={`${i}-${o}`} value={o}>{o}</option>
+        ))}
+      </select>
+    );
+  }
+  if (fix.input === "checklist") {
+    return (
+      <fieldset className="flex flex-col" disabled={disabled}>
+        <legend className="sr-only">{label}</legend>
+        {fix.options.map((o, i) => (
+          <label key={`${i}-${o}`} className="flex min-h-11 items-center gap-2">
+            <input type="checkbox" checked={values.includes(o)} onChange={(e) => onChange(e.target.checked ? [...values, o] : values.filter((v) => v !== o))} />
+            {o}
+          </label>
+        ))}
+      </fieldset>
+    );
+  }
+  return (
+    <input
+      {...shared}
+      type={fix.input}
+      maxLength={2000}
+      {...(fix.input === "url" ? { pattern: "https://.+", placeholder: "https://", title: "A link starting with https://" } : {})}
+      value={values[0] ?? ""}
+      onChange={(e) => onChange([e.target.value])}
+    />
+  );
+}
+
 /** The answer box for one "Needs you" field, or for changing an answer (`change`, starting from `initial`). */
 export function InlineFixForm({ applicationId, label, fix, prepared, last, initial, change = false, onDone, primary = false, save }: {
   applicationId: string;
@@ -64,38 +111,9 @@ export function InlineFixForm({ applicationId, label, fix, prepared, last, initi
     }
   }
 
-  const shared = { "aria-label": label, className: fieldClass, disabled: sending, required: true } as const;
   return (
     <form onSubmit={submit} className="flex flex-col gap-2">
-      {fix.input === "textarea" ? (
-        <textarea {...shared} rows={4} maxLength={2000} value={values[0] ?? ""} onChange={(e) => setValues([e.target.value])} />
-      ) : fix.input !== "select" && fix.input !== "checklist" ? (
-        <input
-          {...shared}
-          type={fix.input}
-          maxLength={2000}
-          {...(fix.input === "url" ? { pattern: "https://.+", placeholder: "https://", title: "A link starting with https://" } : {})}
-          value={values[0] ?? ""}
-          onChange={(e) => setValues([e.target.value])}
-        />
-      ) : fix.input === "select" ? (
-        <select {...shared} value={values[0] ?? ""} onChange={(e) => setValues([e.target.value])}>
-          <option value="">Choose…</option>
-          {fix.options.map((o, i) => (
-            <option key={`${i}-${o}`} value={o}>{o}</option>
-          ))}
-        </select>
-      ) : (
-        <fieldset className="flex flex-col" disabled={sending}>
-          <legend className="sr-only">{label}</legend>
-          {fix.options.map((o, i) => (
-            <label key={`${i}-${o}`} className="flex min-h-11 items-center gap-2">
-              <input type="checkbox" checked={values.includes(o)} onChange={(e) => setValues(e.target.checked ? [...values, o] : values.filter((v) => v !== o))} />
-              {o}
-            </label>
-          ))}
-        </fieldset>
-      )}
+      <FixControl fix={fix} label={label} values={values} onChange={setValues} disabled={sending} />
       {save ? <SaveOffer checked={remember} onChange={setRemember} gap={save.gap} disabled={sending} /> : null}
       <Button type="submit" variant={primary ? "primary" : "secondary"} disabled={sending || !values.some((v) => v.trim() !== "")} className="self-start">
         {sending ? (prepared ? "Saving…" : "Filling…") : prepared ? "Save answer" : change ? "Change it" : "Fill it in"}
