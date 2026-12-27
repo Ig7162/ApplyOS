@@ -4,6 +4,7 @@
  * stored result holds counts and scrubbed labels, never a value. The values judged here are never logged.
  */
 import { z } from "zod";
+import { holdsCandidate } from "./application-like";
 import { reportLabelKey } from "./fill-recheck";
 import { normalizeOptionText } from "./form-field-mapping";
 import { holds } from "./held-answer";
@@ -12,7 +13,7 @@ import { scrubLabel } from "./label-safety";
 export const PROOF_REASONS = ["EMPTY", "CHANGED", "ERROR", "NOT_CHECKED"] as const;
 export type ProofReason = (typeof PROOF_REASONS)[number];
 
-export const PAGE_PROBLEMS = ["DIALOG", "NEXT", "NO_SEND", "ERRORS", "CHANGING", "EARLIER_PAGE", "UNCHECKED"] as const;
+export const PAGE_PROBLEMS = ["DIALOG", "NEXT", "NO_SEND", "ERRORS", "CHANGING", "EARLIER_PAGE", "NOT_APPLICATION", "UNCHECKED"] as const;
 export type PageProblem = (typeof PAGE_PROBLEMS)[number];
 
 const MAX_FIELDS = 400;
@@ -28,6 +29,8 @@ export const pageProofSchema = z.object({
   proven: z.array(label).max(MAX_FIELDS),
   unproven: z.array(unprovenSchema).max(MAX_FIELDS),
   optionalBlank: count,
+  /** The candidate's name, email, phone or resume is on this page. */
+  identity: z.boolean().optional(),
 });
 export type PageProof = z.infer<typeof pageProofSchema>;
 
@@ -112,7 +115,7 @@ const shownLabel = (text: string): string => reportLabelKey(scrubLabel(text)).sl
 export function judgePage(fields: readonly ProofField[], intended: readonly Intended[], page: number): PageProof {
   const wrote = new Map(intended.map((i) => [intendedKey(i), i]));
   const keys = fieldKeys(fields);
-  const out: PageProof = { page, required: 0, proven: [], unproven: [], optionalBlank: 0 };
+  const out: PageProof = { page, required: 0, proven: [], unproven: [], optionalBlank: 0, ...(holdsCandidate(fields) ? { identity: true } : {}) };
   fields.slice(0, MAX_FIELDS).forEach((f, i) => {
     const reason = judge(f, wrote.get(keys[i] ?? ""));
     if (f.required) out.required += 1;
@@ -129,12 +132,14 @@ export const requiredSet = (fields: readonly ProofField[]): string => {
   return fields.flatMap((f, i) => (f.required ? [keys[i] ?? ""] : [])).sort().join("\n");
 };
 
-export function assembleProof(pages: readonly PageProof[], problems: readonly PageProblem[], at: Date): ProofResult {
+/** `seenElsewhere`: the candidate was on a page of this run that has no proof of its own. */
+export function assembleProof(pages: readonly PageProof[], problems: readonly PageProblem[], at: Date, seenElsewhere = false): ProofResult {
   const sorted = [...pages].sort((a, b) => a.page - b.page).slice(0, MAX_PAGES);
   const sum = (pick: (p: PageProof) => number) => sorted.reduce((n, p) => n + pick(p), 0);
   // Nothing was read at all: that proves nothing.
   const empty = sum((p) => p.required + p.proven.length + p.unproven.length + p.optionalBlank) === 0;
-  const all = new Set<PageProblem>([...problems, ...(empty ? (["UNCHECKED"] as const) : [])]);
+  const stranger = !empty && !seenElsewhere && !sorted.some((p) => p.identity);
+  const all = new Set<PageProblem>([...problems, ...(empty ? (["UNCHECKED"] as const) : []), ...(stranger ? (["NOT_APPLICATION"] as const) : [])]);
   return {
     required: sum((p) => p.required),
     proven: sum((p) => p.proven.length),
@@ -172,6 +177,7 @@ export const PROBLEM_TEXT: Record<PageProblem, string> = {
   ERRORS: "The page shows an error.",
   CHANGING: "The form was still changing.",
   EARLIER_PAGE: "An earlier page was not checked.",
+  NOT_APPLICATION: "This doesn't look like the application form: your name, email or resume isn't on it.",
   UNCHECKED: "Couldn't double-check this form.",
 };
 

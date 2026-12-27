@@ -5,7 +5,7 @@ import type { PageControl } from "./scan";
  * control, never widen this. Anything not recognised is refused.
  */
 
-export type ClickKind = "dismiss" | "upload_method" | "apply" | "apply_manually" | "resume_application" | "tab" | "next" | "add" | "cookie_reject" | "back";
+export type ClickKind = "dismiss" | "upload_method" | "apply" | "apply_menu" | "apply_manually" | "resume_application" | "tab" | "next" | "add" | "cookie_reject" | "back";
 
 /** Never clicked, whatever else the text says: sending the application, accounts, payments, consenting. */
 export const FORBIDDEN_TEXT =
@@ -17,6 +17,10 @@ const NEXT_TEXT = new RegExp(
   `^(next( step)?|next: .{1,40}?|continue( to [a-z ]{1,30}?)?|save (and|&) (continue|next)|proceed( to [a-z ]{1,30}?)?|review( (my |your )?application)?)${TAIL}`,
   "i",
 );
+/** The item of an opened "Apply" menu that applies here: never another site's, never its help. */
+const MENU_APPLY_TEXT = /^apply( now| manually)?$/i;
+/** A link about applying, not the way to apply. */
+const ABOUT_APPLY = /\b(help|faqs?|information|tips|how to)\b|\?/i;
 const TAB_TEXT = /^(application|apply( now)?)$/i;
 const ADD_TEXT = /^(\+\s*)?add( another| more)?( (education|school|degree|experience|work experience|employment|position|job|work history|education history|employment history))?$/i;
 const REJECT_TEXT = /^(reject( all)?( cookies| non.?essential( cookies)?)?|decline( all)?( cookies)?|deny( all)?( cookies)?|(use )?(only )?(strictly )?(necessary|essential)( cookies)?( only)?|continue without accepting|close|dismiss|\u00d7|\u2715|x)$/i;
@@ -134,7 +138,8 @@ export function classifyClick(c: PageControl, ctx: ClickContext): ClickKind | nu
   if (c.role === "tab") return TAB_TEXT.test(text) ? "tab" : null;
   if (!ctx.hasForm && ctx.workday && /^apply manually$/i.test(text)) return "apply_manually";
   if (!ctx.hasForm && ctx.workday && ctx.workdayAccount && c.region === "main" && RESUME_APPLICATION_TEXT.test(text)) return "resume_application";
-  if (!ctx.hasForm && APPLY_TEXT.test(text) && !/\b(with|using|via|filters?)\b/i.test(text)) return "apply";
+  if (!ctx.hasForm && c.menu && c.region === "main" && MENU_APPLY_TEXT.test(text)) return "apply_menu";
+  if (!ctx.hasForm && APPLY_TEXT.test(text) && !ABOUT_APPLY.test(text) && !/\b(with|using|via|filters?)\b/i.test(text)) return "apply";
   // A component's "+ Add" opens a sub-form with its own Save button: left to the user.
   if (ADD_TEXT.test(text) && c.region === "main" && c.href === null && !c.inShadow) {
     const section = addSection(c);

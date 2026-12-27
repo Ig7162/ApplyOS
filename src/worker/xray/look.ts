@@ -137,7 +137,7 @@ async function adapterForm(s: Session, jobUrl: string, boardHint: EmbedBoard | u
 const NO_ENTRIES = { education: 0, experience: 0 };
 const context = (url: string, form: boolean): ClickContext => ({ hasForm: form, entries: NO_ENTRIES, added: NO_ENTRIES, workday: workdayTenantHost(url) !== null });
 
-const PRESS_ORDER: readonly ClickKind[] = ["dismiss", "cookie_reject", "apply_manually", "apply", "tab"];
+const PRESS_ORDER: readonly ClickKind[] = ["dismiss", "cookie_reject", "apply_manually", "apply_menu", "apply", "tab"];
 
 /** A sign-in offered in the page itself (Workday's social wall), as opposed to a header link. */
 const SIGN_IN_WALL = /^(sign in|log in|create account|(sign|log) in with (email|google|linkedin|apple)|continue with (email|google|linkedin|apple))$/i;

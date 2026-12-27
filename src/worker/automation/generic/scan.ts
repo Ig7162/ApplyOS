@@ -72,6 +72,8 @@ const controlSchema = z.object({
   disabled: z.boolean(),
   /** Set when the control sits in a pop-up that covers the page: what that pop-up holds (clicks.ts decides). */
   overlay: z.object({ name: z.string().max(400), text: z.string().max(4000), blocked: z.boolean(), choices: z.array(z.string().max(400)).max(40) }).optional(),
+  /** An item of an opened menu (an "Apply" button's dropdown). */
+  menu: z.boolean().optional(),
   /** Part of a web component. */
   inShadow: z.boolean().optional(),
 });
@@ -599,6 +601,41 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     fields.push({ ...field, ...(starOnly ? { starOnly: true } : {}), ...(panel ? { panel } : {}), ...((kind === "select" || kind === "combobox" || kind === "unknown") && current.length > 0 ? { current } : {}), ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}) });
   };
 
+  // ---- things on a page that are never the application: chat assistants, job alerts, searches ----
+  const CHAT_MARK = /(^|[\s_-])(oda[-_]?chat|chat[-_]?(bot|widget|window|box|panel|container|footer|wrapper|root|launcher|frame|dialog|app|ui|input)|web[-_]?chat|intercom[-_](container|app|lightweight|frame|messenger)|drift[-_](widget|frame|chat|conductor)|zendesk[-_](chat|widget)|zopim|ze[-_]?widget|(olivia|paradox)[-_](chat|widget|app)|(virtual|digital)[-_]?assistant)([\s_-]|$)|(^|\s)(chat|assistant)(\s|$)/i;
+  const CHAT_NAME = /\b(chat(bot)?|virtual assistant|digital assistant|job assistant)\b/i;
+  const CHAT_ASK = /^(ask me( anything| something| a question)?|ask( us)? a question|type (a|your) message|message the (bot|assistant))[\s.\u2026!?]*$/i;
+  const fieldCount = (box: Element): number => dom.all("input:not([type=hidden]):not([type=submit]):not([type=button]), select, textarea", box).length;
+  const chatted = (el: Element): boolean => {
+    if (CHAT_ASK.test(clean(attr(el, "placeholder"))) || CHAT_ASK.test(clean(attr(el, "aria-label")))) return true;
+    for (let box: Element | null = el; box && box !== document.body && box !== document.documentElement; box = up(box)) {
+      const marked = CHAT_MARK.test(`${box.id} ${attr(box, "class")}`) || (box !== el && CHAT_NAME.test(`${attr(box, "aria-label")} ${attr(box, "title")}`));
+      // A box holding a whole form's worth of fields is a page, whatever it is called.
+      if (marked && fieldCount(box) <= 4) return true;
+    }
+    return false;
+  };
+  const SIDE_MARK = /(^|[\s_-])(job[-_]?alerts?|alerts?[-_]?(form|signup|subscribe|subscription)|e?mail[-_]?subscri\w*|subscribe|subscription|newsletter|talent[-_]?(community|network)|search[-_]?form|(job|keyword)[-_]?search)([\s_-]|$)/i;
+  const SIDE_BUTTON = /^(create (a |my )?(job )?alert|(sign up for|get|set up) (job )?alerts?|subscribe|join( our| the)? talent (community|network|pool)|notify me|search (for )?(all )?jobs|find (a )?jobs?)$/i;
+  const SIDE_LABEL = /\breceive (an? |job )?alerts?\b|^search (by )?(keywords?|location)\b|^search (for )?(jobs|openings)\b/i;
+  const BUTTONS = 'button, input[type="submit"], input[type="button"], a[role="button"]';
+  const wordsOf = (b: Element): string => clean(b.tagName === "INPUT" ? (b as HTMLInputElement).value : b.textContent || attr(b, "aria-label"));
+  /** A job-alert, talent-community, newsletter or search box: nothing in it is the application. */
+  const aside = (el: Element): boolean => {
+    const own = [attr(el, "placeholder"), attr(el, "aria-label"), ...Array.from((el as HTMLInputElement).labels || [], (l) => textOf(l))];
+    if (own.some((t) => SIDE_LABEL.test(clean(t)))) return true;
+    for (let box = up(el), i = 0; box && box !== document.body && i < 6; box = up(box), i += 1) {
+      if (dom.first('input[type="file"]', box) !== null || fieldCount(box) > 6) return false;
+      if (box.tagName === "FORM" && SIDE_MARK.test(`${box.id} ${attr(box, "class")} ${attr(box, "name")}`)) return true;
+      const buttons = dom.all(BUTTONS, box).map(wordsOf);
+      if (buttons.some((t) => SIDE_BUTTON.test(t)) && !buttons.some((t) => /\bapply\b|submit (my )?application/i.test(t))) return true;
+      // Never past the field's own form: what is beside it is not about it.
+      if (box.tagName === "FORM") return false;
+    }
+    return false;
+  };
+  const notOurs = (el: Element): boolean => chatted(el) || aside(el);
+
   // With one clear application form on the page, job-alert and search widgets beside it are not part of it.
   const applications = all("form").filter((f) => dom.first('input[type="file"], input[type="email"]', f) !== null && dom.all("input:not([type=hidden]), select, textarea", f).length >= 3);
   const applicationForm = applications.length === 1 ? applications[0]! : null;
@@ -637,7 +674,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     if (type === "file" && matchTool(el)) continue;
     const concealed = type === "file" && hiddenResume(el);
     const outer = type === "file" ? up(el) : el;
-    if ((outer && !concealed && closest(outer, '[aria-hidden="true"]')) || inCookieBanner(el) || inChrome(el) || elsewhere(el)) continue;
+    if ((outer && !concealed && closest(outer, '[aria-hidden="true"]')) || inCookieBanner(el) || inChrome(el) || elsewhere(el) || notOurs(el)) continue;
     // The search box of a phone's country list is not a question.
     if (tag === "INPUT" && /^search\b.{0,12}\b(country|countries|region|dial|code)/i.test(`${attr(el, "aria-label") || attr(el, "placeholder")}`)) continue;
     if (wd) {
@@ -984,7 +1021,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   };
   const pageFields = (): Element[] =>
     all('input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]), select, textarea, [role="combobox"], [contenteditable="true"]').filter(
-      (e) => shown(e) && !inCookieBanner(e) && !inChrome(e),
+      (e) => shown(e) && !inCookieBanner(e) && !inChrome(e) && !notOurs(e),
     );
   /** A large fixed layer over several fields that says it is no dialog. */
   const layerOverFields = (): Element | null => {
@@ -1006,7 +1043,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   /** The dialog lying over the middle of the page, if any (a cookie banner and a chat bubble in a corner do not). */
   const dialogOver = (): Record<string, unknown> | null => {
     const boxes = all('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]').filter((e) => {
-      if (!shown(e) || offScreen(e) || inCookieBanner(e) || window.getComputedStyle(e).visibility === "hidden") return false;
+      if (!shown(e) || offScreen(e) || inCookieBanner(e) || chatted(e) || window.getComputedStyle(e).visibility === "hidden") return false;
       const r = e.getBoundingClientRect();
       return attr(e, "aria-modal") === "true" || (r.left <= window.innerWidth / 2 && r.right >= window.innerWidth / 2 && r.top <= window.innerHeight / 2 && r.bottom >= window.innerHeight / 2);
     });
@@ -1069,7 +1106,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
   for (const el of ordered) {
     if (controls.length >= arg.maxControls) break;
     const text = controlText(el);
-    if (!text) continue;
+    if (!text || SIDE_BUTTON.test(text) || chatted(el)) continue;
     const form = (el as HTMLButtonElement).form || closest(el, "form");
     const declared = hostType(el);
     // Inside a shadow root a button has no form of its own: only what it or its component declares makes it a submit.
@@ -1092,7 +1129,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       ...(dom.host(el) ? { inShadow: true } : {}),
       // Workday's "Add" sits in its section's group; the nearest heading would be a date's legend inside the last entry.
       section: (wd ? byIds(el.closest('[role="group"][aria-labelledby]')?.getAttribute("aria-labelledby") || "", el).slice(0, 200) : "") || sectionOf(el),
-      inForm: form !== null ? all(NATIVE, form).some(shown) : declared === "submit",
+      inForm: form !== null ? all(NATIVE, form).some((f) => shown(f) && !notOurs(f)) : declared === "submit",
+      ...(closest(el, '[role="menu"], [role="menuitem"], .dropdown-menu') !== null ? { menu: true } : {}),
       disabled: (el as HTMLButtonElement).disabled === true || attr(el, "aria-disabled") === "true",
     });
   }

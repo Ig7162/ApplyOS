@@ -28,7 +28,7 @@ const READERS: ReadonlySet<unknown> = new Set<unknown>([
   captureFormCopy,
 ]);
 
-const ALLOWED_CLICKS: ReadonlySet<ClickKind> = new Set<ClickKind>(["dismiss", "apply", "apply_manually", "tab", "cookie_reject"]);
+const ALLOWED_CLICKS: ReadonlySet<ClickKind> = new Set<ClickKind>(["dismiss", "apply", "apply_menu", "apply_manually", "tab", "cookie_reject"]);
 
 const refuse = (what: string) => async (): Promise<never> => {
   throw new LookOnlyError(what);

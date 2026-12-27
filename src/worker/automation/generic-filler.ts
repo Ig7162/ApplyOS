@@ -3,6 +3,7 @@ import { followUpState, gatedResult, replayed, type ChildState } from "./follow-
 import { asksToAgree, blocksThePage, coversTheForm, dialogMessage, offersToSendCode, SEND_CODE_MESSAGE } from "@/domain/ready-check";
 import { findDisabilityBoxes } from "./disability-form";
 import { isOneTimeCodeLabel } from "@/domain/label-safety";
+import { holdsCandidate } from "@/domain/application-like";
 import { isIdentifierSignIn, isSignInHost, signInMessage } from "@/domain/sign-in-page";
 import { HandoffCapError } from "./form-not-found";
 import { isSiteBlocked, siteBlockedStep } from "./site-blocked";
@@ -555,6 +556,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let afterSignIn = false;
       let passwordAsks = 0;
       let filledAny = false;
+      /** The candidate's name, email, phone or resume has been on a form of this run (domain/application-like.ts). */
+      let candidateSeen = false;
       /** The user had the page and something is filled now that was not when it was handed to them. */
       let userFilled = false;
       let handedOver = false;
@@ -933,6 +936,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           missing: [...formPages].some((number) => number !== memory.number && !committed.has(number)),
         }),
         page: () => memory.number || 1,
+        identity: () => candidateSeen,
       };
       const proofDeps = { signal, log, sleep, edits: ctx.userEdits };
 
@@ -967,6 +971,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (x.jobCountries?.length && x.jobCountries.every((c) => !/^(us|usa|u\.s\.a?\.?|united states( of america)?)$/i.test(c.trim()))) profile.answers.jobOutsideUS = true;
         };
         noteCountries(s);
+        candidateSeen ||= holdsCandidate(s.fields);
         const embeds = (x: PageScan) => x.iframes.some((src) => adapterFor(src) !== undefined || sameOrigin(src, here));
         const ready = (x: PageScan) => !x.busy && (hasForm(x) || embeds(x) || walled(x) || x.controls.some((c) => classify(x, c) !== null && c.region !== "cookie") || x.controls.some(isSubmitControl));
         for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && !ready(s); i++) {
@@ -1202,7 +1207,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             step("landing", 0, "none", "iframe");
             continue;
           }
-          const entry = find(s, "resume_application") ?? find(s, "apply_manually") ?? find(s, "apply") ?? find(s, "tab");
+          const entry = find(s, "resume_application") ?? find(s, "apply_manually") ?? find(s, "apply_menu") ?? find(s, "apply") ?? find(s, "tab");
           const kind = entry ? classify(s, entry) : null;
           if (entry && kind && !used.has(`${kind}:${here}`)) {
             used.add(`${kind}:${here}`);
@@ -2245,6 +2250,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           step(pageState, actions, "none", "moved");
           continue;
         }
+        candidateSeen ||= holdsCandidate(s.fields) || [...done.values()].some((d) => d.outcome === "RESUME_UPLOADED");
         onPage.keys = new Set(s.fields.map(keyOf));
         if (needHuman.size > 0) log("generic.needs_human_fields", { count: needHuman.size });
 
@@ -2549,6 +2555,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const notReady = (end: PageScan, userHadIt: boolean): boolean => {
         if (blocksThePage(end.dialog) || offersToSendCode(end.dialog)) return true;
         if (!filledAny && !(userHadIt && (userFilled || end.reviewPage || end.fields.some((f) => f.filled)))) return true;
+        // No name, email, phone or resume anywhere: a search box or a sign-up, not an application.
+        if (!candidateSeen && !holdsCandidate(end.fields) && !end.reviewPage) return true;
         if (end.reviewPage || end.controls.some(isSubmitControl)) return false;
         return find(end, "next") !== undefined || (nextFailed && !userHadIt) || !end.controls.some((c) => canSend(c, end));
       };

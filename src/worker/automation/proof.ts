@@ -46,6 +46,8 @@ export interface ProofSource {
   earlier?(): { pages: readonly PageProof[]; missing: boolean };
   /** The site is about to accept this page (Next): its earlier complaints are not held against it. */
   accepted?: boolean;
+  /** The candidate was seen on an earlier page of this run (domain/application-like.ts). */
+  identity?(): boolean;
   /** This page's number (1 for a single page). */
   page?(): number;
 }
@@ -127,7 +129,7 @@ export async function checkForm(page: PageLike, source: ProofSource, deps: Proof
         if (earlier.missing) problems.push("EARLIER_PAGE");
         const current = judgePage(read, withEdits(source.answers(), deps.edits?.()), source.page?.() ?? 1);
         const pages = [...earlier.pages.filter((p) => p.page !== current.page), current];
-        return { result: assembleProof(pages, problems, new Date()), cover: read.filter((f) => f.eeo && f.selector).map((f) => f.selector), fields: read };
+        return { result: assembleProof(pages, problems, new Date(), source.identity?.()), cover: read.filter((f) => f.eeo && f.selector).map((f) => f.selector), fields: read };
       })(),
       deps.timeoutMs ?? PROOF_TIMEOUT_MS,
       "proof check",
