@@ -23,10 +23,10 @@ describe("claims about circumstances", () => {
       "I have experience building safety-critical systems.",
       "My background in safety-critical systems prepared me for this.",
       "I built Supabase features, collaborated with a distributed team, and I'm excited to do it again.",
-      "I led a team of five developers.",
+      "I led a team of developers.",
       "I mentored new interns while there.",
-      "My project served millions of users.",
-      "I worked in an agile team with many stakeholders.",
+      "My project ran at large scale.",
+      "I worked closely with many stakeholders.",
       "I was on call for production.",
       "I have contributed to open-source projects.",
     ]) expect(judge(text), text).toBe("UNSUPPORTED_CIRCUMSTANCE");

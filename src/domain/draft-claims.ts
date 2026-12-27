@@ -1,5 +1,6 @@
 import type { ResumeData } from "@/db/types";
 import { buildSourceResume, EMPTY_RESUME_FACTS, sourceText, type ResumeFacts } from "./resume-facts";
+import { claimsUnfinishedDegree, degreeLevel, unsupportedCircumstance, type Studies } from "./draft-circumstances";
 import { backedNumbers } from "./resume-lint";
 import { numbersIn } from "./resume-numbers";
 import { containsWord, isSupported, normalizeText, termsIn } from "./resume-terms";
@@ -9,23 +10,31 @@ import { containsWord, isSupported, normalizeText, termsIn } from "./resume-term
  * the candidate's own data holds; the job posting never counts.
  */
 
-export type DraftClaim = "UNSUPPORTED_TECH" | "UNSUPPORTED_NUMBER" | "UNSUPPORTED_ATTRIBUTION";
+export type DraftClaim = "UNSUPPORTED_TECH" | "UNSUPPORTED_NUMBER" | "UNSUPPORTED_ATTRIBUTION" | "UNSUPPORTED_CIRCUMSTANCE" | "UNFINISHED_DEGREE";
 
 export interface DraftEvidence {
   /** Everything the candidate has said about themselves. */
   all: string;
   /** What each job's own words show: the only backing for a technology tied to that job. */
   roles: Array<{ company: string; title: string; backing: string }>;
+  /** Their own words only (no saved form answers): what may back how they say they worked. */
+  own: string;
+  studies: Studies[];
 }
 
-export function draftEvidence(resume: ResumeData, facts: ResumeFacts = EMPTY_RESUME_FACTS, extra: readonly string[] = []): DraftEvidence {
+export function draftEvidence(resume: ResumeData, facts: ResumeFacts = EMPTY_RESUME_FACTS, extra: readonly string[] = [], now: Date = new Date()): DraftEvidence {
   const source = buildSourceResume(resume, facts);
   // Years only: the month digits of "2026-06" are not a number the candidate claims.
   const years = [...resume.work, ...resume.education, ...resume.projects]
     .flatMap((e) => ["startDate" in e ? e.startDate : undefined, "endDate" in e ? e.endDate : undefined])
     .flatMap((d) => (d ? [d.slice(0, 4)] : []));
+  const own = [sourceText(source), ...resume.projects.map((p) => p.description ?? "")].join("\n");
+  const month = now.toISOString().slice(0, 7);
   return {
-    all: [sourceText(source), ...resume.projects.map((p) => p.description ?? ""), ...years, ...extra].join("\n"),
+    own,
+    // A school with no end date, or one whose end month has not passed, is not finished.
+    studies: resume.education.map((e) => ({ level: degreeLevel(e.degree ?? ""), done: Boolean(e.endDate) && e.endDate!.slice(0, 7) < month })),
+    all: [own, ...years, ...extra].join("\n"),
     roles: source.experience.map((e) => ({ company: e.company, title: e.title, backing: e.bullets.flatMap((b) => [b.text, b.impact]).join("\n") })),
   };
 }
@@ -57,5 +66,6 @@ export function unsupportedClaim(text: string, evidence: DraftEvidence, job: { c
     const backing = named.map((r) => r.backing).join("\n");
     if (termsIn(rest).some((t) => !isSupported(t, backing))) return "UNSUPPORTED_ATTRIBUTION";
   }
-  return null;
+  if (claimsUnfinishedDegree(plain, evidence.studies)) return "UNFINISHED_DEGREE";
+  return unsupportedCircumstance(claims, evidence.own) ? "UNSUPPORTED_CIRCUMSTANCE" : null;
 }

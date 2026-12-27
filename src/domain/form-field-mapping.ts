@@ -1753,8 +1753,9 @@ export function mapField(field: FieldDescriptor, answers: CandidateAnswers, eeo?
   const described = field.help && isTitleLabel(field.label) && !isAgreementLabel(field.label) ? helpQuestion(field.help) : null;
   const question = finalQuestion(field.label) ?? described;
   if (!question) return whole;
-  const { help: _help, ...bare } = field;
-  const alone = mapWholeLabel({ ...bare, label: question }, answers, undefined, now);
+  const bare: FieldDescriptor = { ...field, label: question };
+  delete bare.help;
+  const alone = mapWholeLabel(bare, answers, undefined, now);
   // Only a plain answer: nothing is agreed to on the strength of part of a label.
   return alone.kind === "VALUE" && !alone.ack ? alone : whole;
 }

@@ -14,6 +14,8 @@ export function letterEvidence(subject: CoverSubject): DraftEvidence {
   const evidence = draftEvidence(subject.resume, subject.facts, extra);
   return {
     all: evidence.all,
+    own: [evidence.own, ...extra].join("\n"),
+    studies: evidence.studies,
     roles: evidence.roles.map((role) => ({
       ...role,
       backing: [role.backing, ...(tailored?.experience.filter((e) => e.company === role.company && e.title === role.title).flatMap((e) => e.bullets.map((b) => b.text)) ?? [])].join("\n"),

@@ -1,3 +1,4 @@
+import { degreeLevel } from "./draft-circumstances";
 import { isWorkStatusQuestion } from "./work-status";
 import { isAgreementLabel, isBinding } from "./field-help";
 import { isHomeAddressLabel } from "./home-address";
@@ -243,7 +244,10 @@ function evidenceOf(context: AiContext): DraftEvidence {
   if (known) return known;
   const c = context.candidate;
   const roles = c.experience.map((e) => ({ company: e.company, title: e.title, backing: [...e.highlights, ...(e.measuredImpacts ?? [])].join("\n") }));
+  const month = new Date().toISOString().slice(0, 7);
   return {
+    own: [c.summary ?? "", ...roles.map((r) => r.backing), ...c.projects.flatMap((p) => [p.description ?? "", ...p.highlights])].join("\n"),
+    studies: c.education.map((e) => ({ level: degreeLevel(e.degree ?? ""), done: Boolean(e.end) && e.end!.slice(0, 7) < month })),
     all: [
       c.summary ?? "",
       ...c.education.flatMap((e) => Object.entries(e).map(([k, v]) => (k === "start" || k === "end" ? v.slice(0, 4) : v))),
@@ -393,6 +397,9 @@ export function buildChoiceMessages(context: AiContext, questions: AiQuestion[])
 }
 
 /** The drafting rules, shared by the one-question and the batch prompt. */
+export const CIRCUMSTANCE_RULE =
+  "Never say the candidate worked in remote, distributed or async teams or across time zones, on safety- or mission-critical systems, led or mentored people, was on call, worked at large scale, with startup or enterprise customers, in agile teams or with stakeholders, won awards, contributed to open source or wrote hand-off documentation unless DATA.candidate shows it. When asked about experience they do not have, say so plainly or speak of what they did do. A degree whose end date is still ahead is expected, never held.";
+
 function writeRules(context: AiContext, shape: string, length: string): string {
   return [
         ...BASE_RULES,
@@ -400,6 +407,7 @@ function writeRules(context: AiContext, shape: string, length: string): string {
         "Use only facts stated in DATA.candidate. Never name a technology, tool, platform or number that DATA.candidate does not contain, not even one the job asks for.",
         "Write no digit, percentage, count, team size or duration unless that exact figure is in DATA.candidate. A question asking how success was measured is answered in words when DATA.candidate has no figure.",
         "Never attribute a technology to a job or internship unless that role's own highlights name it. Skills and otherTechnologies are not tied to any role: mention them without saying where they were used.",
+        CIRCUMSTANCE_RULE,
         "Motivation and fit questions (why this company or role, what interests you, why you are a good fit) ARE answerable: connect the candidate's real background, skills and projects in DATA.candidate to what the company and role do. Give these confidence \"medium\" or \"high\".",
         "Answer null only when the question asks for a specific fact DATA.candidate does not contain (e.g. a list of tools they have used that is not in DATA, a number, a date, a credential).",
         shape,
@@ -444,6 +452,8 @@ const CORRECTIONS: Record<DraftClaim, string> = {
   UNSUPPORTED_NUMBER: "it stated a number that DATA.candidate does not contain. Write it again with no numbers at all, as digits or words.",
   UNSUPPORTED_TECH: "it named a technology that DATA.candidate does not list. Write it again naming only technologies DATA.candidate lists.",
   UNSUPPORTED_ATTRIBUTION: "it tied a technology to a job or internship whose highlights do not show it. Write it again naming a technology for a role only when that role's own highlights name it.",
+  UNSUPPORTED_CIRCUMSTANCE: "it claimed a way of working (such as a distributed team, time zones, leading people, scale, on-call, agile, stakeholders, documentation or critical systems) that DATA.candidate does not show. Write it again without that claim: say plainly that they have not done it, or speak of what they did do.",
+  UNFINISHED_DEGREE: "it stated a degree as finished that is not finished yet. Write it again calling it expected, with its end date.",
 };
 
 /** The same request again, saying which check the earlier drafts failed. The same checks apply to the reply. */

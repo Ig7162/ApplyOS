@@ -13,7 +13,7 @@ interface Circumstance {
 const PEOPLE = "(?:team|teams|people|engineers|developers|interns?|students|members|peers|group|squad|volunteers)";
 
 const CIRCUMSTANCES: readonly Circumstance[] = [
-  { claim: /\b(remote(ly)?|distributed|async(hronous(ly)?)?)[ -]+(team|teams|work|working|environment|setting|collaboration|colleagues|teammates)\b|\b(worked|working|collaborated|collaborating) (remotely|asynchronously)\b/i, backing: /\b(remote(ly)?|distributed team|async(hronous(ly)?)?)\b/i },
+  { claim: /\b(remote(ly)?|distributed|async(hronous(ly)?)?)[ -]+(team|teams|work|working|environment|setting|collaboration|colleagues|teammates)\b|\b(worked|working|collaborated|collaborating) (remotely|asynchronously)\b/i, backing: /\b(remote(ly)?|async(hronous(ly)?)?|distributed(?![ -]?(systems?|comput|cach|train|databas)))\b/i },
   { claim: /\btime[ -]?zones?\b/i, backing: /\btime[ -]?zones?\b/i },
   { claim: /\b(safety|mission|life)[ -]critical\b/i, backing: /\b(safety|mission|life)[ -]critical\b/i },
   { claim: new RegExp(`\\b(led|lead|leading|managed|managing|mentored|mentoring|supervised|supervising|coached|coaching|headed)\\b[^.;,]{0,40}\\b${PEOPLE}\\b|\\b(people|team) (management|leadership)\\b`, "i"), backing: /\b(led|lead|leader|leading|managed|manager|mentor\w*|supervis\w*|coach\w*|headed|captain|president|chair)\b/i },
@@ -36,6 +36,8 @@ const INTENT_RE =
 const OWN_RE =
   /\b(i|my|we|our)\b[^.]*?\b(\w+ed|built|led|ran|wrote|won|taught|made|grew|was|were|have|had|did|do|bring|am|experience|background|internship|work)\b|\b(experience|experienced|background|skilled) (in|with|working|at|of)\b|^(led|worked|collaborated|managed|mentored|built|wrote|coordinated|shipped|maintained)\b|\btaught me\b/i;
 
+const DENIED_RE = /\b(not(?! only)|never|no(?: prior| direct| formal)? experience|haven['’]?t|hadn['’]?t|without|yet to)\b/i;
+
 /** Clauses that can stand alone: "... , and I'm excited to" is judged apart from what came before it. */
 const clauses = (text: string): string[] =>
   text.split(/(?<=[.!?])\s+|\n+|;|,?\s+(?=(?:and|but|so|which is why) (?:I\b|I['’]))|,\s+(?=I\b|I['’])/).map((c) => c.trim()).filter(Boolean);
@@ -47,6 +49,8 @@ export function unsupportedCircumstance(text: string, own: string): boolean {
       const hit = claim.exec(clause);
       if (!hit || backing.test(own)) return false;
       const before = clause.slice(0, hit.index);
+      // "I have not been on a distributed team" says they lack it.
+      if (DENIED_RE.test(before.slice(-60))) return false;
       // "I want to work with distributed teams" is a wish; "I have led teams and want to" is still a claim.
       if (INTENT_RE.test(before) && !/\bi( have|'ve|’ve| had)\b|\bmy (experience|background|internship|time)\b/i.test(before)) return false;
       if (INTENT_RE.test(clause) && !OWN_RE.test(clause)) return false;
@@ -67,7 +71,7 @@ export interface Studies {
 const LEVELS: ReadonlyArray<readonly [DegreeLevel, RegExp]> = [
   ["associate", /\bassociate['’]?s?\b|\bA\.A\.S?\.?|\bA\.S\.(?=\W|$)/],
   ["bachelor", /\b[Bb]achelor['’]?s?\b|\bB\.?S\.?c?\b|\bB\.S\.|\bB\.A\.|\bBA\b|\bBEng\b|\bundergraduate degree\b/],
-  ["master", /\b[Mm]aster['’]?s\b|\bM\.S\.|\bM\.?Sc\b|\bMS (?=(degree )?in\b)|\bMBA\b|\bMEng\b|\bmaster of\b/i],
+  ["master", /\b[Mm]aster['’]?s\b|\bM\.S\.|\bM\.?Sc\b|\bMS\b(?! (?:Office|Excel|Word|SQL|Teams))|\bMBA\b|\bMEng\b|\b[Mm]aster of\b/],
   ["doctorate", /\bPh\.?D\b|\b[Dd]octorate\b/],
 ];
 
@@ -80,7 +84,9 @@ const NOT_YET_RE = /\b(expected|expecting|pursuing|toward|working on|in progress
 
 export function claimsUnfinishedDegree(text: string, studies: readonly Studies[]): boolean {
   if (!studies.some((s) => !s.done)) return false;
-  return clauses(text).some((clause) => {
+  // "B.S." would read as two sentences.
+  const plain = text.replace(/\b([BMA])\.([SA])\.?/g, "$1$2").replace(/\bPh\.D\.?/g, "PhD");
+  return clauses(plain).some((clause) => {
     if (NOT_YET_RE.test(clause)) return false;
     return [...clause.matchAll(HELD_RE)].some((m) => {
       const level = degreeLevel(m[0]);
