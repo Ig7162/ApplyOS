@@ -1,7 +1,7 @@
 import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, maySignDisability } from "@/domain/disability-signature";
 import { chooseSelectOption } from "@/domain/select-choice";
-import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
+import { followUpState, gatedResult, notApplicableText, replayed, type ChildState } from "./follow-up-step";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { isBesideSignature, isDemographicConsentLabel, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
@@ -102,7 +102,7 @@ export async function leverConfirmationShown(page: PageLike): Promise<boolean> {
 }
 
 type Plan =
-  | { kind: "TEXT"; value: string; ack?: AckCategory[] }
+  | { kind: "TEXT"; value: string; ack?: AckCategory[]; flag?: "check" }
   | { kind: "SELECT"; value: string; ack?: AckCategory[]; flag?: "check" }
   | { kind: "CHECK"; selectors: string[]; ack?: AckCategory[]; flag?: "check" }
   | { kind: "LOCATION"; place: Place }
@@ -476,7 +476,9 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
           children.set(f.selector, child);
           const value = plan.kind === "TEXT" || plan.kind === "SELECT" ? plan.value : "";
           const gated = gatedResult(child, f, plan.kind === "HUMAN" || plan.kind === "SKIP" ? { kind: "SKIP" } : { kind: "VALUE", value });
-          if (child.gate !== "MET") plan = f.required ? { kind: "HUMAN" } : { kind: "SKIP" };
+          const na = notApplicableText(child, f);
+          if (na) plan = { kind: "TEXT", value: na, flag: "check" };
+          else if (child.gate !== "MET") plan = f.required ? { kind: "HUMAN" } : { kind: "SKIP" };
           else if (gated.kind !== "VALUE" && plan.kind !== "HUMAN") plan = f.required ? { kind: "HUMAN" } : { kind: "SKIP" };
         }
         const canonical = child ? undefined : via.get(f.selector);
@@ -786,7 +788,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
             label: FIXED_LABELS[f.name] ?? f.label, help: f.help, kind: f.kind, required: f.required, outcome, source: isEeoName(f.name) ? "eeo" : source, value,
             intent: o.outcome === "FILLED" && (viaIntent.has(f.selector) || (matched.has(f.selector) && via.has(f.selector))) && !fromPast.has(f.selector),
             matched: o.outcome === "FILLED" && matched.has(f.selector) ? "equivalence" : undefined,
-            flag: o.outcome === "FILLED" && done && (done.kind === "SELECT" || done.kind === "CHECK") ? done.flag : undefined,
+            flag: o.outcome === "FILLED" && done && (done.kind === "TEXT" || done.kind === "SELECT" || done.kind === "CHECK") ? done.flag : undefined,
             note: o.outcome === "FILLED" ? undefined : (children.get(f.selector)?.note ?? (aiUnknown.has(f.selector) ? UNKNOWN_ABOUT_YOU : undefined)),
             ...(o.outcome === "ALREADY_FILLED" ? pageReport(onPage.get(f.selector)) : {}),
             ...(o.outcome === "FILLED" ? receiptFrom(viaIntent.has(f.selector) || matched.has(f.selector) ? via.get(f.selector) : undefined, matched.has(f.selector) ? closest.get(f.selector) : undefined) : {}),

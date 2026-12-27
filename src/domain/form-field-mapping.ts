@@ -1823,6 +1823,11 @@ function mapWholeLabel(field: FieldDescriptor, answers: CandidateAnswers, eeo?: 
   if (graduation) return graduation;
   const texting = mapTexting(field, answers);
   if (texting) return texting;
+  // Before the screening rules, which leave any "citizenship status" wording to the user.
+  if (isWorkStatusLabel(n) && field.kind !== "checkbox" && !field.eeoSection) {
+    const status = mapWorkStatus(field, n, answers);
+    if (status?.kind === "VALUE") return status;
+  }
   const acknowledgment = mapAcknowledgment(field, answers, now);
   if (acknowledgment) return acknowledgment;
   // An agreement by its title, or a box whose description makes writing in it one, is never an ordinary answer.

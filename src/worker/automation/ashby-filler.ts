@@ -1,6 +1,6 @@
 import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
-import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
+import { followUpState, gatedResult, notApplicableText, replayed, type ChildState } from "./follow-up-step";
 import { findDisabilityBoxes } from "./disability-form";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import {
@@ -114,7 +114,7 @@ export async function ashbyConfirmationShown(page: PageLike): Promise<boolean> {
 }
 
 type Plan =
-  | { do: "text"; value: string; ack?: AckCategory[] }
+  | { do: "text"; value: string; ack?: AckCategory[]; flag?: "check" }
   | { do: "location"; value: string }
   | { do: "school"; value: string; alt: string[] }
   | { do: "yesno"; yes: boolean; ack?: AckCategory[] }
@@ -488,7 +488,9 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             const value = plan.do === "text" ? plan.value : plan.do === "yesno" ? (plan.yes ? "Yes" : "No") : "";
             const open = plan.do !== "human" && plan.do !== "skip";
             const refused = child.gate !== "MET" || (open && gatedResult(child, f, { kind: "VALUE", value }).kind !== "VALUE");
-            if (refused) plan = f.required ? { do: "human" } : { do: "skip" };
+            const na = notApplicableText(child, f);
+            if (na) plan = { do: "text", value: na, flag: "check" };
+            else if (refused) plan = f.required ? { do: "human" } : { do: "skip" };
           }
         }
         if (plan.do === "skip") {
@@ -783,7 +785,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             label: f.label, help: f.help, kind: f.kind, required: f.required, outcome, source: f.eeoSection || isEeoLabel(f.label) ? "eeo" : source, value,
             intent: o.outcome === "FILLED" && (viaIntent.has(f.id) || (matched.has(f.id) && via.has(f.id))) && !fromPast.has(f.id),
             matched: o.outcome === "FILLED" && matched.has(f.id) ? "equivalence" : undefined,
-            flag: o.outcome === "FILLED" && filledPlan?.do === "check" ? filledPlan.flag : undefined,
+            flag: o.outcome === "FILLED" && filledPlan?.do === "check" || filledPlan?.do === "text" ? filledPlan.flag : undefined,
             note: o.outcome === "FILLED" ? undefined : (children.get(f.id)?.note ?? (aiUnknown.has(f.id) ? UNKNOWN_ABOUT_YOU : undefined)),
             ...(o.outcome === "ALREADY_FILLED" ? pageReport(onPage.get(f.selector)) : {}),
             ...(o.outcome === "FILLED" ? receiptFrom(viaIntent.has(f.id) || matched.has(f.id) ? via.get(f.id) : undefined, matched.has(f.id) ? closest.get(f.id) : undefined) : {}),

@@ -1,3 +1,5 @@
+import { isWorkStatusLabel } from "@/domain/work-status";
+import { normalizeLabel } from "@/domain/form-field-mapping";
 import { answersItsOwn, followUpAt, followUpGate, skipNote, type Gate } from "@/domain/follow-up";
 import { ruleNameFor, type MappingResult } from "@/domain/form-field-mapping";
 import type { LearnedHit } from "@/domain/learned-answers";
@@ -8,6 +10,8 @@ export interface ChildState {
   gate: Gate;
   /** Set when the condition is not met. */
   note?: string;
+  /** "If citizenship status Other, explain" with another status chosen: a box that insists gets "N/A". */
+  notOtherStatus?: boolean;
 }
 
 /**
@@ -26,12 +30,19 @@ export async function followUpState(page: PageLike, fields: readonly LocatedFiel
     answer = value === undefined ? null : [value].flat();
   }
   const gate = followUpGate(found.condition, parent, answer);
-  return { gate, ...(gate === "UNMET" ? { note: skipNote(answer) } : {}) };
+  const notOtherStatus = gate === "UNMET" && found.condition.on === "other" && parent !== undefined && isWorkStatusLabel(normalizeLabel(parent.label));
+  return { gate, ...(gate === "UNMET" ? { note: skipNote(answer) } : {}), ...(notOtherStatus ? { notOtherStatus } : {}) };
 }
+
+/** The answer a required text box takes when its "Other" does not apply; null otherwise. */
+export const notApplicableText = (state: ChildState, field: { required: boolean; kind: string; options?: readonly string[] | undefined }): string | null =>
+  state.notOtherStatus && field.required && !field.options && (field.kind === "text" || field.kind === "textarea") ? "N/A" : null;
 
 /** What the rules may do with a follow-up, given where its condition stands. */
 export function gatedResult(state: ChildState, field: LocatedField, result: MappingResult): MappingResult {
   const left: MappingResult = field.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
+  const na = notApplicableText(state, field);
+  if (na) return { kind: "VALUE", value: na, flag: "check" };
   if (state.gate !== "MET") return left;
   if (result.kind !== "VALUE") return result;
   return answersItsOwn(field, result.value, ruleNameFor(field)) ? result : left;

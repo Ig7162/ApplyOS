@@ -18,8 +18,12 @@ const BARE_DETAIL = /^(details?|explanation|when|where|who|which( one| ones| com
 /** 'If you selected "Other" above': the answer it names, in straight or curly quotes. */
 const QUOTED_RE = /\b(?:answer(?:ed)?|select(?:ed)?|ch(?:ose|osen|oose)|check(?:ed)?|pick(?:ed)?|mark(?:ed)?|said|indicated)\b (not )?(?:the )?(?:option )?["“‘']([^"”’']{1,60})["”’']/i;
 
+/** "If Citizenship Status Other, please explain", "If (f) Other, please specify": the unquoted choice is Other. */
+const NAMED_OTHER_RE = /^if (?!there\b|any\b|you\b)(?:\w+ ){0,4}?other (?:(?:is )?(?:selected|chosen|checked) )?(?:please )?(?:explain|specify|describe|elaborate)\b/;
+
 export function followUpCondition(label: string): Condition | null {
   const n = normalizeLabel(label);
+  if (NAMED_OTHER_RE.test(n)) return { on: "other" };
   if (BARE_ASK.test(n)) return /\bother\b/.test(n) ? { on: "other" } : /\bif (yes|so)\b/.test(n) ? { on: "yes" } : /\bif (no|not)\b/.test(n) ? { on: "no" } : { on: "unclear" };
   if (!LEAD.test(n)) return null;
   if (/^if (yes|so)\b/.test(n)) return { on: "yes" };
@@ -50,7 +54,7 @@ export interface FollowUpField {
 
 const isYesNo = (f: FollowUpField): boolean =>
   f.kind === "yesno" || (f.options !== undefined && f.options.some((o) => /^yes\b/i.test(o.trim())) && f.options.some((o) => /^no\b/i.test(o.trim())));
-const isOtherOption = (o: string): boolean => /^others?\b|\(please (specify|describe)\)|\bnot listed\b|\bself[- ]describe\b/i.test(o.trim());
+const isOtherOption = (o: string): boolean => /^(?:\(?[a-h][).]\s*)?others?\b|\(please (specify|describe)\)|\bnot listed\b|\bself[- ]describe\b/i.test(o.trim());
 
 export interface FollowUp {
   condition: Condition;
