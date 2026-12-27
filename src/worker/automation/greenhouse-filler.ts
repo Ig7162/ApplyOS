@@ -1,3 +1,4 @@
+import { mapCheckboxGroup } from "@/domain/checkbox-groups";
 import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
 import { revealer } from "./reveal";
@@ -6,7 +7,7 @@ import { findDisabilityBoxes } from "./disability-form";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { gotoWithRetry } from "./navigation";
 import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
-import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, matchLanguageOptions, ruleChoice, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
+import { isEeoLabel, mapField, ruleChoice, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
 import { chooseSelectOption } from "@/domain/select-choice";
 import type { EeoPick } from "@/domain/eeo-mapping";
 import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource, REPORT_MAX_OPTIONS, REPORT_OPTION_MAX } from "@/domain/fill-report";
@@ -162,18 +163,9 @@ function toDescriptor(f: RawField & { kind: FieldDescriptor["kind"] }): FieldDes
 }
 
 /** A checkbox group is answered from the saved languages or graduation date; any other group is the human's. */
-function mapCheckboxGroup(f: RawField, answers: FillerContext["profile"]["answers"]): MappingResult {
-  const languages = answers.languages ?? [];
-  const graduation = f.eeoSection ? null : mapGraduationConfirmation({ ...f, kind: "checkboxes" }, answers.educationEnd);
-  if (graduation) return graduation;
-  const acknowledgment = mapAcknowledgment({ ...f, kind: "checkboxes" }, answers);
-  if (acknowledgment) return acknowledgment;
-  const ranked = f.eeoSection ? null : mapRankedCheckboxes(f, answers);
-  if (ranked) return ranked;
-  const hits = !f.eeoSection && isSpokenLanguageLabel(f.label) && !isEeoLabel(f.label) ? matchLanguageOptions(f.options ?? [], languages) : [];
-  if (hits.length > 0) return { kind: "VALUE", value: hits };
-  return f.required ? { kind: "NEEDS_HUMAN", reason: "UNSUPPORTED_FIELD" } : { kind: "SKIP" };
-}
+/** The page's self-ID section is never answered as an ordinary group. */
+const mapBoxes = (f: RawField, answers: FillerContext["profile"]["answers"]): MappingResult =>
+  f.eeoSection && !isDemographicConsentLabel(f.label) ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNSUPPORTED_FIELD" } : { kind: "SKIP" }) : mapCheckboxGroup(f, answers);
 
 const hasKind = (f: RawField): f is RawField & { kind: FieldDescriptor["kind"] } => f.kind !== "checkboxes";
 
@@ -584,7 +576,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         if (f.filled) {
           outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
           if (!f.eeoSection && !isEeoLabel(f.label) && f.kind !== "file") {
-            alreadyFilled.push({ field: f, ruled: hasKind(f) ? mapField(toDescriptor(f), profile.answers, null) : mapCheckboxGroup(f, profile.answers) });
+            alreadyFilled.push({ field: f, ruled: hasKind(f) ? mapField(toDescriptor(f), profile.answers, null) : mapBoxes(f, profile.answers) });
           }
           continue; // never overwrite something already there
         }
@@ -600,7 +592,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         const byRules = (g: RawField): MappingResult =>
           hasKind(g)
             ? mapField({ ...toDescriptor(g), besideSignature: isBesideSignature(labels, index) }, profile.answers, eeo ?? null)
-            : mapCheckboxGroup(g, profile.answers);
+            : mapBoxes(g, profile.answers);
         const child = await followUpState(page, fields, index);
         if (child) children.set(f.selector, child);
         let result = byRules(f);

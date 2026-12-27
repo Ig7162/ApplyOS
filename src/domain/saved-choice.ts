@@ -4,12 +4,13 @@
  */
 
 import { yearsChoice } from "./experience-answers";
-import { citizenOption } from "./work-status";
+import { graduationIndex } from "./saved-answers";
+import { anyEmployerOption, citizenOption } from "./work-status";
 import { normalizeLabel } from "./form-field-mapping";
 import { chooseAffirmativeOption } from "./acknowledgments";
 import { chooseAiUsage, chooseAttestation } from "./compliance-answers";
 
-export type SavedChoiceKind = "gpa" | "gpaNone" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation" | "citizenStatus" | "years" | "noClearance";
+export type SavedChoiceKind = "gpa" | "gpaNone" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation" | "citizenStatus" | "years" | "noClearance" | "graduation";
 
 export const MAX_GPA = 5;
 const GPA_RE = /^\d(\.\d{1,2})?$/;
@@ -138,10 +139,10 @@ function chooseFromLanguages(options: readonly string[], value: string): number 
 }
 
 /** Kinds whose saved value is not the option's wording: the review shows the option that was picked. */
-export const SHOWS_PICKED: ReadonlySet<SavedChoiceKind> = new Set(["codingLanguage", "years", "noClearance", "gpaNone", "citizenStatus"]);
+export const SHOWS_PICKED: ReadonlySet<SavedChoiceKind> = new Set(["codingLanguage", "years", "noClearance", "gpaNone", "citizenStatus", "graduation"]);
 
 /** What to type into a searching dropdown: one language, never the whole list. */
-export const searchTextFor = (kind: SavedChoiceKind, value: string): string => (kind === "codingLanguage" ? (codingLanguages(value)[0] ?? value) : value);
+export const searchTextFor = (kind: SavedChoiceKind, value: string): string => (kind === "codingLanguage" ? (codingLanguages(value)[0] ?? value) : kind === "years" ? value.replace(/ \(\d+ months\)$/, "") : value);
 
 /** Exact name first; else the only option holding the name as whole words ("Python" and "Python 3", either way). */
 function chooseCodingLanguage(options: readonly string[], value: string): number | null {
@@ -214,8 +215,13 @@ export function chooseSavedOption(kind: SavedChoiceKind, options: readonly strin
       return chooseAiUsage(options, value);
     case "acknowledge":
       return chooseAffirmativeOption(options);
-    case "citizenStatus":
-      return citizenOption(options.map(normalizeLabel));
+    case "citizenStatus": {
+      const words = options.map(normalizeLabel);
+      // A citizen can work for any employer, where the list says it that way.
+      return citizenOption(words) ?? anyEmployerOption(words);
+    }
+    case "graduation":
+      return graduationIndex(options, value);
     case "years":
       return yearsChoice(value, options);
     case "noClearance":

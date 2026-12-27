@@ -1,6 +1,7 @@
 import { visibleChallenge } from "./greenhouse/enumerate";
 import { readSelectOptions } from "./greenhouse/actions";
 import { enumerateLeverFields, inspectControl, probeLocationSuggestions, type LeverField } from "./lever/enumerate";
+import { readFieldHelp } from "./field-help";
 import type { FileUpload, LocatorLike, PageLike } from "./types";
 
 /**
@@ -122,6 +123,7 @@ export function createFakeLeverPage(specs: LeverFieldSpec[], init: FakeLeverOpti
       }
       if (fn === probeLocationSuggestions) return { texts: typedLocation ? offered() : [], same: typedLocation };
       if (fn === readSelectOptions) return init.liveOptions?.[(arg as { selector: string }).selector] ?? null;
+      if (fn === readFieldHelp) return (arg as { selectors: string[] }).selectors.map((selector) => specOf(selector)?.help ?? "");
       if (fn === visibleChallenge) return false;
       return undefined;
     }) as PageLike["evaluate"],

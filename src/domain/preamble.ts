@@ -60,15 +60,18 @@ export function screenedQuestion(label: string): string | null {
   return question;
 }
 
-/** The final question of a label with a harmless preamble, else null. */
-export function finalQuestion(label: string): string | null {
+/**
+ * The final question of a label with a harmless preamble, else null. `aboutClearance`: a clearance may be the reason
+ * given for asking (used for citizenship, which has its own saved answer).
+ */
+export function finalQuestion(label: string, aboutClearance = false): string | null {
   const text = unstar(label);
   if (!text.endsWith("?") || text.split("?").length !== 2) return null;
   const all = sentences(text);
   const question = all.at(-1);
   if (!question || all.length < 2 || !QUESTION_START_RE.test(question)) return null;
   for (const s of all.slice(0, -1)) {
-    if (ALTERS_RE.test(s) || ACCEPTS_RE.test(s) || PRIVATE_SUBJECT_RE.test(s)) return null;
+    if (ALTERS_RE.test(s) || ACCEPTS_RE.test(s) || PRIVATE_SUBJECT_RE.test(aboutClearance ? s.replace(/\bclearances?\b/gi, " ") : s)) return null;
     if (CONSEQUENCE_RE.test(s)) continue;
     if (INSTRUCTION_RE.test(s) || YES_NO_WORD_RE.test(s)) return null;
     if (countriesNamed(s).some((c) => c !== "United States")) return null;

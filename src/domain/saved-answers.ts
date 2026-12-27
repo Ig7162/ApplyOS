@@ -69,16 +69,34 @@ const LOCATION_RE = /\blocation preferences?\b|\bpreference\b.*\boffice location
 const WHICH_OFFICE_RE =
   /\b(which|what)\b.*\b(offices?|locations?)\b.*\b(would|do|will) you (most )?prefer\b|\b(offices?|locations?)\b.*\bprefer to (work (from|in|out of|at)|be based)\b/;
 const NOT_LOCATION_RE = /\b(days?|schedule|relocat\w*)\b/;
+/** "Select all locations you would be open to", "Which office would you like to be considered for", "... willing to relocate to". */
+const OPEN_OFFICES_RE =
+  /^(please )?(select|choose|check|which|what)\b.*\b(offices?|locations?|cities)\b.*\b(open to|willing to (work|relocate|be)|like to be considered|(be )?considered for|able to work)\b/;
+const NOT_OPEN_OFFICES_RE = /\b(days?|schedule|country|countries)\b/;
 const ENGINEERING_RE =
-  /\bengineer(ing)? (profile|preferences?)\b|\b(types?|areas?|kinds?) of (software )?engineering\b.*\binterest\w*|\bengineering (interests?|focus areas?)\b/;
+  /\bengineer(ing)? (profile|preferences?)\b|\b(technical|engineering) (domains?|areas?)\b.*\binterest\w*|\btech(nical|nology)? stack\b.*\binterest\w*|\barchetype\b.*\balign\w*|\b(types?|areas?|kinds?) of (software )?engineering\b.*\binterest\w*|\bengineering (interests?|focus areas?)\b/;
 
 export type RankedTopic = "location" | "engineering";
 
-export function classifyRanked(n: string): { topic: RankedTopic; ordinal: number | null } | null {
+/** `open`: asks for every place the candidate would accept, not only the preferred ones. */
+export function classifyRanked(n: string): { topic: RankedTopic; ordinal: number | null; open?: true } | null {
   if (OPEN_ENDED_RE.test(n)) return null;
+  if (OPEN_OFFICES_RE.test(n) && !NOT_OPEN_OFFICES_RE.test(n)) return { topic: "location", ordinal: null, open: true };
   if (ENGINEERING_RE.test(n)) return { topic: "engineering", ordinal: ordinalOf(n) };
   if ((LOCATION_RE.test(n) || WHICH_OFFICE_RE.test(n)) && !NOT_LOCATION_RE.test(n)) return { topic: "location", ordinal: ordinalOf(n) };
   return null;
+}
+
+const COUNT_WORDS = ["one", "two", "three", "four", "five", "six"];
+
+/** The most choices a "select up to three" / "Select 1-3" question takes; Infinity when it sets no limit. */
+export function choiceLimit(label: string): number {
+  const t = label.toLowerCase();
+  const said =
+    /\b(?:up to|at most|no more than|(?:a )?maximum of|max(?:imum)?)\s+(\d+|one|two|three|four|five|six)\b/.exec(t)?.[1] ??
+    /\b(?:select|choose|pick|check)\s+(?:\d+\s*(?:-|\u2013|to|or)\s*)?(\d+|one|two|three|four|five|six)\b/.exec(t)?.[1];
+  if (said === undefined) return Number.POSITIVE_INFINITY;
+  return COUNT_WORDS.includes(said) ? COUNT_WORDS.indexOf(said) + 1 : Number(said);
 }
 
 export function isOfferDeadlineLabel(n: string): boolean {
@@ -245,6 +263,28 @@ function calendarSpan(t: string, graduation: string | undefined): Span | null {
   if (/\bbefore\b/.test(t)) return { from: Number.NEGATIVE_INFINITY, to: first.from - 1 };
   if (/\b(or earlier|or sooner)\b|^by\b/.test(t)) return { from: Number.NEGATIVE_INFINITY, to: last.to };
   return { from: first.from, to: last.to };
+}
+
+/**
+ * The option holding a graduation month ("December 2026"): that month written out, else the one range the whole month
+ * lies in ("September to December 2026", "Fall 2026"). A date in brackets explains the words before it. "Winter 2026"
+ * may be either end of the year and is never read.
+ */
+export function graduationIndex(options: readonly string[], value: string): number | null {
+  const at = Date.parse(`1 ${value} UTC`);
+  if (Number.isNaN(at)) return null;
+  const when = new Date(at);
+  const month: Span = { from: day(when.getUTCFullYear(), when.getUTCMonth(), 1), to: day(when.getUTCFullYear(), when.getUTCMonth() + 1, 0) };
+  const hits = options.flatMap((o, i) => {
+    const t = o.toLowerCase().replace(/[\u2013\u2014]/g, "-").replace(/\bprior to\b/g, "before").trim();
+    const named = /\(([^)]*\b20\d{2}\b[^)]*)\)/.exec(t)?.[1];
+    const read = named && !/\b(before|after)\b/.test(t) ? named : t;
+    if (/\bwinter\b/.test(read)) return [];
+    const span = calendarSpan(read, undefined);
+    return span && span.from <= month.from && month.to <= span.to ? [{ i, ...span }] : [];
+  });
+  const inner = hits.filter((a) => hits.every((b) => a.from >= b.from && a.to <= b.to));
+  return inner.length === 1 ? (inner[0]?.i ?? null) : null;
 }
 
 /**

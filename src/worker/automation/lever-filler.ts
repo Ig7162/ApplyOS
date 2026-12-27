@@ -1,3 +1,4 @@
+import { mapCheckboxGroup } from "@/domain/checkbox-groups";
 import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, maySignDisability } from "@/domain/disability-signature";
 import { chooseSelectOption } from "@/domain/select-choice";
@@ -7,7 +8,7 @@ import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { isBesideSignature, isDemographicConsentLabel, type AckCategory } from "@/domain/acknowledgments";
 import { chooseCombinedRace, mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
 import { classifySetupQuestion } from "@/domain/setup-questions";
-import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, matchOption, pronounCandidates, ruleChoice, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
+import { isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, isDeadlineQuestion, isShortFactLabel, ruleChoice, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import type { Place } from "@/domain/location-suggestions";
 import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { exactOptionIndex, findLearned, type LearnedAnswer, type LearnedHit } from "@/domain/learned-answers";
@@ -178,23 +179,11 @@ export function planLeverField(f: LeverField, profile: FillerContext["profile"],
     }
     if (graduation) return leave;
   }
-  if (f.kind === "checkboxes" && isSpokenLanguageLabel(f.label)) {
-    const hits = matchLanguageOptions(f.options ?? [], answers.languages ?? []);
-    const selectors = hits.flatMap((o) => f.optionSelectors?.[(f.options ?? []).indexOf(o)] ?? []);
-    return selectors.length > 0 && selectors.length === hits.length ? { kind: "CHECK", selectors } : leave;
-  }
-  const ranked = f.kind === "checkboxes" ? mapRankedCheckboxes(f, answers) : null;
-  if (ranked) {
-    const hits = ranked.kind === "VALUE" && Array.isArray(ranked.value) ? ranked.value : [];
-    const selectors = hits.flatMap((o) => f.optionSelectors?.[(f.options ?? []).indexOf(o)] ?? []);
-    return selectors.length > 0 && selectors.length === hits.length ? { kind: "CHECK", selectors } : leave;
-  }
   if (f.kind === "checkboxes") {
-    // Never guessed: only a saved answer (pronouns, languages) ticks a box.
-    if (!/pronoun/i.test(f.label) || !answers.pronouns) return leave;
-    const hit = matchOption(f.options ?? [], pronounCandidates(answers.pronouns));
-    const selector = hit === null ? undefined : f.optionSelectors?.[(f.options ?? []).indexOf(hit)];
-    return selector ? { kind: "CHECK", selectors: [selector] } : leave;
+    const boxes = mapCheckboxGroup(f, answers);
+    const ticked = boxes.kind === "VALUE" && Array.isArray(boxes.value) ? boxes.value : [];
+    const selectors = ticked.flatMap((o) => f.optionSelectors?.[(f.options ?? []).indexOf(o)] ?? []);
+    return selectors.length > 0 && selectors.length === ticked.length ? { kind: "CHECK", selectors, ...(boxes.kind === "VALUE" && boxes.flag ? { flag: boxes.flag } : {}) } : leave;
   }
   const kind: FieldKind = f.kind;
   const result = mapField(

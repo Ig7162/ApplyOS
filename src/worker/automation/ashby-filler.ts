@@ -1,3 +1,4 @@
+import { mapCheckboxGroup } from "@/domain/checkbox-groups";
 import { withFieldHelp } from "./field-help";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
 import { revealer } from "./reveal";
@@ -7,21 +8,16 @@ import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import {
   degreeLevelOption,
   isEeoLabel,
-  isSpokenLanguageLabel,
   isStartDateLabel,
   mapAcknowledgment,
   mapField,
   ruleChoice,
-  mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion,
-  matchLanguageOptions,
-  matchOption,
+  mapGraduationConfirmation, isDeadlineQuestion,
   normalizeLabel,
-  referralCandidates,
   visaTypeNoneOption,
   type FieldDescriptor,
   type MappingResult,
 } from "@/domain/form-field-mapping";
-import { fitsOrigin, originCandidates } from "@/domain/referral-source";
 import { formatSignatureDate, isBesideSignature, isSignatureDateLabel, type AckCategory } from "@/domain/acknowledgments";
 import { mapCombinedRaceOption, type EeoAnswers } from "@/domain/eeo-mapping";
 import type { CandidateAnswers } from "@/domain/candidate-answers";
@@ -124,8 +120,6 @@ type Plan =
   | { do: "skip" }
   | { do: "human" };
 
-const HEARD_RE = /\b(how|where) did you (first )?(hear|find|learn)\b|\bhow you heard\b/;
-
 /** Pure: what to do with one question. */
 export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: EeoAnswers | null, besideSignature = false): Plan {
   const n = normalizeLabel(f.label);
@@ -173,32 +167,10 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
   // Essays have no rule: the AI step may draft them, otherwise the human writes them.
   if (f.kind === "textarea" && !isDeadlineQuestion(f.label)) return unanswered;
 
-  if (f.kind === "checkboxes" && isSpokenLanguageLabel(f.label)) {
-    const indexes = matchLanguageOptions(options, answers.languages ?? []).map((o) => options.indexOf(o));
-    return indexes.length > 0 ? { do: "check", indexes } : unanswered;
-  }
-
-  if (f.kind === "checkboxes" && !f.eeoSection) {
-    const ranked = mapRankedCheckboxes(f, answers);
-    if (ranked?.kind === "VALUE" && Array.isArray(ranked.value)) return { do: "check", indexes: ranked.value.map((o) => options.indexOf(o)) };
-    if (ranked) return unanswered;
-  }
-
   if (f.kind === "checkboxes") {
-    // Otherwise only "how did you hear", with the saved source (never a catch-all "Other").
-    const saved = answers.referralSource;
-    const origin = answers.jobOrigin;
-    if (!HEARD_RE.test(n) || (!saved && !origin)) return unanswered;
-    for (const candidate of saved ? referralCandidates(saved) : []) {
-      if (candidate === "Other" && normalizeLabel(saved ?? "") !== "other") continue;
-      const hit = matchOption(options, [candidate]);
-      if (hit) return choose(hit);
-    }
-    // Else where ApplyOS really found the job; marked to check when a saved source said something else.
-    if (!origin) return unanswered;
-    const hit = matchOption(options.filter((o) => fitsOrigin(o, origin)), originCandidates(origin));
-    const plan = choose(hit);
-    return saved && plan.do === "check" ? { ...plan, flag: "check" } : plan;
+    const boxes = f.eeoSection ? null : mapCheckboxGroup(f, answers);
+    if (boxes?.kind !== "VALUE" || !Array.isArray(boxes.value)) return unanswered;
+    return { do: "check", indexes: boxes.value.map((o) => options.indexOf(o)), ...(boxes.flag ? { flag: boxes.flag } : {}) };
   }
 
   if (f.kind === "date") {

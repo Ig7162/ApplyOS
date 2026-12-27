@@ -469,7 +469,7 @@ describe("a school list without the saved school", () => {
 
   it("prefers the real school, and never chooses Other over a near miss", () => {
     expect(radio([...curated, "University of North Carolina Wilmington"])).toEqual({ kind: "VALUE", value: "University of North Carolina Wilmington" });
-    expect(radio([...curated, "UNCW"]).kind).toBe("NEEDS_HUMAN");
+    expect(radio([...curated, "UNCW"])).toEqual({ kind: "VALUE", value: "UNCW" });
     expect(radio([...curated, "Wilmington University"]).kind).toBe("NEEDS_HUMAN");
   });
 

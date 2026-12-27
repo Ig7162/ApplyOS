@@ -1,3 +1,4 @@
+import { mapCheckboxGroup } from "@/domain/checkbox-groups";
 import { isFollowUpLabel } from "@/domain/follow-up";
 import { withFieldHelp } from "./field-help";
 import { disabilityBox, disabilitySignatureValue, isDisabilityQuestion, maySignDisability, type DisabilityBox } from "@/domain/disability-signature";
@@ -17,7 +18,7 @@ import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion
 import type { DraftClaim } from "@/domain/draft-claims";
 import { isWorkdayFinishDetail, isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
-import { chooseComboboxOption, isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mootFollowUp, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
+import { chooseComboboxOption, isEeoLabel, mapAcknowledgment, mapField, mootFollowUp, isDeadlineQuestion, isShortFactLabel, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseEeoOption } from "@/domain/eeo-mapping";
@@ -250,14 +251,9 @@ function mapGeneric(f: GenericField, ctx: FillerContext, besideSignature: boolea
   const consent = ctx.profile.answers.autoDemographicConsent === true && isDemographicConsentLabel(f.label);
   if (eeo && !ctx.eeo && !consent) return unanswered;
   if (f.kind === "checkboxes") {
-    const graduation = eeo ? null : mapGraduationConfirmation({ ...f, kind: "checkboxes" }, ctx.profile.answers.educationEnd);
-    if (graduation) return graduation;
-    const acknowledgment = mapAcknowledgment({ ...f, kind: "checkboxes" }, ctx.profile.answers);
-    if (acknowledgment) return acknowledgment;
-    const ranked = eeo ? null : mapRankedCheckboxes(f, ctx.profile.answers);
-    if (ranked) return ranked;
-    const hits = !eeo && isSpokenLanguageLabel(f.label) ? matchLanguageOptions(f.options ?? [], ctx.profile.answers.languages ?? []) : [];
-    return hits.length > 0 ? { kind: "VALUE", value: hits } : unanswered;
+    // Consent to a self-ID survey is an agreement; the survey's own questions are never an ordinary group.
+    if (eeo) return mapAcknowledgment({ ...f, kind: "checkboxes" }, ctx.profile.answers) ?? unanswered;
+    return mapCheckboxGroup(f, ctx.profile.answers);
   }
   // Essays belong to the AI step or the human, never to a keyword rule ("Why this university?" is not the school name).
   if (!eeo && !isDeadlineQuestion(f.label) && ((f.kind === "textarea" && !isShortFactLabel(f.label)) || (f.kind === "text" && OPEN_QUESTION.test(n)) || THIRD_PARTY.test(n))) return unanswered;

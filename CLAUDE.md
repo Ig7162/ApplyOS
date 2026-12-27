@@ -80,6 +80,7 @@ pnpm dev:token <id> [--control]   # issue a live-view token (VIEW by default)
 pnpm dev:signal <id> resume|cancel
 pnpm typecheck        # tsc --noEmit
 pnpm lint
+pnpm score:forms       # fill the practice forms and score each site (no browser, network or model; --all, --json)
 pnpm db:generate      # create a migration from schema.ts changes
 pnpm db:migrate       # apply migrations
 pnpm db:check         # verify migration consistency
@@ -242,7 +243,7 @@ Rules:
 
 - `jobs.ashbyhq.com` over https only. It navigates straight to `<job url>/application` (no tab clicks; the earlier description visit to the posting is one try, capped at 10 s; `ashby.timing {postingMs, formMs}`), then the same blockers, settle, fill, verify-and-refill-once, ONE `UNKNOWN_FIELD`, `FINAL_REVIEW` flow as Greenhouse, with `ashby.field` / `ashby.summary` logs of the same shape. Questions are `[class*="fieldEntry"]` containers (`ashby/enumerate.ts`).
 - `AshbyActor` (`ashby/actions.ts`) is the only code touching controls and allowlists by the element's `type`: nothing `type="submit"` is ever acted on ("Submit Application" AND the resume's "Upload File" button). Resume goes in by `setInputFiles` on the Resume entry's file input, never the "Autofill from resume" box. Yes/No: clicks the `type="button"` `button[data-option]` of that question and verifies `aria-pressed`. "Current Location": real keystrokes, suggestions resolved via `aria-controls`, one unique "City, State" prefix match.
-- Answered: system/contact/link/school fields, work authorization, relocation (preference set), pronouns, degree level, sponsorship "None" (only when both now and future are saved as no), "how did you hear" (saved source, never a catch-all "Other"), spoken-language checkboxes, consented EEO (on a combined race/ethnicity list, a declined Hispanic answer with a saved race is left blank). Never answered by rules (the AI step below may draft essays): essays, internship count, other checkbox groups, and Graduation Date (the resume stores YYYY-MM and a day is never guessed).
+- Answered: system/contact/link/school fields, work authorization, relocation (preference set), pronouns, degree level, sponsorship "None" (only when both now and future are saved as no), "how did you hear" (saved source, never a catch-all "Other"), spoken-language checkboxes, consented EEO (on a combined race/ethnicity list, a declined Hispanic answer with a saved race is left blank). Never answered by rules (the AI step below may draft essays): essays, internship count, checkbox groups `domain/checkbox-groups.ts` does not know, and Graduation Date (the resume stores YYYY-MM and a day is never guessed).
 - Confirmation is Ashby's success container, or success wording once the form is gone. Built from markup inspected on one Notion posting and tested against a fake DOM; not yet run by the worker on the live site.
 
 ### Lever (`src/worker/automation/lever-filler.ts`, `lever/`)
@@ -808,6 +809,23 @@ Sanitized copies of real BLANK job forms, replayed in tests so a site that was f
 - **Replay** (`real-forms.browser.test.ts`, needs Chrome, network cut): the real look reader, then the real filler with a made-up candidate. Always fails on: a press on Submit, "ready" with an empty required field, an answer listed in `expected.wrong`. With `"reviewed": true` also: a field not read with its label / kind / required, or a required field neither filled nor left to the user. A new import is `reviewed: false`: check it, then set true.
 - Limits: a copy has no site scripts, so custom dropdowns cannot open (`readOnly`: reading only is checked), and nothing that depends on the site reacting is tested (suggestions, uploads being parsed, Next pages, errors). Only the page's first screen. Layout is approximate (pseudo-element covers are lost). Greenhouse boards read from the published questions are never visited, so never copied.
 - `imitation-*` forms are rebuilt from our own pages (`pnpm dev:seed-forms`); they are not real sites.
+
+## Practice forms (the filler's score)
+
+The questions of 36 real public postings (11 Greenhouse, 13 Lever, 12 Ashby), filled by the real fillers after every change. **Run `pnpm score:forms` before and after a filler change.** `practice-forms.test.ts` fails on any wrong answer, any required miss, a form that does not finish, or a site asking the user on more forms than before; never raise its numbers or edit a form to make it pass.
+
+- `worker/automation/practice-forms/`: `greenhouse.ts` / `lever.ts` / `ashby.ts` (wording, options and what is required, typed in from the page), `candidate.ts` (made up, every saved answer given, a fixed day), `pages.ts` (puts a form on this repo's fake pages), `score.ts`.
+- Every question says what is right (`want`) or whose it is (`yours`: "essay" = the AI may draft it, "fact" = only the user knows; `ok` = also fine). Decide that BEFORE running the filler on a new form. Forms hold public wording only: no emails, phones, links, or anyone's answers.
+- The stand-in AI drafts essays and says "don't know" to everything else, so no score depends on a model.
+- **What it does not prove**: the markup, uploads being parsed, live suggestions and menus are the fakes'. Options marked `assumed` were not read, and `paraphrased` forms have some wording rebuilt. A form's score says little about a form nobody has read: on 12 forms read after the first fixes, 7 finished before those fixes and the same 7 after. To measure a change honestly, score new forms before fixing anything on them.
+- Workday has none: its forms sit behind an account.
+
+Rules it led to (what they must not answer is in `domain/practice-form-rules.test.ts`):
+- `domain/checkbox-groups.ts` is the one mapper for tick-box groups in all four fillers: languages, ranked preferences, pronouns, source, work arrangement, and questions that take one answer.
+- A job outside the US (`jobOutsideUS`): saved work authorization, sponsorship and relocation answers are not used unless the question names the United States.
+- "I understand this is an in-person role in X" is confirmed only with `autoAcknowledge`, `onsite_ok`, and living there or willing to move; never when it says anything more.
+- "Within commuting distance of X" is only ever answered "No", for a state neither the user's nor next to it. `ruleChoice` leaves alone what `mapField` left to the user on purpose.
+- A Yes / No is never typed into a question asking what, which, when or how.
 
 ## LinkedIn/Indeed bridge
 
