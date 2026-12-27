@@ -1291,7 +1291,17 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               await open(href);
               continue;
             }
-            step("landing", 0, kind, (await press(entry)) ? "clicked" : "click_failed");
+            const pressed = await press(entry);
+            step("landing", 0, kind, pressed ? "clicked" : "click_failed");
+            // A menu's own "Apply Now" is the way on: its page may come late (a script, a redirect chain).
+            if (pressed && kind === "apply_menu") {
+              const arrived = (x: PageScan) => page.url() !== here || x.password || hasForm(x);
+              for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && !arrived(await scan(page, false).catch(() => s)); i++) {
+                signal.throwIfAborted();
+                await sleep(pollMs);
+              }
+              await settle();
+            }
             continue;
           }
           if (s.fields.length === 0) {

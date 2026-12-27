@@ -123,6 +123,14 @@ describe.skipIf(!executablePath)("ten live jobs", () => {
     await page.close();
   });
 
+  it("waits for a menu's Apply Now that leaves late", { timeout: 90_000 }, async () => {
+    const late = CAPGEMINI.replace("location.href='/apply'; return false", "setTimeout(() => { location.href = '/apply' }, 700); return false");
+    const { page, first, log } = await run(JOB, (path) => (path === "/apply" ? APPLY : late));
+    expect(new URL(page.url()).pathname, log).toBe("/apply");
+    expect(first.reason, log).toBe("FINAL_REVIEW");
+    await page.close();
+  });
+
   it("gives a resume-only pop-up the file once, then writes the saved answers over its guesses", { timeout: 90_000 }, async () => {
     const { page, first, log, stored } = await run("https://ats.example.test/apply", () => paylocity(true));
     expect(stored.gate, log).toBe("1");

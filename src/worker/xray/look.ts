@@ -42,7 +42,7 @@ export interface LookResult {
   questions: XrayQuestion[];
 }
 
-const MAX_STEPS = 6;
+const MAX_STEPS = 8;
 /** Reads of one page that may be lost to it being replaced (client redirects) before the look gives up. */
 const MAX_READS = 6;
 const stopped = (code: XrayCode): LookResult => ({ coverage: "not_readable", code, questions: [] });
@@ -184,10 +184,21 @@ async function enter(s: Session, control: PageControl, here: string): Promise<Xr
   return null;
 }
 
+/** Waits for what a press brings: another page, a sign-in or a form. True = it came. */
+async function arrival(s: Session, from: string): Promise<boolean> {
+  const came = (x: PageScan) => s.page.url() !== from || x.password || hasForm(x);
+  const last = await until(s, () => scan(s.page, true), came);
+  if (!came(last)) return false;
+  await settle(s);
+  return true;
+}
+
 /** Any other site, and the fallback when an adapter finds no form. */
 async function genericForm(s: Session, jobUrl: string, adapterTried: boolean): Promise<LookResult> {
   if (!adapterTried) await open(s, jobUrl);
   const used = new Set<string>();
+  /** The page a press was made on and has not left yet. */
+  let pressedOn: string | null = null;
   const visitedFrames = new Set<string>();
   for (let step = 0; step < MAX_STEPS; step++) {
     s.signal.throwIfAborted();
@@ -231,10 +242,18 @@ async function genericForm(s: Session, jobUrl: string, adapterTried: boolean): P
       } else {
         const code = await enter(s, control, here);
         if (code) return stopped(code);
+        pressedOn = here;
+        // A menu's own "Apply Now" is the way on: its page may come late (a script, a redirect chain).
+        if (kind === "apply_menu") await arrival(s, here);
       }
       continue;
     }
     if (scanned.controls.some((c) => c.region === "main" && SIGN_IN_WALL.test(c.text.trim()))) return stopped("SIGN_IN");
+    // Something was pressed and nothing has come of it yet: one wait before saying there is no form.
+    if (pressedOn === here) {
+      pressedOn = null;
+      if (await arrival(s, here)) continue;
+    }
     if (await steady(s, () => isSiteBlocked(s.page, scanned.iframes)).catch(() => false)) return stopped("BLOCKED");
     return stopped("NO_FORM");
   }

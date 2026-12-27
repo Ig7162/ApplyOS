@@ -38,6 +38,12 @@ const WALL = `<!doctype html><title>Sign in</title>${SPY}<main><form><label for=
 
 const BLOCKED = `<!doctype html><title>Access denied</title><main><h1>Access Denied</h1><p>You don't have permission to access this page. Request blocked.</p></main>`;
 
+// SuccessFactors career site: Apply is a menu, and its "Apply Now" leaves by script, late.
+const MENU = `<!doctype html><title>Careers</title><main><h1>Software Engineer</h1>
+<div class="btn-group"><button type="button" aria-haspopup="true" onclick="this.nextElementSibling.style.display='block'">Apply now</button>
+<ul class="dropdown-menu" style="display:none"><li><a role="menuitem" href="#" data-never>Apply with LinkedIn</a></li>
+<li><a role="menuitem" href="#" onclick="setTimeout(() => { location.href = '/signin' }, 2000); return false">Apply Now</a></li></ul></div></main>${SPY}`;
+
 describe.skipIf(!executablePath)("look-only visit", () => {
   let browser: Browser;
   beforeAll(async () => {
@@ -91,6 +97,11 @@ describe.skipIf(!executablePath)("look-only visit", () => {
     const { result } = await look(`${ORIGIN}/blocked`, { "/blocked": BLOCKED });
     expect(result.coverage).toBe("not_readable");
     expect(["BLOCKED", "NO_FORM"]).toContain(result.code);
+  });
+
+  it("opens an Apply menu, takes its Apply Now and calls the sign-in a sign-in", { timeout: 60_000 }, async () => {
+    const { result } = await look(`${ORIGIN}/job`, { "/job": MENU, "/signin": WALL });
+    expect(result).toMatchObject({ code: "SIGN_IN" });
   });
 
   it("never opens LinkedIn", async () => {
