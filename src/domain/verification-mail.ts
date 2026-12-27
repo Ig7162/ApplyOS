@@ -342,9 +342,12 @@ export function readMail(head: MailHead, body: MailBody, site: MailSite, want: M
 
 const BY_PHONE = /\b(sms|text message|texted|authenticator|authentication app|your (mobile|phone|cell)( number| phone)?)\b/i;
 
+/** "sent to j***@gmail.com": an address says emailed as well as the word does. */
+const SENT_TO_ADDRESS = /\bsent (it )?to:? {0,3}[^\s@]{1,64}@[^\s@]{1,80}\.[a-z]{2,}/i;
+
 /** The visible text of a code page says the code was EMAILED, and that it is not a check for a person. */
 export function emailedCodePage(text: string): boolean {
-  return /\b(e-?mail(ed)?|inbox)\b/i.test(text) && !BY_PHONE.test(text) && !HUMAN_CHECK_RE.test(text);
+  return (/\b(e-?mail(ed)?|inbox)\b/i.test(text) || SENT_TO_ADDRESS.test(text)) && !BY_PHONE.test(text) && !HUMAN_CHECK_RE.test(text);
 }
 
 /** The only wordings pressed after a code is typed. */
@@ -358,4 +361,14 @@ export const MAIL_WORDS = {
   rejected: "The site didn't take the emailed code. Enter it yourself, then press I'm done, resume.",
   pressIt: "Entered the emailed code. Press the button to continue yourself, then I'm done, resume.",
   confirmed: "Confirmed your email automatically",
+  noInbox: "The site emailed you a code. Connect your verification inbox or open it.",
 } as const;
+
+export const CODE_MESSAGE = "The site sent you a one-time code. Enter it yourself, then press I'm done, resume.";
+
+/** Whether a sign-in handoff's words are a code box's. */
+export const isCodeWall = (message: string | undefined): boolean =>
+  message === CODE_MESSAGE || message === MAIL_WORDS.noInbox || message === MAIL_WORDS.rejected || message === MAIL_WORDS.pressIt;
+
+/** What a parked application says when it last stopped at a code box. */
+export const CODE_WALL_NOTE = "The site now asks for a code it emailed or sent you.";

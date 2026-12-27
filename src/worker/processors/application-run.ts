@@ -84,7 +84,9 @@ import { setCoverLetterForUser } from "./cover-letter-set";
 import type { RunCoverLetters } from "./cover-letter";
 import { createWorkdayVault } from "./workday-vault";
 import { watchInbox, type InboxWatch, type RunMail } from "./mail-verification";
-import { MAIL_WORDS } from "@/domain/verification-mail";
+import { furthestEarlierEntries } from "@/db/run-reports";
+import type { FillReportEntry } from "@/domain/fill-report";
+import { CODE_WALL_NOTE, isCodeWall, MAIL_WORDS } from "@/domain/verification-mail";
 import { isWorkdayFinishDetail } from "@/domain/workday-account";
 import { takePendingChoice } from "@/lib/workday-pending-choice";
 import { capacityRecheckMs, claimIfFree, hasFreeSlot } from "./run-capacity";
@@ -514,6 +516,18 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   };
 
   /**
+   * An attempt stopped at a wall, or with nothing filled, does not hide how far an earlier one got: that one's report
+   * is added to this attempt's.
+   */
+  const keepFurthest = async (reason: HumanReason, own: readonly FillReportEntry[]): Promise<void> => {
+    if (reason === "FINAL_REVIEW") return;
+    const filled = own.filter((e) => e.outcome === "FILLED" || e.outcome === "AI_FILLED" || e.outcome === "AI_DRAFT").length;
+    if (reason === "UNKNOWN_FIELD" && filled > 0) return;
+    const earlier = await furthestEarlierEntries(d.db, app.userId, id, attempt, filled, readKeyring());
+    const seen = new Set(own.map((e) => `${e.label}|${e.kind}`));
+    for (const e of earlier ?? []) if (!seen.has(`${e.label}|${e.kind}`)) report.add(e);
+  };
+  /**
    * Saves the filled state so the attempt can end as PREPARED. False (the attempt ends as before) when Submit may have
    * been pressed or nothing could be written.
    */
@@ -530,13 +544,17 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
       // Changed since it was checked: checked again while the page is there, else no longer called checked.
       if (proofStale) await (page && reprove ? reprove(page) : dropProof());
+      const own = report.entries();
+      // What this attempt would keep, taken before an earlier attempt's report is carried over.
+      const answers = capture.answers(own);
+      await keepFurthest(reason, own).catch(() => log.warn("could not carry the earlier report over"));
       const entries = report.entries();
       parkedForReview = reason === "FINAL_REVIEW" && neededLabels(entries).length === 0;
       const saved = await savePrepared(
         d.db,
         {
           userId: app.userId, applicationId: id, attempt, reason, humanTouched, tailoredResumeId: tailoredOnForm,
-          answers: capture.answers(entries), needs: neededLabels(entries), notes: gateNotes,
+          answers, needs: neededLabels(entries), notes: gateNotes,
         },
         readKeyring(),
       );
@@ -1282,7 +1300,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
 
       // Kept with the parked application, so its card says why nothing was filled.
-      gateNotes = step.code === "PRIVACY_NOTICE" ? [step.detail && isNoticeGate(step.detail) ? step.detail : PRIVACY_GATE_MESSAGE] : gateNotes.filter((n) => !isNoticeGate(n));
+      gateNotes = step.code === "PRIVACY_NOTICE" ? [step.detail && isNoticeGate(step.detail) ? step.detail : PRIVACY_GATE_MESSAGE] : gateNotes.filter((n) => !isNoticeGate(n) && n !== CODE_WALL_NOTE && n !== MAIL_WORDS.noInbox);
+      if (step.reason === "LOGIN_REQUIRED" && isCodeWall(step.detail)) {
+        gateNotes = [...gateNotes, step.detail === MAIL_WORDS.noInbox ? MAIL_WORDS.noInbox : CODE_WALL_NOTE];
+      }
 
       // The site refuses this browser: nothing here can change that, so it is set aside at once for the user's own.
       if (step.code === "SITE_BLOCKED") {

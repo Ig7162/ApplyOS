@@ -36,7 +36,7 @@ import { withCoverLetter, type CoverOutcome, type CoverSlot } from "./cover-lett
 import { blockFileChooser, installDom, readShadowText } from "./generic/dom";
 import { refineScan } from "./generic/refine";
 import { findRegion } from "@/domain/regions";
-import { emailedCodePage, MAIL_WORDS, type MailSecret } from "@/domain/verification-mail";
+import { emailedCodePage, CODE_MESSAGE, MAIL_WORDS, type MailSecret } from "@/domain/verification-mail";
 import { codeBoxes, codeEntry, enterCode, isCodeField, openVerificationLink, visibleText, type CodeOutcome } from "./mail-code";
 import { CAPTCHA_NEXT_MESSAGE, greyedButtonMessage, noticeGateMessage, PRIVACY_GATE_MESSAGE } from "@/domain/block-page";
 import { classifyClick, isSubmitControl, addSection, privacyGate, type ClickKind, TYPE_MYSELF_TEXT } from "./generic/clicks";
@@ -97,7 +97,7 @@ const MSG = {
   noForm: "Couldn't find an application form. Open it yourself, then press I'm done, resume.",
   external: "The Apply button leads to another site. Open the application form yourself, then press I'm done, resume.",
   login: "Sign in or create the account yourself, then press I'm done, resume.",
-  code: "The site sent you a one-time code. Enter it yourself, then press I'm done, resume.",
+  code: CODE_MESSAGE,
   notReady: "ApplyOS couldn't get to a form ready to send. Finish it yourself, then press I'm done, resume.",
   captcha: " The page has a CAPTCHA: solve it yourself when you submit.",
   stepCap: "This application has too many steps to continue automatically. Finish and submit it yourself.",
@@ -1066,7 +1066,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           continue;
         }
         // A dialog over the form: nothing under it is filled, and nothing in it is pressed.
-        if (s.dialog && coversTheForm(s.dialog) && !asksForCode(s) && !s.password && !offersToSendCode(s.dialog) && !s.controls.some((c) => c.overlay && classify(s, c) !== null)) {
+        // Single-character boxes on a page that says a code was emailed: a code page, inbox or not.
+        const boxed = codeBoxes(s) !== null && emailedCodePage(await visibleText(page));
+        if (s.dialog && coversTheForm(s.dialog) && !asksForCode(s) && !boxed && !s.password && !offersToSendCode(s.dialog) && !s.controls.some((c) => c.overlay && classify(s, c) !== null)) {
           reachHandoff();
           const agree = asksToAgree(s.dialog);
           step("landing", 0, "none", "handoff");
@@ -1079,7 +1081,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         sawCaptcha ||= s.captcha;
         if (handedOver && s.fields.some((f) => f.filled)) userFilled = true;
         // Pressing "Send" would message the user's phone or inbox: theirs. A code box that shows afterwards is read as usual.
-        if (offersToSendCode(s.dialog) && !asksForCode(s)) {
+        if (offersToSendCode(s.dialog) && !asksForCode(s) && !boxed) {
           reachHandoff();
           step("login_required", 0, "none", "handoff");
           yield human("LOGIN_REQUIRED", SEND_CODE_MESSAGE, async (p) => !offersToSendCode((await scan(p, false)).dialog));
@@ -1087,7 +1089,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           continue;
         }
         // A dialog that came up over the page after a Next, with nothing in it the loop may press: the user reads it.
-        if (presses.size > 0 && s.dialog && blocksThePage(s.dialog) && !asksForCode(s) && !s.password && !s.controls.some((c) => c.overlay && classify(s, c) !== null)) {
+        if (presses.size > 0 && s.dialog && blocksThePage(s.dialog) && !asksForCode(s) && !boxed && !s.password && !s.controls.some((c) => c.overlay && classify(s, c) !== null)) {
           reachHandoff();
           step("error", 0, "none", "handoff");
           yield human("UNKNOWN_FIELD", dialogMessage(s.dialog.heading), async (p) => !blocksThePage((await scan(p, false)).dialog));
@@ -1106,17 +1108,17 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           });
           continue;
         }
-        // Single-character boxes are only made out as a code page when the inbox could fill them.
-        const boxed = ctx.mailbox === true && codeBoxes(s) !== null && emailedCodePage(await visibleText(page));
         if (asksForCode(s) || boxed) {
           reachHandoff();
           loginHandedOff = true;
           step("login_required", 0, "none", "handoff");
           const found: { secret?: MailSecret } = {};
           // Never on Greenhouse, whose emailed code is its check that a person is applying.
-          const look = ctx.mailbox === true && codeFailed === null && !/(^|\.)greenhouse\.io$/.test(new URL(here).hostname) && codeEntry(s) !== null && emailedCodePage(await visibleText(page));
+          const mayLook = !/(^|\.)greenhouse\.io$/.test(new URL(here).hostname) && emailedCodePage(await visibleText(page));
+          const look = mayLook && ctx.mailbox === true && codeFailed === null && codeEntry(s) !== null;
+          const words = codeFailed === "REJECTED" ? MAIL_WORDS.rejected : mayLook && ctx.mailbox !== true ? MAIL_WORDS.noInbox : MSG.code;
           yield {
-            ...human("LOGIN_REQUIRED", codeFailed === "REJECTED" ? MAIL_WORDS.rejected : MSG.code, async (p) => {
+            ...human("LOGIN_REQUIRED", words, async (p) => {
               const now = await scan(p, false);
               return !asksForCode(now) && !(boxed && codeBoxes(now) !== null);
             }),

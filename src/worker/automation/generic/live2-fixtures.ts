@@ -103,6 +103,18 @@ export const boxes = `<!doctype html><title>Apply</title><main id="m"><h1>Confir
   document.querySelector('#m').innerHTML = code === '482913' ? '<h1>Thanks</h1><form><label>Favourite colour <input name="colour" required></label></form>' : '<p role="alert">Wrong code</p>' + document.querySelector('#m').innerHTML;
 });</script>`;
 
+/** The candidate page after the email: a modal, six boxes, and only an address to say the code was emailed. */
+export const PIN_URL = "https://icfcjb.fa.ocs.oraclecloud.example.test/hcmUI/CandidateExperience/en/sites/CX/job/3/apply/email";
+export const pinModal = `<!doctype html><title>Apply</title><style>.veil{position:fixed;inset:0;background:#0008}.modal{margin:40px auto;width:420px;background:#fff;padding:16px}</style>
+<main><h1>Apply</h1><form><label>Email Address <input type="email" value="zelda@example.test"></label></form></main>
+<div class="veil"><div class="modal" role="dialog" aria-modal="true"><h2>Confirm Your Identity</h2><p>Enter the 6-digit code sent to z***@example.test</p>
+${[1, 2, 3, 4, 5, 6].map((n) => `<input aria-label="Pin code digit ${n}" id="pin-code-${n}" maxlength="1" size="2">`).join("")}
+<button type="button">Verify</button><button type="button">Send New Code</button></div></div>
+<script>document.querySelector('.modal button').addEventListener('click', () => {
+  const code = [...document.querySelectorAll('.modal input')].map((i) => i.value).join('');
+  if (code === '482913') document.body.innerHTML = '<main><h1>Thanks</h1><form><label>Favourite colour <input name="colour" required></label></form></main>';
+});</script>`;
+
 /** One page, nothing the code can fill, nothing to send with. */
 export const DEAD_END = "https://jobs.example.test/apply/1";
 export const deadEnd = `<!doctype html><title>Apply</title><main><h1>Apply</h1><form><label>Favourite colour <input name="colour"></label>

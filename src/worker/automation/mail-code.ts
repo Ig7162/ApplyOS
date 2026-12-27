@@ -20,15 +20,24 @@ const TYPED_KINDS: ReadonlySet<string> = new Set(["text", "tel", "number", "unkn
 export const isCodeField = (f: Pick<GenericField, "label" | "kind">): boolean =>
   f.kind !== "file" && (isOneTimeCodeLabel(f.label) || CODE_LABEL.test(f.label)) && !NOT_A_CODE.test(f.label);
 
+/** A code pop-up over the page is its own page: the form behind it is not part of what is asked. */
+function codeFields(s: PageScan): GenericField[] {
+  const inside = new Set(s.dialog?.inside);
+  const own = s.fields.filter((f) => inside.has(f.aid));
+  const short = own.filter((f) => f.maxLength === 1 && TYPED_KINDS.has(f.kind)).length >= 4 || (own.length === 1 && isCodeField(own[0]!));
+  return short ? own : s.fields;
+}
+
 /** Four to eight single-character boxes, whatever they are called. */
-export function codeBoxes(s: PageScan): GenericField[] | null {
+export function codeBoxes(scanned: PageScan): GenericField[] | null {
+  const s = { fields: codeFields(scanned) };
   const boxes = s.fields.filter((f) => f.maxLength === 1 && TYPED_KINDS.has(f.kind));
   return boxes.length >= 4 && boxes.length <= 8 && boxes.length === s.fields.filter((f) => f.kind !== "checkbox").length ? boxes : null;
 }
 
 /** Where a code goes: only on a page that asks for nothing else (an optional tick aside), so no application form. */
 export function codeEntry(s: PageScan): GenericField[] | null {
-  const asked = s.fields.filter((f) => !(f.kind === "checkbox" && !f.required));
+  const asked = codeFields(s).filter((f) => !(f.kind === "checkbox" && !f.required));
   const boxes = codeBoxes(s);
   const fields = boxes ?? (asked.length === 1 && isCodeField(asked[0]!) && asked[0]!.maxLength !== 1 && TYPED_KINDS.has(asked[0]!.kind) ? asked : null);
   if (!fields || (boxes && asked.length !== boxes.length)) return null;

@@ -78,6 +78,31 @@ export async function getRunReport(db: Db, userId: string, applicationId: string
   return { readable: false, counts: reportCountsSchema.parse(row.counts), savedAt: row.savedAt };
 }
 
+/**
+ * The entries of the earlier attempt that filled the most, when it filled more than `than`. Null when none did (or its
+ * report cannot be read).
+ */
+export async function furthestEarlierEntries(
+  db: Db, userId: string, applicationId: string, attempt: number, than: number, keyring: EeoKeyring | null,
+): Promise<FillReportEntry[] | null> {
+  const rows = await db
+    .select({ attempt: runReports.attempt, entries: runReports.entries, counts: runReports.counts })
+    .from(runReports)
+    .where(and(eq(runReports.applicationId, applicationId), eq(runReports.userId, userId), lt(runReports.attempt, attempt)))
+    .orderBy(desc(runReports.attempt));
+  let best: (typeof rows)[number] | undefined;
+  let filled = than;
+  for (const row of rows) {
+    const counts = reportCountsSchema.safeParse(row.counts).data;
+    if (counts && counts.filled + counts.ai > filled) [best, filled] = [row, counts.filled + counts.ai];
+  }
+  if (!best) return null;
+  const envelope = reportEnvelopeSchema.safeParse(best.entries);
+  return envelope.success
+    ? decryptReport(envelope.data, { userId, applicationId, attempt: best.attempt }, keyring)
+    : (fillReportEntriesSchema.safeParse(best.entries).data ?? null);
+}
+
 /** Labels the user answered on any attempt of this application (their own fix, or typed on the page). */
 export async function listUserAnswered(db: Db, userId: string, applicationId: string, keyring: EeoKeyring | null): Promise<Set<string>> {
   const rows = await db

@@ -102,7 +102,7 @@ export const pageScanSchema = z.object({
   /** A CAPTCHA the person can see and has to deal with (not an invisible one or its badge). */
   challenge: z.boolean().optional(),
   /** A dialog over the page (domain/ready-check.ts). Page text: never log. */
-  dialog: z.object({ heading: z.string().max(200), text: z.string().max(4000), buttons: z.array(z.string().max(400)).max(40), filled: z.boolean(), boxes: z.number().int().optional(), covers: z.number().int().optional(), uploads: z.number().int().optional(), others: z.number().int().optional(), upload: z.string().max(100).optional() }).optional(),
+  dialog: z.object({ heading: z.string().max(200), text: z.string().max(4000), buttons: z.array(z.string().max(400)).max(40), filled: z.boolean(), boxes: z.number().int().optional(), covers: z.number().int().optional(), uploads: z.number().int().optional(), others: z.number().int().optional(), upload: z.string().max(100).optional(), inside: z.array(z.string().max(20)).max(40).optional() }).optional(),
   /** Workday only: which page of the application, how many entry panels it shows, and whether it is still loading. */
   step: z.enum(["my_information", "my_experience", "application_questions", "voluntary_disclosures", "self_identify", "review", "other"]).optional(),
   entries: z.object({ experience: z.number().int(), education: z.number().int() }).optional(),
@@ -1100,6 +1100,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const only = files.length === 1 ? aidOf(files[0]!) : "";
     return {
       uploads: files.length,
+      // The page's fields that are in the dialog (mail-code.ts looks at those alone).
+      inside: pageFields().filter((f) => dom.contains(box, f)).slice(0, 40).map((f) => attr(f, "data-applyos-aid")).filter(Boolean),
       others: dom.all('input:not([type=hidden]):not([type=file]):not([type=button]):not([type=submit]), select, textarea', box).length,
       ...(only ? { upload: selectorOf(only) } : {}),
       heading: clean(heading ? drawn(heading, 0) : attr(box, "aria-label")).slice(0, 200),

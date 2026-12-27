@@ -15,6 +15,7 @@ import { applications, preparedApplications, submissions } from "@/db/schema";
 import { saveAutoSubmitSettings } from "@/db/submissions";
 import { reportEntry } from "@/domain/fill-report";
 import type { RecheckField } from "@/domain/fill-recheck";
+import { MAIL_WORDS } from "@/domain/verification-mail";
 import { parseEeoKey } from "@/lib/eeo-crypto";
 import { LocalDiskStorage } from "@/lib/storage";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
@@ -131,6 +132,25 @@ describe("parking and reopening", () => {
     expect(push.mock.calls).toEqual([
       [user.id, { title: "Acme is ready — tap to review", body: "Engineer", url: `/applications/${a.id}/ready` }],
     ]);
+  });
+
+  it("keeps the furthest attempt's answers when a later one stops at a code", async () => {
+    const { app: a, user } = await seedApplication(db);
+    await run(a.id, deps(form({ Team: "Growth" }).filler));
+    await resumePrepared(db, user.id, a.id);
+    const atCode: FormFiller = {
+      matches: () => true,
+      async *run(): AsyncGenerator<StepResult> {
+        yield { kind: "NEEDS_HUMAN", reason: "LOGIN_REQUIRED", detail: MAIL_WORDS.noInbox, isResolved: async () => false };
+      },
+    };
+    await run(a.id, deps(atCode), 1);
+
+    expect(await listPrepared(db, user.id)).toMatchObject([{ id: a.id, reason: "LOGIN_REQUIRED", filled: 3, notes: [MAIL_WORDS.noInbox] }]);
+    const report = await getRunReport(db, user.id, a.id, keyring);
+    expect(report?.readable && report.view.filled.map((e) => e.label)).toEqual(expect.arrayContaining(["City", "Team"]));
+    const kept = await loadPrepared(db, user.id, a.id, keyring);
+    expect(kept?.answers).toEqual(expect.arrayContaining([expect.objectContaining({ labelKey: "team", values: ["Growth"] })]));
   });
 
   it("lists what is still needed", async () => {

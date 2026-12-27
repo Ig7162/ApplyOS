@@ -13,7 +13,7 @@ import { installDom } from "./dom";
 import { refineScan } from "./refine";
 import { pageScanSchema, scanPage, type GenericField } from "./scan";
 import { mapWorkdayField } from "../workday/rules";
-import { DEAD_END, deadEnd, GRADUATION, ORACLE, oracle, PINPOINT_APPLY, pinpoint, UKG, ukg, WIDGETS_URL, widgets, AUTOFILL_URL, autofill, BOXES, boxes, DATE_URL, calendarOnly, EMPLOYER_URL, employerEntry } from "./live2-fixtures";
+import { DEAD_END, deadEnd, GRADUATION, ORACLE, oracle, PINPOINT_APPLY, pinpoint, UKG, ukg, WIDGETS_URL, widgets, AUTOFILL_URL, autofill, BOXES, boxes, PIN_URL, pinModal, DATE_URL, calendarOnly, EMPLOYER_URL, employerEntry } from "./live2-fixtures";
 
 /** Forms from the second round of real runs, on a real Chrome DOM, no network. Skipped without Chrome. */
 const executablePath = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => p !== undefined && existsSync(p));
@@ -132,7 +132,7 @@ describe.skipIf(!executablePath)("second round of real forms", () => {
     const page = await serve(ORACLE, oracle);
     const { asked } = await run(page, ORACLE);
     expect(await page.locator("h1").textContent()).toBe("Confirm your identity");
-    expect(asked[0]).toMatchObject({ reason: "LOGIN_REQUIRED", detail: expect.stringContaining("one-time code") });
+    expect(asked[0]).toMatchObject({ reason: "LOGIN_REQUIRED", detail: "The site emailed you a code. Connect your verification inbox or open it." });
     expect(await page.locator('input[name="code"]').inputValue()).toBe("");
   }, 120_000);
 
@@ -176,6 +176,19 @@ describe.skipIf(!executablePath)("second round of real forms", () => {
     expect(asked.at(-1)).toMatchObject({ reason: "LOGIN_REQUIRED", detail: expect.stringContaining("didn't take the emailed code") });
     expect(asked.at(-1)?.mail).toBeUndefined();
     expect(await page.locator('input[name="d1"]').inputValue()).toBe("");
+  }, 120_000);
+
+  it("reads Oracle's code pop-up as a code page that the inbox can fill", async () => {
+    const { page, asked } = await runWithCode(PIN_URL, pinModal, ["482913"]);
+    expect(asked[0]).toMatchObject({ reason: "LOGIN_REQUIRED", mail: { want: "CODE" } });
+    expect(await page.locator("h1").textContent()).toBe("Thanks");
+  }, 120_000);
+
+  it("says a code was emailed when no inbox is connected", async () => {
+    const page = await serve(PIN_URL, pinModal);
+    const { asked } = await run(page, PIN_URL);
+    expect(asked[0]).toMatchObject({ reason: "LOGIN_REQUIRED", detail: "The site emailed you a code. Connect your verification inbox or open it." });
+    expect(asked[0]?.mail).toBeUndefined();
   }, 120_000);
 
   it("never says ready with nothing filled", async () => {

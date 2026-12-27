@@ -1078,3 +1078,11 @@ A new job on a site ApplyOS keeps failing to finish is held, not started. Nothin
 - Auto-queue, first-hour and overnight's matches skip not-ready sites (`skipNotReady`; history only); alerts are unchanged; the user's own queueing is never refused.
 - UI: "Not ready yet" with the reason, "Apply yourself" and "Run anyway" (`runAnywayAction`, refused in demo mode) on `/applications` and the live page; the same words on `/review`'s Queued list; a tag on `/jobs`; "Sites" on `/insights`. Never in "needs you" counts, and nothing is asked about a held job (question deck, its counts and push; a failed check asks as before).
 - Limits: a multi-page form that stops at a later question counts as finished; history is per user; not run on live sites.
+
+## Live-run fixes (generation 5)
+
+- A combobox whose rule needs the list reads the WHOLE list (not only what a typed word leaves): no-clearance, "Other/Not Applicable", numbered citizen options, years of experience.
+- `automation/reveal.ts`: the adapters enumerate once more (max 2 rounds) for questions an answer brings up (race after Hispanic/Latino).
+- A "Please specify" box under an "Other" referral source gets the saved source in words (rules only).
+- Code pages: "sent to <address>" counts as emailed; a code pop-up is judged by its own boxes; without an inbox the handoff says to connect one.
+- An attempt stopped at a wall, or with nothing filled, carries the report of the earlier attempt that filled the most (`keepFurthest`).
