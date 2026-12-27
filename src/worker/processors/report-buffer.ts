@@ -5,7 +5,9 @@ import { saveRunReport } from "@/db/run-reports";
 import { applyRecheck, openToUser, type RecheckField } from "@/domain/fill-recheck";
 import { REPORT_MAX_ENTRIES, type FillReportEntry } from "@/domain/fill-report";
 import { withFixOptions } from "@/domain/inline-fix";
+import type { CandidateAnswers } from "@/domain/candidate-answers";
 import { degreeQuestion } from "@/domain/degree-choice";
+import { unfinishedNote } from "@/domain/form-field-mapping";
 import { collectLearned, type CapturedAnswer } from "@/domain/learned-answers";
 import { loadEeoKeyring, type EeoKeyring } from "@/lib/eeo-crypto";
 
@@ -24,12 +26,13 @@ export function createReportBuffer(o: {
   /** What the user has typed into fields left to them, as of the latest read. */
   const captured = new Map<string, CapturedAnswer>();
   let savedDegree: string | undefined;
+  let answers: CandidateAnswers | undefined;
   /** A degree list the saved level cannot settle says why it was left to the user (domain/degree-choice.ts). */
   const explain = (): boolean => {
     let changed = false;
     for (const [i, e] of entries.entries()) {
       if (!openToUser(e)) continue;
-      const note = degreeQuestion(e.label, savedDegree, e.options);
+      const note = degreeQuestion(e.label, savedDegree, e.options) ?? (answers ? unfinishedNote(e.label, answers, new Date()) : null);
       if (!note || e.note === note) continue;
       entries[i] = { ...e, note };
       changed = true;
@@ -51,8 +54,9 @@ export function createReportBuffer(o: {
     /** A copy of what the run has reported so far (for the auto-submit gate). */
     entries: (): FillReportEntry[] => [...entries],
     /** The degree the profile holds, so a choice between two of its level can be put to the user. */
-    saved(degree: string | undefined): void {
-      savedDegree = degree;
+    saved(profile: CandidateAnswers): void {
+      answers = profile;
+      savedDegree = profile.degree;
     },
     add(entry: FillReportEntry): void {
       // A later look at the same question wins: the user filled one that was left to them (a page revisited), or an

@@ -139,7 +139,11 @@ describe("wordings from the live run", () => {
     expect(requiredEducation("Currently pursuing a Bachelor's degree", "Computer Science")).toBeUndefined();
     const a = { ...answers(), requiredEducation: "bachelor" as const };
     expect(map(label, "select", ["Yes", "No"], a)).toBe("NEEDS_HUMAN");
-    expect(map(label, "select", ["Yes", "No"], { ...answers({ highestCompletedEducation: "bachelor" }), requiredEducation: "bachelor" })).toBe("Yes");
+    // A saved level a running degree contradicts is not used: finished only once its end month is over.
+    const saved = { ...answers({ highestCompletedEducation: "bachelor" }), requiredEducation: "bachelor" as const };
+    expect(map(label, "select", ["Yes", "No"], saved)).toBe("NEEDS_HUMAN");
+    const finished = { ...saved, history: { work: [], education: resume.education.map((e) => ({ ...e, endDate: "2020-05" })) } };
+    expect(map(label, "select", ["Yes", "No"], finished)).toBe("Yes");
   });
   it("keeps self-ratings with the user", () => {
     expect(blocked("Please rate your proficiency in Python on a scale of 1–10")).toBe("NOT_ESTABLISHED");

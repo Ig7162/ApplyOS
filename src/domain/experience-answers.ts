@@ -9,7 +9,20 @@ const clean = (label: string): string => label.toLowerCase().replace(/[^\p{L}\p{
 const YEARS_RE =
   /^(?:(?:please )?(?:tell us |list |enter )?how many years of |total years of |years of )(?:(?:relative|relevant|related|professional|total|overall|work|working|prior|paid|industry) )*experience(?: do you have| have you had)?(?: (?:pertaining|related|relevant|applicable) (?:to|for) (?:this|the) (?:position|role|job|field)| (?:for|in) (?:this|the) (?:position|role|job|field))?(?: do you have)?(?: required)?$/;
 
-export const isExperienceYearsLabel = (label: string): boolean => YEARS_RE.test(clean(label));
+const EXCLUDING_RE = / (?:excluding|not including|not counting|outside of)(?: any)? (?:internships?|co ?ops?)(?: (?:and|or) (?:internships?|co ?ops?))?\b/;
+
+export const isExperienceYearsLabel = (label: string): boolean => YEARS_RE.test(clean(label).replace(EXCLUDING_RE, ""));
+
+/** "(excluding internships)": only jobs whose title is not an internship, co-op or trainee post count. */
+export const excludesInternships = (label: string): boolean => EXCLUDING_RE.test(clean(label));
+
+const INTERN_TITLE_RE = /\b(intern|interns|internship|co[- ]?op|trainee|apprentice)\b/i;
+
+/** Months in jobs that were not internships: none = 0. */
+export function monthsOutsideInternships(work: ResumeData["work"], now: Date): number | null {
+  const jobs = work.filter((job) => !INTERN_TITLE_RE.test(job.title ?? ""));
+  return jobs.length === 0 ? 0 : monthsWorked(jobs, now);
+}
 
 export function isHighestEducationLabel(label: string): boolean {
   const n = clean(label);

@@ -19,7 +19,7 @@ import { isOneTimeCodeLabel } from "./label-safety";
 import { classifyComplianceQuestion, type ComplianceTopic } from "./compliance-answers";
 import { findRegion } from "./regions";
 import { countriesNamed, countrySpellings, findCountry } from "./countries";
-import { asksCompleted, expectedText, isCompleted, isExperienceYearsLabel, isHighestEducationLabel, monthsWorked, yearsOption, yearsText } from "./experience-answers";
+import { asksCompleted, excludesInternships, expectedText, isCompleted, monthsOutsideInternships, isExperienceYearsLabel, isHighestEducationLabel, monthsWorked, yearsOption, yearsText } from "./experience-answers";
 import { fitsOrigin, originCandidates, referralCandidates } from "./referral-source";
 import { classifyScreeningQuestion, type ScreeningQuestion } from "./saved-screening";
 import {
@@ -632,16 +632,46 @@ function isHighSchoolMinimum(n: string): boolean {
 }
 const LEVEL_ORDER = ["high_school", "associate", "bachelor", "master", "doctorate"] as const;
 
+/** A dated school entry's place in LEVEL_ORDER; -1 when its degree cannot be read. */
+function entryLevel(degree: string): number {
+  const level = schoolLevel(degree);
+  return level ? LEVEL_ORDER.indexOf(level === "school" ? "high_school" : level) : -1;
+}
+
+/** The school entry still running (lowest level first): its end month is not over yet. */
+function unfinishedSchool(a: CandidateAnswers, now: Date): { level: number; endDate: string } | undefined {
+  return (a.history?.education ?? [])
+    .flatMap((e) => (e.degree && e.endDate && !isCompleted(e.endDate, now) && entryLevel(e.degree) >= 0 ? [{ level: entryLevel(e.degree), endDate: e.endDate }] : []))
+    .sort((x, y) => x.level - y.level)[0];
+}
+
+/** Why a "completed" question was left to the user: the profile's degree is not over yet. */
+export function unfinishedNote(label: string, a: CandidateAnswers, now: Date): string | null {
+  if (!isHighestEducationLabel(label) || !asksCompleted(label)) return null;
+  const open = unfinishedSchool(a, now);
+  return open ? expectedText(open.endDate).replace(/^expected /, "Your profile says you finish in ") : null;
+}
+
+const datedLevel = (a: CandidateAnswers, now: Date): number =>
+  Math.max(-1, ...(a.history?.education ?? []).map((e) => (e.degree && e.endDate && isCompleted(e.endDate, now) ? entryLevel(e.degree) : -1)));
+
+/**
+ * A level saved as completed on /setup that a dated, unfinished degree contradicts is not used: a degree is finished only
+ * once its end month is over.
+ */
+function withoutUnfinished(a: CandidateAnswers, now: Date): CandidateAnswers {
+  const saved = a.setup?.highestCompletedEducation;
+  const open = saved ? unfinishedSchool(a, now) : undefined;
+  if (!a.setup || !saved || !open) return a;
+  const at = LEVEL_ORDER.indexOf(saved);
+  if (at < open.level || datedLevel(a, now) >= at) return a;
+  return { ...a, setup: { ...a.setup, highestCompletedEducation: null } };
+}
+
 /** The highest level actually finished: saved on /setup, else from dated degrees that have ended. */
 function completedLevel(a: CandidateAnswers, now: Date): number {
-  const saved = a.setup?.highestCompletedEducation;
-  if (saved) return LEVEL_ORDER.indexOf(saved);
-  const levels = (a.history?.education ?? []).map((e) => {
-    if (!e.endDate || !e.degree || !isCompleted(e.endDate, now)) return -1;
-    const hint = degreeHints(e.degree)?.[0] ?? "";
-    return /^Doctor/.test(hint) ? 4 : /^Master/.test(hint) ? 3 : /^Bachelor/.test(hint) ? 2 : /^Associate/.test(hint) ? 1 : -1;
-  });
-  return Math.max(-1, ...levels);
+  const saved = withoutUnfinished(a, now).setup?.highestCompletedEducation;
+  return saved ? LEVEL_ORDER.indexOf(saved) : datedLevel(a, now);
 }
 
 // ---------- rules ----------
@@ -921,19 +951,16 @@ export function isShortFactLabel(label: string): boolean {
 const EMPLOYEE_REFERRAL_RE = /\bemployee\b.*\b(tell|told|refer(red)?)\b.*\b(you|this (position|role|job|opening|opportunity))\b|\b(were you|have you been) referred\b.*\bemployee\b/;
 export const isEmployeeReferralQuestion = (label: string): boolean => EMPLOYEE_REFERRAL_RE.test(normalizeLabel(label));
 
-/** The level /setup saved as completed, for a "completed" question the dated history cannot answer. */
-function savedCompletedEducation(f: FieldDescriptor, a: CandidateAnswers): RuleAnswer {
-  const saved = a.setup?.highestCompletedEducation;
-  if (!saved || !asksCompleted(f.label)) return undefined;
-  const names: Record<typeof saved, string[]> = {
+/** A finished level in the words a list may use. */
+function levelAnswer(level: (typeof LEVEL_ORDER)[number]): RuleAnswer {
+  const names: Record<typeof level, string[]> = {
     high_school: ["High School", "High School Diploma", "High school diploma or equivalent", "High School or equivalent"],
     associate: ["Associate's Degree", "Associate"],
     bachelor: ["Bachelor's Degree", "Bachelors", "Bachelor"],
     master: ["Master's Degree", "Masters", "Master"],
     doctorate: ["Doctorate", "PhD", "Doctor of Philosophy (Ph.D.)"],
   };
-  const [first = "", ...alt] = names[saved];
-  return { text: first.replace("Degree", "degree"), ...(f.kind === "text" || f.kind === "textarea" ? {} : { text: first, alt, match: "contains" }) };
+  return { text: names[level][0] ?? "", alt: names[level].slice(1), match: "contains" };
 }
 
 /** Writes a /setup answer into this field: options are matched exactly, never loosely. */
@@ -1026,15 +1053,21 @@ function mapSetupQuestion(f: FieldDescriptor, a: CandidateAnswers): MappingResul
 
 /** The latest degree's level, in words the form can take; the user's when a "completed" list would overstate it. */
 function highestEducation(f: FieldDescriptor, a: CandidateAnswers, now: Date): RuleAnswer {
+  const finished = () => {
+    const at = asksCompleted(f.label) ? completedLevel(a, now) : -1;
+    const name = LEVEL_ORDER[at];
+    return name ? levelAnswer(name) : undefined;
+  };
   const schools = a.history?.education ?? [];
   const latest = schools[0];
-  if (!latest?.degree) return undefined;
+  if (!latest?.degree) return finished();
   const typed = f.kind === "text" || f.kind === "textarea";
   const done = isCompleted(latest.endDate, now);
-  // A list of completed levels cannot say "expected": an earlier finished degree answers it, else the user does.
-  const degree = done || typed || !asksCompleted(f.label) ? latest.degree : schools.find((s) => s.degree && isCompleted(s.endDate, now))?.degree;
-  const hints = degree ? degreeHints(degree) : undefined;
-  if (!degree || !hints) return undefined;
+  // A list of completed levels cannot say "expected": the highest finished one answers it, else the user does.
+  if (!done && !typed && asksCompleted(f.label)) return finished();
+  const degree = latest.degree;
+  const hints = degreeHints(degree);
+  if (!hints) return finished();
   if (!typed) {
     const listed = f.options ? degreeLevelOption(degree, f.options) : null;
     return listed ? { text: listed } : { text: hints[0], alt: hints.slice(1), match: "contains" };
@@ -1168,7 +1201,8 @@ const RULES: Rule[] = [
     name: "experienceYears",
     test: (_n, f) => isExperienceYearsLabel(f.label),
     answer: (_n, f, a, now) => {
-      const months = a.history ? monthsWorked(a.history.work, now) : null;
+      const count = excludesInternships(f.label) ? monthsOutsideInternships : monthsWorked;
+      const months = a.history ? count(a.history.work, now) : null;
       if (months === null) return undefined;
       if (f.kind === "text" || f.kind === "textarea") return { text: yearsText(months) };
       const option = f.options ? yearsOption(months, f.options) : null;
@@ -1178,7 +1212,7 @@ const RULES: Rule[] = [
   {
     name: "highestEducation",
     test: (_n, f) => isHighestEducationLabel(f.label),
-    answer: (_n, f, a, now) => highestEducation(f, a, now) ?? savedCompletedEducation(f, a),
+    answer: (_n, f, a, now) => highestEducation(f, a, now),
   },
   {
     // Employer-specific: never a name. "No" only for a required one, when the saved source is plainly not a referral.
@@ -1787,7 +1821,8 @@ export function mapAcknowledgment(
  * `eeo` is only passed once the user has consented and the answers could be read; null/undefined leaves EEO fields blank.
  * A label with a legal preamble that no rule answers is tried once more on its final question (preamble.ts).
  */
-export function mapField(field: FieldDescriptor, answers: CandidateAnswers, eeo?: EeoAnswers | null, now?: Date): MappingResult {
+export function mapField(field: FieldDescriptor, saved: CandidateAnswers, eeo?: EeoAnswers | null, now?: Date): MappingResult {
+  const answers = withoutUnfinished(saved, now ?? new Date());
   // Where an answer screens the application out, only the question sentence itself may be answered by rule: words in
   // the notice around it never are, and a notice without its question is the user's.
   if (!field.eeoSection && field.kind !== "file" && isScreenOut(field.label)) {
