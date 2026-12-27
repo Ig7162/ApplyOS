@@ -1,0 +1,192 @@
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { saveDemoSettings } from "@/db/demo-mode";
+import { listLearnedAnswers } from "@/db/learned-answers";
+import { loadPrepared, savePrepared } from "@/db/prepared";
+import { cardId, loadDeck } from "@/db/question-deck";
+import { recordWaiting } from "@/db/returns";
+import { saveRunReport } from "@/db/run-reports";
+import { applications, candidateProfiles, formXrays, preparedApplications } from "@/db/schema";
+import { resumeDataSchema } from "@/db/types";
+import { reportEntry } from "@/domain/fill-report";
+import { REJECTED_NOTE } from "@/domain/question-deck";
+import { loadDeckView } from "@/lib/deck-view";
+import { parseEeoKey } from "@/lib/eeo-crypto";
+import { createTestDb, seedApplication } from "@/test/pglite";
+import { answerDeckAction, getDeckProgressAction, tickDeckAction } from "./actions";
+
+const keyring = { current: parseEeoKey("d".repeat(64)), previous: [] };
+const state = vi.hoisted(() => ({ userId: "", db: undefined as unknown, broken: "", sent: [] as Array<Record<string, unknown>> }));
+vi.mock("@/db", () => ({
+  get db() {
+    return state.db;
+  },
+}));
+vi.mock("@/lib/session", () => ({ verifySession: async () => ({ userId: state.userId }) }));
+vi.mock("@/lib/report-keyring", () => ({ reportKeyring: () => keyring }));
+vi.mock("@/lib/queue-server", () => ({ getRedis: () => ({ get: async () => null, exists: async () => 0 }), getRunQueue: () => ({}) }));
+vi.mock("@/queue/enqueue", () => ({
+  sendRunSignal: async (_r: unknown, id: string, s: object) => {
+    if (id === state.broken) throw new Error("redis down");
+    state.sent.push({ ...s, id });
+  },
+  enqueueApplicationRun: async () => undefined,
+  enqueueOrWakeRun: async () => undefined,
+}));
+vi.mock("next/cache", () => ({ revalidatePath: () => undefined }));
+
+let t: Awaited<ReturnType<typeof createTestDb>>;
+beforeAll(async () => {
+  t = await createTestDb();
+  state.db = t.db;
+});
+afterAll(() => t.close());
+beforeEach(() => {
+  state.sent = [];
+  state.broken = "";
+});
+
+let n = 0;
+type Status = "waiting" | "prepared" | "queued";
+interface Ask {
+  label: string;
+  kind?: string;
+  options?: string[];
+}
+
+/** One user with one application per entry, each stopped on (or read ahead as asking) its question. */
+async function seed(...apps: Array<[Status, Ask]>) {
+  const first = await seedApplication(t.db);
+  const userId = first.user.id;
+  const profileId = first.profile.id;
+  const ids: string[] = [];
+  for (const [i, [status, ask]] of apps.entries()) {
+    let id = first.app.id;
+    if (i > 0) {
+      n += 1;
+      const url = `http://fixtures/deck/${n}`;
+      [{ id }] = await t.db
+        .insert(applications)
+        .values({ userId, candidateProfileId: profileId, jobUrl: url, jobUrlNormalized: url, company: `Co${i}`, role: "Engineer" })
+        .returning({ id: applications.id });
+    }
+    const kind = ask.kind ?? "text";
+    ids.push(id);
+    if (status === "queued") {
+      await t.db.insert(formXrays).values({
+        applicationId: id, userId, state: "DONE", coverage: "complete", waitUntil: new Date(Date.now() + 60_000),
+        questions: [{ label: ask.label, kind: kind as "text", options: ask.options ?? [], required: true, page: 1, seen: "now" }],
+      });
+      continue;
+    }
+    const set = status === "prepared"
+      ? { status: "FAILED" as const, failureCode: "PREPARED", failureReason: "Prepared", failedAt: new Date() }
+      : { status: "AWAITING_HUMAN" as const, humanActionReason: "UNKNOWN_FIELD" as const, startedAt: new Date(), awaitingHumanSince: new Date() };
+    await t.db.update(applications).set(set).where(eq(applications.id, id));
+    const entry = reportEntry({ label: ask.label, kind, required: true, outcome: "NEEDS_YOU", source: "none", ...(ask.options ? { options: ask.options } : {}) });
+    await saveRunReport(t.db, { userId, applicationId: id, attempt: 0, entries: [entry] }, keyring);
+    if (status === "prepared") {
+      await savePrepared(t.db, { userId, applicationId: id, attempt: 0, answers: [], needs: [ask.label], notes: [], reason: "UNKNOWN_FIELD", humanTouched: false, tailoredResumeId: null }, keyring);
+      await recordWaiting(t.db, userId, id, { reason: "UNKNOWN_FIELD", entries: [entry], keyring });
+    }
+  }
+  state.userId = userId;
+  const cards = async () => (await loadDeck(t.db, userId, keyring)).deck;
+  return { userId, profileId, ids, cards };
+}
+
+const TEAM: Ask = { label: "Preferred team", kind: "select", options: ["Infra", "Web"] };
+const statusOf = async (id: string) => (await t.db.select().from(applications).where(eq(applications.id, id)))[0]!;
+
+describe("answerDeckAction", () => {
+  it("answers waiting, prepared and read-ahead jobs with one card", async () => {
+    const s = await seed(["waiting", TEAM], ["prepared", TEAM], ["queued", TEAM]);
+    const deck = await s.cards();
+    expect(deck.cards).toMatchObject([{ type: "answer", jobs: 3, finishes: 3 }]);
+    const result = await answerDeckAction(cardId(deck.cards[0]!.key), ["Web"]);
+    expect(result).toMatchObject({ ok: true, left: [] });
+    expect(result.ok && result.touched.sort()).toEqual([...s.ids].sort());
+    // The running form is asked to fill it, and to go on once nothing is left.
+    expect(state.sent).toMatchObject([{ id: s.ids[0], kind: "FILL_FIELD", values: ["Web"], userId: s.userId, resume: true }]);
+    expect((await loadPrepared(t.db, s.userId, s.ids[1]!, keyring))?.answers).toMatchObject([{ values: ["Web"] }]);
+    expect((await listLearnedAnswers(t.db, s.userId)).map((a) => a.values)).toEqual([["Web"]]);
+    // The prepared one carries on by itself, the read-ahead one is let go.
+    expect(await statusOf(s.ids[1]!)).toMatchObject({ status: "QUEUED", autoReturn: true });
+    expect((await t.db.select().from(formXrays).where(eq(formXrays.applicationId, s.ids[2]!)))[0]!.releasedAt).not.toBeNull();
+    expect(await getDeckProgressAction(s.ids)).toMatchObject({ finishing: 2 });
+  });
+
+  it("saves a fact and uses it, under every wording", async () => {
+    const s = await seed(["prepared", { label: "GPA" }], ["queued", { label: "What is your cumulative GPA?" }]);
+    const [profile] = await t.db.select().from(candidateProfiles).where(eq(candidateProfiles.id, s.profileId));
+    const resume = resumeDataSchema.parse(profile!.resumeData);
+    await t.db.update(candidateProfiles).set({ resumeData: resumeDataSchema.parse({ ...resume, education: [{ institution: "State University" }] }) }).where(eq(candidateProfiles.id, s.profileId));
+    const deck = await s.cards();
+    expect(deck.cards).toMatchObject([{ type: "fact", title: "Your GPA", jobs: 2 }]);
+    expect(await answerDeckAction(cardId(deck.cards[0]!.key), ["lots"])).toMatchObject({ ok: false });
+    expect(await answerDeckAction(cardId(deck.cards[0]!.key), ["3.7"])).toMatchObject({ ok: true });
+    const [after] = await t.db.select().from(candidateProfiles).where(eq(candidateProfiles.id, s.profileId));
+    expect(resumeDataSchema.parse(after!.resumeData).education[0]!.gpa).toBe("3.7");
+    expect((await s.cards()).cards).toEqual([]);
+  });
+
+  it("leaves a form that cannot take the answer open for that job only", async () => {
+    const s = await seed(["prepared", { ...TEAM, options: ["Infra"] }], ["prepared", { ...TEAM, options: ["Data"] }]);
+    const deck = await s.cards();
+    const result = await answerDeckAction(cardId(deck.cards[0]!.key), ["Infra"]);
+    expect(result).toMatchObject({ ok: true, touched: [s.ids[0]], left: ["Co1"] });
+    expect((await s.cards()).cards).toMatchObject([{ jobs: 1, members: [{ applicationId: s.ids[1] }] }]);
+  });
+
+  it("reopens what the site refused, for that job only", async () => {
+    const s = await seed(["prepared", TEAM], ["prepared", TEAM]);
+    await t.db
+      .update(preparedApplications)
+      .set({ waiting: { v: 1, parkedAt: new Date().toISOString(), asked: [], returned: ["Preferred team"], refused: ["Preferred team"], wall: false } })
+      .where(eq(preparedApplications.applicationId, s.ids[0]!));
+    const deck = await s.cards();
+    expect(deck.cards).toHaveLength(2);
+    expect(deck.cards.find((c) => c.note === REJECTED_NOTE)?.members.map((m) => m.applicationId)).toEqual([s.ids[0]]);
+  });
+
+  it("does nothing for another user, and nothing in demo mode", async () => {
+    const a = await seed(["waiting", TEAM]);
+    const id = cardId((await a.cards()).cards[0]!.key);
+    const b = await seed(["waiting", { label: "Something else" }]);
+    expect(await answerDeckAction(id, ["Web"])).toMatchObject({ ok: false, error: "That question isn't waiting any more." });
+    expect(await getDeckProgressAction(a.ids)).toEqual({ finishing: 0, ready: 0, submitted: 0 });
+    state.userId = a.userId;
+    await saveDemoSettings(t.db, a.userId, { on: true });
+    expect(await answerDeckAction(id, ["Web"])).toMatchObject({ ok: false });
+    expect(await tickDeckAction(id)).toMatchObject({ ok: false });
+    expect(state.sent).toEqual([]);
+    const view = await loadDeckView(t.db, a.userId, keyring);
+    expect(view).toMatchObject({ demo: true, cards: [{ id }] });
+    expect(view.cards[0]).not.toHaveProperty("offer");
+    expect(b.userId).not.toBe(a.userId);
+  });
+
+  it("says so when nothing could be sent", async () => {
+    const s = await seed(["waiting", TEAM]);
+    state.broken = s.ids[0]!;
+    expect(await answerDeckAction(cardId((await s.cards()).cards[0]!.key), ["Web"])).toMatchObject({ ok: false });
+  });
+
+  it("ticks a consent box only on the form it is worded for", async () => {
+    const box = { label: "I certify that the information above is accurate", kind: "checkbox" };
+    const s = await seed(["waiting", box]);
+    const deck = await s.cards();
+    expect(deck.cards).toMatchObject([{ type: "consent" }]);
+    expect(await answerDeckAction(cardId(deck.cards[0]!.key), ["I agree"])).toMatchObject({ ok: false });
+    expect(await tickDeckAction(cardId(deck.cards[0]!.key))).toMatchObject({ ok: true, touched: [s.ids[0]] });
+    expect(state.sent).toMatchObject([{ kind: "FILL_FIELD", fieldKind: "checkbox", resume: true }]);
+  });
+
+  it("lists sign-ins as walls, not questions", async () => {
+    const s = await seed(["waiting", TEAM]);
+    await t.db.update(applications).set({ humanActionReason: "LOGIN_REQUIRED" }).where(eq(applications.id, s.ids[0]!));
+    const deck = await s.cards();
+    expect(deck.walls).toMatchObject([{ site: "fixtures", jobs: [{ applicationId: s.ids[0] }] }]);
+    expect(deck.finishable).toBe(0);
+  });
+});
