@@ -1,3 +1,5 @@
+import { scrubLabel } from "@/domain/label-safety";
+
 /** Pure: the "Copy diagnostics" text. Everything that goes in is sanitized here; it is meant to be pasted into a chat. */
 
 export const DIAGNOSTICS_MAX_BYTES = 40 * 1024;
@@ -37,7 +39,7 @@ export function sanitizeLine(line: string): string | null {
 /** Log fields that describe what happened. Anything else (values, error messages) is left out. */
 const LOG_KEYS = [
   "event", "label", "kind", "outcome", "code", "reason", "stage", "step", "provider", "required", "n", "page_state", "clicked",
-  "count", "found", "settled", "status", "attempt", "tries", "maxTries", "action", "to", "errName", "ats", "matches", "disabled", "texts", "checked", "mismatched", "widget", "unreliable", "optionsSeen", "waitedMs", "coverage", "questions", "proven", "unproven", "ms",
+  "count", "found", "settled", "status", "attempt", "tries", "maxTries", "action", "to", "errName", "ats", "matches", "disabled", "texts", "checked", "mismatched", "widget", "unreliable", "optionsSeen", "waitedMs", "coverage", "questions", "proven", "unproven", "ms", "cause",
 ] as const;
 
 const scalar = (v: unknown): string | null =>
@@ -66,6 +68,8 @@ export function formatLogLine(raw: string, applicationId: string): string | null
   if (e.outcome === "DEGRADED:NO_OPTION" && Array.isArray(e.optionsSample)) {
     fields.push(`optionsSample=${e.optionsSample.filter((v) => typeof v === "string").slice(0, 6).map((v: string) => v.slice(0, 60)).join(" | ")}`);
   }
+  // Which control would not take a click: the page's own wording, scrubbed.
+  if ([e.msg, e.event].includes("generic.click_failed") && typeof e.text === "string") fields.push(`text=${scrubLabel(e.text).slice(0, 80)}`);
   const err = typeof e.err === "object" && e.err !== null ? (e.err as Record<string, unknown>) : null;
   const errType = err ? (scalar(err.type) ?? scalar(err.name)) : null;
   if (errType) fields.push(`errType=${errType}`);

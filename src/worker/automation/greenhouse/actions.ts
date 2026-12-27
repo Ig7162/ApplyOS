@@ -4,6 +4,7 @@ import type { DomWindow } from "../generic/dom";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
 import { APPLY_SELECTOR } from "./enumerate";
 import { movedIsDone } from "../steady-read";
+import { actionCause, type ActionCause } from "@/domain/action-cause";
 
 /**
  * The ONLY code that touches the page's controls. Everything the Greenhouse adapter is allowed to do is a method here:
@@ -65,6 +66,8 @@ export class ActionError extends Error {
   /** How (or whether) the field's own menu was located, plus structure-only diagnostics. Never contains text or values. */
   readonly via?: MenuVia;
   readonly diag?: MenuDiag;
+  /** Why it failed, where that is known: a code, never the driver's words. */
+  causeCode?: ActionCause;
 
   constructor(
     readonly code: "REFUSED" | "TIMEOUT" | "FAILED" | "NO_OPTION" | "NOT_STUCK" | "ACTOR_STUCK",
@@ -146,7 +149,8 @@ export function resolveOwnMenu(arg: ResolveMenuArg): unknown {
   const inside = (root: Element, sel: string): Element[] => (dom ? dom.all(sel, root) : Array.from(root.querySelectorAll(sel)));
   const holds = (a: Element, b: Element): boolean => (dom ? dom.contains(a, b) : a.contains(b));
   const textOf = (n: Node): string => (n.nodeType === 3 ? n.textContent || "" : dom ? dom.nodes(n).map(textOf).join("") : n.textContent || "");
-  for (const old of find("[data-applyos-opt]")) old.removeAttribute("data-applyos-opt");
+  // Also in a list that has closed and stayed on the page: a left-over mark would name two options.
+  for (const old of dom ? dom.every("[data-applyos-opt]") : find("[data-applyos-opt]")) old.removeAttribute("data-applyos-opt");
   const input = dom ? dom.first(arg.inputSelector) : document.querySelector(arg.inputSelector);
   if (!input) return { texts: [], via: "none", diag: emptyDiag };
 
@@ -292,7 +296,8 @@ function mark(at: Progress | undefined, step: ActionStep): void {
 }
 
 /** How long a timed-out action is given to finish before its actor is declared stuck. */
-export const STUCK_GRACE_MS = 10_000;
+/** Longer than the driver's own 15 s action limit (worker index.ts): a pending call must not poison the actor. */
+export const STUCK_GRACE_MS = 16_000;
 
 /** True when `done` settles within `ms`. */
 async function settlesWithin(done: Promise<unknown>, ms: number): Promise<boolean> {
@@ -308,7 +313,13 @@ async function settlesWithin(done: Promise<unknown>, ms: number): Promise<boolea
 }
 
 /** Anything that is not already an ActionError is replaced, so nothing leaks (Playwright messages can quote selectors and values). */
-const safeError = (e: unknown): ActionError => (e instanceof ActionError ? e : new ActionError("FAILED"));
+const causeOf = (e: unknown): ActionCause => actionCause(e instanceof Error ? e.message : "");
+const safeError = (e: unknown): ActionError => {
+  if (e instanceof ActionError) return e;
+  const error = new ActionError("FAILED");
+  error.causeCode = causeOf(e);
+  return error;
+};
 
 /** Runs a READ-ONLY step under a budget. Anything that touches the page goes through an ActionQueue instead. */
 export async function runTimed<T>(work: () => Promise<T>, budgetMs: number): Promise<T> {
@@ -342,7 +353,11 @@ export class ActionQueue {
   }
 
   private async runOne<T>(work: (signal: AbortSignal) => Promise<T>, budgetMs: number, at?: Progress): Promise<T> {
-    if (this.poisoned) throw new ActionError("ACTOR_STUCK");
+    if (this.poisoned) {
+      const stuck = new ActionError("ACTOR_STUCK");
+      stuck.causeCode = "ACTOR_STUCK";
+      throw stuck;
+    }
     const abort = new AbortController();
     const running = (async () => work(abort.signal))();
     const done = Promise.allSettled([running]);
@@ -354,8 +369,14 @@ export class ActionQueue {
     const timedOut = new ActionError("TIMEOUT", undefined, at?.step);
     abort.abort();
     if (!(await settlesWithin(done, this.graceMs))) {
+      timedOut.causeCode = "ACTOR_STUCK";
       this.poisoned = true;
       this.onStuck?.();
+    } else {
+      // The abandoned call usually says what stood in its way.
+      const [late] = await done;
+      const cause = late.status === "rejected" ? causeOf(late.reason) : "OTHER";
+      timedOut.causeCode = cause === "OTHER" ? "TIMEOUT" : cause;
     }
     throw timedOut;
   }
@@ -371,7 +392,7 @@ function abortableLocator(l: LocatorLike, signal: AbortSignal): LocatorLike {
   return {
     count: step(() => l.count()),
     fill: step((v: string) => l.fill(v)),
-    click: step(() => l.click()),
+    click: step((options?: { timeout?: number }) => l.click(options)),
     press: step((key: string) => l.press(key)),
     pressSequentially: step((v: string, options?: { delay?: number }) => l.pressSequentially(v, options)),
     inputValue: step(() => l.inputValue()),
@@ -424,6 +445,8 @@ export interface ComboboxExtra {
   alt?: string[];
   match?: ComboboxMatch;
   keepSelected?: boolean;
+  /** One search of the whole text, waited for once: what it does not suggest, no shorter search is tried for. */
+  once?: boolean;
   /** Told which candidate matched, and the option's own text. */
   picked?: (target: string, option: string) => void;
 }
@@ -555,13 +578,18 @@ export class GuardedActor {
    * real key events. fill() would not open the menu. A menu that is open but still loading gets a second wait; one that
    * is still closed with no options is clicked once more (react-select opens on click) and re-polled.
    */
-  protected async typeQuery(page: PageLike, input: LocatorLike, selector: string, query: string, keepSelected = false, at?: Progress): Promise<{ probe: MenuProbe; stable: boolean }> {
+  protected async typeQuery(page: PageLike, input: LocatorLike, selector: string, query: string, keepSelected = false, at?: Progress, once = false): Promise<{ probe: MenuProbe; stable: boolean }> {
     mark(at, "open");
     await input.click();
     await this.clearSearch(input, keepSelected);
     mark(at, "type");
     await input.pressSequentially(query, { delay: TYPE_DELAY_MS });
-    return this.settledMenu(page, input, selector, at);
+    if (!once) return this.settledMenu(page, input, selector, at);
+    mark(at, "poll");
+    const first = await this.stableMenu(page, selector);
+    // Waited for again only while something is visibly still coming; an empty box of suggestions is not.
+    const coming = first.probe.remote || first.probe.loading || first.probe.diag.expanded === "true";
+    return !first.stable && coming ? this.stableMenu(page, selector) : first;
   }
 
   protected async settledMenu(page: PageLike, input: LocatorLike, selector: string, at?: Progress): Promise<{ probe: MenuProbe; stable: boolean }> {
@@ -649,7 +677,7 @@ export class GuardedActor {
    */
   pickComboboxOption(selector: string, wanted: string, hints: string[], extra: ComboboxExtra = {}): Promise<void> {
     const targets = [wanted, ...(extra.alt ?? [])];
-    const queries = searchQueries(wanted, extra.alt ?? []);
+    const queries = extra.once ? [wanted] : searchQueries(wanted, extra.alt ?? []);
     const at: Progress = { step: "open" };
     const matchIn = (texts: string[]): number | null => {
       // Identical suggestions (a location listed twice) are one choice: the first of them.
@@ -671,7 +699,7 @@ export class GuardedActor {
       await page.evaluate(blurCombobox, undefined);
       let last: MenuProbe | null = null;
       for (const query of queries) {
-        const { probe, stable } = await this.typeQuery(page, input, selector, query, extra.keepSelected, at);
+        const { probe, stable } = await this.typeQuery(page, input, selector, query, extra.keepSelected, at, extra.once);
         last = probe;
         if (!stable || probe.texts.length === 0) continue;
         let idx = matchIn(probe.texts);

@@ -22,7 +22,7 @@ export interface FileUpload {
 export interface LocatorLike {
   count(): Promise<number>;
   fill(value: string): Promise<void>;
-  click(): Promise<void>;
+  click(options?: { timeout?: number }): Promise<void>;
   press(key: string): Promise<void>;
   pressSequentially(text: string, options?: { delay?: number }): Promise<void>;
   inputValue(): Promise<string>;

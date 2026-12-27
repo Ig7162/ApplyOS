@@ -513,6 +513,10 @@ A form is "Ready to submit" only with a proof of THIS attempt in which everythin
 - "Press Submit yourself" is said only at `FINAL_REVIEW`.
 - **Degree names** (`degreeName`): BS is "Bachelor of Science", never "Bachelor of Arts"; a level alone ("Bachelor's") with both listed is the user's.
 
+- **Why an action failed** (`domain/action-cause.ts`): a failed field or click carries one code (TIMEOUT, COVERED_COOKIE / DIALOG / BACKDROP / MENU / OTHER, DETACHED, NOT_VISIBLE, STRICT, ACTOR_STUCK, OTHER) in `generic.field` / `generic.click_failed` and diagnostics. The driver's message is never logged.
+- Our own page marks (`data-applyos-opt`, `-hit`, `-cal`, `-newopt`) are taken off with `dom.every`, closed lists included: a left-over mark names two elements. An element drawn anew under the same id keeps its `data-applyos-aid`.
+- A cookie banner over a form is refused or closed (never accepted), once per page; also when it comes up mid-fill.
+
 ## Just the question
 
 `/applications/<id>/ask`: one question per screen (phone first), the same view waiting or prepared. A phone opening the live page of a waiting or prepared application lands there (`PhoneAsk`, decided once on load; `?view=browser` keeps the full page). Entry points: Review rows (`UNKNOWN_FIELD`), Prepared "Answer", the "needs you" push when something is answerable there.

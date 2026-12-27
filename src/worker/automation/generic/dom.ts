@@ -13,6 +13,8 @@ export interface DomHelpers {
   closest(el: Element, selector: string): Element | null;
   all(selector: string, root?: Element | Document): HTMLElement[];
   first(selector: string, root?: Element | Document): HTMLElement | null;
+  /** Closed lists included: for taking our own marks off again. */
+  every(selector: string): Element[];
   some(root: Element, test: (el: Element) => boolean): boolean;
   byId(from: Element, id: string): Element | null;
   host(el: Element): Element | null;
@@ -81,7 +83,13 @@ export function installDom(): void {
     });
     return found;
   };
+  const every = (selector: string, from: Document | ShadowRoot = document): Element[] => {
+    const out = Array.from(from.querySelectorAll(selector));
+    for (const el of Array.from(from.querySelectorAll("*"))) if (el.shadowRoot) out.push(...every(selector, el.shadowRoot));
+    return out;
+  };
   w.__applyosDom = {
+    every: (selector) => every(selector),
     host,
     up,
     nodes,

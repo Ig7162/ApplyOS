@@ -657,12 +657,25 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         } catch (e) {
           signal.throwIfAborted();
           if (!(e instanceof ActionError)) throw e;
-          log("generic.click_failed", { code: e.code });
+          log("generic.click_failed", { code: e.code, ...(e.causeCode ? { cause: e.causeCode } : {}) });
           return false;
         }
         await settle();
         step("landing", 0, "dismiss", "clicked");
         return true;
+      };
+
+      /** A cookie banner over a form is refused or closed (never accepted), once per page. */
+      const bannersClosed = new Set<string>();
+      /** A posting and the form drawn at the same address are two pages. */
+      const bannerKey = (s: PageScan) => `${page.url()}|${s.fields.length > 0 ? "form" : "landing"}`;
+      const closeCookie = async (s: PageScan): Promise<boolean> => {
+        const control = find(s, "cookie_reject");
+        if (!control || bannersClosed.has(bannerKey(s))) return false;
+        bannersClosed.add(bannerKey(s));
+        const pressed = await press(control, 3_000);
+        if (pressed) step("form", 0, "cookie_reject", "clicked");
+        return pressed;
       };
 
       /** A tab an allowed click opened that is not ours to follow: the user is asked, after the click. */
@@ -703,19 +716,19 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let codeFailed: CodeOutcome | null = null;
 
       /** Clicks an allowed control and follows what it tried to open in a new tab. False when the click failed. */
-      const press = async (c: PageControl): Promise<boolean> => {
+      const press = async (c: PageControl, limitMs?: number): Promise<boolean> => {
         const here = page.url();
         // With tabs the popup really opens (keeping what the site puts in it); without, its address is followed here.
         if (ctx.tabs) ctx.tabs.opened();
         else await steadyRead(page, () => page.evaluate(captureWindowOpen, undefined));
         lastPressAt = Date.now();
         try {
-          await actor.clickControl(c.selector);
+          await actor.clickControl(c.selector, limitMs);
         } catch (e) {
           signal.throwIfAborted();
           if (!(e instanceof ActionError)) throw e;
           // Which control, so a failure on a live site can be traced. A click that timed out reached nothing.
-          log("generic.click_failed", { code: e.code, text: labelForLog(c.text), role: c.role });
+          log("generic.click_failed", { code: e.code, ...(e.causeCode ? { cause: e.causeCode } : {}), text: labelForLog(c.text), role: c.role });
           return false;
         }
         await settle();
@@ -1031,7 +1044,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             } catch (e) {
               signal.throwIfAborted();
               if (!(e instanceof ActionError)) throw e;
-              log("generic.click_failed", { code: e.code });
+              log("generic.click_failed", { code: e.code, ...(e.causeCode ? { cause: e.causeCode } : {}) });
             }
             log("agent.resume_gate", { outcome: closed ? "CLOSED" : "OPEN" });
             if (closed) {
@@ -1211,8 +1224,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         }
 
         const reject = find(s, "cookie_reject");
-        if (reject && !used.has(`cookie:${here}`)) {
-          used.add(`cookie:${here}`);
+        if (reject && !bannersClosed.has(bannerKey(s))) {
+          bannersClosed.add(bannerKey(s));
           await press(reject);
           step("landing", 0, "cookie_reject", "clicked");
           continue;
@@ -1368,6 +1381,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         const done = new Map<string, Done>();
         /** What a dropdown offered when nothing in it fitted: page text, for the log only. */
         const offered = new Map<string, { optionsSeen: number; optionsSample: string[] }>();
+        /** Why a field action failed, for the log only (codes). */
+        const causes = new Map<string, string>();
         const needHuman = new Map<string, GenericField>();
 
         const record = (field: GenericField, outcome: string, source: Done["source"], value?: string | readonly string[]) => {
@@ -1387,6 +1402,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
 
         /** The one path every rule fill, model fill and refill takes: GenericActor only. */
         const apply = async (f: GenericField, result: MappingResult): Promise<void> => {
+          // The page may have drawn the form anew: a fresh read marks the new elements again.
+          if (f.selector.startsWith("[data-applyos-aid") && (await ctx.page.locator(f.selector).count()) === 0 && page.url() === here) await scan(page, true);
           if (result.kind === "EEO_PICKS") {
             /** A pick-only select has no box to type in: its list is opened and read with the decline wordings known. */
             const pickEeo = async (pick: typeof result.picks[number], keepSelected: boolean | undefined) => {
@@ -1554,14 +1571,15 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                     // The review shows what was actually picked.
                     result.value = option;
                   };
+                  // The user's own street in a free-text box may stay when no suggestion is it, unless the site objects.
+                  const street = !f.entry && value === profile.answers.addressLine1 && homeAddressPart(f.label) === "addressLine1";
                   try {
-                    await actor.pickComboboxOption(f.selector, value, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi, picked });
+                    await actor.pickComboboxOption(f.selector, value, result.hints ?? [], { alt: result.alt, match: result.match, keepSelected: f.multi, picked, once: street });
                   } catch (e) {
                     signal.throwIfAborted();
-                    // The user's own street in a free-text box may stay when no suggestion is it, unless the site objects.
-                    const street = !f.entry && value === profile.answers.addressLine1 && homeAddressPart(f.label) === "addressLine1";
                     if (!(e instanceof ActionError) || e.code !== "NO_OPTION" || !street) throw e;
-                    await actor.keepTypedText(f.selector, value);
+                    const box = (await sameField(f)) ?? f;
+                    await actor.keepTypedText(box.selector, value, () => scan(page, true));
                     // A "required" mark from before the text went in takes a moment to clear.
                     await sleep(pollMs);
                     let now = await sameField(f);
@@ -1570,7 +1588,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                       now = await sameField(f);
                     }
                     if (now && !now.invalid && !now.error) return;
-                    await actor.keepTypedText(f.selector, "");
+                    await actor.keepTypedText(now?.selector ?? box.selector, "", () => scan(page, true));
                     throw e;
                   }
                 }
@@ -1608,6 +1626,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         // A pop-up that came up after the page was first read.
         if (await dismissPopup(current)) continue;
         if (coversTheForm(current.dialog) && !current.controls.some((c) => c.overlay && classify(current, c) !== null)) continue;
+        if (current.fields.length > 0 && (await closeCookie(current))) current = await scan(page, true);
         const emptyBefore = new Set(current.fields.filter((f) => !f.filled).map(keyOf));
         let uploaded = false;
         // "Fill out application with my resume": the site's parser would make up entries the user then has to repair.
@@ -1622,7 +1641,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             } catch (e) {
               signal.throwIfAborted();
               if (!(e instanceof ActionError)) throw e;
-              log("generic.click_failed", { code: e.code });
+              log("generic.click_failed", { code: e.code, ...(e.causeCode ? { cause: e.causeCode } : {}) });
             }
           }
         }
@@ -1845,6 +1864,19 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               } catch (e) {
                 signal.throwIfAborted();
                 if (!(e instanceof ActionError)) throw e;
+                if (e.causeCode) causes.set(keyOf(f), e.causeCode);
+                // A cookie banner that came up late: closed, and the field written once more.
+                if (e.causeCode === "COVERED_COOKIE" && (await closeCookie(await scan(page, true)))) {
+                  try {
+                    await apply(f, result);
+                    results.set(keyOf(f), result);
+                    record(f, "FILLED", source, result.kind === "VALUE" && typeof result.value !== "boolean" ? result.value : undefined);
+                    continue;
+                  } catch (again) {
+                    signal.throwIfAborted();
+                    if (!(again instanceof ActionError)) throw again;
+                  }
+                }
                 const ruled = retreat(keyOf(f));
                 if (ruled?.kind === "VALUE") {
                   try {
@@ -1868,7 +1900,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   inARow = 0;
                 }
                 if (e.optionsSeen !== undefined) offered.set(keyOf(f), { optionsSeen: e.optionsSeen, optionsSample: (e.optionsSample ?? []).slice(0, 6).map((t) => t.slice(0, 60)) });
-                stuck.set(keyOf(f), result);
+                // Nothing to point at in a free street box: no picture is spent on it.
+                if (homeAddressPart(f.label) !== "addressLine1") stuck.set(keyOf(f), result);
                 if (e.code === "NO_OPTION" && !eeo && !f.entry && !child && !found) unanswered.set(keyOf(f), f);
               }
             } else {
@@ -2293,7 +2326,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (d.field.required && !FILLED_OUTCOMES.has(d.outcome)) openLabels.add(d.field.label);
           const pastId = d.outcome === "FILLED" ? fromPast.get(key) : undefined;
           if (pastId) ctx.learned?.used(pastId);
-          log("generic.field", { label: labelForLog(d.field.label), kind: d.field.kind, required: d.field.required, filled: FILLED_OUTCOMES.has(d.outcome), outcome: d.outcome, source: d.source, ...(d.outcome === "DEGRADED:NO_OPTION" ? offeredForLog(d.field, offered.get(key)) : {}) });
+          log("generic.field", { label: labelForLog(d.field.label), kind: d.field.kind, required: d.field.required, filled: FILLED_OUTCOMES.has(d.outcome), outcome: d.outcome, source: d.source, ...(d.outcome.startsWith("DEGRADED:") && causes.has(key) ? { cause: causes.get(key) } : {}), ...(d.outcome === "DEGRADED:NO_OPTION" ? offeredForLog(d.field, offered.get(key)) : {}) });
           // The model's answers were reported as they stuck.
           if (report && d.outcome !== "AI_ANSWERED" && !d.outcome.startsWith("COVER_")) {
             report(reportEntry({
@@ -2478,7 +2511,9 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             leaving = { proof, shot };
           }
         }
-        const pressed = spent ? false : next.href ? (await open(next.href), true) : await press(next);
+        // With a send control there and nothing required left, a "Next" that does not take a click is not waited for.
+        const hasty = !needs && requiredEmpty(s.fields).length === 0 && s.controls.some(isSubmitControl);
+        const pressed = spent ? false : next.href ? (await open(next.href), true) : await press(next, hasty ? 3_000 : undefined);
         let after = await scan(page, false);
         for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && pressed && !movedOn(before, after, page.url()) && after.errors.length === 0; i++) {
           signal.throwIfAborted();

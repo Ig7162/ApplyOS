@@ -69,7 +69,7 @@ export function probeCalendar(): unknown {
   const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
   const dom = (window as DomWindow).__applyosDom;
   const find = (sel: string): Element[] => (dom ? dom.all(sel) : Array.from(document.querySelectorAll(sel)));
-  for (const old of find("[data-applyos-cal]")) old.removeAttribute("data-applyos-cal");
+  for (const old of dom ? dom.every("[data-applyos-cal]") : find("[data-applyos-cal]")) old.removeAttribute("data-applyos-cal");
   const shown = (el: Element) => el.getClientRects().length > 0 && window.getComputedStyle(el).visibility !== "hidden";
   const attr = (el: Element, n: string) => el.getAttribute(n) || "";
   const safe = (el: Element) => {

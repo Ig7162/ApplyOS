@@ -110,3 +110,17 @@ describe("bundle", () => {
     expect(buildDiagnosticsBundle({ ...input, logLines: null, logError: "NO_WORKER" })).toContain("worker log: unavailable (NO_WORKER)");
   });
 });
+
+describe("why an action failed", () => {
+  const id = "3f0f3c3e-6a4e-4c2e-9a53-0d9f6f6f6a11";
+  const line = (extra: object) => JSON.stringify({ applicationId: id, level: 30, ...extra });
+  it("keeps the cause code, and the scrubbed wording of a control that would not take a click", () => {
+    const out = formatLogLine(line({ msg: "generic.click_failed", code: "TIMEOUT", cause: "COVERED_COOKIE", text: "Continue as jane@example.com" }), id);
+    expect(out).toContain("cause=COVERED_COOKIE");
+    expect(out).toContain("text=Continue");
+    expect(out).not.toContain("jane@");
+  });
+  it("leaves any other line's text out", () => {
+    expect(formatLogLine(line({ msg: "generic.field", text: "12 Quimby Lane" }), id)).not.toContain("Quimby");
+  });
+});

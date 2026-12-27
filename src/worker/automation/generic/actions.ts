@@ -99,7 +99,7 @@ export function inspectTarget(arg: { selector: string }): unknown {
  */
 export function markCoveringLabel(arg: { selector: string; untick?: boolean }): boolean {
   const dom = (window as DomWindow).__applyosDom;
-  for (const old of dom ? dom.all("[data-applyos-hit]") : Array.from(document.querySelectorAll("[data-applyos-hit]"))) old.removeAttribute("data-applyos-hit");
+  for (const old of dom ? dom.every("[data-applyos-hit]") : Array.from(document.querySelectorAll("[data-applyos-hit]"))) old.removeAttribute("data-applyos-hit");
   const el = (dom ? dom.first(arg.selector) : document.querySelector(arg.selector)) as HTMLInputElement | null;
   const label = el?.labels?.[0];
   if (!el || !label || el.checked !== (arg.untick === true) || dom?.host(el)) return false;
@@ -135,7 +135,7 @@ export function markCoveringLabel(arg: { selector: string; untick?: boolean }): 
  */
 export function markComboControl(arg: { selector: string }): boolean {
   const dom = (window as DomWindow).__applyosDom;
-  for (const old of dom ? dom.all("[data-applyos-hit]") : Array.from(document.querySelectorAll("[data-applyos-hit]"))) old.removeAttribute("data-applyos-hit");
+  for (const old of dom ? dom.every("[data-applyos-hit]") : Array.from(document.querySelectorAll("[data-applyos-hit]"))) old.removeAttribute("data-applyos-hit");
   const el = dom ? dom.first(arg.selector) : document.querySelector<HTMLElement>(arg.selector);
   if (!el || el.tagName !== "INPUT" || dom?.host(el)) return false;
   el.scrollIntoView({ block: "center" });
@@ -172,8 +172,8 @@ export function sameCodeForm(arg: { field: string; button: string }): boolean {
 /** In-page: notes what is on screen, so that what a click opens can be told apart. */
 export function rememberShown(): void {
   const dom = (window as DomWindow).__applyosDom;
+  for (const old of dom ? dom.every("[data-applyos-newopt]") : Array.from(document.querySelectorAll("[data-applyos-newopt]"))) old.removeAttribute("data-applyos-newopt");
   for (const e of dom ? dom.all("*") : Array.from(document.querySelectorAll("*"))) {
-    e.removeAttribute("data-applyos-newopt");
     if (e.getClientRects().length > 0 && window.getComputedStyle(e).visibility !== "hidden") e.setAttribute("data-applyos-seen", "1");
     else e.removeAttribute("data-applyos-seen");
   }
@@ -230,10 +230,10 @@ function guardedPage(page: PageLike): PageLike {
         await allow((t) => !unsafe(t) && takesText(t));
         await raw().fill(v);
       },
-      click: async () => {
+      click: async (options) => {
         await allow(mayClick);
-        if ((await page.evaluate(markComboControl, { selector })) === true) await page.locator('[data-applyos-hit="1"]').click();
-        else await raw().click();
+        if ((await page.evaluate(markComboControl, { selector })) === true) await page.locator('[data-applyos-hit="1"]').click(options);
+        else await raw().click(options);
       },
       press: async (key) => {
         if (!CLEAR_KEYS.has(key)) throw new ActionError("REFUSED");
@@ -406,7 +406,7 @@ export class GenericActor extends GuardedActor {
    * A free-text box with suggestions, none of which is the user's: their own text is typed, the list is closed by
    * leaving the box, and the box must still hold exactly that text. Otherwise it is emptied again. "" empties it.
    */
-  keepTypedText(selector: string, value: string): Promise<void> {
+  keepTypedText(selector: string, value: string, redrawn?: () => Promise<unknown>): Promise<void> {
     return this.timed(async (guarded, raw) => {
       const t = await inspect(raw, selector);
       if (t.tag !== "input" || t.opener) throw new ActionError("REFUSED");
@@ -415,6 +415,8 @@ export class GenericActor extends GuardedActor {
       await raw.evaluate(blurCombobox, undefined);
       // A box that only takes its own suggestions clears or replaces the text a moment after it is left.
       await this.widgetSleep(400);
+      // Leaving the box can draw the form anew: the box is marked again before it is read.
+      if (redrawn && (await raw.locator(selector).count()) === 0) await redrawn();
       if ((await input.inputValue()) === value) return;
       await input.fill("");
       await raw.evaluate(blurCombobox, undefined);
@@ -537,11 +539,11 @@ export class GenericActor extends GuardedActor {
    * The one way a button, link or tab is clicked. The caller has classified it with classifyClick (clicks.ts); this looks
    * at the element once more right before the click, on the unguarded (still abortable) page.
    */
-  clickControl(selector: string): Promise<void> {
+  clickControl(selector: string, limitMs?: number): Promise<void> {
     return this.timed(async (_guarded, raw) => {
       const t = await inspect(raw, selector);
       if (!t.found || t.type === "image" || t.type === "reset" || FORBIDDEN_TEXT.test(t.text)) throw new ActionError("REFUSED");
-      await raw.locator(selector).click().catch(movedIsDone);
+      await raw.locator(selector).click(limitMs ? { timeout: limitMs } : undefined).catch(movedIsDone);
     });
   }
 }

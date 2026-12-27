@@ -459,13 +459,20 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     return null;
   };
 
-  let counter = all("[data-applyos-aid]").reduce((m, e) => Math.max(m, Number(attr(e, "data-applyos-aid").slice(1)) || 0), 0);
+  // Numbers are never used twice in a document, and an element drawn anew under the same id gets its old one back.
+  const memo = window as unknown as { __applyosAids?: { last: number; byId: Map<string, string> } };
+  const aids = (memo.__applyosAids ??= { last: 0, byId: new Map<string, string>() });
+  const taken = new Set(all("[data-applyos-aid]").map((e) => attr(e, "data-applyos-aid")));
+  for (const g of taken) aids.last = Math.max(aids.last, Number(g.slice(1)) || 0);
   const aidOf = (el: Element): string => {
     let g = attr(el, "data-applyos-aid");
     if (!g && arg.tag) {
-      counter += 1;
-      g = "g" + counter;
+      const identity = el.id ? `${el.tagName}#${el.id}` : "";
+      const old = identity ? aids.byId.get(identity) : undefined;
+      g = old && !taken.has(old) ? old : "g" + (aids.last += 1);
       el.setAttribute("data-applyos-aid", g);
+      taken.add(g);
+      if (identity) aids.byId.set(identity, g);
     }
     return g;
   };
