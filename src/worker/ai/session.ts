@@ -1,6 +1,6 @@
 import type { AiContext, ChatMessage, KnownFacts } from "@/domain/ai-answer";
 import { estimateTokens } from "@/domain/ai-pacing";
-import { consumeDailyAiCall } from "@/lib/ai-quota";
+import { consumeDailyAiCall, type AiUse } from "@/lib/ai-quota";
 import type { CounterRedis } from "@/lib/generation-quota";
 import { chatCompletion, type ChatErrorCode, type FetchLike, type VisionMessage } from "./client";
 import { Pacer, type Clock } from "./pacer";
@@ -50,7 +50,8 @@ export interface AiSession {
   see?(prompt: string, png: Buffer, maxTokens: number, signal: AbortSignal): Promise<AskResult>;
   /** Tokens per minute of the provider tried first for `task`; undefined = no token budget. Batches are cut to fit it. */
   tokenBudget?(task: AiTask): number | undefined;
-  usage(): { calls: number; byProvider: Partial<Record<ProviderName, number>> };
+  /** `capped`: a call was refused because the day's or this session's calls are used up. */
+  usage(): { calls: number; byProvider: Partial<Record<ProviderName, number>>; capped?: "DAY" | "RUN" };
 }
 
 export interface AiEnv extends ProviderEnv {
@@ -62,7 +63,8 @@ export interface AiEnv extends ProviderEnv {
 }
 
 export interface AiRuntime {
-  createSession(userId: string, context: AiContext, facts: KnownFacts): AiSession;
+  /** `FORM` = filling an application, which may use the whole daily cap; everything else stops earlier (ai-quota.ts). */
+  createSession(userId: string, context: AiContext, facts: KnownFacts, use?: AiUse): AiSession;
 }
 
 /** Null when no provider is configured: the AI step then does not exist. */
@@ -74,21 +76,28 @@ export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: Cou
   };
 
   return {
-    createSession(userId, context, facts) {
+    createSession(userId, context, facts, use = "OTHER") {
       let calls = 0;
+      let capped: "DAY" | "RUN" | undefined;
       const byProvider: Partial<Record<ProviderName, number>> = {};
 
       const { get, set } = deps.redis;
       const before = (name: ProviderName, tokens: number, signal: AbortSignal) => async () => {
-        if (calls >= env.AI_MAX_CALLS_PER_RUN) return false;
+        if (calls >= env.AI_MAX_CALLS_PER_RUN) {
+          capped ??= "RUN";
+          return false;
+        }
         await pacers[name]?.acquire(tokens, signal);
         let allowed: boolean;
         try {
-          allowed = await consumeDailyAiCall(deps.redis, userId, name, env.AI_DAILY_CALL_CAP, deps.clock.now());
+          allowed = await consumeDailyAiCall(deps.redis, userId, name, env.AI_DAILY_CALL_CAP, deps.clock.now(), use);
         } catch {
           return false; // fail closed: without the counter the cap cannot be enforced
         }
-        if (!allowed) return false;
+        if (!allowed) {
+          capped = "DAY";
+          return false;
+        }
         calls += 1;
         byProvider[name] = (byProvider[name] ?? 0) + 1;
         return true;
@@ -99,7 +108,7 @@ export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: Cou
         context,
         facts,
         ...(get && set ? { cache: { get: get.bind(deps.redis), set: set.bind(deps.redis) } } : {}),
-        usage: () => ({ calls, byProvider: { ...byProvider } }),
+        usage: () => ({ calls, byProvider: { ...byProvider }, ...(capped ? { capped } : {}) }),
         ...(eyes
           ? {
               async see(prompt: string, png: Buffer, maxTokens: number, signal: AbortSignal): Promise<AskResult> {

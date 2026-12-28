@@ -1,5 +1,6 @@
 import { mapCheckboxGroup } from "@/domain/checkbox-groups";
 import { withFieldHelp } from "./field-help";
+import { shapeError } from "./shape-error";
 import { disabilitySignatureValue, maySignDisability } from "@/domain/disability-signature";
 import { chooseSelectOption } from "@/domain/select-choice";
 import { revealer } from "./reveal";
@@ -88,7 +89,7 @@ export async function readLeverFields(page: PageLike, tag: boolean): Promise<Lev
   return steadyRead(page, async () => {
     await page.evaluate(installNameShim, undefined);
     const parsed = leverFieldsSchema.safeParse(await page.evaluate(enumerateLeverFields, { tag }));
-    if (!parsed.success) throw new Error("Lever form enumeration returned an unexpected shape");
+    if (!parsed.success) throw shapeError("Lever form enumeration", parsed.error);
     return withFieldHelp(page, parsed.data);
   });
 }
@@ -683,7 +684,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
             outcomes.set(id, { outcome: "AI_ANSWERED" });
           }
           for (const [id, w] of result.written) aiRedo.set(id, w);
-          aiDetail = aiReviewDetail(result.labels);
+          aiDetail = aiReviewDetail(result.labels, ai.usage());
         }
       }
 

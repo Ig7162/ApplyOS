@@ -17,7 +17,7 @@ export const ashbyFieldSchema = z.object({
   /** CSS selector of the question container ("untagged" for a container first seen by a read-only poll). */
   selector: z.string().min(1).max(300),
   label: z.string().max(MAPPING_LABEL_MAX),
-  kind: z.enum(["text", "textarea", "email", "tel", "url", "date", "combobox", "yesno", "radio", "checkboxes", "checkbox", "file", "unknown"]),
+  kind: z.enum(["text", "textarea", "email", "tel", "url", "date", "select", "combobox", "yesno", "radio", "checkboxes", "checkbox", "file", "unknown"]),
   required: z.boolean(),
   options: z.array(z.string().max(300)).max(10000).optional(),
   filled: z.boolean(),
@@ -49,10 +49,44 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
     return { value: box.value.slice(0, 400), placeholders, untouched: box.value === box.defaultValue };
   };
 
+  // One entry may hold several questions. Each becomes a unit of its own: where it sits, what it is called, whether it
+  // must be answered (undefined = read off the page as usual), and controls inside it that belong to another unit.
+  interface Unit { root: Element; label?: string; required?: boolean; not?: Element }
+  const unitsOf = (entry: Element): Unit[] => {
+    // The phone box, with a Yes or No about text messages under it.
+    const texting = entry.querySelector('[class*="texting-consent"]');
+    if (texting && entry.querySelector('input[type="tel"]') && !texting.querySelector('input[type="tel"]') && texting.querySelector('input[type="radio"]')) {
+      const asks = all(texting, "p").find((p) => p.closest("label") === null);
+      return [{ root: entry, not: texting }, { root: texting, label: textOf(asks ?? null) || "Consent to receive text messages about your application" }];
+    }
+    // School, degree, field and dates in one block, repeated per school. Only the first is the user's latest.
+    const school = entry.querySelector('[class*="input-education-entry"]');
+    if (school && school.querySelector('label[for$="-school"]')) {
+      const must = /required/i.test(entry.querySelector("label, legend")?.getAttribute("class") || "");
+      return all(school, "label[for]").flatMap((lab): Unit[] => {
+        const part = (lab.getAttribute("for") || "").split("-").pop() || "";
+        const name = textOf(lab);
+        const box = lab.parentElement;
+        if (!box) return [];
+        if (part === "startDate" || part === "endDate") {
+          return (all(box, "select") as HTMLSelectElement[]).flatMap((s): Unit[] => {
+            const first = s.options[0] ? textOf(s.options[0]) : "";
+            const which = /month/i.test(first) ? "Month" : /year/i.test(first) ? "Year" : "";
+            return which && s.parentElement ? [{ root: s.parentElement, label: name + " " + which, required: must }] : [];
+          });
+        }
+        if (part === "isCurrent") return [{ root: lab, label: name, required: false }];
+        return [{ root: box, label: name, required: must }];
+      });
+    }
+    return [{ root: entry }];
+  };
+
   const seen: Record<string, number> = {};
   const out: unknown[] = [];
-  for (const entry of entries) {
-    const inputs = all(entry, "input") as HTMLInputElement[];
+  for (const unit of entries.flatMap(unitsOf)) {
+    const entry = unit.root;
+    const inputs = (all(entry, "input") as HTMLInputElement[]).filter((i) => !unit.not || !unit.not.contains(i));
     const typeOf = (i: Element): string => (i.getAttribute("type") || "text").toLowerCase();
     const radios = inputs.filter((i) => typeOf(i) === "radio");
     const yesno = entry.querySelector('[class*="ashby-application-form-input-yesno"]');
@@ -67,16 +101,17 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
       labels.find((l) => choiceIds.indexOf(l.getAttribute("for")) < 0) ??
       labels[0] ??
       null;
-    const label = textOf(heading).slice(0, 2000); // MAPPING_LABEL_MAX
+    const label = (unit.label ?? textOf(heading)).slice(0, 2000); // MAPPING_LABEL_MAX
 
-    const required =
-      /required/i.test(heading?.getAttribute("class") || "") ||
+    const required = unit.required ??
+      (/required/i.test(heading?.getAttribute("class") || "") ||
       entry.querySelector('[class*="required" i]') !== null ||
       /\*/.test(label) ||
-      inputs.concat(all(entry, "textarea") as HTMLInputElement[]).some((i) => i.required === true || i.getAttribute("aria-required") === "true");
+      inputs.concat(all(entry, "textarea") as HTMLInputElement[]).some((i) => i.required === true || i.getAttribute("aria-required") === "true"));
 
     const file = inputs.find((i) => typeOf(i) === "file");
     const textarea = entry.querySelector("textarea") as HTMLTextAreaElement | null;
+    const dropdown = entry.querySelector("select") as HTMLSelectElement | null;
     const textInput = inputs.find((i) => ["text", "email", "tel", "url", "number", "search"].indexOf(typeOf(i)) >= 0);
     // An uploaded file is named in the entry ("resume.pdf"); a bare ".pdf" in help text does not count.
     const showsFileName = /[^\s.,/(]+\.(pdf|docx?)\b/i.test(textOf(entry));
@@ -106,6 +141,12 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
         return (textOf(own ?? c.closest("label")) || c.getAttribute("value") || "").slice(0, 300);
       });
       filled = choices.some((c) => (c as HTMLInputElement).checked);
+    } else if (dropdown) {
+      kind = "select";
+      control = dropdown;
+      const opts = Array.from(dropdown.options);
+      options = opts.filter((o) => o.value !== "").map((o) => textOf(o).slice(0, 300));
+      filled = dropdown.value !== "";
     } else if (textarea) {
       kind = "textarea";
       control = textarea;
@@ -129,7 +170,8 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
       filled = true;
     }
 
-    const base = label.toLowerCase() || "unlabelled";
+    // Cut, so a question as long as a paragraph still gets an id; the number after it keeps two alike apart.
+    const base = label.toLowerCase().slice(0, 400) || "unlabelled";
     seen[base] = (seen[base] ?? 0) + 1;
 
     let key = entry.getAttribute("data-applyos-ashby");

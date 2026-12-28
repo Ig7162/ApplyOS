@@ -89,7 +89,7 @@ describe("one call per form", () => {
     expect(r.fields.filter((e) => e.outcome === "AI_BLOCKED")).toHaveLength(2);
   });
 
-  it("drops an invalid item to the human and applies the valid ones", async () => {
+  it("asks once more for an unusable draft, then leaves it to the human, and applies the valid ones", async () => {
     const ok = field("a");
     const mismatch = field("b");
     const low = field("c");
@@ -106,8 +106,24 @@ describe("one call per form", () => {
     expect([...r.result.answered]).toEqual(["a", "x"]);
     expect([mismatch.written, low.written, missing.written, badEssay.written]).toEqual([[], [], [], []]);
     expect(r.fields.filter((e) => e.outcome === "AI_DECLINED")).toHaveLength(3);
-    expect(r.fields.find((e) => e.label === "Why y?")).toMatchObject({ outcome: "AI_ERROR", code: "INVALID_REPLY" });
+    expect(r.fields.find((e) => e.label === "Why y?")).toMatchObject({ outcome: "AI_BLOCKED", code: "UNUSABLE_DRAFT" });
+    expect(r.calls).toBe(3);
+  });
+
+  it("leaves a pick the resume does not back, with a code", async () => {
+    const claim = field("a", { label: "Do you have experience with Kubernetes?" });
+    const r = await run([claim.candidate], () => completion(JSON.stringify({ answers: [choiceItem("q1", "Yes")] })));
+    expect(claim.written).toEqual([]);
+    expect(r.fields[0]).toMatchObject({ outcome: "AI_BLOCKED", code: "UNSUPPORTED_ANSWER" });
+  });
+
+  it("writes what is left of a draft refused twice, marked for the user to check", async () => {
+    const box = essay("x");
+    const kept = "I enjoy building tools that people use every day and I care about clear, careful work. I like small teams that ship often and talk to the people they build for.";
+    const r = await run([box.candidate], () => completion(JSON.stringify({ answer: `${kept} I am also an expert in Kubernetes.`, confidence: "high", usedFacts: [] })));
     expect(r.calls).toBe(2);
+    expect(box.written).toEqual([[kept]]);
+    expect(r.reports[0]).toMatchObject({ outcome: "AI_DRAFT", flag: "check" });
   });
 
   it("splits by count, one call per chunk", async () => {

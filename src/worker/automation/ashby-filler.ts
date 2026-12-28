@@ -1,5 +1,7 @@
+import { plainWording } from "@/domain/plain-wordings";
 import { mapCheckboxGroup } from "@/domain/checkbox-groups";
 import { withFieldHelp } from "./field-help";
+import { shapeError } from "./shape-error";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
 import { revealer } from "./reveal";
 import { followUpState, gatedResult, notApplicableText, otherSourceText, replayed, type ChildState } from "./follow-up-step";
@@ -8,6 +10,7 @@ import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import {
   degreeLevelOption,
   isEeoLabel,
+  isGraduationDateLabel,
   isStartDateLabel,
   mapAcknowledgment,
   mapField,
@@ -97,7 +100,7 @@ export async function readAshbyFields(page: PageLike, tag: boolean): Promise<Ash
   return steadyRead(page, async () => {
     await page.evaluate(installNameShim, undefined);
     const parsed = ashbyFieldsSchema.safeParse(await page.evaluate(enumerateAshbyFields, { tag }));
-    if (!parsed.success) throw new Error("Ashby form enumeration returned an unexpected shape");
+    if (!parsed.success) throw shapeError("Ashby form enumeration", parsed.error);
     return withFieldHelp(page, parsed.data);
   });
 }
@@ -114,6 +117,7 @@ type Plan =
   | { do: "text"; value: string; ack?: AckCategory[]; flag?: "check" }
   | { do: "location"; value: string }
   | { do: "school"; value: string; alt: string[] }
+  | { do: "select"; option: string; flag?: "check" }
   | { do: "yesno"; yes: boolean; ack?: AckCategory[] }
   | { do: "check"; indexes: number[]; ack?: AckCategory[]; flag?: "check" }
   | { do: "resume" }
@@ -121,7 +125,7 @@ type Plan =
   | { do: "human" };
 
 /** Pure: what to do with one question. */
-export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: EeoAnswers | null, besideSignature = false): Plan {
+export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: EeoAnswers | null, besideSignature = false, now: Date = new Date()): Plan {
   const n = normalizeLabel(f.label);
   const options = f.options ?? [];
   const unanswered: Plan = f.required ? { do: "human" } : { do: "skip" };
@@ -174,11 +178,17 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
   }
 
   if (f.kind === "date") {
-    const start = isStartDateLabel(n) ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(answers.earliestStartDate ?? "") : null;
-    if (start) return { do: "text", value: `${start[2]}/${start[3]}/${start[1]}` };
-    // The resume stores YYYY-MM; a day is never guessed.
-    const d = /\bgraduat/.test(n) ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(answers.educationEnd ?? "") : null;
-    return d ? { do: "text", value: `${d[2]}/${d[3]}/${d[1]}` } : unanswered;
+    const asked = plainWording(f.label);
+    const typed = (iso: string) => `${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.slice(0, 4)}`;
+    const today = now.toISOString().slice(0, 10);
+    const start = isStartDateLabel(asked ? normalizeLabel(asked) : n) && /^\d{4}-\d{2}-\d{2}$/.test(answers.earliestStartDate ?? "") ? answers.earliestStartDate! : null;
+    // A saved date that has passed means "now": a day gone by is never typed.
+    if (start) return { do: "text", value: typed(start < today ? today : start), ...(start < today ? { flag: "check" as const } : {}) };
+    if (asked !== "Graduation date" && !isGraduationDateLabel(f.label)) return unanswered;
+    const end = answers.educationEnd ?? "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(end)) return { do: "text", value: typed(end) };
+    // The resume holds a month; a day is never guessed.
+    return unanswered;
   }
 
   if (f.kind === "radio") {
@@ -211,6 +221,7 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
     const plan = choose(value);
     return result.flag && plan.do === "check" ? { ...plan, flag: result.flag } : plan;
   }
+  if (f.kind === "select") return options.includes(value) ? { do: "select", option: value, ...(result.flag ? { flag: result.flag } : {}) } : unanswered;
   if (f.kind === "combobox" && result.school) return { do: "school", value, alt: result.alt ?? [] };
   return f.kind === "combobox" ? { do: "location", value } : { do: "text", value };
 }
@@ -228,6 +239,7 @@ function planFromHit(f: AshbyField, hit: LearnedHit): { plan: Plan; id: string }
   const values = Array.isArray(hit.value) ? hit.value : [hit.value];
   const first = values[0] ?? "";
   if (f.kind === "text" || f.kind === "textarea" || f.kind === "url" || f.kind === "email" || f.kind === "tel" || f.kind === "date") return { plan: { do: "text", value: first }, id: hit.id };
+  if (f.kind === "select") return (f.options ?? []).includes(first) ? { plan: { do: "select", option: first }, id: hit.id } : null;
   if (f.kind === "yesno") {
     const v = normalizeLabel(first);
     return v === "yes" || v === "no" ? { plan: { do: "yesno", yes: v === "yes" }, id: hit.id } : null;
@@ -268,6 +280,11 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         const [first = ""] = values;
         if (values.length !== 1 && f.kind !== "checkboxes") throw new ActionError("REFUSED");
         if (f.kind === "text" || f.kind === "textarea" || f.kind === "url" || f.kind === "email" || f.kind === "tel" || f.kind === "date") return actor.fillText(f.selector, first);
+        if (f.kind === "select") {
+          const at = exactOptionIndex(f.options ?? [], first);
+          if (at === null) throw new ActionError("NO_OPTION");
+          return actor.selectOption(f.selector, f.options![at]!);
+        }
         // Only a consent the user tapped gets here with one box (field-fix.ts).
         if (f.kind === "checkbox") return actor.checkChoice(f.selector, 0);
         if (f.kind !== "radio" && f.kind !== "checkboxes") throw new ActionError("REFUSED");
@@ -373,6 +390,9 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             // The review shows what was actually picked.
             plan.value = await actor.pickSchool(f.selector, plan.value, plan.alt);
             break;
+          case "select":
+            await actor.selectOption(f.selector, plan.option);
+            break;
           case "yesno":
             await actor.answerYesNo(f.selector, plan.yes);
             break;
@@ -475,7 +495,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             plan = ruled ?? planned;
             fromPast.delete(f.id);
             fallback.delete(f.id);
-            const value = plan.do === "text" ? plan.value : plan.do === "yesno" ? (plan.yes ? "Yes" : "No") : "";
+            const value = plan.do === "text" ? plan.value : plan.do === "select" ? plan.option : plan.do === "yesno" ? (plan.yes ? "Yes" : "No") : "";
             const open = plan.do !== "human" && plan.do !== "skip";
             const refused = child.gate !== "MET" || (open && gatedResult(child, f, { kind: "VALUE", value }).kind !== "VALUE");
             const na = notApplicableText(child, f);
@@ -666,7 +686,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             outcomes.set(id, { outcome: "AI_ANSWERED" });
           }
           for (const [id, w] of result.written) aiRedo.set(id, w);
-          aiDetail = aiReviewDetail(result.labels);
+          aiDetail = aiReviewDetail(result.labels, ai.usage());
           latest = await readNow();
         }
       }
@@ -676,7 +696,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
       for (const { field, plan } of done) {
         if (outcomes.get(field.id)?.outcome !== "FILLED") continue;
         const expected =
-          plan.do === "text" ? [plan.value] : plan.do === "yesno" ? [plan.yes ? "Yes" : "No"] : plan.do === "check" ? plan.indexes.map((i) => field.options?.[i] ?? "") : undefined;
+          plan.do === "text" ? [plan.value] : plan.do === "select" ? [plan.option] : plan.do === "yesno" ? [plan.yes ? "Yes" : "No"] : plan.do === "check" ? plan.indexes.map((i) => field.options?.[i] ?? "") : undefined;
         redo.set(field.id, { expected, write: () => apply(field, plan) });
       }
       let written: Answer[] = [];
@@ -730,6 +750,8 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         const value =
           plan.do === "text" || plan.do === "location" || plan.do === "school"
             ? plan.value
+            : plan.do === "select"
+              ? plan.option
             : plan.do === "yesno"
               ? plan.yes
                 ? "Yes"
@@ -746,7 +768,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         fields.flatMap((f) => {
           if (outcomes.get(f.id)?.outcome !== "ALREADY_FILLED" || f.eeoSection || isEeoLabel(f.label) || f.kind === "file") return [];
           const mine = planAshbyField(f, profile.answers, null, false);
-          const value = mine.do === "text" || mine.do === "location" || mine.do === "school" ? mine.value : mine.do === "yesno" ? (mine.yes ? "Yes" : "No") : null;
+          const value = mine.do === "text" || mine.do === "location" || mine.do === "school" ? mine.value : mine.do === "select" ? mine.option : mine.do === "yesno" ? (mine.yes ? "Yes" : "No") : null;
           return [{ field: f, ruled: value === null ? { kind: "SKIP" as const } : { kind: "VALUE" as const, value } }];
         }),
       );

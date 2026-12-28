@@ -9,7 +9,7 @@ const NAMES_CITIZEN_RE = /\b(citizens?|citizenship|green card|permanent residen\
 const US = "(?:(?:of )?(?:the )?(?:united states|u s a|u s|us|usa))";
 const RESIDENT = `(?:(?:a )?(?:${US} )?(?:lawful )?permanent resident(?: ${US})?(?: green card(?: holder)?)?|(?:a )?green card holder)`;
 const CITIZEN_OPTION_RE = new RegExp(
-  `^(?:(?:[a-h]|\\d{1,2}) )?(?:yes )?(?:i am )?(?:an? )?(?:${US} )?(?:citizen(?: or (?:an? )?(?:${US} )?national)?)(?: ${US})?(?: (?:by birth(?: or naturali[sz]ation)?|by naturali[sz]ation|including naturali[sz]ed(?: citizens?)?))?(?: (?:and )?or ${RESIDENT})?$`,
+  `^(?:(?:[a-h]|\\d{1,2}) )?(?:yes )?(?:i am )?(?:an? )?(?:${US} )?(?:citizen(?: or (?:an? )?(?:${US} )?national)?)(?: ${US})?(?: (?:by birth(?: or naturali[sz]ation)?|by naturali[sz]ation|including naturali[sz]ed(?: citizens?)?))?(?: (?:(?:and )?or )?${RESIDENT})?$`,
 );
 
 const ANY_EMPLOYER_RE = /^(?:yes )?(?:i )?(?:can|am (?:legally )?(?:authori[sz]ed|able) to|(?:legally )?authori[sz]ed to) work (?:in the (?:united states|u s|us|usa) )?for any (?:united states |u s |us )?employer$/;
@@ -34,4 +34,13 @@ export const isWorkStatusLabel = (label: string): boolean => STATUS_RE.test(labe
 export function citizenOption(options: readonly string[]): number | null {
   const hits = options.flatMap((o, i) => (CITIZEN_OPTION_RE.test(o) ? [i] : []));
   return hits.length === 1 ? hits[0]! : null;
+}
+
+const IS_US_PERSON_RE = /^(?:yes )?i am (?:currently )?(?:an? )?u ?s person$/;
+const NOT_US_PERSON_RE = /^(?:no )?i am not (?:currently )?(?:an? )?u ?s person$/;
+
+/** "I am currently a U.S. Person" / "I am not a U.S. Person", and nothing else on the list: the first. Else null. */
+export function usPersonOption(options: readonly string[]): number | null {
+  const at = options.findIndex((o) => IS_US_PERSON_RE.test(o));
+  return options.length === 2 && at >= 0 && options.some((o) => NOT_US_PERSON_RE.test(o)) ? at : null;
 }

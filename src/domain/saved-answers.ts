@@ -100,7 +100,10 @@ export function choiceLimit(label: string): number {
 }
 
 export function isOfferDeadlineLabel(n: string): boolean {
-  return /\bdeadlines?\b/.test(n) && /\b(offers?|recruiting|interview process)\b/.test(n);
+  return (
+    (/\bdeadlines?\b/.test(n) && /\b(offers?|recruiting|interview process)\b/.test(n)) ||
+    /^do you have any (deadlines?|time ?lines?)( or (deadlines?|time ?line considerations|time ?lines?|time constraints))?( (that )?we should (be aware of|know about))?$/.test(n)
+  );
 }
 
 // ---------- offices ----------
@@ -284,7 +287,11 @@ export function graduationIndex(options: readonly string[], value: string): numb
     return span && span.from <= month.from && month.to <= span.to ? [{ i, ...span }] : [];
   });
   const inner = hits.filter((a) => hits.every((b) => a.from >= b.from && a.to <= b.to));
-  return inner.length === 1 ? (inner[0]?.i ?? null) : null;
+  if (inner.length === 1) return inner[0]?.i ?? null;
+  // The list says what to pick when it does not hold the date: only when every other choice was read, and none fits.
+  const unlisted = options.flatMap((o, i) => (/\b(?:not listed|none of (?:the above|these))\b/i.test(o) ? [i] : []));
+  const readable = options.every((o, i) => unlisted.includes(i) || calendarSpan(o.toLowerCase().replace(/[\u2013\u2014]/g, "-").trim(), undefined) !== null);
+  return hits.length === 0 && unlisted.length === 1 && readable ? unlisted[0]! : null;
 }
 
 /**

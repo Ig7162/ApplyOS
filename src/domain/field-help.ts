@@ -2,7 +2,7 @@
  * The help text under a question (description, hint, aria-describedby). It is part of what answering accepts, so every
  * agreement and private check reads it too. It never grants anything the label alone would not. Pure.
  */
-import { finalQuestion, isScreenOut } from "./preamble";
+import { finalQuestion, leadingQuestion, isScreenOut } from "./preamble";
 
 export const HELP_MAX = 2000;
 
@@ -33,7 +33,8 @@ export function isTitleLabel(label: string): boolean {
 /** The one question a description asks, under the preamble guards. Null = none, several, or words that could alter it. */
 export function helpQuestion(help: string): string | null {
   const text = help.replace(/\s+/g, " ").trim();
-  if (text.split("?").length !== 2 || !text.endsWith("?") || isScreenOut(text) || isBinding(text)) return null;
+  if (text.split("?").length !== 2 || isScreenOut(text) || isBinding(text)) return null;
+  if (!text.endsWith("?")) return leadingQuestion(text);
   const last = finalQuestion(text);
   if (last) return last;
   // A lone sentence: nothing stands before it.

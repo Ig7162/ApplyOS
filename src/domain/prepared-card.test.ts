@@ -21,6 +21,13 @@ describe("a prepared card says each thing once", () => {
     expect(card.checkEmail).toBe(false);
   });
 
+  it.each(["LOGIN_REQUIRED", "WORKDAY_ACCOUNT"] as const)("%s after a few boxes is not called a saved form", (reason) => {
+    const card = preparedCard(item({ reason, filled: 2 }));
+    expect(card.title).toBe("Not filled yet: it needs you to sign in");
+    expect(card.extras).toEqual(["Only the 2 boxes before the sign-in are filled."]);
+    expect(preparedCard(item({ reason: "FINAL_REVIEW", filled: 2 })).title).toBe("The form is saved for you");
+  });
+
   it("drops a note the sentence or title already holds, and keeps one that adds something", () => {
     const card = preparedCard(item({ filled: 4, needs: ["GPA"], notes: ["One question is waiting for you.", "Automatic submission is off"] }));
     expect(card.extras).toEqual(["Needs: GPA", "Automatic submission is off"]);

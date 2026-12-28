@@ -1,6 +1,7 @@
 import type { ResumeData } from "@/db/types";
 import { buildSourceResume, EMPTY_RESUME_FACTS, sourceText, type ResumeFacts } from "./resume-facts";
 import { claimsUnfinishedDegree, degreeLevel, unsupportedCircumstance, type Studies } from "./draft-circumstances";
+import { monthsWorked } from "./experience-answers";
 import { backedNumbers } from "./resume-lint";
 import { numbersIn } from "./resume-numbers";
 import { containsWord, isSupported, normalizeText, termsIn } from "./resume-terms";
@@ -10,7 +11,7 @@ import { containsWord, isSupported, normalizeText, termsIn } from "./resume-term
  * the candidate's own data holds; the job posting never counts.
  */
 
-export type DraftClaim = "UNSUPPORTED_TECH" | "UNSUPPORTED_NUMBER" | "UNSUPPORTED_ATTRIBUTION" | "UNSUPPORTED_CIRCUMSTANCE" | "UNFINISHED_DEGREE";
+export type DraftClaim = "UNSUPPORTED_TECH" | "UNSUPPORTED_NUMBER" | "UNSUPPORTED_ATTRIBUTION" | "UNSUPPORTED_CIRCUMSTANCE" | "UNFINISHED_DEGREE" | "UNSUPPORTED_ANSWER";
 
 export interface DraftEvidence {
   /** Everything the candidate has said about themselves. */
@@ -20,6 +21,8 @@ export interface DraftEvidence {
   /** Their own words only (no saved form answers): what may back how they say they worked. */
   own: string;
   studies: Studies[];
+  /** Months in dated jobs, overlaps once; null = none is dated. */
+  months?: number | null;
 }
 
 export function draftEvidence(resume: ResumeData, facts: ResumeFacts = EMPTY_RESUME_FACTS, extra: readonly string[] = [], now: Date = new Date()): DraftEvidence {
@@ -32,6 +35,7 @@ export function draftEvidence(resume: ResumeData, facts: ResumeFacts = EMPTY_RES
   const month = now.toISOString().slice(0, 7);
   return {
     own,
+    months: monthsWorked(resume.work, now),
     // A school with no end date, or one whose end month has not passed, is not finished.
     studies: resume.education.map((e) => ({ level: degreeLevel(e.degree ?? ""), done: Boolean(e.endDate) && e.endDate!.slice(0, 7) < month })),
     all: [own, ...years, ...extra].join("\n"),
