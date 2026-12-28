@@ -461,6 +461,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   /** The uploaded resume was tailored automatically and needs reading before an automatic submission. */
   let resumeUnread = false;
   let gateNotes: string[] = [];
+  /** The handoff's own words, kept when no field is named: a card must never say "something" and nothing else. */
+  let namedNote: string | null = null;
   /** When the user last changed something on the form (a parked run waits for them to be idle). */
   let activeAt = 0;
   let formSeen: string | undefined;
@@ -1318,6 +1320,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
       // Kept with the parked application, so its card says why nothing was filled.
       gateNotes = step.code === "PRIVACY_NOTICE" ? [step.detail && isNoticeGate(step.detail) ? step.detail : PRIVACY_GATE_MESSAGE] : gateNotes.filter((n) => !isNoticeGate(n) && n !== CODE_WALL_NOTE && n !== MAIL_WORDS.noInbox);
+      const nameless = step.reason === "UNKNOWN_FIELD" && !step.code && step.detail && neededLabels(report.entries()).length === 0 ? step.detail : null;
+      gateNotes = gateNotes.filter((n) => n !== namedNote);
+      namedNote = nameless && !isNoticeGate(nameless) ? nameless : null;
+      if (namedNote) gateNotes = [...gateNotes, namedNote];
       if (step.reason === "LOGIN_REQUIRED" && isCodeWall(step.detail)) {
         gateNotes = [...gateNotes, step.detail === MAIL_WORDS.noInbox ? MAIL_WORDS.noInbox : CODE_WALL_NOTE];
       }

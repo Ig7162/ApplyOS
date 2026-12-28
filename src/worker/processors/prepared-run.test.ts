@@ -134,6 +134,20 @@ describe("parking and reopening", () => {
     ]);
   });
 
+  it("keeps what a stop with no field named was about", async () => {
+    const { app: a, user } = await seedApplication(db);
+    const detail = "The page shows an error under Cover note.";
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run(c: FillerContext): AsyncGenerator<StepResult> {
+        c.report?.(reportEntry({ label: "City", kind: "text", required: true, outcome: "FILLED", source: "profile", value: "Raleigh" }));
+        yield { kind: "NEEDS_HUMAN", reason: "UNKNOWN_FIELD", detail, isResolved: async () => false };
+      },
+    };
+    await run(a.id, deps(filler));
+    expect(await listPrepared(db, user.id)).toMatchObject([{ needs: [], notes: [detail] }]);
+  });
+
   it("keeps the furthest attempt's answers when a later one stops at a code", async () => {
     const { app: a, user } = await seedApplication(db);
     await run(a.id, deps(form({ Team: "Growth" }).filler));
