@@ -7,7 +7,7 @@ import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import {
   degreeLevelOption,
   isEeoLabel,
-  isSpokenLanguageLabel,
+  isReferralSourceLabel, isSpokenLanguageLabel,
   isStartDateLabel,
   mapAcknowledgment,
   mapField,
@@ -118,12 +118,15 @@ type Plan =
   | { do: "text"; value: string; ack?: AckCategory[]; flag?: "check" }
   | { do: "location"; value: string }
   | { do: "school"; value: string; alt: string[] }
+  | { do: "option"; value: string; alt: string[]; match: "exact" | "contains" }
   | { do: "yesno"; yes: boolean; ack?: AckCategory[] }
   | { do: "check"; indexes: number[]; ack?: AckCategory[]; flag?: "check" }
   | { do: "resume" }
   | { do: "skip" }
   | { do: "human" };
 
+/** A suggestion box asking for a place; any other combobox is a list of choices. */
+const PLACE_BOX_RE = /\b(location|city|town|located|based|live|living|reside|residence|address|where)\b/;
 const HEARD_RE = /\b(how|where) did you (first )?(hear|find|learn)\b|\bhow you heard\b/;
 
 /** Pure: what to do with one question. */
@@ -240,7 +243,9 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
     return result.flag && plan.do === "check" ? { ...plan, flag: result.flag } : plan;
   }
   if (f.kind === "combobox" && result.school) return { do: "school", value, alt: result.alt ?? [] };
-  return f.kind === "combobox" ? { do: "location", value } : { do: "text", value };
+  if (f.kind !== "combobox") return { do: "text", value };
+  if (PLACE_BOX_RE.test(n) && !isReferralSourceLabel(f.label)) return { do: "location", value };
+  return { do: "option", value, alt: result.alt ?? [], match: result.match ?? "exact" };
 }
 
 /** The user's past answer for a question the rules left open. Locations and dates are never taken from it. */
@@ -400,6 +405,10 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
           case "school":
             // The review shows what was actually picked.
             plan.value = await actor.pickSchool(f.selector, plan.value, plan.alt);
+            break;
+          case "option":
+            // The review shows what was actually picked.
+            plan.value = await actor.pickOption(f.selector, plan.value, plan.alt, plan.match);
             break;
           case "yesno":
             await actor.answerYesNo(f.selector, plan.yes);
@@ -774,7 +783,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
         fields.flatMap((f) => {
           if (outcomes.get(f.id)?.outcome !== "ALREADY_FILLED" || f.eeoSection || isEeoLabel(f.label) || f.kind === "file") return [];
           const mine = planAshbyField(f, profile.answers, null, false);
-          const value = mine.do === "text" || mine.do === "location" || mine.do === "school" ? mine.value : mine.do === "yesno" ? (mine.yes ? "Yes" : "No") : null;
+          const value = mine.do === "text" || mine.do === "location" || mine.do === "school" || mine.do === "option" ? mine.value : mine.do === "yesno" ? (mine.yes ? "Yes" : "No") : null;
           return [{ field: f, ruled: value === null ? { kind: "SKIP" as const } : { kind: "VALUE" as const, value } }];
         }),
       );

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { chooseComboboxOption, isOtherSchoolOption, mayBeSchool, normalizeOptionText, searchQueries } from "@/domain/form-field-mapping";
+import { chooseComboboxOption, type ComboboxMatch, isOtherSchoolOption, mayBeSchool, normalizeOptionText, searchQueries } from "@/domain/form-field-mapping";
 import { locationQueries, matchLocations, parsePlace } from "@/domain/location-suggestions";
 import { usStateCode } from "@/domain/regions";
 import { abortablePage, ActionError, ActionQueue, type ActorConfig } from "../greenhouse/actions";
@@ -158,6 +158,38 @@ export class AshbyActor {
       if (!settled) await this.cfg.sleep(POLL_MS);
     }
     if (!settled) throw new ActionError("NOT_STUCK");
+  }
+
+  /**
+   * A list combobox (discipline, "how did you hear"): the saved value, then its other spellings, each looked for in the
+   * list as it opens and then by typing it. Only an option that names it is picked. Returns that option's text.
+   */
+  async pickOption(entry: string, value: string, alt: string[], match: ComboboxMatch): Promise<string> {
+    const selector = `${entry} [data-applyos-control]`;
+    const wanted = [value, ...alt];
+    let picked = "";
+    await this.timed(
+      async (page) => {
+        const input = await this.control(page, selector, TEXT_TYPES);
+        await input.click();
+        let seen: string[] = [];
+        for (const name of wanted) {
+          await this.clearSearch(input);
+          await input.pressSequentially(name, { delay: TYPE_DELAY_MS });
+          const { texts, stable } = await this.stableOptions(page, selector);
+          if (texts.length > 0) seen = texts;
+          const index = stable ? chooseComboboxOption(texts, name, [], match) : null;
+          if (index === null) continue;
+          picked = texts[index] ?? "";
+          await this.clickSuggestion(page, input, index, normalizeOptionText(picked));
+          return;
+        }
+        await this.clearSearch(input);
+        throw new ActionError("NO_OPTION", { optionsSeen: seen.length, optionsSample: seen.slice(0, 4).map((t) => t.slice(0, 40)) });
+      },
+      this.cfg.fieldTimeoutMs + wanted.reduce((ms, name) => ms + this.cfg.optionWaitMs + TYPE_DELAY_MS * name.length, 0) + POLL_MS * 15,
+    );
+    return picked;
   }
 
   /**

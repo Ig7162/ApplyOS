@@ -496,3 +496,22 @@ describe("a phone box with a texting consent under it", () => {
     expectNoSubmit(r.fake.actions);
   });
 });
+
+describe("a list combobox is not a place box", () => {
+  const QUESTION = "How did you hear about us?";
+  const heard = (suggestions: string[]) =>
+    run({ fields: [locationField(QUESTION)], page: { suggestions, filterSuggestions: true }, answers: { ...answers, referralSource: "SimplifyJobs" } });
+
+  it("takes the saved source's other spelling from the list", async () => {
+    const r = await heard(["LinkedIn", "Job Board", "Other"]);
+    expect(r.value(QUESTION)).toBe("Job Board");
+    expect(r.outcome(QUESTION)).toBe("FILLED");
+    expectNoSubmit(r.fake.actions);
+  });
+
+  it("leaves it when nothing on the list names it", async () => {
+    const r = await heard(["LinkedIn", "Conference"]);
+    expect(r.value(QUESTION)).toBe("");
+    expect(r.outcome(QUESTION)).toBe("DEGRADED:NO_OPTION");
+  });
+});
