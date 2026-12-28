@@ -49,7 +49,10 @@ export function preparedCard(item: PreparedCardFacts): PreparedCardText {
   const empty = emptyParkReason({ reason: item.reason, filled: item.filled, needs: item.needs.length, notes: item.notes });
   const view = preparedEnding(item);
   const blocked = isSiteBlockedNotes(item.notes);
-  const title = empty ?? "The form is saved for you";
+  // The boxes in front of a sign-in are not the application: what comes after it has not been seen, let alone filled.
+  const behindSignIn = item.reason === "LOGIN_REQUIRED" || item.reason === "WORKDAY_ACCOUNT";
+  const before = behindSignIn && empty === null ? (item.filled ?? 0) : 0;
+  const title = empty ?? (behindSignIn ? "Not filled yet: it needs you to sign in" : "The form is saved for you");
   const sentence = notice
     ? noticeSentence(notice)
     : blocked
@@ -58,11 +61,12 @@ export function preparedCard(item: PreparedCardFacts): PreparedCardText {
   // A notice, and a block page, are the whole story: their notes are the sentence again.
   const needs = !notice && item.needs.length > 0 ? [`Needs: ${item.needs.join(", ")}`] : [];
   const notes = item.notes.filter((n) => !isNoticeGate(n) && !(blocked && isSiteBlockedNotes([n])));
+  const beforeWall = before > 0 ? [`Only the ${before === 1 ? "box" : `${before} boxes`} before the sign-in ${before === 1 ? "is" : "are"} filled.`] : [];
   const atWall = item.reason === "CAPTCHA" || item.reason === "LOGIN_REQUIRED" || item.reason === "WORKDAY_ACCOUNT";
   return {
     title,
     sentence,
-    extras: unsaid([...needs, ...notes], [title, sentence]),
+    extras: unsaid([...beforeWall, ...needs, ...notes], [title, sentence]),
     checkEmail: item.humanTouched && item.filled !== 0 && !notice && !blocked && !(atWall && !item.filled),
   };
 }

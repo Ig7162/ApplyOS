@@ -1051,7 +1051,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       resume, answers, ...(commonParsed.success ? { common: commonParsed.data } : {}), ...(facts ? { facts } : {}),
       job: { company: app.company, title: app.role },
     });
-    const ai = d.ai?.createSession(app.userId, today, knownFacts(answers));
+    const ai = d.ai?.createSession(app.userId, today, knownFacts(answers), "FORM");
 
     await questions.load(setup ? { facts: setup.facts, certificationNames: answers.certificationNames ?? [] } : undefined);
     if (ai) ai.intents = questions.intents;

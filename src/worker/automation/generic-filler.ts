@@ -1,7 +1,9 @@
 import { mapCheckboxGroup } from "@/domain/checkbox-groups";
 import { isFollowUpLabel } from "@/domain/follow-up";
 import { withFieldHelp } from "./field-help";
+import { shapeError } from "./shape-error";
 import { disabilityBox, disabilitySignatureValue, isDisabilityQuestion, maySignDisability, type DisabilityBox } from "@/domain/disability-signature";
+import { AI_LIMIT_WORDS } from "./ai-step";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
 import { asksToAgree, blocksThePage, coversTheForm, dialogMessage, offersToSendCode, isResumeGate, RESUME_GATE_STUCK, SEND_CODE_MESSAGE } from "@/domain/ready-check";
 import { findDisabilityBoxes } from "./disability-form";
@@ -14,8 +16,7 @@ import { intentLabels } from "../ai/intent";
 import { isSetupFactQuestion } from "@/domain/setup-questions";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
-import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind, withCorrection } from "@/domain/ai-answer";
-import type { DraftClaim } from "@/domain/draft-claims";
+import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind, type DraftProblem, withCorrection } from "@/domain/ai-answer";
 import { isWorkdayFinishDetail, isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { chooseComboboxOption, isEeoLabel, mapAcknowledgment, mapField, mootFollowUp, isDeadlineQuestion, isShortFactLabel, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
@@ -41,7 +42,7 @@ import { emailedCodePage, CODE_MESSAGE, MAIL_WORDS, type MailSecret } from "@/do
 import { codeBoxes, codeEntry, enterCode, isCodeField, openVerificationLink, visibleText, type CodeOutcome } from "./mail-code";
 import { CAPTCHA_NEXT_MESSAGE, greyedButtonMessage, noticeGateMessage, PRIVACY_GATE_MESSAGE } from "@/domain/block-page";
 import { classifyClick, isSubmitControl, addSection, privacyGate, type ClickKind, TYPE_MYSELF_TEXT } from "./generic/clicks";
-import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
+import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, draftRest, needsCheck, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
 import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
 import { accountSite, isAtsUrl, isForbidden, sameOrigin } from "./generic/urls";
 import { tabDecision, type TabPage } from "./tabs";
@@ -129,7 +130,7 @@ export async function scan(page: PageLike, tag: boolean): Promise<PageScan> {
     await page.evaluate(installDom, undefined);
     const workday = workdayTenantHost(page.url()) !== null;
     const parsed = pageScanSchema.safeParse(await page.evaluate(scanPage, { tag, max: MAX_FIELDS, maxControls: MAX_CONTROLS, ...(workday ? { workday } : {}) }));
-    if (!parsed.success) throw new Error("Page scan returned an unexpected shape");
+    if (!parsed.success) throw shapeError("Page scan", parsed.error);
     const found = refineScan(parsed.data);
     return { ...found, fields: await withFieldHelp(page, found.fields) };
   });
@@ -782,7 +783,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       };
 
       /** One model call about this page. Null when there is no model, the page's calls are spent, or the reply is unusable. */
-      const askModel = async (s: PageScan, fields: readonly AskableField[], errors: readonly string[], rejected: ReadonlyArray<{ id: string; code: DraftClaim }> = []) => {
+      const askModel = async (s: PageScan, fields: readonly AskableField[], errors: readonly string[], rejected: ReadonlyArray<{ id: string; code: DraftProblem }> = []) => {
         if (!ai || memory.modelCalls >= maxModelCalls) return null;
         memory.modelCalls += 1;
         const first = buildAgentMessages(withPosting(ai.context, posting), buildSnapshot(fields, rejected.length > 0 ? [] : s.controls, errors), true);
@@ -2084,10 +2085,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             if (reply) {
               pageState = reply.pageState;
               const applied = new Map<string, { field: GenericField; question: AiQuestion; answer: string[]; result: MappingResult; provider: ProviderName | "none"; confidence?: AgentAction["confidence"] }>();
-              const refused = new Map<string, DraftClaim>();
+              const refused = new Map<string, DraftProblem>();
+              /** What is left of a refused draft without what it could not back up. */
+              const rests = new Map<string, { text: string; provider: ProviderName | "none" }>();
               /** Answers that failed for another reason: the page, or a reply that could not be used. */
               const unwritten = new Set<string>();
-              const take = async (answered: typeof reply, only?: ReadonlyMap<string, DraftClaim>) => {
+              const take = async (answered: typeof reply, only?: ReadonlyMap<string, DraftProblem>) => {
                 for (const action of answered.actions) {
                   signal.throwIfAborted();
                   if (action.type === "click") {
@@ -2109,21 +2112,26 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   const answer = acceptValue(action, question, ai.context);
                   if (!answer) {
                     const claim = draftRefusal(action, question, ai.context);
+                    const rest = draftRest(action, question, ai.context);
+                    if (rest) rests.set(action.aid, { text: rest, provider });
                     if (!claim) unwritten.add(action.aid);
                     if (claim && !only) refused.set(action.aid, claim);
                     else log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: claim ? "AI_BLOCKED" : "AI_ERROR", provider, code: claim ?? "INVALID_REPLY" });
                     continue;
                   }
-                  const result: MappingResult = { kind: "VALUE", value: question.kind === "checkboxes" || answer.length > 1 ? answer : (answer[0] ?? "") };
-                  try {
-                    await apply(target.field, result);
-                    applied.set(action.aid, { field: target.field, question, answer, result, provider, ...(action.confidence ? { confidence: action.confidence } : {}) });
-                  } catch (e) {
-                    signal.throwIfAborted();
-                    if (!(e instanceof ActionError)) throw e;
-                    unwritten.add(action.aid);
-                    log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_ERROR", provider, code: e.code });
-                  }
+                  await put(action.aid, target.field, question, answer, provider, action.confidence);
+                }
+              };
+              const put = async (aid: string, field: GenericField, question: AiQuestion, answer: string[], provider: ProviderName | "none", confidence?: AgentAction["confidence"]) => {
+                const result: MappingResult = { kind: "VALUE", value: question.kind === "checkboxes" || answer.length > 1 ? answer : (answer[0] ?? "") };
+                try {
+                  await apply(field, result);
+                  applied.set(aid, { field, question, answer, result, provider, ...(confidence ? { confidence } : {}) });
+                } catch (e) {
+                  signal.throwIfAborted();
+                  if (!(e instanceof ActionError)) throw e;
+                  unwritten.add(aid);
+                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_ERROR", provider, code: e.code });
                 }
               };
               await take(reply);
@@ -2135,6 +2143,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 if (again) await take(again, refused);
                 for (const [aid, code] of refused) {
                   const question = askable.get(aid)?.ask.question;
+                  const rest = rests.get(aid);
+                  const field = askable.get(aid)?.field;
+                  if (rest && question && field && !applied.has(aid) && !unwritten.has(aid)) {
+                    await put(aid, field, question, [rest.text], rest.provider, "medium");
+                    continue;
+                  }
                   // What the second reply answered or was refused for is logged already.
                   if (question && !again?.actions.some((a) => a.aid === aid)) log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_BLOCKED", provider: again?.provider ?? reply.provider ?? "none", code });
                 }
@@ -2167,7 +2181,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   aiLabels.push(labelForLog(question.label));
                   record(field, "AI_ANSWERED", "ai");
                   // Anything the model did not call certain is marked for the user to check.
-                  const entry = reportEntry({ label: question.label, kind: question.kind, required: question.required, outcome, source: "ai", value: answer, ...(confidence !== "high" ? { flag: "check" as const } : {}) });
+                  const entry = reportEntry({ label: question.label, kind: question.kind, required: question.required, outcome, source: "ai", value: answer, ...(confidence !== "high" || needsCheck(question, answer, ai.context) ? { flag: "check" as const } : {}) });
                   report?.(confidence ? { ...entry, confidence } : entry);
                 }
               }
@@ -2676,9 +2690,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       log("agent.summary", { steps: n, ai_answers: aiLabels.length, capped: cappedOut });
       if (sawCaptcha) log("generic.captcha", { present: true });
       const stillEmpty = pageList([...deferred].sort(([x], [y]) => x - y));
+      const limit = ai?.usage().capped;
       const detail = [
         cappedOut ? MSG.stepCap : unfinished ? MSG.partly : MSG.done,
         unfinished && stillEmpty ? `Left empty: ${stillEmpty}` : "",
+        limit ? AI_LIMIT_WORDS[limit] : "",
         aiLabels.length > 0 ? `AI drafted ${aiLabels.length} answer(s): ${aiLabels.join("; ")}.` : "",
         sawCaptcha ? MSG.captcha.trim() : "",
       ]

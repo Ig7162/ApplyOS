@@ -1,5 +1,6 @@
 import { mapCheckboxGroup } from "@/domain/checkbox-groups";
 import { withFieldHelp } from "./field-help";
+import { shapeError } from "./shape-error";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
 import { revealer } from "./reveal";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
@@ -113,7 +114,7 @@ export async function readFormFields(page: PageLike, tag: boolean): Promise<RawF
     await page.evaluate(installNameShim, undefined);
     const raw = await page.evaluate(enumerateFormFields, { tag });
     const parsed = rawFieldsSchema.safeParse(raw);
-    if (!parsed.success) throw new Error("Greenhouse form enumeration returned an unexpected shape");
+    if (!parsed.success) throw shapeError("Greenhouse form enumeration", parsed.error);
     return withFieldHelp(page, parsed.data);
   });
 }
@@ -868,7 +869,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             outcomes.set(id, { outcome: "AI_ANSWERED" });
           }
           for (const [id, w] of result.written) aiRedo.set(id, w);
-          aiDetail = aiReviewDetail(result.labels);
+          aiDetail = aiReviewDetail(result.labels, ai.usage());
         }
         yield { kind: "CONTINUE" };
       }

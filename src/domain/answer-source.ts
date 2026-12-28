@@ -31,6 +31,7 @@ const RULE_WORDS: Readonly<Record<string, string>> = {
   location: "Location", region: "State", country: "Country", postalCode: "ZIP code", addressLine1: "Street address",
   addressLine2: "Address line 2", county: "County", pronouns: "Pronouns", residenceState: "State you live in",
   sponsorshipFuture: "Visa sponsorship", sponsorship: "Visa sponsorship", workAuthorization: "Work authorization",
+  graduatedYet: "Education dates", haveOrExpectDegree: "Degree", countryToWorkIn: "Work authorization", movingSentence: "Willing to relocate",
   relocation: "Willing to relocate", workModel: "Work arrangement", educationDate: "Education dates", startDate: "Earliest start date",
   salary: "Salary expectation", source: "Referral source", school: "School", degree: "Degree", discipline: "Major",
   spokenLanguages: "Spoken languages",
@@ -40,7 +41,7 @@ const RULE_WORDS: Readonly<Record<string, string>> = {
 const SAVED_RULES: ReadonlySet<string> = new Set([
   "compliance", "offerDeadline", "rankedPreference", "ageEighteen", "ageUnderEighteen", "codingLanguage", "residentOf", "inOffice",
   "previouslyEmployed", "pronouns", "residenceState", "sponsorshipFuture", "sponsorship", "workAuthorization", "relocation",
-  "workModel", "startDate", "salary", "source", "spokenLanguages", "employeeReferral",
+  "workModel", "movingSentence", "countryToWorkIn", "startDate", "salary", "source", "spokenLanguages", "employeeReferral",
 ]);
 
 const ENTRY_RE = /\((work experience|education|experience) \d+\)\s*\*?\s*$/i;

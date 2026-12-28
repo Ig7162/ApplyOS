@@ -28,6 +28,10 @@ const CIRCUMSTANCES: readonly Circumstance[] = [
   { claim: /\bcross[ -]functional\b/i, backing: /\bcross[ -]functional\b/i },
   { claim: /\bcustomer[ -]facing\b/i, backing: /\b(customer|client)s?\b/i },
   { claim: /\baward[ -]winning\b|\b(won|received|earned|awarded)\b[^.;]{0,40}\b(award|prize|competition|hackathon|scholarship)\b|\bdean'?s list\b/i, backing: /\b(award\w*|prize|won|winner|dean'?s list|scholarship)\b/i },
+  { claim: /\b((several|many|multiple|numerous|a few|a couple of|a number of|two|three|four|five|six|seven|eight|ten)( \w+)? years|years|decades?|a decade) (of|working|building|writing|developing|in)\b/i, backing: /\b(several|many|multiple|over|\d+\+?) years\b/i },
+  { claim: /\b(extensive(ly)?|deep|vast|in[ -]depth|proven|seasoned) (\w+ ){0,3}(experience|expertise|knowledge|track record|background|professional|engineer|developer)\b|\b(expert|expertise|mastery|specialist|veteran) (in|at|of|with)\b|\ban? expert\b/i, backing: /\b(extensive|expert\w*|in[ -]depth|proven|seasoned|specialist)\b/i },
+  // "I've used Acme every day for years": the employer's product, and how the candidate knows it.
+  { claim: /\b(used|using|followed|following|admired|loved|relied on|been (a|an) (\w+ )?(user|customer|fan|follower|subscriber))\b[^.;]{0,60}\b(for (years|months|a long time|a while|ages|as long as)|since|every day|daily|every week|regularly)\b|\b(am|['\u2019]m|been|as) an? (\w+ ){0,2}(user|customer|subscriber|follower) of\b|\b(long[- ]?time|daily|avid|regular|loyal) (user|customer|fan|follower|listener|reader|player)\b/i, backing: /\b(user|customer|fan|follower|subscriber) of\b/i },
   { claim: /\bopen[ -]source (contribut\w+|maintain\w+)\b|\b(contribut\w+|maintain\w+)\b[^.;]{0,30}\bopen[ -]source\b/i, backing: /\bopen[ -]source\b/i },
   { claim: /\b(written|wrote|writing|authored) (\w+ )?documentation\b|\bdocumentation for\b|\bhand[ -]?offs?\b/i, backing: /\b(document\w*|hand[ -]?offs?)\b/i },
 ];
@@ -37,7 +41,7 @@ const INTENT_RE =
   /\b(i( am|'m|’m)? (would|will|want|wish|hope|love|look(ing)?|excited|eager|keen|interested|happy to|glad to|willing|able to|open to|comfortable|available|drawn|aim\w*|plan\w*|intend\w*|ready)|i('d|’d|'ll|’ll)|look(ing)? forward|want to|would like|excit(es|ed|ing)|appeals?|interests me|opportunity to|chance to|you(r|rs)?\b|the (company|team|role|position)\b)/i;
 /** The candidate's own past or standing. */
 const OWN_RE =
-  /\b(i|my|we|our)\b[^.]*?\b(\w+ed|built|led|ran|wrote|won|taught|made|grew|was|were|have|had|did|do|bring|am|experience|background|internship|work)\b|\b(experience|experienced|background|skilled) (in|with|working|at|of)\b|^(led|worked|collaborated|managed|mentored|built|wrote|coordinated|shipped|maintained)\b|\btaught me\b/i;
+  /\b(i|my|we|our)\b[^.]*?\b(\w+ed|built|led|ran|wrote|won|taught|made|grew|was|were|have|had|did|do|bring|am|experience|background|internship|work)\b|\b(experience|experienced|background|skilled) (in|with|working|at|of)\b|^(led|worked|collaborated|managed|mentored|built|wrote|coordinated|shipped|maintained)\b|\btaught me\b|^as an? (?!company|team|business|leader|startup)/i;
 
 /** What the candidate says they have not done. "I have never been more excited" and "not only" are not that. */
 const DENIAL_RE =

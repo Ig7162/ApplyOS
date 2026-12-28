@@ -8,17 +8,18 @@ import {
   buildWriteMessages,
   chunkByBudget,
   isTextKind,
+  judgedChoice,
   MAX_AI_OPTIONS,
   parseChoiceReply,
   parseDraftBatch,
   parseWriteReply,
   type AiQuestion,
+  type DraftProblem,
   type ChatMessage,
   type WriteReply,
   withCorrection,
   withPosting,
 } from "@/domain/ai-answer";
-import type { DraftClaim } from "@/domain/draft-claims";
 import { reportEntry, type FillReportEntry } from "@/domain/fill-report";
 import { normalizeLabel } from "@/domain/form-field-mapping";
 import { isAboutAnotherParty } from "@/domain/other-party";
@@ -81,7 +82,7 @@ type Confidence = "high" | "medium" | "low";
 /** What the model's reply says about one field. */
 type Verdict =
   | { kind: "ANSWER"; values: string[]; confidence?: Confidence; check?: boolean }
-  | { kind: "UNSUPPORTED"; code: DraftClaim }
+  | { kind: "UNSUPPORTED"; code: DraftProblem; rest?: string }
   | { kind: "DECLINED" }
   | { kind: "INVALID" };
 /** A field with the short id it has in the prompt. */
@@ -99,11 +100,11 @@ interface Batch {
   /** By prompt id; null = the whole reply is unreadable. */
   read: (text: string, questions: AiQuestion[]) => Map<string, Verdict> | null;
   /** Takes a reply the honesty checks refused, instead of reporting it: it is asked for once more. */
-  blocked?: (item: Item, code: DraftClaim, provider: ProviderName | null) => void;
+  blocked?: (item: Item, refusal: { code: DraftProblem; rest?: string }, provider: ProviderName | null) => void;
 }
 
 // A draft's confidence only decides the "Check this" mark: the gate's own confidence test is about choices.
-const draftVerdict = (r: WriteReply): Verdict => (r.kind === "DRAFT" ? { kind: "ANSWER", values: [r.text], ...(r.confidence !== "high" ? { check: true } : {}) } : r);
+const draftVerdict = (r: WriteReply): Verdict => (r.kind === "DRAFT" ? { kind: "ANSWER", values: [r.text], ...(r.confidence !== "high" ? { check: true } : {}) } : r.kind === "INVALID" ? { kind: "UNSUPPORTED", code: "UNUSABLE_DRAFT" } : r);
 
 /** Which part failed: the model call, or one of the page actions around it. */
 type Stage = "model" | "options" | "apply" | "refill";
@@ -223,7 +224,7 @@ export async function runAiStep(
         leftToUser(question);
         report(candidate.question, "AI_DECLINED", res.provider);
       }
-      else if (verdict.kind === "UNSUPPORTED" && batch.blocked) batch.blocked({ candidate, question }, verdict.code, res.provider);
+      else if (verdict.kind === "UNSUPPORTED" && batch.blocked) batch.blocked({ candidate, question }, verdict, res.provider);
       else if (verdict.kind === "UNSUPPORTED") report(candidate.question, "AI_BLOCKED", res.provider, verdict.code);
       else report(candidate.question, "AI_ERROR", res.provider, "INVALID_REPLY");
     }
@@ -285,7 +286,10 @@ export async function runAiStep(
           qs.map((q): [string, Verdict] => {
             const values = accepted.get(q.id);
             const confidence = confidences.get(q.id);
-            return [q.id, values ? { kind: "ANSWER", values, ...(confidence ? { confidence } : {}) } : { kind: "DECLINED" }];
+            if (!values) return [q.id, { kind: "DECLINED" }];
+            const judged = judgedChoice(q, values, ai.context);
+            if (judged.kind === "REFUSE") return [q.id, { kind: "UNSUPPORTED", code: "UNSUPPORTED_ANSWER" }];
+            return [q.id, { kind: "ANSWER", values: judged.values, ...(confidence ? { confidence } : {}), ...(judged.check ? { check: true } : {}) }];
           }),
         );
       },
@@ -295,7 +299,7 @@ export async function runAiStep(
   );
 
   const writeContext = withPosting(ai.context, opts.posting);
-  const refused: Array<Item & { code: DraftClaim; provider: ProviderName | null }> = [];
+  const refused: Array<Item & { code: DraftProblem; rest?: string; provider: ProviderName | null }> = [];
   const essays: Batch = {
       task: "WRITE",
       maxItems: MAX_BATCH_DRAFTS,
@@ -313,21 +317,28 @@ export async function runAiStep(
         return replies ? new Map([...replies].map(([id, r]): [string, Verdict] => [id, draftVerdict(r)])) : null;
       },
   };
-  await runBatch({ ...essays, blocked: (item, code, provider) => refused.push({ ...item, code, provider }) }, texts, "d");
+  await runBatch({ ...essays, blocked: (item, { code, rest }, provider) => refused.push({ ...item, code, provider, ...(rest ? { rest } : {}) }) }, texts, "d");
 
-  // One more try for the drafts the honesty checks refused, all in one call. The checks are the same; no third try.
+  // One more try for the drafts the checks refused, all in one call. The checks are the same; no third try: what then
+  // passes of either draft, without the sentences that claimed too much, is written for the user to look at.
   if (refused.length > 0) {
     signal.throwIfAborted();
     const questions = refused.map((r) => r.question);
     const res = await ai.ask(essays.task, withCorrection(essays.messages(questions), refused.map((r) => ({ id: r.question.id, code: r.code }))), essays.maxTokens(refused.length), signal);
     const verdicts = res.ok ? essays.read(res.text, questions) : null;
-    for (const { candidate, question, code, provider } of refused) {
+    for (const { candidate, question, code, rest, provider } of refused) {
       signal.throwIfAborted();
       const verdict = verdicts?.get(question.id);
       if (res.ok && verdict?.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check);
       else {
+        const left = (verdict?.kind === "UNSUPPORTED" ? verdict.rest : undefined) ?? rest;
+        const by = res.provider ?? provider;
+        if (left && by) {
+          await tryApply(candidate, [left], by, "medium", true);
+          continue;
+        }
         leftToUser(question);
-        report(candidate.question, "AI_BLOCKED", res.provider ?? provider, verdict?.kind === "UNSUPPORTED" ? verdict.code : code);
+        report(candidate.question, "AI_BLOCKED", by, verdict?.kind === "UNSUPPORTED" ? verdict.code : code);
       }
     }
   }
@@ -372,9 +383,16 @@ export async function runAiStep(
 
 const DETAIL_MAX_CHARS = 1500;
 
+/** Said when a limit stopped the AI, so questions left blank do not look like ones it could not answer. */
+export const AI_LIMIT_WORDS: Record<"DAY" | "RUN", string> = {
+  DAY: "Today's AI limit was reached, so some questions were left without a draft. It starts again tomorrow.",
+  RUN: "This form used all the AI calls one application may make, so some questions were left without a draft.",
+};
+
 /** The handoff message naming what the AI wrote, so the human checks exactly those. Undefined when it wrote nothing. */
-export function aiReviewDetail(labels: string[]): string | undefined {
-  if (labels.length === 0) return undefined;
+export function aiReviewDetail(labels: string[], usage: { capped?: "DAY" | "RUN" } = {}): string | undefined {
+  const limit = usage.capped ? AI_LIMIT_WORDS[usage.capped] : "";
+  if (labels.length === 0) return limit ? `Review the application and submit it yourself. ${limit}` : undefined;
   const noun = labels.length === 1 ? "answer" : "answers";
-  return `Review the application and submit it yourself. AI drafted ${labels.length} ${noun}: ${labels.join("; ")}`.slice(0, DETAIL_MAX_CHARS);
+  return `Review the application and submit it yourself. ${limit ? `${limit} ` : ""}AI drafted ${labels.length} ${noun}: ${labels.join("; ")}`.slice(0, DETAIL_MAX_CHARS);
 }

@@ -54,15 +54,17 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
   // Marks from an earlier reading stay: a field that appeared since must not get one of them.
   let counter = 0;
   for (const marked of Array.from(document.querySelectorAll("[data-applyos-field]"))) counter = Math.max(counter, Number((marked.getAttribute("data-applyos-field") || "f0").slice(1)) || 0);
+  /** What the worker accepts; anything longer gets a mark. */
+  const LONGEST = 300;
   const selectorFor = (el: Element): string | null => {
     if (el.id) {
       const bySel = "#" + esc(el.id);
-      if (countMatches(bySel) === 1) return bySel;
+      if (bySel.length <= LONGEST && countMatches(bySel) === 1) return bySel;
     }
     const name = el.getAttribute("name");
     if (name) {
       const bySel = el.tagName.toLowerCase() + '[name="' + name.replace(/["\\]/g, "") + '"]';
-      if (countMatches(bySel) === 1) return bySel;
+      if (bySel.length <= LONGEST && countMatches(bySel) === 1) return bySel;
     }
     const existing = el.getAttribute("data-applyos-field");
     if (existing) return '[data-applyos-field="' + existing + '"]';

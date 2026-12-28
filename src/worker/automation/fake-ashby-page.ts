@@ -27,10 +27,19 @@ export class FakeEl {
     public ownText = "",
   ) {
     this.attrs = { ...attrs };
+    if (tagName === "OPTION") this.value = attrs.value ?? "";
     for (const k of kids) {
       if (typeof k === "string") this.ownText += k;
       else this.append(k);
     }
+  }
+  /** A dropdown's choices. */
+  get options(): FakeEl[] {
+    return this.querySelectorAll("option");
+  }
+  contains(other: FakeEl | null): boolean {
+    for (let e = other; e; e = e.parentElement) if (e === this) return true;
+    return false;
   }
   append(k: FakeEl): void {
     k.parentElement = this;
@@ -65,14 +74,14 @@ export class FakeEl {
     return parts.every((p) => {
       if (p.startsWith(".")) return (this.attrs.class ?? "").split(/\s+/).includes(p.slice(1));
       if (!p.startsWith("[")) return this.tagName === p.toUpperCase();
-      const m = /^\[([\w-]+)(?:(\*?=)"([^"]*)"( i)?)?\]$/.exec(p);
+      const m = /^\[([\w-]+)(?:([*$]?=)"([^"]*)"( i)?)?\]$/.exec(p);
       if (!m) throw new Error(`fake DOM: unsupported attribute selector ${p}`);
       const [, name = "", op, want = "", ci] = m;
       const got = this.attrs[name];
       if (got === undefined) return false;
       if (!op) return true;
       const [g, w] = ci ? [got.toLowerCase(), want.toLowerCase()] : [got, want];
-      return op === "=" ? g === w : g.includes(w);
+      return op === "=" ? g === w : op === "$=" ? g.endsWith(w) : g.includes(w);
     });
   }
   matches(selector: string): boolean {
@@ -145,10 +154,53 @@ export const resumeField = (): FakeEl =>
 export const locationField = (q = "Current Location", required = true): FakeEl =>
   textField(q, required, { role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", placeholder: "Start typing..." });
 
+/** The phone box of a company that also asks to text you: a Yes or No sits in the same entry. */
+export const phoneWithTexting = (required = true): FakeEl =>
+  entry(
+    "Phone",
+    required,
+    h("input", { type: "tel", placeholder: "1-415-555-1234..." }),
+    h(
+      "div",
+      { class: "_texting_107 ashby-application-form-texting-consent-description" },
+      h("p", {}, "Check Yes or No to indicate your agreement to receive text message updates from Globex regarding your job application. Reply STOP to opt out of future messaging."),
+      h("div", {}, h("label", {}, h("input", { type: "radio", name: "communicationConsent", value: "given" }), h("p", {}, "Yes - I consent to receiving text messages")), h("label", {}, h("input", { type: "radio", name: "communicationConsent", value: "notGiven" }), h("p", {}, "No - I do not consent to receiving text messages"))),
+    ),
+  );
+
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const listOf = (prompt: string, options: ReadonlyArray<readonly [value: string, text: string]>): FakeEl =>
+  h("div", { class: "_select_108 ashby-application-form-input-dropdown" }, h("select", {}, h("option", { value: "" }, prompt), ...options.map(([value, text]) => h("option", { value }, text))));
+
+/** Ashby's own "Education History" block: school, degree, field, four date lists and "Still Student?" in ONE entry. */
+export const educationField = (schools: readonly string[], required = true): FakeEl => {
+  const part = (key: string, name: string, ...body: FakeEl[]) => h("div", {}, h("label", { class: "ashby-application-form-question-title", for: `_systemfield_education_history-${key}` }, name), ...body);
+  const search = h("input", { role: "combobox", "aria-expanded": "false", placeholder: "Search schools..." });
+  search.choices = schools;
+  const dates = () => [
+    listOf("Month...", MONTH_NAMES.map((m, i) => [String(i + 1), m] as const)),
+    listOf("Year...", ["2028", "2027", "2026", "2025", "2024", "2023", "2022", "2021"].map((y) => [y, y] as const)),
+  ];
+  return entry(
+    "Education History",
+    required,
+    h(
+      "div",
+      { class: "_repeatable_109 ashby-application-form-input-education-entry" },
+      part("school", "School", search),
+      part("degree", "Degree", h("input", { type: "text", placeholder: "e.g. Bachelor of Science" })),
+      part("major", "Field of Study", h("input", { type: "text", placeholder: "e.g. Computer Science" })),
+      part("startDate", "Start Date", ...dates()),
+      part("endDate", "End Date", ...dates()),
+      h("label", { for: "_systemfield_education_history-isCurrent" }, h("input", { type: "checkbox" }), "Still Student?"),
+    ),
+  );
+};
+
 // ---------- the page ----------
 
 export interface FakeAction {
-  type: "fill" | "click" | "check" | "setInputFiles" | "press" | "type";
+  type: "fill" | "select" | "click" | "check" | "setInputFiles" | "press" | "type";
   tag: string;
   /** The target's `type` attribute at the time of the action (null: none). */
   elType: string | null;
@@ -274,8 +326,12 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
           e.remove();
         }
       },
-      selectOption: async () => {
-        throw new Error("not used on Ashby");
+      selectOption: async (option) => {
+        const e = one();
+        record("select", e);
+        const found = e.options.find((o) => o.textContent.trim() === option || o.value === option);
+        if (!found) throw new Error("no such option");
+        e.value = found.value;
       },
       nth: () => locator(selector),
       allTextContents: async () => all().map((e) => e.textContent),
@@ -290,6 +346,8 @@ export function createFakeAshbyPage(fields: FakeEl[], opts: FakeAshbyOptions = {
     if (pressed.length > 0) return pressed;
     const ticked = e.querySelectorAll("input").filter((i) => i.checked);
     if (ticked.length > 0) return ticked.map((i) => e.querySelectorAll("label").find((l) => l.attrs.for === i.attrs.id)?.textContent.trim() ?? "");
+    const list = e.querySelector("select");
+    if (list) return list.options.filter((o) => o.value !== "" && o.value === list.value).map((o) => o.textContent.trim());
     const box = e.querySelector("textarea") ?? e.querySelectorAll("input").find((i) => !["radio", "checkbox"].includes(i.attrs.type ?? "text"));
     const value = box?.files[0]?.name ?? box?.value ?? "";
     return value.trim() === "" ? [] : [value];

@@ -1,4 +1,4 @@
-import { anyEmployerOption, citizenOption, isExportStatusLabel, isWorkStatusLabel, isWorkStatusQuestion } from "./work-status";
+import { anyEmployerOption, citizenOption, isExportStatusLabel, isWorkStatusLabel, isWorkStatusQuestion, usPersonOption } from "./work-status";
 import { hasHardTerms, helpQuestion, isAgreementLabel, isBinding, isTitleLabel, HELP_MAX } from "./field-help";
 import {
   ackAllowed,
@@ -14,7 +14,8 @@ import {
 } from "./acknowledgments";
 import type { CandidateAnswers } from "./candidate-answers";
 import { homeAddressPart } from "./home-address";
-import { finalQuestion, isScreenOut, screenedQuestion } from "./preamble";
+import { finalQuestion, isScreenOut, leadingQuestion, screenedQuestion } from "./preamble";
+import { plainWording } from "./plain-wordings";
 import { isAboutAnotherParty, isHistorySection } from "./other-party";
 import { companyKey } from "./company-match";
 import { isOneTimeCodeLabel } from "./label-safety";
@@ -474,7 +475,7 @@ const WORKED_BEFORE_RE = new RegExp(
   "u",
 );
 
-const plainQuestion = (label: string): string => label.replace(/\(\s*(required|optional)\s*\)/gi, " ").replace(/\s+/g, " ").trim();
+const plainQuestion = (label: string): string => label.replace(/\(\s*(required|optional)\s*\)/gi, " ").replace(/\u2731/g, " ").replace(/\s+/g, " ").trim();
 
 /** "Are you a current or previous X employee?": X, or null when the wording is not clearly that. */
 export function currentOrFormerCompany(label: string): string | null {
@@ -729,7 +730,7 @@ const US_RE = /\b(united states|u s a|u s|usa|us)\b/;
 
 /** "When can you start?" in its usual wordings; takes a normalized label. */
 export function isStartDateLabel(normalized: string): boolean {
-  return /\bearliest start\b|\bstart date\b|\bavailab\w* to (start|begin)\b|\bwhen can you start\b|\bavailability\b|\bwhen (can|are|would|could|will) you (be )?((able|available) to )?(start|begin)\b|\bwhen (can|are) you (be )?available\b|\bdate (you are )?available\b|\bwhen (would|do|are|will) you (be )?(hoping|hope|plan|planning|like|looking|expecting|expect|want|prefer) to (start|begin)\b/.test(normalized)
+  return /\bearliest start\b|\bstart date\b|\bavailab\w* to (start|begin)\b|\bwhen can you start\b|\bavailability\b|\bwhen (can|are|would|could|will) you (be )?((able|available) to )?(start|begin)\b|\bwhen (can|are) you (be )?available\b|\bdate (you are )?available\b|\bhow (soon|quickly) (can|could|would|will) you (be (able|available) to )?(start|begin|join)\b|\b(earliest|soonest) (date )?(that )?you (can|could|would be able to|are able to) (start|begin|join)\b|\bwhen (would|do|are|will) you (be )?(hoping|hope|plan|planning|like|looking|expecting|expect|want|prefer) to (start|begin)\b/.test(normalized)
     && !/^(education )?start date (month|year)$/.test(normalized);
 }
 
@@ -1226,7 +1227,7 @@ function asksAboutUsWork(n: string, a: CandidateAnswers): boolean {
   const namesCountry = /\bwork in\b|\bto work (in|within)\b/.test(n);
   // "the country where the job is located" / "the country for which you are applying" / "this country" name no
   // specific country: the user applies to US roles (job criteria), so the US answer applies.
-  const genericCountry = /\b(the|this) country\b/.test(n) && !/\b(canada|uk|united kingdom|india|germany|ireland|france|japan|australia|mexico|brazil|singapore)\b/.test(n);
+  const genericCountry = /\b(the|this|that) country\b/.test(n) && !/\b(canada|uk|united kingdom|india|germany|ireland|france|japan|australia|mexico|brazil|singapore)\b/.test(n);
   return !namesCountry || US_RE.test(n) || genericCountry;
 }
 
@@ -1264,6 +1265,26 @@ function localOrMoving(n: string, options: readonly string[] | undefined, a: Can
   const home = a.city ? normalizeLabel(a.city) : "";
   if (home && ` ${n} `.includes(` ${home} `)) return { text: local[0]! };
   return a.willingToRelocate === true && !a.jobOutsideUS ? { text: moving[0]! } : { none: true };
+}
+
+const SITUATION_RE = /\bwhere are you (currently )?(based|located|living)\b|\bdescribes? your (current )?(situation|location|relocation \w+)\b/;
+const CITY_NICKNAMES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(NYC|New York City|Manhattan|Brooklyn)\b/, "NY"],
+  [/\b(San Francisco|Bay Area|Silicon Valley|Los Angeles|San Diego)\b/, "CA"],
+];
+
+/**
+ * "Which option best describes your situation?", from sentences about living near an office: the one that says they
+ * would move, for someone who saved that and whose home is in another state. In the same state it is theirs to judge.
+ */
+function movingSentence(label: string, options: readonly string[] | undefined, a: CandidateAnswers): RuleAnswer {
+  if (!options || a.willingToRelocate !== true || a.jobOutsideUS) return undefined;
+  const home = usStateCode(a.residenceState ?? a.region ?? "");
+  const said = [plainQuestion(label), ...options].join(" \n ");
+  const places = [...[...said.matchAll(CITY_STATE_RE)].map((m) => usStateCode(m[1] ?? "")), ...CITY_NICKNAMES.flatMap(([re, state]) => (re.test(said) ? [state] : []))];
+  if (home === null || places.length === 0 || !places.every((p) => p !== null && p !== home)) return undefined;
+  const moving = options.filter((o) => o.split(/,|;|\bbut\b|\band\b/i).some((part) => /\brelocat|\bmov(e|ing)\b/i.test(part)) && !o.split(/,|;|\bbut\b|\band\b/i).some((part) => /\brelocat|\bmov(e|ing)\b/i.test(part) && /\b(not|no|never|cannot|unable|unwilling)\b|n['\u2019]t\b/i.test(part)));
+  return moving.length === 1 ? { text: moving[0]!, flag: "check" } : undefined;
 }
 
 const LIVES_IN_RE = /^(do|are) you (currently )?(live|reside|living|residing|based|located) in (the )?(.{2,40}?)\s*\??\s*\*?$/i;
@@ -1325,6 +1346,27 @@ function graduatesBy(label: string, a: CandidateAnswers): boolean | undefined {
   return !/\brecent graduate (in|of|with)\b/i.test(asked) || (field !== "" && ` ${normalizeLabel(asked)} `.includes(` ${field} `)) ? true : undefined;
 }
 
+const HAVE_OR_EXPECT_DEGREE_RE = /^do you (?:currently )?have,? or (?:do you |will you )?(?:expect|plan) to (?:complete|have|receive|earn|obtain|finish)\b(.{0,40}?)\b(?:a |an )?(associate|bachelor|master|doctora)[\w'\u2019]*(?: degree)?\b(.*)$/i;
+
+/**
+ * "Do you have, or expect to complete before your start date, a bachelor's degree in Computer Science or a related
+ * field ...?": only ever "Yes", from a dated degree of that level or higher whose field the question names.
+ */
+function haveOrExpectDegree(label: string, a: CandidateAnswers): RuleAnswer {
+  const m = HAVE_OR_EXPECT_DEGREE_RE.exec(plainQuestion(label));
+  const [, when = "", level = "", rest = ""] = m ?? [];
+  const field = normalizeLabel((a.educationField ?? "").replace(/\([^)]*\)/g, " "));
+  const end = a.educationEnd?.slice(0, 7);
+  if (!m || !end || /\b(not|20\d{2})\b/i.test(`${when} ${rest}`)) return undefined;
+  // "Before your start date" needs a start date that is not before the degree ends.
+  if (/\bstart/i.test(when) && !(a.earliestStartDate && a.earliestStartDate.slice(0, 7) >= end)) return undefined;
+  const wanted = ({ associate: "associate", bachelor: "bachelor", master: "master", doctora: "doctorate" } as const)[level.toLowerCase() as "associate"];
+  const mine = a.degree ? entryLevel(a.degree) : -1;
+  if (mine < LEVEL_ORDER.indexOf(wanted)) return undefined;
+  const named = /^\s*(?:in|of)\b/i.test(rest);
+  return !named || (field !== "" && ` ${normalizeLabel(rest)} `.includes(` ${field} `)) ? { yesNo: true } : undefined;
+}
+
 const RULES: Rule[] = [
   {
     name: "graduationDate",
@@ -1337,6 +1379,27 @@ const RULES: Rule[] = [
     test: (n, f) => f.kind !== "textarea" && isHighSchoolMinimum(n),
     answer: (_n, _f, a) =>
       (a.history?.education ?? []).some((e) => /\b(university|college|high school)\b/i.test(`${e.institution} ${e.degree ?? ""}`) || (e.degree && degreeHints(e.degree))) ? yesNo(true) : undefined,
+  },
+  {
+    // "Have you graduated yet?": from the saved graduation month. During that month only the user knows.
+    name: "graduatedYet",
+    test: (n, f) => f.kind !== "textarea" && /^have you (already )?graduated( (yet|already))?( from (college|university))?$/.test(n),
+    answer: (_n, _f, a, now) => {
+      const end = a.educationEnd?.slice(0, 7);
+      const month = now.toISOString().slice(0, 7);
+      return end && /^\d{4}-\d{2}$/.test(end) && end !== month ? yesNo(end < month) : undefined;
+    },
+  },
+  {
+    name: "haveOrExpectDegree",
+    test: (_n, f) => f.kind !== "textarea" && HAVE_OR_EXPECT_DEGREE_RE.test(plainQuestion(f.label)),
+    answer: (_n, f, a) => haveOrExpectDegree(f.label, a),
+  },
+  {
+    // "In which of these countries are you seeking to work?": the country they may work in, for a job there.
+    name: "countryToWorkIn",
+    test: (n, f) => !TEXT_KINDS.has(f.kind) && /\b(which|what)\b.*\bcountr(y|ies)\b.*\b(seeking|planning|intending|applying|hoping|wanting) to work\b/.test(n) && !/\b(citizen\w*|national\w*|not)\b/.test(n),
+    answer: (_n, _f, a) => (a.authorizedToWorkInUS === true && !a.jobOutsideUS && a.country && countryCandidates(a.country)[0] === "United States" ? { text: "United States", alt: ["United States of America", "USA", "US"] } : undefined),
   },
   {
     // Only ever "Yes", and only when the captured posting states a level the candidate has finished.
@@ -1658,11 +1721,15 @@ const RULES: Rule[] = [
     name: "workAuthorization",
     test: (n) => /\bauthori[sz]ed to work\b|\blegally (eligible|entitled|authori[sz]ed)\b|\beligible to work\b|\bright to work\b/.test(n),
     // Only answer for the United States: that is what the stored authorization describes.
-    answer: (n, _f, a) => {
+    answer: (n, f, a) => {
       if (/\bnot\b/.test(n)) return undefined;
       if (!asksAboutUsWork(n, a)) return undefined;
       // "Eligible to begin immediately": someone who needs sponsorship, or has not said, answers it themselves.
       if (/\bimmediately\b/.test(n) && a.authorizedToWorkInUS === true && a.requiresSponsorship !== false) return undefined;
+      const anyEmployer = a.authorizedToWorkInUS === true && a.requiresSponsorship === false && a.requiresSponsorshipFuture === false;
+      if (anyEmployer && f.kind === "combobox" && !f.options) return { text: "Yes", alt: ["I am authorized to work in the United States for any employer", "I am authorized to work in this country for any employer"] };
+      const at = anyEmployer && f.options && !matchYesNoOption(f.options, true) ? anyEmployerOption(f.options.map(normalizeLabel)) : null;
+      if (at !== null) return { text: f.options![at]! };
       return yesNo(a.authorizedToWorkInUS);
     },
   },
@@ -1686,6 +1753,11 @@ const RULES: Rule[] = [
     answer: (_n, _f, a) => yesNo(a.inOfficeOk === "onsite_ok" ? true : undefined),
   },
   {
+    name: "movingSentence",
+    test: (n, f) => !TEXT_KINDS.has(f.kind) && SITUATION_RE.test(n) && (f.options ?? []).some((o) => /\brelocat/i.test(o)),
+    answer: (_n, f, a) => movingSentence(f.label, f.options, a),
+  },
+  {
     name: "educationDate",
     test: (n) => EDU_DATE_RE.test(n),
     answer: (n, _f, a) => {
@@ -1705,7 +1777,8 @@ const RULES: Rule[] = [
     answer: (_n, f, a, now) => {
       const start = a.earliestStartDate;
       if (!start) return undefined;
-      if (TEXT_KINDS.has(f.kind)) return { text: formatLongDate(start) };
+      // A saved date that has passed means "now": a day gone by is never typed.
+      if (TEXT_KINDS.has(f.kind)) return { text: start < isoDay(now) ? "Immediately" : formatLongDate(start) };
       return { text: formatLongDate(start), pick: { kind: "startDate", start, today: isoDay(now), ...(a.educationEnd ? { graduation: a.educationEnd } : {}) } };
     },
   },
@@ -1945,6 +2018,11 @@ function mapSavedScreening(
     const at = citizenOption((f.options ?? []).map(normalizeLabel));
     if (at !== null && f.kind !== "checkbox") return { kind: "VALUE", value: f.kind === "checkboxes" ? [f.options![at]!] : f.options![at]! };
   }
+  // Two sentences to choose from, whatever heads them: every citizen is a "U.S. Person".
+  if (a.usCitizen === true && (f.kind === "radio" || f.kind === "select" || f.kind === "combobox")) {
+    const at = usPersonOption((f.options ?? []).map(normalizeLabel));
+    if (at !== null) return { kind: "VALUE", value: f.options![at]! };
+  }
   const q = classifyScreeningQuestion(f.label);
   if (!q) return null;
   const left: MappingResult = f.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
@@ -2013,14 +2091,25 @@ function mapAttendanceNotice(f: { label: string; kind: FieldKind | "checkboxes";
  * rules apply). With a toggle off the field stays with the human, even if a later rule would have typed into it.
  */
 export function mapAcknowledgment(
-  f: Omit<FieldDescriptor, "key" | "kind"> & { kind: FieldKind | "checkboxes" },
+  asked: Omit<FieldDescriptor, "key" | "kind"> & { kind: FieldKind | "checkboxes" },
   answers: CandidateAnswers,
   now: Date = new Date(),
 ): MappingResult | null {
+  const f = inPlainWords(asked, answers);
   // Consent to process survey answers reads as EEO and may sit in that section. It is an agreement, never an answer.
   const demographicConsent = isDemographicConsentLabel(f.label);
   if (demographicConsent ? !answers.autoDemographicConsent : f.eeoSection || isEeoLabel(f.label)) return null;
   // Every filler asks here first, so the saved screening answers beat any opt-in agreement toggle.
+  // A list of statuses that names citizens, before the rules that leave any "citizenship status" wording to the user.
+  if (isWorkStatusLabel(normalizeLabel(f.label)) && f.options && f.kind !== "checkbox" && f.kind !== "checkboxes" && !f.eeoSection) {
+    const status = mapWorkStatus({ ...f, key: "", kind: f.kind }, normalizeLabel(f.label), answers);
+    if (status?.kind === "VALUE") return status;
+  }
+  // The saved answer about texting, before the wording ("your agreement to receive ...") reads as an agreement.
+  if (!demographicConsent && !f.eeoSection && f.kind !== "checkboxes") {
+    const texting = mapTexting({ ...f, key: "", kind: f.kind }, answers);
+    if (texting?.kind === "VALUE") return texting;
+  }
   const screening = demographicConsent ? null : mapSavedScreening(f, answers);
   if (screening) return screening;
   const human: MappingResult = f.required ? { kind: "NEEDS_HUMAN", reason: "UNSUPPORTED_FIELD" } : { kind: "SKIP" };
@@ -2061,11 +2150,25 @@ export function mapAcknowledgment(
 }
 
 /**
+ * The field under the words the rules know, when its label is an everyday wording of a question they answer
+ * (plain-wordings.ts). Never an EEO question, a box to tick, or a wording the user said is another question.
+ */
+function inPlainWords<T extends { label: string; kind: string; options?: string[] | undefined; eeoSection?: boolean | undefined }>(f: T, answers: Pick<CandidateAnswers, "unlinked">): T {
+  if (f.eeoSection || f.kind === "file" || f.kind === "checkbox" || f.kind === "unknown" || answers.unlinked?.has(normalizeLabel(f.label))) return f;
+  const label = plainWording(f.label, f.options);
+  return label === null ? f : { ...f, label };
+}
+
+/** "Authorization" alone reads as an agreement, but is one only when its description is (helpQuestion says which). */
+const WORK_HEADING_RE = /^\s*(?:work )?authori[sz]ation\s*[*\u2731]?\s*$/i;
+
+/**
  * `eeo` is only passed once the user has consented and the answers could be read; null/undefined leaves EEO fields blank.
  * A label with a legal preamble that no rule answers is tried once more on its final question (preamble.ts).
  */
-export function mapField(field: FieldDescriptor, saved: CandidateAnswers, eeo?: EeoAnswers | null, now?: Date): MappingResult {
+export function mapField(asked: FieldDescriptor, saved: CandidateAnswers, eeo?: EeoAnswers | null, now?: Date): MappingResult {
   const answers = withoutUnfinished(saved, now ?? new Date());
+  const field = inPlainWords(asked, answers);
   // Where an answer screens the application out, only the question sentence itself may be answered by rule: words in
   // the notice around it never are, and a notice without its question is the user's.
   if (!field.eeoSection && field.kind !== "file" && isScreenOut(field.label)) {
@@ -2077,10 +2180,10 @@ export function mapField(field: FieldDescriptor, saved: CandidateAnswers, eeo?: 
   if (whole.kind !== "NEEDS_HUMAN" && whole.kind !== "SKIP") return whole;
   if (field.eeoSection || field.kind === "file" || field.kind === "checkbox" || answers.unlinked?.has(normalizeLabel(field.label))) return whole;
   // A heading with the question in its description: the same guards as a preamble, and only when it is only a heading.
-  const described = field.help && isTitleLabel(field.label) && !isAgreementLabel(field.label) ? helpQuestion(field.help) : null;
-  const question = finalQuestion(field.label) ?? described;
+  const described = field.help && isTitleLabel(field.label) && (!isAgreementLabel(field.label) || WORK_HEADING_RE.test(field.label)) ? helpQuestion(field.help) : null;
+  const question = finalQuestion(field.label) ?? leadingQuestion(field.label) ?? described;
   if (!question) return whole;
-  const bare: FieldDescriptor = { ...field, label: question };
+  const bare: FieldDescriptor = inPlainWords({ ...field, label: question }, answers);
   delete bare.help;
   const alone = mapWholeLabel(bare, answers, undefined, now);
   // Only a plain answer: nothing is agreed to on the strength of part of a label.
@@ -2149,6 +2252,7 @@ export function mootFollowUp(label: string, a: CandidateAnswers): boolean {
 
 /** Would any rule speak about this question, even to leave it to the user? Such a question is never reclassified. */
 export function rulesRecognize(f: { label: string; kind: string; required: boolean; options?: string[] | undefined }): boolean {
+  if (plainWording(f.label, f.options) !== null) return true;
   const n = normalizeLabel(f.label);
   const field: FieldDescriptor = { key: "", label: f.label, kind: f.kind as FieldKind, required: f.required, ...(f.options ? { options: f.options } : {}) };
   return (
@@ -2171,7 +2275,8 @@ export function isReferralSourceLabel(label: string): boolean {
   return /\bhow did you (first )?(hear|find|learn)\b|\bwhere did you (first )?(hear|find|learn)\b|\bhow you heard\b/.test(normalizeLabel(label));
 }
 
-export function ruleNameFor(f: { label: string; kind: string; required: boolean }): string | null {
+export function ruleNameFor(asked: { label: string; kind: string; required: boolean }): string | null {
+  const f = { ...asked, label: plainWording(asked.label) ?? asked.label };
   const field: FieldDescriptor = { key: "", label: f.label, kind: f.kind as FieldKind, required: f.required };
   if (isSpokenLanguageLabel(f.label)) return "spokenLanguages";
   return ruleFor(normalizeLabel(f.label), field)?.name ?? null;
@@ -2190,7 +2295,8 @@ export interface RuleChoice {
  * The saved answer a rule holds for a choice field whose options it could not match (option-equivalence.ts). Null for
  * anything a rule does not answer, and for ranked picks, dates, GPA ranges, EEO and agreements.
  */
-export function ruleChoice(field: FieldDescriptor, answers: CandidateAnswers, now: Date = new Date()): RuleChoice | null {
+export function ruleChoice(asked: FieldDescriptor, answers: CandidateAnswers, now: Date = new Date()): RuleChoice | null {
+  const field = inPlainWords(asked, answers);
   if (field.kind !== "select" && field.kind !== "radio" && field.kind !== "combobox") return null;
   const n = normalizeLabel(field.label);
   if (field.eeoSection || EEO_RE.test(n) || isOneTimeCodeLabel(field.label) || isScreenOut(field.label)) return null;
@@ -2249,10 +2355,12 @@ export function schoolCandidates(school: string): string[] {
 
 /** What a school list offers when the school is not on it. */
 const OTHER_SCHOOL_OPTIONS = ["Other", "Other school", "Other university", "Not listed", "My school is not listed"];
+/** "Other (School Not Listed)", "School not listed". */
+const OTHER_SCHOOL_RE = /^(?:other )?(?:my )?(?:school|university|college|institution)(?: is)? not listed$/;
 
 export function isOtherSchoolOption(text: string): boolean {
   const n = normalizeOptionText(text);
-  return OTHER_SCHOOL_OPTIONS.some((o) => normalizeOptionText(o) === n);
+  return OTHER_SCHOOL_OPTIONS.some((o) => normalizeOptionText(o) === n) || OTHER_SCHOOL_RE.test(normalizeLabel(text));
 }
 
 const SCHOOL_GENERIC: ReadonlySet<string> = new Set(["university", "college", "school", "institute", "state", "of", "the", "at", "and"]);

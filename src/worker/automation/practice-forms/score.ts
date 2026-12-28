@@ -90,7 +90,7 @@ function standInAi(form: PracticeForm): AiSession {
   });
   const runtime = createAiRuntime(aiEnv(), { fetch, redis: fakeCounters(), clock: fakeClock() });
   if (!runtime) throw new Error("no AI runtime");
-  return runtime.createSession("practice", buildAiContext({ resume: RESUME, answers: ANSWERS, job: { company: form.company, title: "Software Engineer" } }), knownFacts(ANSWERS));
+  return runtime.createSession("practice", buildAiContext({ resume: RESUME, answers: ANSWERS, job: { company: form.company, title: "Software Engineer" } }), knownFacts(ANSWERS), "FORM");
 }
 
 const plain = (v: string): string => normalizeLabel(v) || v;

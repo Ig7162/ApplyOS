@@ -54,6 +54,15 @@ export class AshbyActor {
     });
   }
 
+  /** Picks one option of a plain dropdown, by its text. */
+  selectOption(entry: string, option: string): Promise<void> {
+    return this.timed(async (page) => {
+      const l = await this.control(page, `${entry} select[data-applyos-control]`, [null]);
+      await l.selectOption(option);
+      if ((await l.inputValue()).trim() === "") throw new ActionError("NOT_STUCK");
+    });
+  }
+
   /** Clicks exactly the Yes or No button of this question's yes/no group, then waits for aria-pressed="true". */
   answerYesNo(entry: string, yes: boolean): Promise<void> {
     return this.timed(async (page) => {

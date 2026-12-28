@@ -1,7 +1,6 @@
 import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
-import { MAX_AI_OPTIONS, MAX_DRAFT_WORDS, parseModelJson, parseWriteReply, scrubContact, type AiContext, type AiQuestion, type ChatMessage } from "@/domain/ai-answer";
-import type { DraftClaim } from "@/domain/draft-claims";
+import { MAX_AI_OPTIONS, MAX_DRAFT_WORDS, judgedChoice, parseModelJson, parseWriteReply, scrubContact, type AiContext, type AiQuestion, type ChatMessage, type DraftProblem } from "@/domain/ai-answer";
 import type { PageControl } from "./scan";
 
 /**
@@ -119,11 +118,45 @@ export function parseAgentReply(raw: string): AgentReply | null {
 
 const checkText = (value: string, q: AiQuestion, context: AiContext) => parseWriteReply(JSON.stringify({ answer: value, confidence: "high", usedFacts: [] }), q, context);
 
-/** Why a drafted text was refused for claiming what the candidate's data does not show; null otherwise. */
-export function draftRefusal(action: AgentAction, q: AiQuestion, context: AiContext): DraftClaim | null {
+/** The exact options an action names, or null when any of them is not on the list. */
+function pickedOptions(action: AgentAction, q: AiQuestion): string[] | null {
+  const value = action.value;
+  if (action.type === "fill" || action.type === "click" || action.type === "upload_resume" || action.type === "uncheck" || value === undefined || value === null) return null;
+  const wanted = [...new Set((Array.isArray(value) ? value : [value]).map((v) => v.trim()))];
+  if (!q.multi && wanted.length !== 1) return null;
+  const chosen = wanted.map((w) => q.options?.find((o) => o.trim() === w));
+  return chosen.every((o): o is string => o !== undefined) ? chosen : null;
+}
+
+/**
+ * Why an answer was refused: it claims what the candidate's data does not show, or a draft cannot be used as written.
+ * Null otherwise. Such an answer is asked for once more.
+ */
+export function draftRefusal(action: AgentAction, q: AiQuestion, context: AiContext): DraftProblem | null {
+  if (q.kind !== "text" && q.kind !== "textarea") {
+    const chosen = pickedOptions(action, q);
+    return chosen && judgedChoice(q, chosen, context).kind === "REFUSE" ? "UNSUPPORTED_ANSWER" : null;
+  }
+  if (action.type !== "fill" || typeof action.value !== "string") return null;
+  const reply = checkText(action.value, q, context);
+  return reply.kind === "UNSUPPORTED" ? reply.code : reply.kind === "INVALID" ? "UNUSABLE_DRAFT" : null;
+}
+
+/** What is left of a refused draft without the sentences that claimed too much (ai-answer.ts); null when nothing is. */
+export function draftRest(action: AgentAction, q: AiQuestion, context: AiContext): string | null {
   if (action.type !== "fill" || typeof action.value !== "string" || (q.kind !== "text" && q.kind !== "textarea")) return null;
   const reply = checkText(action.value, q, context);
-  return reply.kind === "UNSUPPORTED" ? reply.code : null;
+  return reply.kind === "UNSUPPORTED" ? (reply.rest ?? null) : null;
+}
+
+/** An accepted answer the candidate's data cannot settle, such as being willing to do something: for the user to check. */
+export function needsCheck(q: AiQuestion, answer: readonly string[], context: AiContext): boolean {
+  if (q.kind === "text" || q.kind === "textarea") {
+    const reply = checkText(answer[0] ?? "", q, context);
+    return reply.kind === "DRAFT" && reply.confidence !== "high";
+  }
+  const judged = judgedChoice(q, answer, context);
+  return judged.kind !== "KEEP" || judged.check;
 }
 
 /** The values to write for a field action; null = refused. */
@@ -136,9 +169,8 @@ export function acceptValue(action: AgentAction, q: AiQuestion, context: AiConte
     const reply = checkText(value, q, context);
     return reply.kind === "DRAFT" ? [reply.text] : null;
   }
-  if (action.type === "fill") return null;
-  const wanted = [...new Set((Array.isArray(value) ? value : [value]).map((v) => v.trim()))];
-  if (!q.multi && wanted.length !== 1) return null;
-  const chosen = wanted.map((w) => q.options?.find((o) => o.trim() === w));
-  return chosen.every((o): o is string => o !== undefined) ? chosen : null;
+  const chosen = pickedOptions(action, q);
+  if (!chosen) return null;
+  const judged = judgedChoice(q, chosen, context);
+  return judged.kind === "KEEP" ? judged.values : null;
 }
