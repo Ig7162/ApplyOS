@@ -1349,6 +1349,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
       // An emailed code or link the inbox may find: looked for while we wait.
       const mailAsk = inbox && step.mail && !d.drain?.draining() && inbox.covers(step.mail) ? step.mail : null;
+      // A site the inbox never looks for (for one, a shared job system with no company name on the application).
+      if (inbox && step.mail && !inbox.covers(step.mail)) log.info({ why: "site_or_limit", company: app.company !== null }, "mail.skip");
       const ownDetail = detail;
       if (mailAsk) detail = [mailAsk.want === "CODE" ? MAIL_WORDS.checkingCode : MAIL_WORDS.checkingLink, ownDetail].filter(Boolean).join(" ");
 

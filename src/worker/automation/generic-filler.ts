@@ -1115,6 +1115,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           // Never on Greenhouse, whose emailed code is its check that a person is applying.
           const mayLook = !/(^|\.)greenhouse\.io$/.test(new URL(here).hostname) && emailedCodePage(await visibleText(page));
           const look = mayLook && ctx.mailbox === true && codeFailed === null && codeEntry(s) !== null;
+          // Why the inbox is not asked, so a code wall with no lookup can be told apart afterwards. No values.
+          if (!look) log("mail.skip", { why: !mayLook ? "not_emailed" : ctx.mailbox !== true ? "no_inbox" : codeFailed !== null ? "already_tried" : "page_asks_more" });
           const words = codeFailed === "REJECTED" ? MAIL_WORDS.rejected : mayLook && ctx.mailbox !== true ? MAIL_WORDS.noInbox : MSG.code;
           yield {
             ...human("LOGIN_REQUIRED", words, async (p) => {

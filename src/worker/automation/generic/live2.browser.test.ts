@@ -186,7 +186,8 @@ describe.skipIf(!executablePath)("second round of real forms", () => {
 
   it("says a code was emailed when no inbox is connected", async () => {
     const page = await serve(PIN_URL, pinModal);
-    const { asked } = await run(page, PIN_URL);
+    const { asked, events } = await run(page, PIN_URL);
+    expect(events).toContainEqual({ event: "mail.skip", why: "no_inbox" });
     expect(asked[0]).toMatchObject({ reason: "LOGIN_REQUIRED", detail: "The site emailed you a code. Connect your verification inbox or open it." });
     expect(asked[0]?.mail).toBeUndefined();
   }, 120_000);
