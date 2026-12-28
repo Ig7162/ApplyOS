@@ -35,3 +35,17 @@ describe("gotoWithRetry", () => {
     expect(goto).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("gotoWithRetry and a page that never finishes loading", () => {
+  it("waits only for the document after a timeout", async () => {
+    const waits: unknown[] = [];
+    const page = {
+      goto: async (_url: string, options?: { waitUntil?: "domcontentloaded" }) => {
+        waits.push(options?.waitUntil ?? "load");
+        if (!options) throw new Error("page.goto: Timeout 30000ms exceeded.");
+      },
+    };
+    await gotoWithRetry(page, "https://jobs.example.test/1", { sleep: async () => {} });
+    expect(waits).toEqual(["load", "domcontentloaded"]);
+  });
+});
