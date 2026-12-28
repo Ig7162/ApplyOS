@@ -22,7 +22,7 @@ import { isOneTimeCodeLabel } from "./label-safety";
 import { classifyComplianceQuestion, type ComplianceTopic } from "./compliance-answers";
 import { findRegion, usStateCode } from "./regions";
 import { countriesNamed, countrySpellings, findCountry } from "./countries";
-import { asksCompleted, excludesInternships, expectedText, isCompleted, monthsOutsideInternships, isExperienceYearsLabel, isHighestEducationLabel, monthsWorked, yearsOption, yearsText, yearsValue } from "./experience-answers";
+import { asksCompleted, excludesInternships, expectedText, isCompleted, monthsOutsideInternships, isExperienceYearsLabel, isHighestEducationLabel, isSoftwareYearsLabel, monthsWorked, yearsOption, yearsText, yearsValue } from "./experience-answers";
 import { fitsOrigin, originCandidates, referralCandidates } from "./referral-source";
 import { classifyScreeningQuestion, type ScreeningQuestion } from "./saved-screening";
 import {
@@ -465,6 +465,7 @@ const FORMER_OR_CURRENT = "(?:current(?:ly)?,? or (?:a )?(?:previous|former|past
 const CURRENT_OR_FORMER_RES: readonly RegExp[] = [
   `^[Aa]re you (?:an? )?${FORMER_OR_CURRENT} ${COMPANY} [Ee]mployee${END}`,
   `^[Aa]re you (?:an? )?${FORMER_OR_CURRENT} [Ee]mployee (?:with|of|at) ${COMPANY}${GROUP_TAIL}${END}`,
+  `^[Aa]re you (?:an? )?(?:former|previous) (?![Gg]overnment|[Ff]ederal|[Mm]ilitary)${COMPANY} [Ee]mployee${END}`,
 ].map((p) => new RegExp(p, "u"));
 const WORKED_BEFORE_RE = new RegExp(
   `^(?:[Hh]ave you (?:(?:ever|previously|formerly) )*(?:worked|been employed)|[Dd]id you (?:ever |previously )?work|[Ww]ere you (?:ever |previously )?employed)` +
@@ -585,9 +586,13 @@ const GRADUATION_ASK_RE: readonly RegExp[] = [
 ];
 
 /** "When do you graduate? Month and year": the whole question, not a confirmation or a range. */
+/** The year alone, asked of the college degree. */
+const GRADUATION_YEAR_RE =
+  /^(?:please (?:select|enter|provide) )?(?:what is )?(?:your )?(?:expected |anticipated )?(?:college |university |undergraduate )?(?:graduation year|year of graduation)$|^what year (?:will you|do you expect to|did you) graduate$/;
+
 export function isGraduationDateLabel(label: string): boolean {
   const n = normalizeLabel(label.replace(DATE_PART_RE, ""));
-  if (GRADUATION_ASK_RE.some((re) => re.test(n))) return true;
+  if (GRADUATION_ASK_RE.some((re) => re.test(n)) || GRADUATION_YEAR_RE.test(n)) return true;
   // One part of a day/month/year triple: the base label may carry instructions.
   return (
     DATE_PART_RE.test(label) &&
@@ -611,7 +616,7 @@ function graduationAnswer(f: FieldDescriptor, a: CandidateAnswers): RuleAnswer {
   const month = MONTHS[number - 1];
   if (!year || !month) return undefined;
   const part = DATE_PART_RE.exec(f.label)?.[1]?.toLowerCase();
-  if (part === "year") return { text: year };
+  if (part === "year" || GRADUATION_YEAR_RE.test(normalizeLabel(f.label))) return { text: year };
   if (part === "month") return { text: month, alt: [month.slice(0, 3), String(number).padStart(2, "0"), String(number)] };
   if (part === "day") {
     const rule = instructedDay(f.label);
@@ -619,7 +624,22 @@ function graduationAnswer(f: FieldDescriptor, a: CandidateAnswers): RuleAnswer {
     const day = rule === -1 ? new Date(Date.UTC(Number(year), number, 0)).getUTCDate() : rule;
     return { text: String(day), alt: [String(day).padStart(2, "0")] };
   }
-  return { text: `${month} ${year}`, alt: [`${month.slice(0, 3)} ${year}`] };
+  return { text: `${month} ${year}`, alt: [`${month.slice(0, 3)} ${year}`], choose: "graduation" };
+}
+
+const MONTH_NAMES_RE = "january|february|march|april|may|june|july|august|september|october|november|december";
+const ENROLLED_AFTER_RE = new RegExp(
+  `^will you (?:still )?(?:be )?(?:still )?(?:in school|enrolled(?: in school| at a (?:college|university))?|a (?:full time )?student) after (${MONTH_NAMES_RE}) (?:\\d{1,2}(?:st|nd|rd|th)? )?(\\d{4})$`,
+);
+
+/** "Will you still be in school after January 31, 2027?", from the latest education end. Its own month is the user's. */
+function enrolledAfter(n: string, a: CandidateAnswers): boolean | undefined {
+  const asked = ENROLLED_AFTER_RE.exec(n);
+  const end = /^(\d{4})-(\d{2})/.exec(a.educationEnd ?? "");
+  if (!asked || !end) return undefined;
+  const cutoff = Number(asked[2]) * 12 + MONTH_NAMES_RE.split("|").indexOf(asked[1]!);
+  const finishes = Number(end[1]) * 12 + Number(end[2]) - 1;
+  return finishes === cutoff ? undefined : finishes > cutoff;
 }
 
 // ---------- city and country, education requirement ----------
@@ -737,7 +757,8 @@ function livesInUS(a: CandidateAnswers): boolean {
 
 /** "When can you start?" in its usual wordings; takes a normalized label. */
 export function isStartDateLabel(normalized: string): boolean {
-  return /\bearliest start\b|\bstart date\b|\bavailab\w* to (start|begin)\b|\bwhen can you start\b|\bavailability\b|\bwhen (can|are|would|could|will) you (be )?((able|available) to )?(start|begin)\b|\bwhen (can|are) you (be )?available\b|\bdate (you are )?available\b/.test(normalized)
+  return /\bearliest start\b|\bstart date\b|\bavailab\w* to (start|begin)\b|\bwhen can you start\b|\bavailability\b|\bwhen (can|are|would|could|will) you (be )?((able|available) to )?(start|begin)\b|\bwhen (can|are) you (be )?available\b|\bdate (you are )?available\b|\b(earliest|soonest)\b.{0,30}\b(could|can|would) (you )?(start|begin)\b|\bearliest you (could|can) (start|begin)\b|\bwhen would you (like|prefer|want|hope) to (start|begin)\b|\bwhen could you (start|begin)\b/.test(normalized)
+    && !/\binterview\w*\b/.test(normalized)
     && !/^(education )?start date (month|year)$/.test(normalized);
 }
 
@@ -775,9 +796,22 @@ function mapClearanceBoxes(f: { label: string; required: boolean; options?: stri
   return f.required ? { kind: "NEEDS_HUMAN", reason: "NO_MATCHING_OPTION" } : { kind: "SKIP" };
 }
 
+/** Pronouns as tick boxes: exactly the one box naming the saved ones. */
+function mapPronounBoxes(f: { label: string; required: boolean; options?: string[] }, a: CandidateAnswers): MappingResult | null {
+  if (!a.pronouns || !/\bpronouns?\b/.test(normalizeLabel(f.label))) return null;
+  const options = f.options ?? [];
+  for (const wanted of pronounCandidates(a.pronouns)) {
+    const at = chooseComboboxOption(options, wanted, [], "contains");
+    if (at !== null) return { kind: "VALUE", value: [options[at]!] };
+  }
+  return f.required ? { kind: "NEEDS_HUMAN", reason: "NO_MATCHING_OPTION" } : { kind: "SKIP" };
+}
+
 export function mapRankedCheckboxes(f: { label: string; required: boolean; options?: string[] }, a: CandidateAnswers): MappingResult | null {
   const clearance = mapClearanceBoxes(f, a);
   if (clearance) return clearance;
+  const pronouns = mapPronounBoxes(f, a);
+  if (pronouns) return pronouns;
   const q = classifyRanked(normalizeLabel(f.label));
   if (!q) return null;
   const options = f.options ?? [];
@@ -1200,6 +1234,11 @@ const notTheirs = (rule: string, f: { label: string; section?: string }): boolea
 
 const RULES: Rule[] = [
   {
+    name: "enrolledAfter",
+    test: (n, f) => f.kind !== "textarea" && ENROLLED_AFTER_RE.test(n),
+    answer: (n, _f, a) => yesNo(enrolledAfter(n, a)),
+  },
+  {
     name: "graduationDate",
     test: (_n, f) => f.kind !== "textarea" && isGraduationDateLabel(f.label),
     answer: (_n, f, a) => graduationAnswer(f, a),
@@ -1233,7 +1272,7 @@ const RULES: Rule[] = [
     answer: (_n, f, a, now) => {
       const count = excludesInternships(f.label) ? monthsOutsideInternships : monthsWorked;
       const months = a.history ? count(a.history.work, now) : null;
-      if (months === null) return undefined;
+      if (months === null || (months >= 12 && isSoftwareYearsLabel(f.label))) return undefined;
       if (f.kind === "text" || f.kind === "textarea") return { text: yearsText(months) };
       // A menu not opened yet: its whole list is read on the page and the range picked there.
       if (!f.options?.length) return f.kind === "combobox" ? { text: yearsValue(months), choose: "years" } : undefined;
@@ -1658,7 +1697,7 @@ const RULES: Rule[] = [
   },
   {
     name: "discipline",
-    test: (n) => /^(discipline|field of study|major)$/.test(n),
+    test: (n) => /^(discipline|field of study|major)$|^what is your (major|field of study)$|^(your )?(college |university |undergraduate )?(major|field of study|major field of study|major or field of study)$/.test(n),
     answer: (_n, _f, a) => {
       // "Computer Science (Digital Arts concentration)" -> "Computer Science": menus list the plain discipline.
       const field = a.educationField?.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();

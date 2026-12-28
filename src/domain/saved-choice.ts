@@ -9,7 +9,7 @@ import { normalizeLabel } from "./form-field-mapping";
 import { chooseAffirmativeOption } from "./acknowledgments";
 import { chooseAiUsage, chooseAttestation } from "./compliance-answers";
 
-export type SavedChoiceKind = "gpa" | "gpaNone" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation" | "citizenStatus" | "years" | "noClearance";
+export type SavedChoiceKind = "gpa" | "gpaNone" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation" | "citizenStatus" | "years" | "noClearance" | "graduation";
 
 export const MAX_GPA = 5;
 const GPA_RE = /^\d(\.\d{1,2})?$/;
@@ -138,7 +138,7 @@ function chooseFromLanguages(options: readonly string[], value: string): number 
 }
 
 /** Kinds whose saved value is not the option's wording: the review shows the option that was picked. */
-export const SHOWS_PICKED: ReadonlySet<SavedChoiceKind> = new Set(["codingLanguage", "years", "noClearance", "gpaNone", "citizenStatus"]);
+export const SHOWS_PICKED: ReadonlySet<SavedChoiceKind> = new Set(["codingLanguage", "years", "noClearance", "gpaNone", "citizenStatus", "graduation"]);
 
 /** What to type into a searching dropdown: one language, never the whole list. */
 export const searchTextFor = (kind: SavedChoiceKind, value: string): string => (kind === "codingLanguage" ? (codingLanguages(value)[0] ?? value) : value);
@@ -198,6 +198,48 @@ function chooseRelocation(options: readonly string[], yes: boolean): number | nu
   return moving.length === 1 ? (moving[0] ?? null) : null;
 }
 
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const NOT_LISTED_RE = /\b(?:not|isnt) listed\b|\bnone of (?:these|the above)\b/;
+
+/** One month or term of one year, or a bare year: the months it covers. Null for anything else (a range, "or later"). */
+function graduationMonths(option: string): { year: number; months: number[] } | null {
+  const o = option.toLowerCase().replace(/[,.]/g, " ").replace(/\s+/g, " ").trim();
+  let m = /^(\d{4})$/.exec(o);
+  if (m) return { year: Number(m[1]), months: MONTHS.map((_, i) => i) };
+  m = /^(0?[1-9]|1[0-2])\s?\/\s?(\d{4})$/.exec(o);
+  if (m) return { year: Number(m[2]), months: [Number(m[1]) - 1] };
+  m = /^([a-z]+) (\d{4})$/.exec(o);
+  if (!m) return null;
+  const word = m[1]!;
+  const year = Number(m[2]);
+  const month = MONTHS.findIndex((x) => x === word || x.slice(0, 3) === word || (word === "sept" && x === "september"));
+  if (month >= 0) return { year, months: [month] };
+  // Aug-Dec is Fall, Jan-May Spring, Jun-Jul Summer.
+  const term = word === "spring" ? [0, 1, 2, 3, 4] : word === "summer" ? [5, 6] : word === "fall" || word === "autumn" ? [7, 8, 9, 10, 11] : null;
+  return term ? { year, months: term } : null;
+}
+
+/**
+ * The option holding a "December 2026" graduation. "Not listed" is chosen only when every other option is plainly
+ * another month, term or year: anything that cannot be read might cover it.
+ */
+function chooseGraduation(options: readonly string[], value: string): number | null {
+  const wanted = graduationMonths(value);
+  if (!wanted || wanted.months.length !== 1) return null;
+  const month = wanted.months[0]!;
+  const read = options.map((o) => (NOT_LISTED_RE.test(plain(o)) ? "notListed" as const : graduationMonths(o)));
+  const hits = read.flatMap((r, i) => (r && r !== "notListed" && r.year === wanted.year && r.months.includes(month) ? [{ i, width: r.months.length }] : []));
+  if (hits.length > 0) {
+    const narrowest = Math.min(...hits.map((h) => h.width));
+    const best = hits.filter((h) => h.width === narrowest);
+    return best.length === 1 ? best[0]!.i : null;
+  }
+  const placeholder = /^\W*(select|choose|please|--)/i;
+  if (read.some((r, i) => r === null && !placeholder.test(options[i] ?? ""))) return null;
+  const notListed = read.flatMap((r, i) => (r === "notListed" ? [i] : []));
+  return notListed.length === 1 ? notListed[0]! : null;
+}
+
 export function chooseSavedOption(kind: SavedChoiceKind, options: readonly string[], value: string): number | null {
   switch (kind) {
     case "gpa":
@@ -218,6 +260,8 @@ export function chooseSavedOption(kind: SavedChoiceKind, options: readonly strin
       return citizenOption(options.map(normalizeLabel));
     case "years":
       return yearsChoice(value, options);
+    case "graduation":
+      return chooseGraduation(options, value);
     case "noClearance":
       return chooseNoClearance(options);
     case "relocation":

@@ -11,7 +11,15 @@ const YEARS_RE =
 
 const EXCLUDING_RE = / (?:excluding|not including|not counting|outside of)(?: any)? (?:internships?|co ?ops?)(?: (?:and|or) (?:internships?|co ?ops?))?\b/;
 
-export const isExperienceYearsLabel = (label: string): boolean => YEARS_RE.test(clean(label).replace(EXCLUDING_RE, ""));
+export const isExperienceYearsLabel = (label: string): boolean => YEARS_RE.test(clean(label).replace(EXCLUDING_RE, "")) || isSoftwareYearsLabel(label);
+
+/**
+ * "... professional software engineering experience": all jobs together are an upper bound on it, so only "under a
+ * year" can be said from the history.
+ */
+const SOFTWARE_YEARS_RE =
+  /^(?:(?:please )?(?:tell us |list |enter )?how many years of |total years of |years of )(?:(?:relevant|professional|total|work|prior|paid|industry|full time) )*(?:software )(?:engineering |development )?experience(?: do you have)?$/;
+export const isSoftwareYearsLabel = (label: string): boolean => SOFTWARE_YEARS_RE.test(clean(label).replace(EXCLUDING_RE, "")) && /\b(professional|industry|work|paid)\b/.test(clean(label));
 
 /** "(excluding internships)": only jobs whose title is not an internship, co-op or trainee post count. */
 export const excludesInternships = (label: string): boolean => EXCLUDING_RE.test(clean(label));

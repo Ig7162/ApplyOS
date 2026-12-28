@@ -529,7 +529,8 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
                 if (i !== null && SHOWS_PICKED.has(choose)) result.value = texts[i] ?? v;
                 return i;
               };
-              await actor.pickComboboxBy(f.selector, searchTextFor(choose, v), byChoice, f.multi);
+              // "Not listed" may only be judged on the whole list, never on what a typed word left of it.
+              await actor.pickComboboxBy(f.selector, searchTextFor(choose, v), byChoice, f.multi, choose !== "graduation");
             }
             else {
               const picked = (target: string, option: string) => {

@@ -1570,7 +1570,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                     if (i !== null && SHOWS_PICKED.has(choose)) result.value = texts[i] ?? value;
                     return i;
                   };
-                  await actor.pickComboboxBy(f.selector, searchTextFor(choose, value), byChoice, f.multi);
+                  // "Not listed" may only be judged on the whole list, never on what a typed word left of it.
+                  await actor.pickComboboxBy(f.selector, searchTextFor(choose, value), byChoice, f.multi, choose !== "graduation");
                 } else if (profile.answers.postalCode && value === profile.answers.postalCode && isPostalCodeLabel(f.label)) {
                   const { postalCode, city, county } = profile.answers;
                   await actor.pickComboboxBy(f.selector, postalCode.replace(/^(\d{5})-?\d{4}$/, "$1"), (texts) => {

@@ -22,7 +22,7 @@ export function sourceGroup(source: string): SourceGroup | null {
   if (/\bhandshake\b/.test(n)) return "handshake";
   if (/\b(university|college|campus|career fair|school)\b/.test(n)) return "university";
   if (/\b(referr\w*|friend|employee)\b/.test(n)) return "referral";
-  if (/\b(job board|job site|job posting|indeed|glassdoor|ziprecruiter|internet)\b/.test(n)) return "job_board";
+  if (/\b(job board|job site|job posting|simplify\w*|indeed|glassdoor|ziprecruiter|internet)\b/.test(n)) return "job_board";
   if (/\b(company|career|careers|corporate)\b.*\b(website|site|page)\b|\bwebsite\b/.test(n)) return "company_site";
   return null;
 }
