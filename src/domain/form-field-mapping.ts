@@ -20,7 +20,7 @@ import { isAboutAnotherParty, isHistorySection } from "./other-party";
 import { companyKey } from "./company-match";
 import { isOneTimeCodeLabel } from "./label-safety";
 import { classifyComplianceQuestion, type ComplianceTopic } from "./compliance-answers";
-import { findRegion } from "./regions";
+import { findRegion, usStateCode } from "./regions";
 import { countriesNamed, countrySpellings, findCountry } from "./countries";
 import { asksCompleted, excludesInternships, expectedText, isCompleted, monthsOutsideInternships, isExperienceYearsLabel, isHighestEducationLabel, monthsWorked, yearsOption, yearsText, yearsValue } from "./experience-answers";
 import { fitsOrigin, originCandidates, referralCandidates } from "./referral-source";
@@ -720,6 +720,20 @@ export const isCodingLanguagePreference = (label: string): boolean => CODING_LAN
 
 const PREVIOUSLY_EMPLOYED_RE = /(previously|ever|formerly) (been )?(employed|worked)|worked (here|for|at) (.* )?before|former employee/;
 const US_RE = /\b(united states|u s a|u s|usa|us)\b/;
+const THE_US = "(?:the )?(?:united states(?: of america)?|usa|u s a|us|u s)";
+/** Whole wordings only, on the normalized label: anything added or reversed is another question. */
+const AUTHORIZED_UNSPONSORED_RE = new RegExp(
+  "^(?:are you|will you be|can you|do you have) (?:currently |presently )?(?:legally |lawfully )?(?:authori[sz]ed to |authori[sz]ation to |eligible to |permitted to |able to )?(?:legally |lawfully )?work(?: legally| lawfully)? " +
+    `(?:in|within) ${THE_US}(?: for any (?:us )?employer)? without (?:the )?(?:need (?:for |of )?)?(?:requiring )?` +
+    "(?:(?:any|current|or|future|employer|company|visa|employment|immigration) )*sponsorship(?: for (?:an )?(?:employment )?visa(?: status)?)?" +
+    "(?: (?:either )?now or in the future| now| at this time| currently)?$",
+);
+const BASED_IN_US_RE = new RegExp(`^(?:are you|do you) (?:currently )?(?:(?:based|located|living|residing|reside|live) (?:in|within) ${THE_US}(?: or canada)?|(?:a )?us based(?: candidate)?)(?: currently)?$`);
+
+function livesInUS(a: CandidateAnswers): boolean {
+  if (a.residenceState) return usStateCode(a.residenceState) !== null;
+  return a.country !== undefined && US_RE.test(normalizeLabel(a.country)) && a.region !== undefined && usStateCode(a.region) !== null;
+}
 
 /** "When can you start?" in its usual wordings; takes a normalized label. */
 export function isStartDateLabel(normalized: string): boolean {
@@ -1462,6 +1476,26 @@ const RULES: Rule[] = [
     },
   },
   {
+    // "Authorized to work without sponsorship" is Yes only with both saved, No only when one of them says so.
+    name: "authorizedWithoutSponsorship",
+    test: (n) => AUTHORIZED_UNSPONSORED_RE.test(n),
+    answer: (n, _f, a) => {
+      if (a.jobOutsideUS && !US_RE.test(n)) return undefined;
+      const later = /\bfuture\b/.test(n);
+      if (a.authorizedToWorkInUS === false || a.requiresSponsorship === true || (later && a.requiresSponsorshipFuture === true)) return yesNo(false);
+      if (a.authorizedToWorkInUS !== true || a.requiresSponsorship !== false) return undefined;
+      // "Currently" asks about today only; otherwise a later need, or not having said, is the user's.
+      const today = !later && /\b(currently|presently|at this time|right now)\b/.test(n);
+      return today || a.requiresSponsorshipFuture === false ? yesNo(true) : undefined;
+    },
+  },
+  {
+    // Where the user lives: "Yes" from a saved US residence, never "No" from a missing one.
+    name: "basedInUS",
+    test: (n) => BASED_IN_US_RE.test(n),
+    answer: (_n, _f, a) => yesNo(livesInUS(a) ? true : undefined),
+  },
+  {
     // Must come before "sponsorship": "in the future" / "at any point" / "maintain authorization" questions.
     name: "sponsorshipFuture",
     test: (n) => /\bsponsor(s|ship|ing)?\b|\bvisa\b/.test(n) && /\b(future|at any point|maintain)\b/.test(n),
@@ -1855,7 +1889,7 @@ export function mapField(field: FieldDescriptor, saved: CandidateAnswers, eeo?: 
   if (whole.kind !== "NEEDS_HUMAN" && whole.kind !== "SKIP") return whole;
   if (field.eeoSection || field.kind === "file" || field.kind === "checkbox" || answers.unlinked?.has(normalizeLabel(field.label))) return whole;
   // A heading with the question in its description: the same guards as a preamble, and only when it is only a heading.
-  const described = field.help && isTitleLabel(field.label) && !isAgreementLabel(field.label) ? helpQuestion(field.help) : null;
+  const described = field.help && isTitleLabel(field.label) ? headingQuestion(field.label, field.help) : null;
   const question = finalQuestion(field.label) ?? described;
   if (!question) return whole;
   const bare: FieldDescriptor = { ...field, label: question };
@@ -1863,6 +1897,16 @@ export function mapField(field: FieldDescriptor, saved: CandidateAnswers, eeo?: 
   const alone = mapWholeLabel(bare, answers, undefined, now);
   // Only a plain answer: nothing is agreed to on the strength of part of a label.
   return alone.kind === "VALUE" && !alone.ack ? alone : whole;
+}
+
+/**
+ * The one question under a heading. An agreement title grants nothing, with one exception: a bare "Authorization" over a
+ * plain work-authorization question is that question.
+ */
+function headingQuestion(label: string, help: string): string | null {
+  if (!isAgreementLabel(label)) return helpQuestion(help);
+  const asked = /^(work )?authori[sz]ation$/.test(normalizeLabel(label)) ? helpQuestion(help) : null;
+  return asked && /\b(authori[sz]ed to work|eligible to work|right to work|legally (eligible|entitled|authori[sz]ed) to work)\b/.test(normalizeLabel(asked)) ? asked : null;
 }
 
 function mapWholeLabel(field: FieldDescriptor, answers: CandidateAnswers, eeo?: EeoAnswers | null, now?: Date): MappingResult {

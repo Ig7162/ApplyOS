@@ -30,6 +30,8 @@ const US_CITIZEN_RES = [
   new RegExp(`^are you (?:currently )?(?:a |an )?${US} citizen\\b`),
   new RegExp(`^are you (?:currently )?(?:a )?citizen of the ${US}(?: of america)?\\b`),
   new RegExp(`^do you (?:currently )?(?:hold|have|possess) ${US} citizenship\\b`),
+  // The title alone: "U.S. Citizen?", "US Citizenship".
+  new RegExp(`^${US} citizen(?:ship)?$`),
 ];
 const WIDER_STATUS_RE = /\b(permanent resident|green card|u s person|us person|national|asylee|refugee)\b/;
 /** What may follow the question without changing it: why it is asked. */

@@ -134,10 +134,13 @@ const CLEARANCE_LEVEL_RE = /^(?:active )?security clearance(?: -)? active$|^(?:w
  * real one needs the level compared, which stays with the narrow wordings above. Obtaining, eligibility and citizenship
  * are not in the vocabulary, so those never match.
  */
-const CLEARANCE_WORD = "(?:active|current|currently|an?|any|us|u s|united states|government|federal|dod|doe|department of defense|national|security|secret|top|ts|sci|ts/sci|ts sci|public|trust|with|and|or|higher|above|full|scope|ci|lifestyle|counterintelligence|poly|polygraph|level|interim|q|l)";
+const CLEARANCE_WORD = "(?:active|current|currently|an?|any|us|u s|united states|government|federal|dod|dow|doe|department of defense|department of war|national|security|secret|top|ts|sci|ts/sci|ts sci|public|trust|with|and|or|higher|above|full|scope|ci|lifestyle|counterintelligence|poly|polygraph|level|interim|q|l)";
 const CLEARANCE_CURRENT_RE = new RegExp(
   `^(?:do you (?:currently )?(?:have|hold|possess)|are you (?:currently )?(?:holding|in possession of)) (?:${CLEARANCE_WORD}[ /-]){0,12}clearance(?: (?:of any (?:level|kind|type)|at any level|level))?$`,
 );
+const CLEARANCE_BARE_LEVEL_RE = /^(?:please )?(?:(?:select|indicate|choose) )?(?:your )?(?:current )?clearance level$|^what (?:is your (?:current )?clearance level|(?:current )?clearance level do you (?:currently )?(?:hold|have))$/;
+/** "(select all that apply)" says how to answer, not what is asked. */
+const PICK_HINT_RE = / (?:please )?(?:select|check|choose) (?:all|any) (?:that|which) apply$/;
 const IF_SO_RE = /[?.!]? if (?:yes|so)\b.*$/;
 
 const techKey = (name: string): string => setupText(name).replace(/\s+/g, " ");
@@ -170,9 +173,10 @@ export function classifySetupQuestion(label: string, answers?: Pick<CandidateAns
   const financial = FINANCIAL_RELATIVE_RE.exec(t)?.[1];
   // "Yes" to the saved three is only certain when all three are asked about; "no" answers any of them.
   if (financial) return { id: "relativeAtFinancialFirm", every: /trading/.test(financial) && /hedge/.test(financial) && /broker/.test(financial) };
-  if (CLEARANCE_HELD_RE.test(t)) return { id: "clearance", ask: "held" };
-  if (CLEARANCE_LEVEL_RE.test(t)) return { id: "clearance", ask: "level" };
-  const clearance = t.replace(IF_SO_RE, "");
+  const asked = t.replace(PICK_HINT_RE, "");
+  if (CLEARANCE_HELD_RE.test(asked)) return { id: "clearance", ask: "held" };
+  if (CLEARANCE_LEVEL_RE.test(asked) || CLEARANCE_BARE_LEVEL_RE.test(asked)) return { id: "clearance", ask: "level" };
+  const clearance = asked.replace(IF_SO_RE, "");
   if (CLEARANCE_CURRENT_RE.test(clearance) && /\b(active|current|currently)\b/.test(clearance)) return { id: "clearance", ask: "current" };
 
   const relatives = RELATIVES_RE.exec(t);
