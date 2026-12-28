@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ResumeData } from "@/db/types";
+import { isLearnableQuestion } from "./learned-answers";
 import { buildCandidateAnswers } from "./candidate-answers";
 import {
   aiBlockReason,
@@ -178,4 +179,21 @@ it("never asks the model which office the candidate prefers", () => {
   const facts = { workAuthorization: true, sponsorship: true, relocation: true, previouslyEmployed: true };
   const q = { label: "Which Sierra office would you prefer to work from?", kind: "radio" as const, options: ["San Francisco office", "No preference"] };
   expect(aiBlockReason(q, facts)).toBe("NOT_ESTABLISHED");
+});
+
+describe("self-assessment and residency-status lists are the user's", () => {
+  it("never asks whether the candidate meets the job's requirements", () => {
+    for (const label of ["Do you meet all of the requirements in the position description *", "Do you possess the qualifications listed above?", "Are you qualified for this role?"]) {
+      expect(aiBlockReason({ label, kind: "select", options: ["Yes", "No"] }, all)).toBe("SELF_ASSESSMENT");
+      expect(isLearnableQuestion({ label, kind: "select" })).toBe(false);
+    }
+  });
+
+  it("reads the options: a U.S. Person list is a legal-status question whatever its title", () => {
+    const options = ["I am currently a “U.S. Person”", "I am not currently a “U.S. Person”"];
+    expect(aiBlockReason({ label: "EXPORT COMPLIANCE*", kind: "select", options }, all)).toBe("LEGAL_STATUS");
+    expect(aiBlockReason({ label: "Please select one", kind: "select", options }, all)).toBe("LEGAL_STATUS");
+    expect(aiBlockReason({ label: "Which applies to you?", kind: "radio", options: ["Lawful permanent resident", "Other"] }, all)).toBe("LEGAL_STATUS");
+    expect(aiBlockReason({ label: "Export Compliance", kind: "text" }, all)).toBe("LEGAL_STATUS");
+  });
 });

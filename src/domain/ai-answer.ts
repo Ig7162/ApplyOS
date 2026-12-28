@@ -78,7 +78,7 @@ export function knownFacts(a: CandidateAnswers): KnownFacts {
 
 // ---------- blocklist ----------
 
-export type AiBlockReason = "EEO" | "ATTESTATION" | "CLEARANCE" | "COMPENSATION" | "PERSONAL" | "LEGAL_STATUS" | "DATE" | "NOT_ESTABLISHED" | "CHECKBOX" | "COMMITMENT" | "JOB_TERMS" | "EMPLOYER" | "HISTORY";
+export type AiBlockReason = "EEO" | "ATTESTATION" | "CLEARANCE" | "COMPENSATION" | "PERSONAL" | "LEGAL_STATUS" | "DATE" | "NOT_ESTABLISHED" | "CHECKBOX" | "COMMITMENT" | "JOB_TERMS" | "EMPLOYER" | "HISTORY" | "SELF_ASSESSMENT";
 
 const EEO_EXTRA_RE =
   /\b(gender|sex|age|date of birth|birth ?date|how old|18 years|(at least|over|under) (18|eighteen)|(18|eighteen) (or|and) (older|over)|religio\w*|marital|pregnan\w*|lgbt\w*|sexual\w*|transgender|neurodiver\w*|first generation|socio ?economic|national origin|indigenous|tribal|military|veteran|disab\w*|accommodations?|pronouns?|race|ethnic\w*|demographic\w*)\b/;
@@ -90,9 +90,11 @@ const COMPENSATION_RE =
 const PERSONAL_RE =
   /\b(e ?mail|phone|telephone|(mobile|cell) (number|phone)|(home|street|mailing|current|residential) address|zip(code)?|postal|postcode|ssn|social security|passport|driver ?s? licen[sc]e|password|referred|referrer|references? (name|contact|email|phone)|professional references?)\b|^address\b|^(your )?(middle )?name$|\b(first|last|full|legal|middle|preferred) name\b/;
 const LINK_RE = /\b(linkedin|github|gitlab|portfolio|website|url)\b/;
-const ALWAYS_LEGAL_RE = /\b(citizen\w*|export control\w*|itar|u s person|sanction\w*|embargo\w*|immigration status)\b/;
+const ALWAYS_LEGAL_RE = /\b(citizen\w*|export (control|compliance|regulations?|administration|licen[cs]\w*)\w*|itar|u ?s persons?|sanction\w*|embargo\w*|immigration status)\b/;
 /** Answered only by rules from one-time saved answers (saved-screening.ts). */
 const SAVED_ONLY_RE = /\bh ?1 ?b\b|\bnon ?compet\w*|\b(citizens?|nationals?|residents?) (of|in)\b|\btalent (community|pool|network)\b|\bfuture (job )?(opportunit\w+|openings)\b/;
+/** An option that states a citizenship or residency standing makes the whole list a legal-status question. */
+const STATUS_OPTION_RE = /\b(u ?s persons?|citizen\w*|permanent resident\w*|lawful\w* (admitted|resident)|green card|refugee|asylee|asylum|foreign national|export (control|licen[cs]\w*)|itar|immigration status)\b/;
 const SPONSORSHIP_RE = /\bsponsor\w*\b|\bvisa\b/;
 const AUTHORIZATION_RE = /\b(authori[sz]ed to work|authori[sz]ation to work|work authori[sz]ation|eligible to work|right to work|legally (eligible|entitled|authori[sz]ed))\b/;
 const PREVIOUS_EMPLOYER_RE = /\b(previously|ever|formerly) (been )?(employed|worked)\b|\bworked (here|for|at) .*before\b|\bformer employee\b/;
@@ -109,6 +111,9 @@ const HOME_PLACE_RE = /^(town|city|town city|city town|town or city|city or town
 const SCHEDULE_RE = /\b(overtime|weekends?|holidays?|night ?shifts?|on call)\b/;
 const ASKED_OF_YOU_RE = /\b(are you|can you|will you|would you|able|willing|available)\b/;
 const MINIMUM_RE = /\b(meet|satisfy|possess|have)\b.*\b(minimum|basic|required)\b.*\b(qualifications?|requirements?)\b/;
+/** Whether the candidate meets what the job asks, taken as a whole, is theirs to say. */
+const SELF_ASSESSMENT_RE =
+  /\b(do|does|did|can|would|will) you\b.{0,30}\b(meet|satisfy|fulfil+|possess|have)\b.{0,80}\b(requirements?|qualifications?|criteria)\b|\b(i|you) (meet|meets|satisfy|fulfil+|possess)\b.{0,60}\b(requirements?|qualifications?|criteria)\b|\b(are you|do you (consider|believe|feel)( that)? you(rself)?( are)?)\b.{0,20}\bqualified (for|to)\b/;
 const SELF_RATING_RE = /\brate (your|yourself)\b|\bself rat\w+|\bon a scale (of|from) \d/;
 const HOUSEHOLD_RE = /\b(immediate family|household)\b/;
 
@@ -167,6 +172,8 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (isTextingQuestion(q.label)) return "ATTESTATION";
   if (ATTESTATION_RE.test(n) || options.some((o) => ATTESTATION_OPTION_RE.test(o.trim()))) return "ATTESTATION";
   if (isHistoryQuestion(q.label)) return "HISTORY";
+  if (SELF_ASSESSMENT_RE.test(n) && !/\b(minimum|basic|required) (education|degree)\b|\bvisa\b|\bsponsor/.test(n)) return "SELF_ASSESSMENT";
+  if (options.some((o) => STATUS_OPTION_RE.test(normalizeLabel(o)))) return "LEGAL_STATUS";
   if (isEmployerDetailLabel(q.label) || HOME_PLACE_RE.test(n)) return "PERSONAL";
   if (isGraduationDateLabel(q.label)) return "DATE";
   // Promises about the candidate's time, their standing against the job's minimum, and how good they say they are.
@@ -263,6 +270,7 @@ function evidenceOf(context: AiContext): DraftEvidence {
       ...Object.values(c.commonAnswers).filter((v): v is string => typeof v === "string"),
     ].join("\n"),
     roles,
+    projects: c.projects.map((p) => ({ name: p.name, backing: [p.description ?? "", ...p.highlights, ...(p.technologies ?? [])].join("\n") })),
   };
 }
 

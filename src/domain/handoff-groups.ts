@@ -2,6 +2,7 @@
  * When one answer may go to several applications, and what input they share. Pure. Used by the question deck
  * (question-deck.ts). Works on labels, kinds and option texts, never on values.
  */
+import { aiBlockReason } from "./ai-answer";
 import { isFollowUpLabel } from "./follow-up";
 import { isCurrentEmployeeQuestion, isWorkModelQuestion } from "./form-field-mapping";
 import type { InlineFix } from "./inline-fix";
@@ -14,6 +15,8 @@ export const kindFamily = (kind: string): string => (TEXT.has(kind) ? "text" : C
 /** The answer depends on the employer, the job or the question before it, so one answer must not go to several forms. */
 export function dependsOnForm(labelKey: string, kind: string): boolean {
   if (isWorkModelQuestion(labelKey) || isCurrentEmployeeQuestion(labelKey)) return true;
+  // "Do you meet all the requirements" is a different question for every job.
+  if (aiBlockReason({ label: labelKey, kind: "text" }, { workAuthorization: true, sponsorship: true, relocation: true, previouslyEmployed: true }) === "SELF_ASSESSMENT") return true;
   return NOT_REUSABLE_RE.test(labelKey) || FOLLOW_UP_RE.test(labelKey) || isFollowUpLabel(labelKey) || (TEXT.has(kind) && PER_JOB_RE.test(labelKey));
 }
 
