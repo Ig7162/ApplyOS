@@ -1087,3 +1087,15 @@ A new job on a site ApplyOS keeps failing to finish is held, not started. Nothin
 - A "Please specify" box under an "Other" referral source gets the saved source in words (rules only).
 - Code pages: "sent to <address>" counts as emailed; a code pop-up is judged by its own boxes; without an inbox the handoff says to connect one.
 - An attempt stopped at a wall, or with nothing filled, carries the report of the earlier attempt that filled the most (`keepFurthest`).
+
+## Round 1-10 fixes
+
+- A choice showing "No answer" (or "None selected" and the like) is empty, and that entry is never picked.
+- Self-assessments ("do you meet all the requirements"), residency / export status option lists and export-compliance wordings are the user's, never the model's.
+- A draft naming a technology tied to a project must be backed by that project's own data. A draft that was only too long is asked for once more under the same checks; code never cuts it.
+- "Authorized to work in the US without sponsorship" needs both saved answers; "based in the US?" is only ever answered Yes. A bare "Authorization" heading whose help holds the work-authorization question is answered (the one exception to the "Authorization and ..." title rule).
+- A graduation list takes the entry naming the saved month or term; "not listed" only when every other entry is plainly another date. A day is never guessed.
+- A phone box with texting-consent choices under it is two fields.
+- A navigation that timed out is retried waiting for the document only. Field ids, option texts and labels read in the page are cut to their schema limits: one long question must never fail a whole read.
+- `mail.skip {why}` says why a code page or handoff was not looked for in the inbox.
+
