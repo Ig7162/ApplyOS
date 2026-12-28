@@ -73,6 +73,8 @@ export function createAiRuntime(env: AiEnv, deps: { fetch: FetchLike; redis: Cou
   const pacers: Partial<Record<ProviderName, Pacer>> = {
     groq: new Pacer({ requestsPerMinute: env.GROQ_RPM, tokensPerMinute: env.GROQ_TPM }, deps.clock),
     gemini: new Pacer({ requestsPerMinute: env.GEMINI_RPM }, deps.clock),
+    // Its own allowance per minute, so its own pacer.
+    "gemini-lite": new Pacer({ requestsPerMinute: env.GEMINI_RPM }, deps.clock),
   };
 
   return {
