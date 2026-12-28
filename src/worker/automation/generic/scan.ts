@@ -626,7 +626,9 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     const starOnly = field.required === true && !el.hasAttribute("required") && attr(el, "aria-required") !== "true";
     // A matching tool's upload that is too many wrappers away from its own words for `matchTool` to see them.
     if (kind === "file" && noContactBoxes && MATCH_TOOL.test(label)) return;
-    fields.push({ ...field, ...(starOnly ? { starOnly: true } : {}), ...(panel ? { panel } : {}), ...((kind === "select" || kind === "combobox" || kind === "unknown") && current.length > 0 ? { current } : {}), ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}), ...signs(el, kind) });
+    // One very long option (a consent written as an answer) must not fail the whole page's schema.
+    const options = Array.isArray(field.options) ? { options: field.options.slice(0, 1000).map((o) => String(o).slice(0, 400)) } : {};
+    fields.push({ ...field, ...options, ...(starOnly ? { starOnly: true } : {}), ...(panel ? { panel } : {}), ...((kind === "select" || kind === "combobox" || kind === "unknown") && current.length > 0 ? { current } : {}), ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}), ...signs(el, kind) });
   };
 
   // ---- things on a page that are never the application: chat assistants, job alerts, searches ----

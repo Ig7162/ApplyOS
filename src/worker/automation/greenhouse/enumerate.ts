@@ -260,7 +260,7 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
       options = Array.prototype.slice
         .call(sel.options)
         .filter((o: HTMLOptionElement) => o.value !== "")
-        .map((o: HTMLOptionElement) => (o.textContent || "").replace(/\s+/g, " ").trim());
+        .map((o: HTMLOptionElement) => (o.textContent || "").replace(/\s+/g, " ").trim().slice(0, 300));
       filled = sel.value !== "";
       const chosen = sel.options && sel.options[sel.selectedIndex];
       if (chosen) held = { value: (chosen.textContent || "").slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled === true, first: sel.selectedIndex === 0 } };
@@ -277,7 +277,7 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
       const sels = group.map((r) => selectorFor(r));
       if (sels.some((s) => s === null)) continue;
       kind = "radio";
-      options = group.map((r) => optionLabel(r));
+      options = group.map((r) => optionLabel(r).slice(0, 300));
       optionSelectors = sels as string[];
       selector = optionSelectors[0];
       filled = group.some((r) => r.checked);

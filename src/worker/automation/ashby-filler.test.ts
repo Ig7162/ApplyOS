@@ -497,6 +497,16 @@ describe("a phone box with a texting consent under it", () => {
   });
 });
 
+describe("a very long question", () => {
+  it("is read with the rest of the form instead of failing the whole read", async () => {
+    const long = `Tell us about something you have built. ${"Please be specific about your own part in it. ".repeat(20)}`.trim();
+    const r = await run({ fields: [textField("Full Name", true), textField(long, false), resumeField()] });
+    expect(r.value("Full Name")).not.toBe("");
+    const read = await readAshbyFields(r.fake.page, false);
+    expect(read.map((f) => f.label)).toContain(long);
+  });
+});
+
 describe("a list combobox is not a place box", () => {
   const QUESTION = "How did you hear about us?";
   const heard = (suggestions: string[]) =>

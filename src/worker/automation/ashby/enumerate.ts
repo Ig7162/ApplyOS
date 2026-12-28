@@ -94,7 +94,7 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
     if (yesno) {
       kind = "yesno";
       const buttons = all(yesno, "button[data-option]");
-      options = buttons.map((b) => textOf(b));
+      options = buttons.map((b) => textOf(b).slice(0, 300));
       filled = buttons.some((b) => b.getAttribute("aria-pressed") === "true");
     } else if (file) {
       kind = "file";
@@ -132,7 +132,8 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
       filled = true;
     }
 
-    const base = label.toLowerCase() || "unlabelled";
+    // A label runs to MAPPING_LABEL_MAX: the id made from it stays within the schema, or the whole form is unreadable.
+    const base = label.toLowerCase().slice(0, 400) || "unlabelled";
     seen[base] = (seen[base] ?? 0) + 1;
 
     let key = entry.getAttribute("data-applyos-ashby");
@@ -182,10 +183,10 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
       // Always named as a consent about texts, so no model is ever asked and only the saved texting answer can apply.
       const question = (said || (rider.length === 1 ? texts[0]! : "") || "Consent to text messages").slice(0, 2000);
       const name = /\b(consent|agree|sms|text messages?|texting)\b/i.test(question) ? question : "Consent to text messages: " + question;
-      const key2 = name.toLowerCase();
+      const key2 = name.toLowerCase().slice(0, 400);
       seen[key2] = (seen[key2] ?? 0) + 1;
       out.push({
-        id: key2.slice(0, 400) + "#" + seen[key2],
+        id: key2 + "#" + seen[key2],
         selector: field.selector,
         label: name,
         kind: rider === radios ? "radio" : rider.length > 1 ? "checkboxes" : "checkbox",
