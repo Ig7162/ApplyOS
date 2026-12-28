@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resumeDataSchema } from "@/db/types";
 import { buildAiContext, buildWriteMessages, parseDraftBatch, parseWriteReply, type AiQuestion } from "./ai-answer";
+import { draftEvidence, unsupportedClaim } from "./draft-claims";
 import { buildCandidateAnswers } from "./candidate-answers";
 import { resumeFactsSchema, workKey } from "./resume-facts";
 
@@ -65,5 +66,27 @@ describe("drafts may only claim what the candidate's data shows", () => {
     const data = JSON.parse(user!.content.slice("DATA:\n".length)) as { candidate: Record<string, unknown> };
     expect(data.candidate.otherTechnologies).toEqual(["Jira"]);
     expect(Object.keys(data.candidate)).not.toContain("evidence");
+  });
+});
+
+describe("a technology tied to a project", () => {
+  const evidence = draftEvidence(
+    resumeDataSchema.parse({
+      schemaVersion: 1,
+      basics: { fullName: "Sam Lee", email: "sam@example.com", location: { country: "US" }, links: [] },
+      work: [{ company: "Acme", title: "Software Engineer Intern", startDate: "2026-06", endDate: "2026-08", highlights: ["Monitored services with Datadog and Docker"] }],
+    }),
+    { work: [], projects: [{ name: "Smart Warehouse Inventory System", technologies: ["Python", "React", "PostgreSQL", "FastAPI"], bullets: [{ text: "Built a stock dashboard", impact: "" }] }] },
+  );
+  const claim = (text: string) => unsupportedClaim(text, evidence, { company: "Block", title: "Engineer" });
+
+  it("is refused when that project's own data does not show it", () => {
+    expect(claim("My Smart Warehouse project was containerized with Docker and monitored with Datadog.")).toBe("UNSUPPORTED_ATTRIBUTION");
+    expect(claim("I built the Smart Warehouse project in Python, and monitored it with Datadog.")).toBe("UNSUPPORTED_ATTRIBUTION");
+    expect(claim("I built the Smart Warehouse Inventory System. It was containerized with Docker.")).toBe("UNSUPPORTED_ATTRIBUTION");
+  });
+
+  it("passes when it does, and the job's own stays the job's", () => {
+    expect(claim("I built the Smart Warehouse project with Python, React and FastAPI. At Acme I used Docker and Datadog.")).toBeNull();
   });
 });

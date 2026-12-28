@@ -13,6 +13,10 @@ export function letterEvidence(subject: CoverSubject): DraftEvidence {
   const extra = tailored ? [...tailored.experience, ...tailored.projects].flatMap((e) => e.bullets.map((b) => b.text)) : [];
   const evidence = draftEvidence(subject.resume, subject.facts, extra);
   return {
+    projects: evidence.projects.map((p) => ({
+      ...p,
+      backing: [p.backing, ...(tailored?.projects.filter((e) => e.name === p.name).flatMap((e) => e.bullets.map((b) => b.text)) ?? [])].join("\n"),
+    })),
     all: evidence.all,
     own: [evidence.own, ...extra].join("\n"),
     studies: evidence.studies,
