@@ -57,7 +57,10 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
     const radios = inputs.filter((i) => typeOf(i) === "radio");
     const yesno = entry.querySelector('[class*="ashby-application-form-input-yesno"]');
     const boxes = yesno ? [] : inputs.filter((i) => typeOf(i) === "checkbox");
-    const choices = radios.length > 0 ? radios : boxes;
+    // A phone box with a texting consent under it: the question is the number, the consent is its own.
+    const telephone = inputs.find((i) => typeOf(i) === "tel");
+    const rider = telephone ? (radios.length > 0 ? radios : boxes) : [];
+    const choices = telephone ? [] : radios.length > 0 ? radios : boxes;
 
     // The question's own label: never an option's label (unless a lone checkbox has nothing else).
     const choiceIds = choices.map((c) => c.getAttribute("id")).filter(Boolean);
@@ -77,7 +80,7 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
 
     const file = inputs.find((i) => typeOf(i) === "file");
     const textarea = entry.querySelector("textarea") as HTMLTextAreaElement | null;
-    const textInput = inputs.find((i) => ["text", "email", "tel", "url", "number", "search"].indexOf(typeOf(i)) >= 0);
+    const textInput = telephone ?? inputs.find((i) => ["text", "email", "tel", "url", "number", "search"].indexOf(typeOf(i)) >= 0);
     // An uploaded file is named in the entry ("resume.pdf"); a bare ".pdf" in help text does not count.
     const showsFileName = /[^\s.,/(]+\.(pdf|docx?)\b/i.test(textOf(entry));
 
@@ -158,6 +161,40 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
     const limit = Number(control?.getAttribute("maxlength"));
     if ((kind === "text" || kind === "textarea") && Number.isInteger(limit) && limit > 0) field.maxLength = limit;
     out.push(field);
+
+    if (rider.length > 0) {
+      const texts = rider.map((c) => {
+        const id = c.getAttribute("id");
+        const own = id ? labels.find((l) => l.getAttribute("for") === id) : undefined;
+        return (textOf(own ?? c.closest("label")) || c.getAttribute("value") || "").slice(0, 300);
+      });
+      // The words around the choices: the nearest block holding all of them and not the number box.
+      let block: Element | null = rider[0]!.parentElement;
+      let said = "";
+      while (block && block !== entry && !block.querySelector('input[type="tel"]')) {
+        let words = textOf(block);
+        for (const t of texts) words = words.split(t).join(" ");
+        words = words.replace(/\s+/g, " ").trim();
+        if (words.length > said.length) said = words;
+        block = block.parentElement;
+      }
+      if (arg.tag) rider.forEach((c, i) => c.setAttribute("data-applyos-choice", String(i)));
+      // Always named as a consent about texts, so no model is ever asked and only the saved texting answer can apply.
+      const question = (said || (rider.length === 1 ? texts[0]! : "") || "Consent to text messages").slice(0, 2000);
+      const name = /\b(consent|agree|sms|text messages?|texting)\b/i.test(question) ? question : "Consent to text messages: " + question;
+      const key2 = name.toLowerCase();
+      seen[key2] = (seen[key2] ?? 0) + 1;
+      out.push({
+        id: key2.slice(0, 400) + "#" + seen[key2],
+        selector: field.selector,
+        label: name,
+        kind: rider === radios ? "radio" : rider.length > 1 ? "checkboxes" : "checkbox",
+        required: rider.some((c) => (c as HTMLInputElement).required === true || c.getAttribute("aria-required") === "true"),
+        options: texts,
+        filled: rider.some((c) => (c as HTMLInputElement).checked),
+        eeoSection,
+      });
+    }
   }
   return out;
 }

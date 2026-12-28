@@ -9,6 +9,7 @@ import { ashbyApplicationUrl, ashbyConfirmationShown, createAshbyFiller, planAsh
 import {
   checkboxField,
   createFakeAshbyPage,
+  entry,
   essay,
   h,
   locationField,
@@ -468,5 +469,30 @@ describe("done tapped before the form is sent", () => {
       expect(next.value).toMatchObject({ kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW" });
     }
     expect(r.fake.actions.length).toBe(filled);
+  });
+});
+
+describe("a phone box with a texting consent under it", () => {
+  const phone = (): FakeEl =>
+    entry(
+      "Phone",
+      true,
+      h("input", { type: "tel" }),
+      h(
+        "fieldset",
+        {},
+        h("legend", {}, "Do you consent to receive text messages about your application?"),
+        h("div", {}, h("input", { type: "radio", id: "sms-y", name: "sms" }), h("label", { for: "sms-y" }, "Yes")),
+        h("div", {}, h("input", { type: "radio", id: "sms-n", name: "sms" }), h("label", { for: "sms-n" }, "No")),
+      ),
+    );
+
+  it("fills the number and leaves the consent to the saved texting answer", async () => {
+    const r = await run({ fields: [textField("Full Name", true), phone(), resumeField()] });
+    expect(r.value("Phone")).toBe("910-555-0188");
+    const read = await readAshbyFields(r.fake.page, false);
+    expect(read.map((f) => [f.kind, f.label])).toContainEqual(["radio", "Do you consent to receive text messages about your application?"]);
+    expect(r.fake.actions.filter((a) => a.type === "check")).toEqual([]);
+    expectNoSubmit(r.fake.actions);
   });
 });
