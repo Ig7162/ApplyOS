@@ -5,7 +5,7 @@ import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { loadWorkerEnv } from "../env";
 import { chatCompletion, retryAfterMs, type ChatDeps } from "./client";
 import { Pacer } from "./pacer";
-import { providersFor, type ProviderConfig } from "./providers";
+import { GEMINI_LITE_MODEL, providersFor, type ProviderConfig } from "./providers";
 import { createAiRuntime, type AiEnv } from "./session";
 import { aiEnv, completion, fakeClock, fakeCounters, fakeFetch } from "./test-fakes";
 
@@ -121,14 +121,26 @@ describe("routing and fallback", () => {
     await t.s.ask("FAST", request.messages, 10, live);
     expect(hosts(t.sent)).toEqual([GEMINI]);
     const names = providersFor(aiEnv({ OPENROUTER_API_KEY: "o", OLLAMA_MODEL: "llama" }), "WRITE").map((p) => p.name);
-    expect(names).toEqual(["gemini", "groq", "openrouter", "ollama"]);
+    expect(names).toEqual(["gemini", "groq", "gemini-lite", "openrouter", "ollama"]);
     const off = createAiRuntime(aiEnv({ GROQ_API_KEY: undefined, GEMINI_API_KEY: undefined }), { fetch: t.fetch, redis: fakeCounters(), clock: fakeClock() });
     expect(off).toBeNull();
   });
 
   it("returns the failure when every provider fails", async () => {
     const t = session({}, () => status(401));
-    expect(await t.s.ask("FAST", request.messages, 10, live)).toEqual({ ok: false, code: "HTTP_ERROR", provider: "gemini" });
+    expect(await t.s.ask("FAST", request.messages, 10, live)).toEqual({ ok: false, code: "HTTP_ERROR", provider: "gemini-lite" });
+  });
+
+  it("goes to the small Gemini model, on the same key, once both first choices are rate limited", async () => {
+    const spent = () => new Response("", { status: 429, headers: { "retry-after": "3600" } });
+    const t = session({}, (r) => (r.body.model === GEMINI_LITE_MODEL ? completion("ok") : spent()));
+    for (const task of ["FAST", "WRITE"] as const) expect(await t.s.ask(task, request.messages, 10, live)).toEqual({ ok: true, text: "ok", provider: "gemini-lite" });
+    expect(t.sent.map((r) => r.body.model)).toEqual([
+      "openai/gpt-oss-120b", "gemini-3.8-flash", GEMINI_LITE_MODEL,
+      "gemini-3.8-flash", "openai/gpt-oss-120b", GEMINI_LITE_MODEL,
+    ]);
+    expect(t.sent[2]!.headers.authorization).toBe(t.sent[1]!.headers.authorization);
+    expect(t.s.usage().byProvider).toEqual({ groq: 2, gemini: 2, "gemini-lite": 2 });
   });
 });
 
@@ -184,7 +196,7 @@ describe("env", () => {
   const base = { DATABASE_URL: "postgres://x", REDIS_URL: "redis://x", RUNNER_SECRET_KEY: "k".repeat(32) };
   it("treats compose's empty strings as unset", () => {
     const env = loadWorkerEnv({ ...base, GROQ_API_KEY: "", AI_WRITE_MODEL: "", GROQ_TPM: "", OLLAMA_BASE_URL: "" } as never);
-    expect(env).toMatchObject({ AI_FAST_MODEL: "openai/gpt-oss-120b", AI_WRITE_MODEL: "gemini-3.8-flash", GROQ_TPM: 6000, AI_MAX_CALLS_PER_RUN: 25, AI_DAILY_CALL_CAP: 300 });
+    expect(env).toMatchObject({ AI_FAST_MODEL: "openai/gpt-oss-120b", AI_WRITE_MODEL: "gemini-3.8-flash", GROQ_TPM: 6000, AI_MAX_CALLS_PER_RUN: 25, AI_DAILY_CALL_CAP: 600 });
     expect(env.GROQ_API_KEY).toBeUndefined();
     expect(providersFor(env, "FAST")).toEqual([]);
   });

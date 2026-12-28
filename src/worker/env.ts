@@ -105,7 +105,7 @@ const schema = z.object({
   GROQ_RPM: positive(30),
   GEMINI_RPM: positive(10),
   AI_MAX_CALLS_PER_RUN: positive(25),
-  AI_DAILY_CALL_CAP: positive(300),
+  AI_DAILY_CALL_CAP: positive(600),
 
   /** Resume tailoring by button, with no captured description: the job link is read through Jina Reader. */
   JINA_API_KEY: secret,
