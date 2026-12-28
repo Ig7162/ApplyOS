@@ -58,6 +58,10 @@ describe("a graduation list without the month", () => {
     expect(pick(["Spring 2026", "Fall 2026", "Spring 2027"])).toBe("Fall 2026");
     expect(pick(["May 2026", "May 2027", "My graduation date is not listed"])).toBe("My graduation date is not listed");
   });
+  it("keeps a decorated month entry", () => {
+    expect(pick(["May 2026", "December 2026 (expected)"])).toBe("December 2026 (expected)");
+    expect(pick(["December 2026 or later", "My graduation date is not listed"])).toBeNull();
+  });
   it("never says 'not listed' beside an entry that might cover it", () => {
     expect(pick(["2027 or earlier", "My graduation date is not listed"])).toBeNull();
     expect(pick(["Fall 2025 - Spring 2027", "My graduation date is not listed"])).toBeNull();

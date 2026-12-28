@@ -227,6 +227,10 @@ function chooseGraduation(options: readonly string[], value: string): number | n
   const wanted = graduationMonths(value);
   if (!wanted || wanted.months.length !== 1) return null;
   const month = wanted.months[0]!;
+  // The month named outright, whatever follows it ("December 2026 (expected)"), but not the start or end of a range.
+  const named = new RegExp(`^(?:${MONTHS[month]}|${MONTHS[month]!.slice(0, 3)}) ${wanted.year}(?!\\d)(?!.*(?:\\d{4}|\\b(?:or|and|to|through|later|earlier|before|after)\\b))`);
+  const outright = options.flatMap((o, i) => (named.test(plain(o)) ? [i] : []));
+  if (outright.length === 1) return outright[0]!;
   const read = options.map((o) => (NOT_LISTED_RE.test(plain(o)) ? "notListed" as const : graduationMonths(o)));
   const hits = read.flatMap((r, i) => (r && r !== "notListed" && r.year === wanted.year && r.months.includes(month) ? [{ i, width: r.months.length }] : []));
   if (hits.length > 0) {
