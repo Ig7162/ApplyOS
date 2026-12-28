@@ -459,7 +459,11 @@ export function buildDraftBatchMessages(context: AiContext, questions: AiQuestio
   ];
 }
 
-const CORRECTIONS: Record<DraftClaim, string> = {
+/** Why a written draft is asked for once more. */
+export type DraftRefusal = DraftClaim | "TOO_LONG";
+
+const CORRECTIONS: Record<DraftRefusal, string> = {
+  TOO_LONG: "it was too long. Write it again, much shorter: under 90 words, and under the question's maxLength characters when given.",
   UNSUPPORTED_NUMBER: "it stated a number that DATA.candidate does not contain. Write it again with no numbers at all, as digits or words.",
   UNSUPPORTED_TECH: "it named a technology that DATA.candidate does not list. Write it again naming only technologies DATA.candidate lists.",
   UNSUPPORTED_ATTRIBUTION: "it tied a technology to a job or internship whose highlights do not show it. Write it again naming a technology for a role only when that role's own highlights name it.",
@@ -468,7 +472,7 @@ const CORRECTIONS: Record<DraftClaim, string> = {
 };
 
 /** The same request again, saying which check the earlier drafts failed. The same checks apply to the reply. */
-export function withCorrection(messages: ChatMessage[], rejected: ReadonlyArray<{ id: string; code: DraftClaim }>): ChatMessage[] {
+export function withCorrection(messages: ChatMessage[], rejected: ReadonlyArray<{ id: string; code: DraftRefusal }>): ChatMessage[] {
   const note = rejected.map((r) => `Your earlier draft for question ${r.id} was rejected: ${CORRECTIONS[r.code]}`).join("\n");
   return messages.map((m) => (m.role === "system" ? { ...m, content: `${m.content}\n${note}` } : m));
 }
@@ -566,7 +570,7 @@ export function parseChoiceReply(
 const PLACEHOLDER_RE = /\[[^\]]*\]|\{\{|\}\}|<[^>]+>|\blorem ipsum\b|\bTODO\b/;
 const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
 
-export type WriteReply = { kind: "DRAFT"; text: string; confidence: "high" | "medium" } | { kind: "UNSUPPORTED"; code: DraftClaim } | { kind: "DECLINED" } | { kind: "INVALID" };
+export type WriteReply = { kind: "DRAFT"; text: string; confidence: "high" | "medium" } | { kind: "UNSUPPORTED"; code: DraftRefusal } | { kind: "DECLINED" } | { kind: "INVALID" };
 
 export function parseWriteReply(raw: string, q: AiQuestion, context: AiContext): WriteReply {
   return checkDraft(parseModelJson(raw), q, context);
@@ -601,12 +605,12 @@ function checkDraft(value: unknown, q: AiQuestion, context: AiContext): WriteRep
     controlChar ||
     PLACEHOLDER_RE.test(text) ||
     foreignUrl ||
-    scrubContact(text, Number.MAX_SAFE_INTEGER) !== text ||
-    text.split(/\s+/).length > MAX_DRAFT_WORDS ||
-    (q.maxLength !== undefined && text.length > q.maxLength)
+    scrubContact(text, Number.MAX_SAFE_INTEGER) !== text
   ) {
     return { kind: "INVALID" };
   }
+  // Never cut down by us: the model is asked for a shorter one.
+  if (text.split(/\s+/).length > MAX_DRAFT_WORDS || (q.maxLength !== undefined && text.length > q.maxLength)) return { kind: "UNSUPPORTED", code: "TOO_LONG" };
   const claim = unsupportedClaim(text, evidenceOf(context), context.job);
   return claim ? { kind: "UNSUPPORTED", code: claim } : { kind: "DRAFT", text, confidence: c };
 }

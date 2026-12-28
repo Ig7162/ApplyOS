@@ -13,8 +13,7 @@ import { intentLabels } from "../ai/intent";
 import { isSetupFactQuestion } from "@/domain/setup-questions";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
-import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind, withCorrection } from "@/domain/ai-answer";
-import type { DraftClaim } from "@/domain/draft-claims";
+import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind, withCorrection, type DraftRefusal } from "@/domain/ai-answer";
 import { isWorkdayFinishDetail, isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { chooseComboboxOption, isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mootFollowUp, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
@@ -786,7 +785,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       };
 
       /** One model call about this page. Null when there is no model, the page's calls are spent, or the reply is unusable. */
-      const askModel = async (s: PageScan, fields: readonly AskableField[], errors: readonly string[], rejected: ReadonlyArray<{ id: string; code: DraftClaim }> = []) => {
+      const askModel = async (s: PageScan, fields: readonly AskableField[], errors: readonly string[], rejected: ReadonlyArray<{ id: string; code: DraftRefusal }> = []) => {
         if (!ai || memory.modelCalls >= maxModelCalls) return null;
         memory.modelCalls += 1;
         const first = buildAgentMessages(withPosting(ai.context, posting), buildSnapshot(fields, rejected.length > 0 ? [] : s.controls, errors), true);
@@ -2089,10 +2088,10 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             if (reply) {
               pageState = reply.pageState;
               const applied = new Map<string, { field: GenericField; question: AiQuestion; answer: string[]; result: MappingResult; provider: ProviderName | "none"; confidence?: AgentAction["confidence"] }>();
-              const refused = new Map<string, DraftClaim>();
+              const refused = new Map<string, DraftRefusal>();
               /** Answers that failed for another reason: the page, or a reply that could not be used. */
               const unwritten = new Set<string>();
-              const take = async (answered: typeof reply, only?: ReadonlyMap<string, DraftClaim>) => {
+              const take = async (answered: typeof reply, only?: ReadonlyMap<string, DraftRefusal>) => {
                 for (const action of answered.actions) {
                   signal.throwIfAborted();
                   if (action.type === "click") {

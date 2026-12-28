@@ -163,7 +163,7 @@ describe("parseDraftBatch", () => {
   const q = (id: string, maxLength?: number): AiQuestion => ({ id, label: "Why?", kind: "textarea", required: true, multi: false, ...(maxLength ? { maxLength } : {}) });
   it("judges each draft on its own", () => {
     const got = parseDraftBatch(JSON.stringify({ answers: [draftItem("d1", DRAFT), draftItem("d2", DRAFT), draftItem("d3", DRAFT), draftItem("d3", DRAFT)] }), [q("d1"), q("d2", 5), q("d3"), q("d4")], context);
-    expect([...(got ?? [])].map(([, v]) => v.kind)).toEqual(["DRAFT", "INVALID", "INVALID", "DECLINED"]);
+    expect([...(got ?? [])].map(([, v]) => v.kind)).toEqual(["DRAFT", "UNSUPPORTED", "INVALID", "DECLINED"]);
     expect(parseDraftBatch("nope", [q("d1")], context)).toBeNull();
   });
 });

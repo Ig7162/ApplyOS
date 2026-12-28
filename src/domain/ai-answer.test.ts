@@ -5,6 +5,7 @@ import { buildCandidateAnswers } from "./candidate-answers";
 import {
   aiBlockReason,
   buildAiContext,
+  withCorrection,
   buildChoiceMessages,
   buildWriteMessages,
   knownFacts,
@@ -164,14 +165,14 @@ describe("parseWriteReply", () => {
     ["placeholder", write("I love [Company].")],
     ["foreign link", write("Visit https://evil.example/x")],
     ["email", write("Write to a@b.co")],
-    ["too long", write("word ".repeat(151))],
     ["control character", write("a\u0007b")],
   ])("rejects %s", (_n, raw) => {
     expect(parseWriteReply(raw, essay, context).kind).toBe("INVALID");
   });
 
-  it("honours maxlength", () => {
-    expect(parseWriteReply(write("123456"), { ...essay, maxLength: 5 }, context).kind).toBe("INVALID");
+  it("refuses a draft over the word limit or the box's maxlength", () => {
+    expect(parseWriteReply(write("word ".repeat(151)), essay, context)).toEqual({ kind: "UNSUPPORTED", code: "TOO_LONG" });
+    expect(parseWriteReply(write("123456"), { ...essay, maxLength: 5 }, context)).toEqual({ kind: "UNSUPPORTED", code: "TOO_LONG" });
   });
 });
 
@@ -195,5 +196,15 @@ describe("self-assessment and residency-status lists are the user's", () => {
     expect(aiBlockReason({ label: "Please select one", kind: "select", options }, all)).toBe("LEGAL_STATUS");
     expect(aiBlockReason({ label: "Which applies to you?", kind: "radio", options: ["Lawful permanent resident", "Other"] }, all)).toBe("LEGAL_STATUS");
     expect(aiBlockReason({ label: "Export Compliance", kind: "text" }, all)).toBe("LEGAL_STATUS");
+  });
+});
+
+describe("a draft that is only too long", () => {
+  it("is asked for once more, shorter, and never cut by code", () => {
+    const q = { ...essay, maxLength: 40 };
+    const long = JSON.stringify({ answer: "I enjoy building small and dependable tools for people who use them.", confidence: "high", usedFacts: [] });
+    expect(parseWriteReply(long, q, context)).toEqual({ kind: "UNSUPPORTED", code: "TOO_LONG" });
+    const [system] = withCorrection(buildWriteMessages(context, q), [{ id: "d1", code: "TOO_LONG" }]);
+    expect(system?.content).toContain("too long");
   });
 });

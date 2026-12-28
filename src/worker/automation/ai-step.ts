@@ -16,9 +16,7 @@ import {
   type ChatMessage,
   type WriteReply,
   withCorrection,
-  withPosting,
-} from "@/domain/ai-answer";
-import type { DraftClaim } from "@/domain/draft-claims";
+  withPosting, type DraftRefusal } from "@/domain/ai-answer";
 import { reportEntry, type FillReportEntry } from "@/domain/fill-report";
 import { normalizeLabel } from "@/domain/form-field-mapping";
 import { isAboutAnotherParty } from "@/domain/other-party";
@@ -81,7 +79,7 @@ type Confidence = "high" | "medium" | "low";
 /** What the model's reply says about one field. */
 type Verdict =
   | { kind: "ANSWER"; values: string[]; confidence?: Confidence; check?: boolean }
-  | { kind: "UNSUPPORTED"; code: DraftClaim }
+  | { kind: "UNSUPPORTED"; code: DraftRefusal }
   | { kind: "DECLINED" }
   | { kind: "INVALID" };
 /** A field with the short id it has in the prompt. */
@@ -99,7 +97,7 @@ interface Batch {
   /** By prompt id; null = the whole reply is unreadable. */
   read: (text: string, questions: AiQuestion[]) => Map<string, Verdict> | null;
   /** Takes a reply the honesty checks refused, instead of reporting it: it is asked for once more. */
-  blocked?: (item: Item, code: DraftClaim, provider: ProviderName | null) => void;
+  blocked?: (item: Item, code: DraftRefusal, provider: ProviderName | null) => void;
 }
 
 // A draft's confidence only decides the "Check this" mark: the gate's own confidence test is about choices.
@@ -295,7 +293,7 @@ export async function runAiStep(
   );
 
   const writeContext = withPosting(ai.context, opts.posting);
-  const refused: Array<Item & { code: DraftClaim; provider: ProviderName | null }> = [];
+  const refused: Array<Item & { code: DraftRefusal; provider: ProviderName | null }> = [];
   const essays: Batch = {
       task: "WRITE",
       maxItems: MAX_BATCH_DRAFTS,

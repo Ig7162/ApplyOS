@@ -1,7 +1,6 @@
 import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
-import { MAX_AI_OPTIONS, MAX_DRAFT_WORDS, parseModelJson, parseWriteReply, scrubContact, type AiContext, type AiQuestion, type ChatMessage } from "@/domain/ai-answer";
-import type { DraftClaim } from "@/domain/draft-claims";
+import { MAX_AI_OPTIONS, MAX_DRAFT_WORDS, parseModelJson, parseWriteReply, scrubContact, type AiContext, type AiQuestion, type ChatMessage, type DraftRefusal } from "@/domain/ai-answer";
 import type { PageControl } from "./scan";
 
 /**
@@ -120,7 +119,7 @@ export function parseAgentReply(raw: string): AgentReply | null {
 const checkText = (value: string, q: AiQuestion, context: AiContext) => parseWriteReply(JSON.stringify({ answer: value, confidence: "high", usedFacts: [] }), q, context);
 
 /** Why a drafted text was refused for claiming what the candidate's data does not show; null otherwise. */
-export function draftRefusal(action: AgentAction, q: AiQuestion, context: AiContext): DraftClaim | null {
+export function draftRefusal(action: AgentAction, q: AiQuestion, context: AiContext): DraftRefusal | null {
   if (action.type !== "fill" || typeof action.value !== "string" || (q.kind !== "text" && q.kind !== "textarea")) return null;
   const reply = checkText(action.value, q, context);
   return reply.kind === "UNSUPPORTED" ? reply.code : null;
