@@ -114,7 +114,7 @@ export function createGateway(deps: GatewayDeps) {
     socket.destroy();
   };
 
-  /** Read again on every status message and poll. A failed read keeps what was known. */
+  /** Read again on every status message and poll. A failed read means unknown, so view-only until the next one works. */
   const refreshLock = async (appId: string, userId: string) => {
     const read = ++lockReads;
     newestLockRead.set(appId, read);
@@ -122,6 +122,7 @@ export function createGateway(deps: GatewayDeps) {
       const locked = await isSubmitLocked(deps.db, userId);
       if (sessions.has(appId) && newestLockRead.get(appId) === read) lockCache.set(appId, locked);
     } catch (e) {
+      if (newestLockRead.get(appId) === read) lockCache.delete(appId);
       deps.log.warn({ err: e }, "submit lock read failed");
     }
   };
@@ -156,6 +157,7 @@ export function createGateway(deps: GatewayDeps) {
         if (!row) closeApp(appId, 4009, "run ended");
         else onStatus({ id: appId, status: row.status, attempt: row.attempt });
       } catch (e) {
+        lockCache.delete(appId); // the lock was not read either
         deps.log.warn({ err: e }, "status poll failed");
       }
     }

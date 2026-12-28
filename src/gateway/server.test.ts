@@ -297,6 +297,36 @@ describe("submit lock", () => {
     ws.close();
   });
 
+  it("only watches while the lock cannot be read, and takes control up again once it can", async () => {
+    let failing = false;
+    const flaky = new Proxy(db, {
+      get(target, key) {
+        if (failing && key === "select") throw new Error("database away");
+        const v = Reflect.get(target, key) as unknown;
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    await start({ db: flaky, limits: { statusPollMs: 50 } });
+    const app = await liveApp(true);
+    const ws = await control(app);
+    expect(await passes(ws)).toBe(true);
+    failing = true;
+    await sleep(200);
+    expect(await passes(ws)).toBe(false);
+    failing = false;
+    await sleep(200);
+    expect(await passes(ws)).toBe(true);
+    // The status is known here, and only the lock's own read fails.
+    gw.close();
+    await start({ db: flaky });
+    const second = await control(app);
+    failing = true;
+    emit({ id: app.id, status: "AWAITING_HUMAN", attempt: 0 });
+    await sleep(100);
+    expect(await passes(second)).toBe(false);
+    second.close();
+  });
+
   it("one user's lock does not touch another's", async () => {
     await start();
     const [locked, free] = [await liveApp(true), await liveApp(true)];
