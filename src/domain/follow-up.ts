@@ -1,4 +1,4 @@
-import { normalizeLabel } from "./form-field-mapping";
+import { isReferralSourceLabel, normalizeLabel } from "./form-field-mapping";
 
 /**
  * Follow-up questions ("If yes, ...", "Please specify") belong to the question before them. Pure. A follow-up is never
@@ -56,6 +56,14 @@ const isYesNo = (f: FollowUpField): boolean =>
   f.kind === "yesno" || (f.options !== undefined && f.options.some((o) => /^yes\b/i.test(o.trim())) && f.options.some((o) => /^no\b/i.test(o.trim())));
 export const isOtherOption = (o: string): boolean => /^(?:\(?[a-h][).]\s*)?others?\b|\(please (specify|describe)\)|\bnot listed\b|\bself[- ]describe\b/i.test(o.trim());
 
+const CHOICE_KINDS = new Set(["select", "radio", "combobox", "checkbox", "checkboxes"]);
+const ABOUT_OTHER_RE = /\bother\b.*\b(specify|explain|elaborate|describe|tell us)\b|\b(specify|explain|elaborate|describe)\b.*\bother\b|\bif\b.{0,30}\bother\b/;
+
+function isSourceOtherBox(child: FollowUpField, above: FollowUpField | undefined): boolean {
+  if (!above || !CHOICE_KINDS.has(above.kind) || !isReferralSourceLabel(above.label)) return false;
+  return (child.kind === "text" || child.kind === "textarea") && !child.options && ABOUT_OTHER_RE.test(normalizeLabel(child.label));
+}
+
 export interface FollowUp {
   condition: Condition;
   /** Where the parent is in the same list; -1 when there is none. */
@@ -69,6 +77,8 @@ export function followUpAt(fields: readonly FollowUpField[], index: number): Fol
   let parent = index - 1;
   while (parent >= 0 && followUpCondition(fields[parent]!.label) !== null) parent -= 1;
   let condition = followUpCondition(child.label);
+  // A box under the "how did you hear" list that is about its Other, however the site words it.
+  if ((!condition || condition.on === "unclear") && isSourceOtherBox(child, fields[parent])) condition = { on: "other" };
   if (!condition) {
     const above = fields[parent];
     if (!above || !isYesNo(above) || !BARE_DETAIL.test(normalizeLabel(child.label))) return null;
