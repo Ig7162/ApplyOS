@@ -1,3 +1,5 @@
+import { chooseComboboxOption } from "./form-field-mapping";
+import { chooseSelectOption } from "./select-choice";
 import { describe, expect, it } from "vitest";
 import { isEmptyValue, isPlaceholderOption, settleFilled } from "./empty-value";
 
@@ -49,5 +51,22 @@ describe("isEmptyValue", () => {
   it("settles a read field and drops the value", () => {
     expect(settleFilled({ filled: true, kind: "text", held: { value: "MM/DD/YYYY" } })).toEqual({ filled: false, kind: "text" });
     expect(settleFilled({ filled: true, held: { value: "Jane" } })).toEqual({ filled: true });
+  });
+});
+
+describe("a list showing that nothing was chosen", () => {
+  it("is empty, and is not offered as a choice; a decline is an answer", () => {
+    for (const text of ["No answer", "No Answer", "-- No answer --", "Not specified", "None selected", "(No Answer)"]) {
+      expect(isEmptyValue({ value: text, option: { emptyValue: false, first: true } })).toBe(true);
+      expect(isEmptyValue({ value: text }, { kind: "combobox" })).toBe(true);
+    }
+    for (const text of ["I don't wish to answer", "I do not want to answer", "Prefer not to say", "None", "No"]) {
+      expect(isEmptyValue({ value: text, option: { emptyValue: false } }, { kind: "select" })).toBe(false);
+    }
+    const read = settleFilled({ filled: true, kind: "select", options: ["No answer", "Yes", "No"], held: { value: "No answer", option: {} } });
+    expect(read).toEqual({ filled: false, kind: "select", options: ["Yes", "No"] });
+    expect(chooseSelectOption("Relocate?", ["No answer", "Yes, I will", "No, I will not"], "No", { match: "contains" })).toBe(2);
+    // Radio groups keep the option in the list; it is still never picked.
+    expect(chooseComboboxOption(["No answer", "Yes, I will", "No, I will not"], "No", [], "contains")).toBe(2);
   });
 });

@@ -2,6 +2,7 @@
  * Which option of a native select an answer means, judged on the list as it is right before writing. Pure. None = the
  * write is never tried.
  */
+import { isNoAnswer } from "./empty-value";
 import { chooseComboboxOption, degreeHints, degreeLevelOption, degreeName, type ComboboxMatch } from "./form-field-mapping";
 import { exactOptionIndex } from "./learned-answers";
 import { chooseSavedOption, type SavedChoiceKind } from "./saved-choice";
@@ -16,6 +17,12 @@ export interface SelectWanted {
 }
 
 export function chooseSelectOption(label: string, texts: readonly string[], value: string, how: SelectWanted = {}): number | null {
+  // "Nothing chosen" is never what an answer means.
+  if (texts.some(isNoAnswer)) {
+    const real = texts.map((t, i) => [t, i] as const).filter(([t]) => !isNoAnswer(t));
+    const at = chooseSelectOption(label, real.map(([t]) => t), value, how);
+    return at === null ? null : real[at]![1];
+  }
   const exact = exactOptionIndex(texts, value);
   if (exact !== null) return exact;
   if (how.pick) return pickSavedAnswer(how.pick, texts);

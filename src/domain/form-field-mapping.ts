@@ -1,3 +1,4 @@
+import { isNoAnswer } from "./empty-value";
 import { citizenOption, isWorkStatusLabel, isWorkStatusQuestion } from "./work-status";
 import { hasHardTerms, helpQuestion, isAgreementLabel, isBinding, isTitleLabel, HELP_MAX } from "./field-help";
 import {
@@ -275,7 +276,9 @@ function chooseByTokenOverlap(optionTexts: string[], wanted: string): number | n
 export function chooseComboboxOption(optionTexts: string[], wanted: string, hints: string[] = [], match: ComboboxMatch = "exact"): number | null {
   const w = normalizeOptionText(wanted);
   if (!w) return null;
-  const norm = optionTexts.map(normalizeOptionText);
+  // "No answer" is what a list shows when nothing was chosen: "No" never lands on it.
+  const texts = optionTexts.map((t) => (isNoAnswer(t) ? "" : t));
+  const norm = texts.map(normalizeOptionText);
   const exact = norm.flatMap((n, i) => (n === w ? [i] : []));
   if (exact.length === 1) return exact[0];
   if (exact.length > 1) return null;
@@ -304,7 +307,7 @@ export function chooseComboboxOption(optionTexts: string[], wanted: string, hint
     if (contains.length === 1) return contains[0];
     if (contains.length > 1) return null;
   }
-  return chooseByTokenOverlap(optionTexts, wanted);
+  return chooseByTokenOverlap(texts, wanted);
 }
 
 // ---------- spoken languages ----------

@@ -881,7 +881,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
           kind: type === "radio" ? "radio" : "checkboxes",
           label,
           required: group.some((r) => isRequired(label, r)),
-          filled: group.some((r) => (r as HTMLInputElement).checked),
+          filled: group.some((r) => (r as HTMLInputElement).checked && !/^\W*(no answer( selected)?|not specified|none selected|no selection|not selected)\W*$/i.test(textOf0((r as HTMLInputElement).labels?.[0]))),
           // "4 stars" reads as 4, so a saved number finds it.
           options: group.every((r) => starOf(r) !== "") ? group.map(starOf) : group.map(optionLabel),
           optionSelectors: group.map((r) => selectorOf(aidOf(r))),
