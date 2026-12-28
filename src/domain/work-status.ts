@@ -3,13 +3,13 @@
  * option that says citizen (alone, or "citizen or permanent resident"); everyone else answers it themselves. Never a
  * model's. Pure; takes normalized text.
  */
-const STATUS_RE = /\b(work|employment) (authori[sz]ation|eligibility) status\b|\bcitizenship status\b|\bstatus of (your )?citizenship\b|\bstatus of (your )?(work|employment) (authori[sz]ation|eligibility)\b/;
+const STATUS_RE = /\b(work|employment) (authori[sz]ation|eligibility) status\b|\bcitizenship status\b|\bstatus of (your )?citizenship\b|\bstatus of (your )?(work|employment) (authori[sz]ation|eligibility)\b|\bdescribes your (current )?(work )?(eligibility|authori[sz]ation) to work\b/;
 const NAMES_CITIZEN_RE = /\b(citizens?|citizenship|green card|permanent residen\w*)\b/;
 
 const US = "(?:(?:of )?(?:the )?(?:united states|u s a|u s|us|usa))";
 const RESIDENT = `(?:(?:a )?(?:${US} )?(?:lawful )?permanent resident(?: ${US})?(?: green card(?: holder)?)?|(?:a )?green card holder)`;
 const CITIZEN_OPTION_RE = new RegExp(
-  `^(?:(?:[a-h]|\\d{1,2}) )?(?:yes )?(?:i am )?(?:an? )?(?:${US} )?(?:citizen(?: or (?:an? )?(?:${US} )?national)?)(?: ${US})?(?: (?:by birth(?: or naturali[sz]ation)?|by naturali[sz]ation|including naturali[sz]ed(?: citizens?)?))?(?: (?:(?:and )?or )?${RESIDENT})?$`,
+  `^(?:(?:[a-h]|\\d{1,2}) )?(?:yes )?(?:i am )?(?:an? )?(?:${US} )?(?:citizen(?: or (?:an? )?(?:${US} )?national)?)(?: ${US})?(?: (?:by birth(?: or naturali[sz]ation)?|by naturali[sz]ation|including naturali[sz]ed(?: citizens?)?))?(?: (?:(?:and )?or )?${RESIDENT})?(?: i am (?:an? )?${US} citizen(?: and (?:i )?(?:am )?(?:legally )?authori[sz]ed to work in ${US})?)?$`,
 );
 
 const ANY_EMPLOYER_RE = /^(?:yes )?(?:i )?(?:can|am (?:legally )?(?:authori[sz]ed|able) to|(?:legally )?authori[sz]ed to) work (?:in the (?:united states|u s|us|usa) )?for any (?:united states |u s |us )?employer$/;

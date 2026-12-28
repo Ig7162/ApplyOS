@@ -1,5 +1,5 @@
 import type { DraftEvidence } from "./draft-claims";
-import { degreeLevel } from "./draft-circumstances";
+import { degreeLevel, unsupportedCircumstance } from "./draft-circumstances";
 import { isSupported, normalizeText, termsIn } from "./resume-terms";
 
 /**
@@ -34,7 +34,7 @@ const OPTION_YEARS_RE = /\b(\d{1,2})\s*(?:\+|-|\u2013|to\b|or more\b)?\s*\d{0,2}
 const FILLER: ReadonlySet<string> = new Set(
   ("do does did you your have has had ever any a an the of in with on for to and or at as is are was were be been by from this that these those it its what which how much many " +
     "experience experienced experiences knowledge knowledgeable familiar familiarity proficient proficiency skill skills skilled expertise background worked working work used using use built building " +
-    "professional professionally prior previous relevant related direct strong solid some least minimum more than year years yrs yr plus hands-on practical demonstrated proven role roles position job jobs " +
+    "professional professionally prior previous previously before past relevant related direct strong solid some least minimum more than year years yrs yr plus hands-on practical demonstrated proven role roles position job jobs " +
     "currently current please select describe level if yes no not we our us environment environments setting industry field area degree about can will would could such e.g i.e etc other similar including").split(" "),
 );
 
@@ -78,7 +78,8 @@ function shown(label: string, evidence: DraftEvidence, job: { company: string; t
   const words = subject.toLowerCase().split(/[^a-z0-9+#-]+/).filter((w) => w.length > 2 && !FILLER.has(w) && !/^\d+$/.test(w));
   if (words.length === 0) return years > 0 ? "SHOWN" : "NOT_SHOWN";
   const own = ` ${evidence.all.toLowerCase().replace(/[^a-z0-9+#-]+/g, " ")} `;
-  const stem = (w: string) => (w.length > 5 ? w.replace(/(ing|ed|ions?|s)$/, "") : w);
+  // "APIs" is "API".
+  const stem = (w: string) => (w.length > 5 ? w.replace(/(ing|ed|ions?|s)$/, "") : w.length === 4 ? w.replace(/([^s])s$/, "$1") : w);
   return words.every((w) => own.includes(` ${stem(w)}`)) ? "SHOWN" : "NOT_SHOWN";
 }
 
@@ -112,6 +113,8 @@ export function judgeChoice(q: JudgedQuestion, chosen: readonly string[], eviden
   const kept = chosen.filter((o) => {
     if (LEVEL_OPTION_RE.test(o) && (past || /\b(level|rate|rating|describe)\b/i.test(q.label))) return false;
     if (years && OPTION_YEARS_RE.test(o)) return false;
+    // "I've built production-grade APIs" is a sentence about the candidate, as much as a drafted one.
+    if (/^i\b/i.test(o.trim()) && unsupportedCircumstance(normalizeText(o), evidence.own)) return false;
     return !termsIn(subjectOf(o, job)).some((t) => !isSupported(t, evidence.all));
   });
   if (kept.length === 0 || (!q.multi && kept.length !== chosen.length)) return REFUSE;

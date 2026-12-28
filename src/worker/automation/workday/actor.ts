@@ -11,7 +11,8 @@ import { blurActive, enterRunsSearchOnly, inspectWidget, listWidgetOptions, read
  * GenericActor plus Workday's widgets. On a Workday tenant the combobox and text methods recognise a dropdown button, a
  * prompt search box or a date widget and drive that; everywhere else they are GenericActor's own. It clicks only a
  * dropdown's own button, a prompt's own box and the options of the list they open. Enter is pressed in ONE place: a
- * prompt search box that cannot submit a form. No Tab, no submit, nothing is ever removed.
+ * prompt search box that cannot submit a form. Escape only closes a prompt's own list that stayed open. No Tab, no
+ * submit, nothing is ever removed.
  */
 
 const widgetSchema = z.object({
@@ -105,8 +106,12 @@ export class WorkdayActor extends GenericActor {
     return this.timing.fieldTimeoutMs + 3 * (this.timing.optionWaitMs + STABLE_POLLS * POLL_MS) * queries;
   }
 
-  /** Polls until the same non-empty list shows a few times in a row, or "No Items" holds, or the wait runs out. */
-  private async settled(page: PageLike, selector: string, widget: "dropdown" | "prompt"): Promise<z.infer<typeof listSchema>> {
+  /**
+   * Polls until the same non-empty list shows a few times in a row, or "No Items" holds, or the wait runs out. A list
+   * equal to `stale` is still the one from before the search: the server's answer is waited for.
+   */
+  private async settled(page: PageLike, selector: string, widget: "dropdown" | "prompt", stale?: readonly string[]): Promise<z.infer<typeof listSchema>> {
+    const before = stale && stale.length > 0 ? JSON.stringify(stale) : null;
     const deadline = Date.now() + this.timing.optionWaitMs;
     let prev = "";
     let repeats = 0;
@@ -117,7 +122,8 @@ export class WorkdayActor extends GenericActor {
       repeats = now === prev ? repeats + 1 : 1;
       prev = now;
       const settledEmpty = parsed.data.texts.length === 0 && parsed.data.noItems;
-      if (repeats >= STABLE_POLLS && (parsed.data.texts.length > 0 || settledEmpty)) return parsed.data;
+      const old = before !== null && JSON.stringify(parsed.data.texts) === before;
+      if (repeats >= STABLE_POLLS && !old && (parsed.data.texts.length > 0 || settledEmpty)) return parsed.data;
       if (polls >= STABLE_POLLS && Date.now() >= deadline) return parsed.data;
       await this.timing.sleep(POLL_MS);
     }
@@ -176,8 +182,8 @@ export class WorkdayActor extends GenericActor {
         await input.press("ControlOrMeta+a");
         await input.press("Backspace");
       };
-      const choice = async (query: string): Promise<{ texts: string[]; idx: number | null }> => {
-        const { texts } = await this.settled(page, selector, "prompt");
+      const choice = async (query: string, stale?: readonly string[]): Promise<{ texts: string[]; idx: number | null }> => {
+        const { texts } = await this.settled(page, selector, "prompt", stale);
         return { texts, idx: this.safeIndex(texts, (t) => choose(t, allowed?.(query))) };
       };
       await input.click();
@@ -189,7 +195,7 @@ export class WorkdayActor extends GenericActor {
         let found = await choice(query);
         if (found.idx === null && query && (await page.evaluate(enterRunsSearchOnly, { selector }))) {
           await input.press("Enter"); // Workday searches on Enter
-          found = await choice(query);
+          found = await choice(query, found.texts);
         }
         // A single search result may be taken by Enter itself.
         const after = (await this.state(page, selector)).pills;
@@ -206,9 +212,25 @@ export class WorkdayActor extends GenericActor {
         }
       }
       await clear();
-      await page.evaluate(blurActive, undefined);
+      await this.closePrompt(page, selector);
       throw this.missing(seen);
     }, this.budget(queries.length));
+  }
+
+  /** A list left open lies over the fields below it (the degree under a school): it is closed before moving on. */
+  private async closePrompt(page: PageLike, selector: string): Promise<void> {
+    const open = async (): Promise<boolean> => {
+      const parsed = listSchema.safeParse(await page.evaluate(listWidgetOptions, { selector, widget: "prompt" }));
+      return parsed.success && (parsed.data.texts.length > 0 || parsed.data.noItems);
+    };
+    await page.evaluate(blurActive, undefined);
+    for (let polls = 0; polls < STABLE_POLLS; polls += 1) {
+      await this.timing.sleep(POLL_MS);
+      if (!(await open())) return;
+    }
+    await page.locator(selector).press("Escape");
+    await page.evaluate(blurActive, undefined);
+    await this.timing.sleep(POLL_MS);
   }
 
   private fillSpinDate(widget: Widget, value: string): Promise<void> {

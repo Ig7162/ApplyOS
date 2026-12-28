@@ -621,6 +621,18 @@ Ten live rounds found these. Each has a test with the made-up candidate and publ
 - **A sign-in in front of the form is not a filled form**: `preparedCard` says "Not filled yet" however many boxes stood before it.
 - Left to the user on purpose: "Are you a U.S. person?" without a definition, whether a clearance was EVER held (only the current one is saved), and a full graduation date when only the month is saved.
 
+### Second live round (December 28, evening)
+
+Ten more real jobs, nothing submitted. Tests: `domain/live-round-3.test.ts`, `workday/actor.test.ts`, `automation/long-lists.test.ts`.
+
+- "Have you worked **with** X before?" is about the employer only when X is the company applied to; "ever worked with / in / on ..." is never the saved "worked here before" answer (`WORKED_ON_RE`, `workedWithSomethingElse`).
+- A source option that names another kind of source is no match by its shared words (`otherSource`: "University Job Board" for a saved "Job board"), in every looser matching step.
+- A project runs on a platform, and work is production-grade, only where ONE line of the candidate's own says so; a tool in a skills list shows neither (`draft-circumstances.ts`). A picked "I've built ..." sentence is judged the same way (`choice-claims.ts`).
+- Native lists are read to 10,000 options everywhere, also right before writing: a school list can hold 3,000.
+- Workday prompts: after Enter, the list from before the search is not taken for the answer; a list still open after a miss is closed with Escape (it lay over the degree and field boxes).
+- A question put to the candidate ("Are you authorized to work ...") under a work-history heading is not part of the job entry, question mark or not (`generic/refine.ts`).
+- Left to the user: the number of internships "completed" while one is running, a self-rating, "who referred you" when nobody did, "have you led a project".
+
 ## Run reports (review screen)
 
 - A parked row with no report (deleted after 30 days) has an unknown filled count, never "Nothing was filled".

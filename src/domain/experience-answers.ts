@@ -9,7 +9,7 @@ const clean = (label: string): string => label.toLowerCase().replace(/[^\p{L}\p{
 const YEARS_RE =
   /^(?:(?:please )?(?:tell us |list |enter )?how many years of |total years of |years of )(?:(?:relative|relevant|related|professional|total|overall|work|working|prior|paid|industry|full time|post graduate|postgraduate|post college) )*experience(?: do you have| have you had)?(?: (?:pertaining|related|relevant|applicable) (?:to|for) (?:this|the) (?:position|role|job|field)| (?:for|in) (?:this|the) (?:position|role|job|field))?(?: do you have)?(?: required)?$/;
 
-const EXCLUDING_RE = / (?:(?:excluding|not including|not counting|outside of)(?: any)? (?:internships?|co ?ops?)(?: (?:and|or) (?:internships?|co ?ops?))?|non internship(?: experience)?)\b/;
+const EXCLUDING_RE = / (?:(?:excluding|not including|not counting|outside of)(?: any)? (?:internships?|co ?ops?)(?: (?:and|or) (?:internships?|co ?ops?))?|non internship(?: experience)?|(?:post|after)(?: any)? internships?)\b/;
 const FULL_TIME_RE = /\bfull time\b/;
 const POST_GRADUATE_RE = /\b(?:post graduate|postgraduate|post college)\b/;
 
@@ -22,13 +22,18 @@ export const excludesInternships = (label: string): boolean => EXCLUDING_RE.test
 export const countsAfterDegree = (label: string): boolean => POST_GRADUATE_RE.test(clean(label));
 
 /** "Experience with software engineering": the field, asked about as a whole; a named tool is another question. */
-const SOFTWARE_YEARS_RE = /^how many years of (?:professional |work |relevant )?(?:experience do you have (?:with|in|doing) )?software (?:engineering|development)(?: experience)?(?: do you have)?$/;
+const SOFTWARE_YEARS_RE = /^how many years of (?:professional |work |relevant )?(?:experience do you have (?:with|in|doing) )?software (?:engineering|development)(?: experience)?(?: do you have)?$|^how many years of (?:professional |work |relevant )?experience do you have as an? (?:professional |full time )?software (?:engineer|developer)$/;
 const SOFTWARE_TITLE_RE = /\b(software|developer|programmer|full[- ]?stack|back[- ]?end|front[- ]?end|web (?:developer|engineer)|sde|swe)\b/i;
 
-export const isSoftwareYearsLabel = (label: string): boolean => SOFTWARE_YEARS_RE.test(clean(label));
+export const isSoftwareYearsLabel = (label: string): boolean => SOFTWARE_YEARS_RE.test(clean(label).replace(EXCLUDING_RE, ""));
 
 /** Months in jobs whose title is a software one. Null when none is: other titles may still have been. */
-export function monthsInSoftware(work: ResumeData["work"], now: Date): number | null {
+export function monthsInSoftware(work: ResumeData["work"], now: Date, internships = true): number | null {
+  if (!internships) {
+    const jobs = work.filter((job) => !INTERN_TITLE_RE.test(job.title ?? ""));
+    // A job with another title may still have been a software one: the user's to say.
+    return jobs.length === 0 ? 0 : monthsInSoftware(jobs, now);
+  }
   return monthsWorked(work.filter((job) => SOFTWARE_TITLE_RE.test(job.title ?? "")), now);
 }
 

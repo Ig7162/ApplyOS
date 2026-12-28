@@ -4,11 +4,31 @@
  * company or role does, is not a claim. Saying they have NOT done something, or worked on-site, in person or alone, is a
  * claim like any other. Patterns, not proof.
  */
+import { termsIn } from "./resume-terms";
 
 interface Circumstance {
   claim: RegExp;
-  /** What in the candidate's own words shows it. */
-  backing: RegExp;
+  /** What in the candidate's own words shows it: anywhere, or (a function) in what one line of them says. */
+  backing: RegExp | ((own: string, clause: string, hit: string) => boolean);
+}
+
+const PLATFORMS: ReadonlyArray<RegExp> = [/\b(aws|amazon web services|ec2|lambda|ecs|fargate)\b/i, /\bazure\b/i, /\b(gcp|google cloud|cloud run)\b/i, /\bheroku\b/i, /\bvercel\b/i, /\bkubernetes\b/i];
+const PLATFORM = "(?:aws|amazon web services|azure|gcp|google cloud|heroku|vercel|kubernetes|the cloud)";
+const RUNS_RE = /\b(runs?|running|ran|host(s|ed|ing)?|deploy\w*|launch\w*|live|migrat\w*|provision\w*|serverless|infrastructure)\b/i;
+const lines = (own: string): string[] => own.split(/\n+/);
+
+/** A tool in a skills list does not show that anything runs on it: one line must say both. */
+function showsHosting(own: string, _clause: string, hit: string): boolean {
+  const named = PLATFORMS.filter((re) => re.test(hit));
+  return lines(own).some((line) => RUNS_RE.test(line) && (named.length === 0 ? PLATFORMS.some((re) => re.test(line)) || /\bcloud\b/i.test(line) : named.every((re) => re.test(line))));
+}
+
+const API_RE = /\bapis?\b/i;
+/** "Production-grade APIs" needs a line about production that is about APIs too. */
+function showsProduction(own: string, clause: string): boolean {
+  const about = termsIn(clause);
+  const api = API_RE.test(clause);
+  return lines(own).some((line) => /\b(production|enterprise)\b/i.test(line) && ((about.length === 0 && !api) || (api && API_RE.test(line)) || about.some((t) => termsIn(line).includes(t))));
 }
 
 const PEOPLE = "(?:team|teams|people|engineers|developers|interns?|students|members|peers|group|squad|volunteers)";
@@ -32,6 +52,8 @@ const CIRCUMSTANCES: readonly Circumstance[] = [
   { claim: /\b(extensive(ly)?|deep|vast|in[ -]depth|proven|seasoned) (\w+ ){0,3}(experience|expertise|knowledge|track record|background|professional|engineer|developer)\b|\b(expert|expertise|mastery|specialist|veteran) (in|at|of|with)\b|\ban? expert\b/i, backing: /\b(extensive|expert\w*|in[ -]depth|proven|seasoned|specialist)\b/i },
   // "I've used Acme every day for years": the employer's product, and how the candidate knows it.
   { claim: /\b(used|using|followed|following|admired|loved|relied on|been (a|an) (\w+ )?(user|customer|fan|follower|subscriber))\b[^.;]{0,60}\b(for (years|months|a long time|a while|ages|as long as)|since|every day|daily|every week|regularly)\b|\b(am|['\u2019]m|been|as) an? (\w+ ){0,2}(user|customer|subscriber|follower) of\b|\b(long[- ]?time|daily|avid|regular|loyal) (user|customer|fan|follower|listener|reader|player)\b/i, backing: /\b(user|customer|fan|follower|subscriber) of\b/i },
+  { claim: new RegExp(`\\b(?:runs?|running|ran|hosted|hosting|deployed|deploying|deploys?|launched)\\b[^.;,]{0,40}\\b(?:on|to|in|with|using)\\b[^.;,]{0,20}\\b${PLATFORM}\\b|\\b${PLATFORM}[ -](?:ready|hosted|deployed)\\b`, "i"), backing: showsHosting },
+  { claim: /\b(production|enterprise)[ -](grade|ready|quality|level|scale)\b|\b(in|to|into) production\b|\bbattle[ -]tested\b/i, backing: showsProduction },
   { claim: /\bopen[ -]source (contribut\w+|maintain\w+)\b|\b(contribut\w+|maintain\w+)\b[^.;]{0,30}\bopen[ -]source\b/i, backing: /\bopen[ -]source\b/i },
   { claim: /\b(written|wrote|writing|authored) (\w+ )?documentation\b|\bdocumentation for\b|\bhand[ -]?offs?\b/i, backing: /\b(document\w*|hand[ -]?offs?)\b/i },
 ];
@@ -58,10 +80,10 @@ export function unsupportedCircumstance(text: string, own: string): boolean {
   return clauses(text).some((clause) =>
     CIRCUMSTANCES.some(({ claim, backing }) => {
       const hit = claim.exec(clause);
-      if (!hit || backing.test(own)) return false;
+      if (!hit || (backing instanceof RegExp ? backing.test(own) : backing(own, clause, hit[0]))) return false;
       const before = clause.slice(0, hit.index);
       // "I want to work with distributed teams" is a wish; "I have led teams and want to" is still a claim.
-      if (INTENT_RE.test(before) && !/\bi( have|'ve|’ve| had)\b|\bmy (experience|background|internship|time)\b/i.test(before)) return false;
+      if (INTENT_RE.test(before) && !/\bi( have|'ve|’ve| had)\b|\bmy ([\w-]+ ){0,5}(experience|background|internship|time|projects?)\b/i.test(before)) return false;
       if (INTENT_RE.test(clause) && !OWN_RE.test(clause)) return false;
       return OWN_RE.test(clause) || /\bi\b|\bmy\b/i.test(clause);
     }),

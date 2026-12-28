@@ -28,8 +28,8 @@ export function normalizeGpa(value: string): string | null {
 
 const NUM = String.raw`(\d(?:\.\d{1,2})?)`;
 const RANGE_RE = new RegExp(`^${NUM}\\s*(?:-|\u2013|\u2014|to)\\s*${NUM}$`);
-const AT_LEAST_RE = new RegExp(`^(?:${NUM}\\s*(?:\\+|(?:or|and) (?:higher|above|over|greater|more))|(?:above|over|at least|greater than)\\s*${NUM})$`);
-const BELOW_RE = new RegExp(`^(?:(?:below|under|less than)\\s*${NUM}|${NUM}\\s*(?:or|and) (?:below|under|lower|less))$`);
+const AT_LEAST_RE = new RegExp(`^(?:${NUM}\\s*(?:\\+|(?:or|and) (?:higher|above|over|greater|more))|(?:above|over|at least|greater than|>=?|\u2265)\\s*${NUM})$`);
+const BELOW_RE = new RegExp(`^(?:(?:below|under|less than|<=?|\u2264)\\s*${NUM}|${NUM}\\s*(?:or|and) (?:below|under|lower|less))$`);
 /** "3.9 out of 4.0", "Below 3.0 / 4.0": the scale is not part of the value or range. */
 const SCALE_TAIL_RE = /\s*(?:\bout of\b|\bon a\b|\/)\s*[45](?:\.0{1,2})?(?: scale)?$/;
 const NONE_OPTION_RE = /^(?:other\s*\/\s*)?(?:not applicable|n\s*\/\s*a)\b/i;
@@ -66,13 +66,13 @@ function gpaFloor(option: string, gpa: number): number | null {
   if (atLeast) {
     const low = Number(atLeast[1] ?? atLeast[2]);
     // "above 3.5" excludes 3.5 itself.
-    const strict = /^(above|over|greater than)\b/.test(o);
+    const strict = /^(?:(?:above|over|greater than)\b|>(?!=))/.test(o);
     return (strict ? gpa > low : gpa >= low) ? low : null;
   }
   const below = BELOW_RE.exec(o);
   if (below) {
     const high = Number(below[1] ?? below[2]);
-    return (below[1] !== undefined ? gpa < high : gpa <= high) ? 0 : null;
+    return (below[1] !== undefined && !/^(?:<=|\u2264)/.test(o) ? gpa < high : gpa <= high) ? 0 : null;
   }
   return null;
 }

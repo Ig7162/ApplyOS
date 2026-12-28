@@ -29,7 +29,7 @@ const fieldSchema = z.object({
   filled: z.boolean(),
   /** Required only by a mark beside the question, not by the control itself. */
   starOnly: z.boolean().optional(),
-  options: z.array(z.string().max(400)).max(1000).optional(),
+  options: z.array(z.string().max(400)).max(10000).optional(),
   optionSelectors: z.array(z.string().max(100)).max(500).optional(),
   multi: z.boolean().optional(),
   maxLength: z.number().int().positive().optional(),
@@ -949,7 +949,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
           kind: select.multiple ? "unknown" : "select",
           filled: chosen !== undefined && !placeholder(chosen),
           ...(chosen ? { held: { value: clean(chosen.textContent).slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled, first: select.selectedIndex === 0 } } } : {}),
-          options: Array.from(select.options).filter((o) => !placeholder(o) && !o.disabled).map((o) => clean(o.textContent)).slice(0, 1000),
+          options: Array.from(select.options).filter((o) => !placeholder(o) && !o.disabled).map((o) => clean(o.textContent)).slice(0, 10000),
         });
       } else if (type === "file") {
         // Workday clears its input after an upload and lists the file beside it.

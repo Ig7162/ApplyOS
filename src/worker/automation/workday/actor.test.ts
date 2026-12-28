@@ -7,11 +7,14 @@ import { blurActive, enterRunsSearchOnly, inspectWidget, listWidgetOptions, read
 /** The widget handlers against a fake DOM, so they are covered where no Chrome is installed (flow.test.ts has the real one). */
 const HOST = "https://acme.wd5.myworkdayjobs.com/en-US/External/job/x";
 
-function fake(setup: { widget: "dropdown" | "prompt" | "date"; options?: string[]; needsEnter?: boolean; enterSafe?: boolean }) {
+function fake(setup: { widget: "dropdown" | "prompt" | "date"; options?: string[]; needsEnter?: boolean; enterSafe?: boolean; slowPolls?: number; sticky?: boolean }, optionWaitMs = 20) {
   const actions: string[] = [];
   let button = "Select One";
   let query = "";
   let searched = !setup.needsEnter;
+  /** Reads of the list, after Enter, that still show the one from before the search. */
+  let waiting = 0;
+  let open = false;
   const pills: string[] = [];
   const values: Record<string, string> = {};
   let listed: string[] = [];
@@ -19,6 +22,7 @@ function fake(setup: { widget: "dropdown" | "prompt" | "date"; options?: string[
     const option = /data-applyos-opt="(\d+)"/.exec(selector);
     return {
       click: async () => {
+        open = true;
         if (!option) return void actions.push(`click ${selector}`);
         const text = listed[Number(option[1])]!;
         actions.push(`pick ${text}`);
@@ -27,10 +31,19 @@ function fake(setup: { widget: "dropdown" | "prompt" | "date"; options?: string[
       },
       press: async (key) => {
         actions.push(`press ${key}`);
-        if (key === "Enter") searched = true;
-        if (key === "Backspace") query = "";
+        if (key === "Enter") {
+          searched = true;
+          waiting = setup.slowPolls ?? 0;
+        }
+        if (key === "Escape") open = false;
+        if (key === "Backspace") {
+          query = "";
+          if (setup.slowPolls !== undefined) searched = false;
+        }
       },
       pressSequentially: async (v) => {
+        // Workday's list changes only once the server has answered this search.
+        if (setup.slowPolls !== undefined) searched = false;
         query = v;
         values[selector] = v;
       },
@@ -58,16 +71,19 @@ function fake(setup: { widget: "dropdown" | "prompt" | "date"; options?: string[
       if (fn === inspectWidget) return { widget: setup.widget, ...(setup.widget === "date" ? { month: "month", day: null, year: "year" } : {}) };
       if (fn === listWidgetOptions) {
         const all = setup.options ?? [];
-        listed = setup.widget === "dropdown" ? all : searched ? all.filter((o) => o.toLowerCase().includes(query.toLowerCase())) : [];
-        return { texts: listed, noItems: listed.length === 0 };
+        if (setup.sticky !== undefined && !open) listed = [];
+        else if (setup.slowPolls !== undefined && (!searched || waiting-- > 0)) listed = all.slice(0, 2);
+        else listed = setup.widget === "dropdown" ? all : searched ? all.filter((o) => o.toLowerCase().includes(query.toLowerCase())) : [];
+        return { texts: listed, noItems: listed.length === 0 && (setup.sticky === undefined || open) };
       }
       if (fn === widgetState) return { text: button, pills, query };
       if (fn === enterRunsSearchOnly) return setup.enterSafe !== false;
+      if (fn === blurActive && setup.sticky === false) open = false;
       if (fn === blurActive || fn === inspectTarget) return undefined;
       return undefined;
     }) as PageLike["evaluate"],
   };
-  return { actions, actor: new WorkdayActor(page, { fieldTimeoutMs: 1000, optionWaitMs: 20, sleep: async () => undefined }), state: () => ({ button, pills, values }) };
+  return { actions, actor: new WorkdayActor(page, { fieldTimeoutMs: 1000, optionWaitMs, sleep: async () => undefined }), state: () => ({ button, pills, values }) };
 }
 
 describe("Workday widgets", () => {
@@ -87,6 +103,22 @@ describe("Workday widgets", () => {
     const unsafe = fake({ widget: "prompt", options: ["LinkedIn"], needsEnter: true, enterSafe: false });
     await expect(unsafe.actor.pickComboboxOption("i", "LinkedIn", [])).rejects.toMatchObject({ code: "NO_OPTION" });
     expect(unsafe.actions).not.toContain("press Enter");
+  });
+
+  it("waits for the server's answer instead of reading the list from before the search", async () => {
+    const options = ["Aalto University", "Abilene Christian University", "University of North Carolina - Charlotte", "University of North Carolina - Wilmington"];
+    const f = fake({ widget: "prompt", options, needsEnter: true, slowPolls: 5 }, 2000);
+    await f.actor.pickComboboxOption("i", "University of North Carolina Wilmington", []);
+    expect(f.state().pills).toEqual(["University of North Carolina - Wilmington"]);
+  });
+
+  it("closes a list that stayed open, so the degree under the school can be reached", async () => {
+    const stuck = fake({ widget: "prompt", options: ["Duke University"], sticky: true });
+    await expect(stuck.actor.pickComboboxOption("i", "UNC Wilmington", [])).rejects.toMatchObject({ code: "NO_OPTION" });
+    expect(stuck.actions.at(-1)).toBe("press Escape");
+    const closes = fake({ widget: "prompt", options: ["Duke University"], sticky: false });
+    await expect(closes.actor.pickComboboxOption("i", "UNC Wilmington", [])).rejects.toMatchObject({ code: "NO_OPTION" });
+    expect(closes.actions).not.toContain("press Escape");
   });
 
   it("fills a month and year, and refuses a value without them", async () => {
