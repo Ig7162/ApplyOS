@@ -50,7 +50,8 @@ export function readSelectOptions(arg: { selector: string }): string[] | null {
     .map((o) => ({ skip: o.disabled || o.value === "", text: (o.textContent ?? "").replace(/\s+/g, " ").trim() }))
     .filter((o) => !o.skip && !/^(select\b|choose\b|please\b|--|\u2014)/i.test(o.text))
     .map((o) => o.text)
-    .slice(0, 1000);
+    // As many as the adapters read: a school list can hold 3,000.
+    .slice(0, 10000);
 }
 
 /** What a list that holds nothing fitting offered (page text, capped). */

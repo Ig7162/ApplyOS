@@ -25,6 +25,22 @@ const field = (label: string): GenericField => ({
   panel: { section: "experience", heading: 0 },
 }) as unknown as GenericField;
 
+describe("a question about the candidate under a work-history heading", () => {
+  it.each(["Are you currently legally authorized to work in the United States *", "Will you now or in the future require sponsorship *"])("is not the job's: %s", (label) => {
+    const [, mine] = withEntries(["Company Name", label].map(field));
+    expect(mine).toMatchObject({ label });
+    expect(mine).not.toHaveProperty("entry");
+    // Also where the site numbers its entries itself.
+    const numbered = withEntries(["Company Name", label].map((l) => ({ ...field(l), panel: { section: "experience" as const, heading: -1, at: 0 } })));
+    expect(numbered[0]).toHaveProperty("entry");
+    expect(numbered[1]).not.toHaveProperty("entry");
+  });
+
+  it.each(["Are you currently employed here", "Do you still work here *"])("stays with the job: %s", (label) => {
+    expect(withEntries(["Company Name", label].map(field))[1]).toHaveProperty("entry");
+  });
+});
+
 describe("contact boxes of a work-history entry (scan panel)", () => {
   const fields = withEntries(["Company Name", "Company Phone Number", "Country", "City", "State", "Zip Code"].map(field));
   const map = (name: string) =>

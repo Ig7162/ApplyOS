@@ -23,6 +23,11 @@ export interface FixtureOptions {
    * the input is 1px and see-through and keeps nothing itself, only the display does ("tiny").
    */
   dates?: "covered" | "tiny";
+  /**
+   * The search lists of a busy tenant: the list from before the search stays up until the server answers, and an open
+   * list lies over the fields below until Escape or a pick closes it.
+   */
+  slowLists?: boolean;
 }
 
 const script = `
@@ -113,15 +118,23 @@ function search(box, query) {
     };
     pop.appendChild(row);
   }
+  if (OPTIONS.slowLists) {
+    const at = container.getBoundingClientRect();
+    pop.style.cssText = 'position:absolute;z-index:9;background:#fff;width:600px;height:400px;left:' + (at.left + scrollX) + 'px;top:' + (at.bottom + scrollY) + 'px';
+  }
   document.body.appendChild(pop);
 }
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && OPTIONS.slowLists) closeLists();
   if (e.key !== 'Enter') return;
   wd.enters++;
-  if (e.target.matches('input[data-automation-id="searchBox"]')) search(e.target, e.target.value);
+  if (!e.target.matches('input[data-automation-id="searchBox"]')) return;
+  const asked = e.target.value;
+  if (OPTIONS.slowLists) setTimeout(() => { if (document.querySelector('[data-popup="' + e.target.id + '"]')) search(e.target, asked); }, 700);
+  else search(e.target, asked);
 });
 document.addEventListener('focusout', (e) => {
-  if (e.target.matches('input[data-automation-id="searchBox"]')) setTimeout(() => { if (document.activeElement !== e.target) document.querySelectorAll('[data-popup="' + e.target.id + '"]').forEach((n) => n.remove()); }, 200);
+  if (!OPTIONS.slowLists && e.target.matches('input[data-automation-id="searchBox"]')) setTimeout(() => { if (document.activeElement !== e.target) document.querySelectorAll('[data-popup="' + e.target.id + '"]').forEach((n) => n.remove()); }, 200);
 });
 
 const STEPS = ['My Information', 'My Experience', 'Application Questions', 'Voluntary Disclosures', 'Self Identify', 'Review'];

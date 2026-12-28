@@ -12,6 +12,7 @@ import {
   isBareAcknowledgment,
   isPureCertification,
 } from "./acknowledgments";
+import type { ResumeData } from "@/db/types";
 import type { CandidateAnswers } from "./candidate-answers";
 import { homeAddressPart } from "./home-address";
 import { finalQuestion, isScreenOut, leadingQuestion, screenedQuestion } from "./preamble";
@@ -26,7 +27,7 @@ import {
   asksCompleted, countsAfterDegree, excludesInternships, expectedText, isCompleted, isExperienceYearsLabel, isHighestEducationLabel, isSoftwareYearsLabel, monthsInSoftware, monthsOutsideInternships, monthsWorked, yearsOption,
   yearsText, yearsThreshold, yearsValue,
 } from "./experience-answers";
-import { fitsOrigin, originCandidates, referralCandidates } from "./referral-source";
+import { fitsOrigin, originCandidates, otherSource, referralCandidates } from "./referral-source";
 import { classifyScreeningQuestion, type ScreeningQuestion } from "./saved-screening";
 import {
   allInterestOptions,
@@ -154,7 +155,7 @@ export function matchOption(options: string[], candidates: string[]): string | n
   if (exact.length >= 1) return exact[0];
   const contains = options.filter((o) => {
     const padded = ` ${normalizeLabel(o)} `;
-    return wanted.some((w) => padded.includes(` ${w} `));
+    return wanted.some((w) => padded.includes(` ${w} `) && !otherSource(o, w));
   });
   return uniqueOrNull(contains);
 }
@@ -281,10 +282,12 @@ function chooseByTokenOverlap(optionTexts: string[], wanted: string): number | n
 export function chooseComboboxOption(optionTexts: string[], wanted: string, hints: string[] = [], match: ComboboxMatch = "exact"): number | null {
   const w = normalizeOptionText(wanted);
   if (!w) return null;
-  const norm = optionTexts.map(normalizeOptionText);
-  const exact = norm.flatMap((n, i) => (n === w ? [i] : []));
+  const all = optionTexts.map(normalizeOptionText);
+  const exact = all.flatMap((n, i) => (n === w ? [i] : []));
   if (exact.length === 1) return exact[0];
   if (exact.length > 1) return null;
+  // Another kind of source that shares the wanted one's words is no match by any looser step.
+  const norm = all.map((n) => (otherSource(n, w) ? "" : n));
   const hs = hints.map(normalizeOptionText).filter(Boolean);
   if (hs.length > 0) {
     const starts = norm.flatMap((n, i) => (n.startsWith(`${w} `) && hs.every((h) => ` ${n} `.includes(` ${h} `)) ? [i] : []));
@@ -310,7 +313,7 @@ export function chooseComboboxOption(optionTexts: string[], wanted: string, hint
     if (contains.length === 1) return contains[0];
     if (contains.length > 1) return null;
   }
-  return chooseByTokenOverlap(optionTexts, wanted);
+  return chooseByTokenOverlap(norm, wanted);
 }
 
 // ---------- spoken languages ----------
@@ -494,6 +497,14 @@ function workedBeforeCompany(label: string): string | null {
   if (m[1]) return "us";
   const name = m[2]?.replace(/[.'’]+$/, "");
   return name && !NOT_A_COMPANY_RE.test(name) ? name : null;
+}
+
+/** "Have you worked with X before?" where X is not the company applied to: a tool, a field or another firm. */
+function workedWithSomethingElse(label: string, a: CandidateAnswers): boolean {
+  const named = workedBeforeCompany(label);
+  if (named === null || named === "us" || !/\bworked with\b/i.test(plainQuestion(label))) return false;
+  const [asked, employer] = [companyKey(named), companyKey(a.employerName ?? "")];
+  return asked === "" || employer === "" || !(asked.startsWith(employer) || employer.startsWith(asked));
 }
 
 /** Whether any saved job could be at `named`; undefined when that cannot be told. */
@@ -725,6 +736,8 @@ function isCodingLanguageChoice(n: string, f: { label: string; kind: FieldKind }
 /** Any "which programming language do you prefer?" wording: the saved answer or the user, never the model. */
 export const isCodingLanguagePreference = (label: string): boolean => CODING_LANGUAGE_RE.test(normalizeLabel(label));
 
+/** "Have you ever worked with React / in a lab / on a team?": what they have done, never where they were employed. */
+const WORKED_ON_RE = /\bworked (?:\w+ly )?(?:with|in|on|using|remotely|across|alongside|under)\b(?! (?:us|our|this|any|the (?:company|organi[sz]ation|firm))\b)/;
 const PREVIOUSLY_EMPLOYED_RE = /(previously|ever|formerly) (been )?(employed|worked)|worked (here|for|at) (.* )?before|former employee/;
 const US_RE = /\b(united states|u s a|u s|usa|us)\b/;
 
@@ -1421,7 +1434,7 @@ const RULES: Rule[] = [
     name: "experienceYears",
     test: (_n, f) => isExperienceYearsLabel(f.label) || isSoftwareYearsLabel(f.label),
     answer: (_n, f, a, now) => {
-      const count = isSoftwareYearsLabel(f.label) ? monthsInSoftware : excludesInternships(f.label) ? monthsOutsideInternships : monthsWorked;
+      const count = isSoftwareYearsLabel(f.label) ? (work: ResumeData["work"], at: Date) => monthsInSoftware(work, at, !excludesInternships(f.label)) : excludesInternships(f.label) ? monthsOutsideInternships : monthsWorked;
       const months = !a.history ? null : countsAfterDegree(f.label) ? monthsAfterDegree(a, now) : count(a.history.work, now);
       if (months === null) return undefined;
       if (f.kind === "text" || f.kind === "textarea") return { text: yearsText(months) };
@@ -1550,11 +1563,13 @@ const RULES: Rule[] = [
   },
   {
     name: "previouslyEmployed",
-    test: (n, f) => !GOVERNMENT_EMPLOYER_RE.test(n) && (PREVIOUSLY_EMPLOYED_RE.test(n) || workedBeforeCompany(f.label) !== null),
+    test: (n, f) => !GOVERNMENT_EMPLOYER_RE.test(n) && ((PREVIOUSLY_EMPLOYED_RE.test(n) && !WORKED_ON_RE.test(n)) || workedBeforeCompany(f.label) !== null),
     // Options are often sentences, not Yes/No (Affirm: "I have not previously been employed at Affirm", "I have been
     // employed at Affirm as a full-time employee", ...). "No" also tries the negative sentence; "Yes" stays Yes/No only,
     // because which kind of past employment applies is the human's call.
     answer: (_n, f, a) => {
+      // "Have you worked with APIs before?" reads like a company's name: "with" is about the employer only by its name.
+      if (workedWithSomethingElse(f.label, a)) return undefined;
       const saved = a.previouslyEmployedAtEmployer;
       const history = workedThere(workedBeforeCompany(f.label), f.label, a);
       // The dated history can say "No" by itself; a saved "No" it contradicts is the user's to sort out.

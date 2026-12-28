@@ -26,7 +26,10 @@ function cleanLabel(f: GenericField): string {
 const ANCHOR = /^(company|company name|employer|employer name|organization|school|school name|university|institution|job title|position|position title|title|degree)$/;
 
 /** Questions that belong to the panel they sit in, though worded as questions. */
-const ENTRY_QUESTION = /\b(current (position|job|role|employer)|currently (work|employed|attend|study|enrolled)|work here|may we contact|reason for leaving|still (work|attend)|did you graduate)\b/;
+const ENTRY_QUESTION = /\b(current (position|job|role|employer)|currently (work|employed|attend|study|enrolled)|work here|may we contact|reason for leaving|still (work|employed|attend|enrolled)|did you graduate)\b/;
+/** Asked of the candidate, whatever heading stands above it: many forms leave out the question mark. */
+const CANDIDATE_QUESTION = /^(are|do|will|would|can|have) you\b/;
+const WORK_RIGHTS = /\b(authori[sz]ed|eligible|entitled) to work\b|\bsponsor(ship|ed)?\b/;
 
 export function withEntries(fields: readonly GenericField[]): GenericField[] {
   // Entries the page numbers itself (ids, "Delete this ..." buttons): counted by those numbers, even a single one.
@@ -42,13 +45,13 @@ export function withEntries(fields: readonly GenericField[]): GenericField[] {
       return { ...f, label: `${f.label.slice(0, MAPPING_LABEL_MAX - suffix.length)}${suffix}`, entry: { section, index } };
     };
     if (panel && !f.entry && panel.at !== undefined) {
-      if (f.kind === "file") return f;
+      if (f.kind === "file" || (CANDIDATE_QUESTION.test(name) && WORK_RIGHTS.test(name))) return f;
       const index = ats[panel.section].indexOf(panel.at) + 1;
       at[panel.section].index = index;
       at[panel.section].seen.add(name);
       return labelled(panel.section, index);
     }
-    if (!panel || f.entry || !anchored.has(panel.section) || f.kind === "file" || (/\?\s*\*?$/.test(f.label) && !ENTRY_QUESTION.test(name))) return f;
+    if (!panel || f.entry || !anchored.has(panel.section) || f.kind === "file" || ((/\?\s*\*?$/.test(f.label) || CANDIDATE_QUESTION.test(name)) && !ENTRY_QUESTION.test(name))) return f;
     const state = at[panel.section];
     // A new heading over fields already seen, or a label that comes round again, is the next entry. The same label twice
     // in a row is one question in two boxes (a month and a year).

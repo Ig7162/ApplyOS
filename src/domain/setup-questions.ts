@@ -107,7 +107,7 @@ const RELATIVES_RE =
 const NOT_AN_EMPLOYER_RE = /\b(hedge funds?|brokerage|broker[- ]?dealers?|trading firms?|financial institutions?|or|and|government\w*|federal|public|agency|competitor\w*|customer\w*|vendor\w*|supplier\w*|official\w*)\b/;
 
 const TRAVEL_YESNO_RE = new RegExp(`^${YOU}(?:${WILLING}) to travel(?: (?:for (?:work|this (?:role|position|job))))?(?: (?:up to |approximately |about |around )?(\\d{1,3}) ?(?:%|percent)(?: of (?:the )?time)?)?${AS_NEEDED}$`);
-const TRAVEL_PERCENT_RE = /^(?:what (?:percentage|percent|%) of (?:the )?time are you (?:willing|able) to travel|how much (?:are you willing to travel|travel are you willing to do)|maximum travel(?: percentage| availability)?)$/;
+const TRAVEL_PERCENT_RE = /^(?:what (?:percentage|percent|%) of (?:the )?time are you (?:willing|able) to travel|how much (?:are you willing to travel|travel are you willing to do)|what (?:level|amount) of travel are you (?:willing|able|willing and able|able and willing) to do(?: for (?:work|this (?:role|position|job)))?|maximum travel(?: percentage| availability)?)$/;
 
 const DEGREE_RE = /^(?:do you (?:currently )?(?:have|hold|possess)|have you (?:completed|earned|obtained|received)) (?:a |an )?(associates?|bachelors?|masters?|doctorate|phd|doctoral)(?: degree)?(?: or (?:higher|above))?(?: in any (?:field|discipline))?$/;
 
