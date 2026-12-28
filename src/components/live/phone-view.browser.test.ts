@@ -141,6 +141,8 @@ describe.skipIf(!executablePath)("the live view on a phone", () => {
   async function open(theme: "light" | "dark" = "light"): Promise<{ context: BrowserContext; page: Page; cdp: CDPSession }> {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3, colorScheme: theme });
     const page = await context.newPage();
+    // "Take control" asks first: the site's own Submit is there.
+    page.on("dialog", (d) => void d.accept());
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await page.route(`${ORIGIN}/**`, (route) => {

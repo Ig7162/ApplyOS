@@ -949,6 +949,8 @@ export const userSettings = pgTable(
     autoSubmitAllowAiEssays: boolean("auto_submit_allow_ai_essays").notNull().default(true),
     /** Lower-cased company names or board slugs that are never submitted automatically. */
     autoSubmitBlockedCompanies: text("auto_submit_blocked_companies").array().notNull().default(sql`'{}'::text[]`),
+    /** Submit lock (domain/submit-lock.ts): while on, nothing is sent from any route. For test rounds. */
+    submitLock: boolean("submit_lock").notNull().default(false),
     /** Web Push on the user's subscribed devices. Without a subscription nothing is sent either way. */
     pushEnabled: boolean("push_enabled").notNull().default(true),
     /** Assumptions behind the "time saved" ESTIMATE (domain/analytics.ts); the user can change them. */
@@ -1092,6 +1094,37 @@ export const submissions = pgTable(
     uniqueIndex("submissions_app_uq").on(t.applicationId),
     index("submissions_user_app_idx").on(t.userId, t.applicationId),
     index("submissions_created_idx").on(t.createdAt),
+  ],
+);
+
+/**
+ * Which device was used to send, or could have sent, an application: a tap on ApplyOS's Submit, or mouse and keyboard
+ * in the live view (where the site's own button can be pressed). A record only: nothing decides anything from it.
+ */
+export const submitPresses = pgTable(
+  "submit_presses",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    applicationId: uuid("application_id")
+      .notNull()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    attempt: integer("attempt").notNull(),
+    kind: text("kind").$type<"SUBMIT" | "CONTROL">().notNull(),
+    /** The sign-in it came from. No foreign key: the record outlives a sign-out. */
+    sessionId: uuid("session_id"),
+    signedInAt: tstz("signed_in_at"),
+    /** A short name such as "Chrome on a Mac" (domain/submit-press.ts). The user agent itself is not kept. */
+    device: text("device").notNull(),
+    createdAt: createdAt(),
+    /** CONTROL: the last input. SUBMIT: the same as created_at. */
+    lastAt: tstz("last_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("submit_presses_app_idx").on(t.applicationId, t.createdAt),
+    check("submit_presses_kind", sql`${t.kind} in ('SUBMIT', 'CONTROL')`),
   ],
 );
 

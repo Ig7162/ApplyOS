@@ -209,7 +209,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
       ) : view.status === "SUBMITTED" ? (
         <Link href={live} className={buttonClass("secondary", "self-start")}>See the details</Link>
       ) : (
-        <ReadyActions applicationId={id} offerSubmit={offer.offer} why={!offer.offer && view.status === "AWAITING_HUMAN" ? offer.why : null} />
+        <ReadyActions applicationId={id} company={view.company} locked={view.locked === true} offerSubmit={offer.offer} why={!offer.offer && view.status === "AWAITING_HUMAN" ? offer.why : null} />
       )}
     </main>
   );

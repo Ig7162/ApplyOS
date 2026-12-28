@@ -8,6 +8,9 @@ import WebSocket, { createWebSocketStream, WebSocketServer } from "ws";
 import { applications } from "@/db/schema";
 import type { Db } from "@/db/application-transitions";
 import { redeemLiveViewToken, type LiveViewScope } from "@/db/live-view-tokens";
+import { isSubmitLocked } from "@/db/submit-lock";
+import { extendPress, recordPress } from "@/db/submit-presses";
+import type { PressDevice } from "@/domain/submit-press";
 import { isLive } from "@/domain/application-status";
 import { deriveRunnerSecret, runnerHostName, RUNNER_WEBSOCKIFY_PORT } from "@/lib/runner-secret";
 import { RateLimiter } from "./rate-limit";
@@ -42,7 +45,7 @@ export const DEFAULT_LIMITS: GatewayLimits = {
 };
 
 /** Resolves the logged-in user from the upgrade request's headers (cookie). Null when signed out. */
-export type Authenticate = (headers: IncomingHttpHeaders) => Promise<{ userId: string } | null>;
+export type Authenticate = (headers: IncomingHttpHeaders) => Promise<{ userId: string; device?: PressDevice } | null>;
 
 export interface GatewayDeps {
   db: Db;
@@ -67,6 +70,9 @@ export interface GatewayDeps {
 
 interface Session {
   appId: string;
+  userId: string;
+  attempt: number;
+  device: PressDevice | undefined;
   scope: LiveViewScope;
   client: WebSocket;
   upstream: WebSocket;
@@ -88,6 +94,13 @@ export function createGateway(deps: GatewayDeps) {
   const sessions = new Map<string, Set<Session>>();
   const statusCache = new Map<string, string>();
   const attemptCache = new Map<string, number>();
+  /**
+   * The owner's submit lock (domain/submit-lock.ts), per application with a session. The site's own Submit button is
+   * one click away for anyone with control, so a locked application is view-only. Anything but a known `false` is locked.
+   */
+  const lockCache = new Map<string, boolean>();
+  let lockReads = 0;
+  const newestLockRead = new Map<string, number>();
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024, handleProtocols: (p) => (p.has("binary") ? "binary" : false) });
 
@@ -101,8 +114,20 @@ export function createGateway(deps: GatewayDeps) {
     socket.destroy();
   };
 
+  /** Read again on every status message and poll. A failed read keeps what was known. */
+  const refreshLock = async (appId: string, userId: string) => {
+    const read = ++lockReads;
+    newestLockRead.set(appId, read);
+    try {
+      const locked = await isSubmitLocked(deps.db, userId);
+      if (sessions.has(appId) && newestLockRead.get(appId) === read) lockCache.set(appId, locked);
+    } catch (e) {
+      deps.log.warn({ err: e }, "submit lock read failed");
+    }
+  };
+
   const effectiveMode = (s: Session): FilterMode =>
-    s.scope === "CONTROL" && !s.demoted && statusCache.get(s.appId) === "AWAITING_HUMAN" ? "CONTROL" : "VIEW";
+    s.scope === "CONTROL" && !s.demoted && lockCache.get(s.appId) === false && statusCache.get(s.appId) === "AWAITING_HUMAN" ? "CONTROL" : "VIEW";
 
   const closeApp = (appId: string, code: number, reason: string) => {
     for (const s of [...(sessions.get(appId) ?? [])]) s.close(code, reason);
@@ -115,6 +140,8 @@ export function createGateway(deps: GatewayDeps) {
     statusCache.set(e.id, e.status);
     if (!isLive(e.status as never)) closeApp(e.id, 4009, "run ended");
     else if (attemptCache.has(e.id) && attemptCache.get(e.id) !== e.attempt) closeApp(e.id, 4009, "new attempt");
+    const [open] = sessions.get(e.id) ?? [];
+    if (open) void refreshLock(e.id, open.userId);
   };
   const unsubscribe = deps.statusEvents.subscribe(onStatus);
 
@@ -168,12 +195,14 @@ export function createGateway(deps: GatewayDeps) {
 
       const secret = deriveRunnerSecret(deps.secretKey, appId, redeemed.attemptCount);
       const upstream = new WebSocket(upstreamUrl(appId, secret), "binary", { handshakeTimeout: limits.upstreamTimeoutMs });
+      let locked: boolean;
       try {
         await new Promise<void>((resolve, reject) => {
           upstream.once("open", resolve);
           upstream.once("error", reject);
           upstream.once("unexpected-response", () => reject(new Error("upstream rejected")));
         });
+        locked = await isSubmitLocked(deps.db, redeemed.userId);
       } catch {
         upstream.terminate();
         return deny(socket, 502, "Bad Gateway");
@@ -182,17 +211,23 @@ export function createGateway(deps: GatewayDeps) {
       statusCache.set(appId, redeemed.status);
       attemptCache.set(appId, redeemed.attemptCount);
 
-      wss.handleUpgrade(req, socket, head, (client) => attach(appId, redeemed.scope, client, upstream));
+      wss.handleUpgrade(req, socket, head, (client) => {
+        // A read made for a session already open here is at least as new: it stands.
+        if (!lockCache.has(appId)) lockCache.set(appId, locked);
+        attach({ appId, userId: redeemed.userId, attempt: redeemed.attemptCount, scope: redeemed.scope, device: who?.device }, client, upstream);
+        void refreshLock(appId, redeemed.userId);
+      });
     } catch (e) {
       deps.log.error({ err: e }, "upgrade failed");
       deny(socket, 500, "Internal Server Error");
     }
   });
 
-  function attach(appId: string, scope: LiveViewScope, client: WebSocket, upstream: WebSocket) {
+  function attach(who: Pick<Session, "appId" | "userId" | "attempt" | "scope" | "device">, client: WebSocket, upstream: WebSocket) {
+    const { appId, scope } = who;
     const timers: NodeJS.Timeout[] = [];
     const session: Session = {
-      appId, scope, client, upstream, lastInputAt: Date.now(), demoted: false, closed: false,
+      ...who, client, upstream, lastInputAt: Date.now(), demoted: false, closed: false,
       close(code, reason) {
         if (session.closed) return;
         session.closed = true;
@@ -204,6 +239,8 @@ export function createGateway(deps: GatewayDeps) {
           sessions.delete(appId);
           statusCache.delete(appId);
           attemptCache.delete(appId);
+          lockCache.delete(appId);
+          newestLockRead.delete(appId);
         }
         // Close the client gracefully first so it receives the close code; tear the runner side down once it is gone.
         const hardStop = setTimeout(() => { client.terminate(); upstream.terminate(); }, 1000);
@@ -220,6 +257,14 @@ export function createGateway(deps: GatewayDeps) {
     deps.onViewer?.(appId);
 
     let reportedAt = 0;
+    // The record of which device was at the controls. One row per session, its end moved along as input goes on.
+    let press: Promise<string | null> | null = null;
+    const noteInput = (at: Date) => {
+      const failed = (e: unknown) => (deps.log.warn({ err: e }, "could not record who had control"), null);
+      press = press
+        ? press.then(async (id) => (id ? (await extendPress(deps.db, id, at), id) : null)).catch(failed)
+        : recordPress(deps.db, { userId: who.userId, applicationId: appId, attempt: who.attempt, kind: "CONTROL", device: who.device, at }).catch(failed);
+    };
     const filter = new RfbClientFilter({
       getMode: () => effectiveMode(session),
       onInputForwarded: () => {
@@ -227,6 +272,7 @@ export function createGateway(deps: GatewayDeps) {
         if (session.lastInputAt - reportedAt < CONTROL_INPUT_REPORT_MS) return;
         reportedAt = session.lastInputAt;
         deps.onControlInput?.(appId, reportedAt);
+        noteInput(new Date(reportedAt));
       },
       onViolation: (err) => session.close(err.code, err.message),
     });
@@ -265,7 +311,7 @@ export function createGateway(deps: GatewayDeps) {
   return {
     server,
     /** Test-only: how many applications have cached status/attempt entries. Must be 0 when no session is open. */
-    trackedApplicationCount: () => new Set([...statusCache.keys(), ...attemptCache.keys()]).size,
+    trackedApplicationCount: () => new Set([...statusCache.keys(), ...attemptCache.keys(), ...lockCache.keys(), ...newestLockRead.keys()]).size,
     close() {
       clearInterval(poll);
       unsubscribe();

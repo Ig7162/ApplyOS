@@ -428,6 +428,16 @@ Opt-in per user (`user_settings.auto_submit_*`: enabled default false, daily cap
 - Evidence: full-page JPEG (quality 60, max 1.5 MB) before the click and after confirmation, under `submissions/<userId>/<applicationId>/<attempt>-{before,after}.jpg`, served by the owner-checked signed `/api/files` route. No "before" screenshot = no submit. The maintenance job deletes files after 90 days; the rows stay (they are the guard). `gate_snapshot` holds reasons and labels only.
 - With job-feed auto-queue ALSO on, a matching job can be applied to with no human step at all.
 
+## Submit lock
+
+One switch for test rounds (`user_settings.submit_lock`, off by default, "Submit lock" on `/profile` > Automation; migration 0038). While it is on nothing is sent, whoever asks. Wordings in pure `domain/submit-lock.ts`, reads in `db/submit-lock.ts`.
+
+- ApplyOS's own presses, a tap or automatic: `claimSubmit` refuses with `locked` inside its transaction, on the same row lock the switch writes, so nothing claims after the switch is saved. `submitOffer`, `userSubmit` and `autoSubmit` check it earlier only to say why (automatic submission becomes the ordinary handoff). Any new way to press Submit must go through `claimSubmit`.
+- The site's own button in the live view: the gateway treats every session of a locked user as VIEW (`effectiveMode`, fail closed: anything but a known "off" is locked). It reads the lock when a session opens, on every status message (the switch publishes one per live run) and on its poll, so an open CONTROL session loses control. The UI hiding "Take control" is only a courtesy. This also means no sign-ins or CAPTCHAs by hand while locked.
+- Filling, answers given in ApplyOS, parking and overnight mode go on as usual. The "Submit locked" pill (`SubmitLockPill`) shows the whole time. Anyone signed in can turn it off; that asks first.
+- **Asks first**: "Submit" (ready page and live view) is a `window.confirm` naming the company; `submitNowAction` refuses a call without `confirmed`. "Take control" asks once per visit where there may be a form to send (`controlNeedsConfirm`), because a click on the site's own Submit cannot be intercepted.
+- **Which device** (`submit_presses`, `db/submit-presses.ts`, `domain/submit-press.ts`): a confirmed Submit tap is recorded before the run is asked, and the gateway records one row per CONTROL session that really sent input. Kept: a coarse device name, the session id and when it signed in; never the user agent or an address. Shown on the live page's submission panel, also for an application sent with the site's own button. It names a browser, not a person: two people or programs using the same signed-in browser look the same.
+
 ## Prepared applications
 
 A run never waits on an absent user: it saves its place, closes, and the next job starts. A prepared application never expires.

@@ -4,6 +4,8 @@ import pino from "pino";
 import WebSocket, { WebSocketServer } from "ws";
 import { transitionApplication, updateLiveRunnerFields } from "@/db/application-transitions";
 import { issueLiveViewToken, redeemLiveViewToken } from "@/db/live-view-tokens";
+import { saveSubmitLock } from "@/db/submit-lock";
+import { listPresses } from "@/db/submit-presses";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { deriveRunnerSecret } from "@/lib/runner-secret";
 import { createGateway, type StatusEvent } from "./server";
@@ -239,6 +241,85 @@ describe("gateway", () => {
     ws!.send(pointer);
     await sleep(150);
     expect(Buffer.concat(received).includes(pointer)).toBe(false);
+    ws!.close();
+  });
+});
+
+describe("submit lock", () => {
+  const control = async (app: { id: string }) => {
+    const { ws } = await connect(app.id, (await issueLiveViewToken(db, app.id, "CONTROL")).token);
+    ws!.send(hello);
+    return ws!;
+  };
+  const passes = async (ws: WebSocket) => {
+    received.length = 0;
+    ws.send(pointer);
+    ws.send(fbReq);
+    await sleep(200);
+    expect(Buffer.concat(received).includes(fbReq)).toBe(true); // still watching
+    return Buffer.concat(received).includes(pointer);
+  };
+
+  it("a locked user's CONTROL session only watches, and leaves no record of control", async () => {
+    await start();
+    const app = await liveApp(true);
+    await saveSubmitLock(db, app.userId, true);
+    const ws = await control(app);
+    expect(await passes(ws)).toBe(false);
+    expect(await listPresses(db, app.userId, app.id)).toEqual([]);
+    ws.close();
+  });
+
+  it("turning it on takes control away from an open session, and off gives it back", async () => {
+    await start();
+    const app = await liveApp(true);
+    const ws = await control(app);
+    expect(await passes(ws)).toBe(true);
+    const say = async (locked: boolean) => {
+      await saveSubmitLock(db, app.userId, locked);
+      emit({ id: app.id, status: "AWAITING_HUMAN", attempt: 0 }); // what the switch publishes
+      await sleep(100);
+    };
+    await say(true);
+    expect(await passes(ws)).toBe(false);
+    await say(false);
+    expect(await passes(ws)).toBe(true);
+    ws.close();
+  });
+
+  it("notices without a message, by its own poll", async () => {
+    await start({ limits: { statusPollMs: 50 } });
+    const app = await liveApp(true);
+    const ws = await control(app);
+    await saveSubmitLock(db, app.userId, true);
+    await sleep(200);
+    expect(await passes(ws)).toBe(false);
+    ws.close();
+  });
+
+  it("one user's lock does not touch another's", async () => {
+    await start();
+    const [locked, free] = [await liveApp(true), await liveApp(true)];
+    await saveSubmitLock(db, locked.userId, true);
+    const ws = await control(free);
+    expect(await passes(ws)).toBe(true);
+    ws.close();
+  });
+});
+
+describe("who had control", () => {
+  it("records the device once per session, from the first input", async () => {
+    const app = await liveApp(true);
+    const device = { sessionId: "00000000-0000-4000-8000-000000000002", signedInAt: new Date("2026-12-27T15:00:00Z"), device: "Safari on an iPhone" };
+    await start({ authenticate: async () => ({ userId: app.userId, device }) });
+    const { ws } = await connect(app.id, (await issueLiveViewToken(db, app.id, "CONTROL")).token);
+    ws!.send(hello);
+    await sleep(100);
+    expect(await listPresses(db, app.userId, app.id)).toEqual([]);
+    ws!.send(pointer);
+    ws!.send(pointer);
+    await sleep(200);
+    expect(await listPresses(db, app.userId, app.id)).toMatchObject([{ kind: "CONTROL", device: "Safari on an iPhone", signedInAt: device.signedInAt }]);
     ws!.close();
   });
 });

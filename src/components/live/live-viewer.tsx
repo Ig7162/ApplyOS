@@ -32,6 +32,7 @@ import { cardClass } from "@/components/ui/card";
 import { menuItemClass, RowMenu } from "@/components/ui/row-menu";
 import { TabSection, Tabs } from "@/components/ui/tabs";
 import { isGreyedButton, isNoticeGate } from "@/domain/block-page";
+import { CONFIRM_CONTROL, CONTROL_LOCKED, confirmSubmit, controlNeedsConfirm, SUBMIT_LOCKED } from "@/domain/submit-lock";
 import { canDisconnect, cancelButton, dropConnection, handoffLine, leadAction, NOT_SUBMITTED } from "@/lib/live-controls";
 import { isLiveStatus, reconnectDelayMs, shouldAutoConnect, type LiveConn } from "@/lib/live-reconnect";
 import { connectionPill, INITIAL_VIEW, viewReducer, zoomSettings } from "@/lib/live-view-state";
@@ -125,6 +126,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [autoPending, setAutoPending] = useState(false);
+  /** The site's own Submit is within reach of anyone in control, so taking it asks first. */
+  const controlConfirmed = useRef(false);
   const [cancelSent, setCancelSent] = useState(false);
   /** A Submit tap made here, until the worker answers. `since` is null while it is being sent. */
   const [submitting, setSubmitting] = useState<{ since: string | null } | null>(null);
@@ -357,13 +360,13 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
     [applicationId, disconnect, updateConn],
   );
 
-  // When the run resumes, the gateway demotes CONTROL to view-only; mirror that in the UI.
+  // When the run resumes, or Submit is locked, the gateway demotes CONTROL to view-only; mirror that in the UI.
   useEffect(() => {
-    if (rfb.current && scope === "CONTROL" && status.status !== "AWAITING_HUMAN") {
+    if (rfb.current && scope === "CONTROL" && (status.status !== "AWAITING_HUMAN" || status.submitLocked)) {
       rfb.current.viewOnly = true;
       setScope("VIEW");
     }
-  }, [status.status, scope]);
+  }, [status.status, status.submitLocked, scope]);
 
   const { scaleViewport, clipViewport, dragViewport } = settings;
   useEffect(() => {
@@ -421,11 +424,12 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
 
   /** Lets go of the browser first, so the worker never presses while the user drives. */
   async function submitNow() {
+    if (!window.confirm(confirmSubmit(header?.company))) return;
     setSubmitting({ since: null });
     setSubmitResult(null);
     dispatch({ type: "exit" });
     userConnect("VIEW");
-    const r = await submitNowAction(applicationId).catch(() => ({ ok: false as const, error: "Couldn't reach ApplyOS. Try again." }));
+    const r = await submitNowAction(applicationId, true).catch(() => ({ ok: false as const, error: "Couldn't reach ApplyOS. Try again." }));
     if (!mounted.current) return;
     if (r.ok) setSubmitting({ since: r.at });
     else {
@@ -491,7 +495,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   const sendKey = (keysym: number, down?: boolean) => rfb.current?.sendKey(keysym, null, down);
   const sendPointer = (x: number, y: number, mask: number) => rfb.current?._sendMouse(x, y, mask);
   const reason = status.humanActionReason;
-  const lead = leadAction({ reason, controlling, requiredLeft: status.requiredLeft ?? null, inline, submitBlocked: !!status.submitBlocked, canSubmit: status.canSubmit === true, detail: status.humanActionDetail });
+  const locked = awaiting && status.submitLocked === true;
+  const lead = leadAction({ locked, reason, controlling, requiredLeft: status.requiredLeft ?? null, inline, submitBlocked: !!status.submitBlocked, canSubmit: status.canSubmit === true, detail: status.humanActionDetail });
   const leadClass = buttonClass(lead.primary ? "primary" : "secondary", "whitespace-nowrap max-sm:flex-1");
   const takeControlOff = busy || conn === "connecting";
 
@@ -510,7 +515,15 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
     if (conn !== "connected" && conn !== "connecting") userConnect("VIEW");
   }
 
+  /** True to go on. Asked once per visit, and only where there may be a form to send. */
+  function confirmedControl(): boolean {
+    if (controlConfirmed.current || !controlNeedsConfirm(reason)) return true;
+    controlConfirmed.current = window.confirm(CONFIRM_CONTROL);
+    return controlConfirmed.current;
+  }
+
   function control() {
+    if (!confirmedControl()) return;
     // Demo mode never jumps to the real screen: the user opens it from under the warning.
     if (touch && !demo) {
       document.getElementById("tab-browser")?.click();
@@ -576,7 +589,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   );
   const submitLine = submitting ? "Finishing up\u2026" : submitResult;
   const others = [
-    { id: "control", show: awaiting && !controlling && lead.action !== "control", node: takeControl },
+    { id: "control", show: awaiting && !locked && !controlling && lead.action !== "control", node: takeControl },
     { id: "resume", show: awaiting && lead.action !== "resume", node: resumeButton },
   ].filter((o) => o.show);
   const cancelItem = live ? (
@@ -645,8 +658,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
                 <button type="button" className={dockButton(true)} disabled={busy} onClick={() => { dispatch({ type: "exit" }); void resume(); }}>I&apos;m done</button>
               )}
             </>
-          ) : awaiting ? (
-            <button type="button" className={dockButton(true)} disabled={takeControlOff} onClick={() => userConnect("CONTROL")}>Take control</button>
+          ) : awaiting && !locked ? (
+            <button type="button" className={dockButton(true)} disabled={takeControlOff} onClick={() => { if (confirmedControl()) userConnect("CONTROL"); }}>Take control</button>
           ) : (
             <span className="flex-1 self-center text-xs text-muted">Watching only</span>
           )}
@@ -679,9 +692,10 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
           <div>
             <h2 id="task-title" className="text-base font-semibold text-warn-ink">{pausedLabel(reason ?? "", status.humanActionDetail, status.proven === true) ?? "Waiting for you"}</h2>
             <p className="mt-1 break-words text-sm text-muted">
-              {(reason === "FINAL_REVIEW" ? status.submitBlocked : null) ??
+              {(reason === "FINAL_REVIEW" ? (locked ? SUBMIT_LOCKED : status.submitBlocked) : null) ??
                 handoffLine({ reason, detail: status.humanActionDetail, fallback: REASONS[reason ?? ""] ?? "Waiting for you.", requiredLeft: status.requiredLeft ?? null })}
             </p>
+            {locked && reason !== "FINAL_REVIEW" ? <p className="mt-1 text-sm text-warn-ink">{CONTROL_LOCKED}</p> : null}
           </div>
           {task}
           <div role="group" aria-label="Run actions" className={BAR}>

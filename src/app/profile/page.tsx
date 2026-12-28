@@ -50,6 +50,8 @@ import { getFirstHourSettings } from "@/db/first-hour";
 import { getPushEnabled } from "@/db/push-subscriptions";
 import { getDailyRunCap, getRunsUsedToday } from "@/db/run-quota";
 import { getAutoSubmitSettings } from "@/db/submissions";
+import { isSubmitLocked } from "@/db/submit-lock";
+import { SubmitLockForm } from "@/components/profile/submit-lock-form";
 import { NEVER_AUTO_SUBMITTED } from "@/domain/auto-submit-gate";
 import { loadPushEnv } from "@/lib/push-env";
 import { verifySession } from "@/lib/session";
@@ -120,6 +122,7 @@ async function ProfileContent() {
   }
   const now = new Date();
   const autoSubmit = await getAutoSubmitSettings(db, session.userId);
+  const submitLock = await isSubmitLocked(db, session.userId);
   const hold = await getHoldSettings(db, session.userId);
   const xray = await getXraySettings(db, session.userId);
   const pushEnabled = await getPushEnabled(db, session.userId);
@@ -208,6 +211,7 @@ async function ProfileContent() {
           )}
           <TabSection tab="automation" className="flex max-w-3xl flex-col gap-6">
             <SettingsGroup title="Applying for you">
+              <SubmitLockForm key={String(submitLock)} locked={submitLock} />
               <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
               <FirstHourForm settings={firstHour} />
               <FeatureCard collapsible level={3} title="Daily run limit" status={`${runsUsed} of ${runCap} used today`}>

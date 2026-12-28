@@ -5,12 +5,14 @@ import { getFitProfile, getJobCriteria } from "@/db/jobs";
 import { getProof, type StoredProof } from "@/db/form-proofs";
 import { getRunReport, type RunReport } from "@/db/run-reports";
 import { getAutoSubmitAttempt } from "@/db/submissions";
+import { isSubmitLocked } from "@/db/submit-lock";
 import { getLatestTailored, getTailoringState, getTailorSubject } from "@/db/tailored-resumes";
 import { applicationEvents, applications, jobPostings, type ApplicationStatus } from "@/db/schema";
 import { requiredLeft } from "@/domain/fill-report";
 import { scoreFit, type FitResult } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { NO_BUTTON_REASONS, noButtonWhy, type NoButtonWhy } from "@/domain/submit-button";
+import { SUBMIT_LOCKED } from "@/domain/submit-lock";
 import { SECURITY_CODE_KEY, SECURITY_CODE_MESSAGE } from "@/domain/security-code";
 import { CAN_SUBMIT_KEY, SUBMIT_BUTTON_KEY, SUBMIT_NOTE_KEY, submitNoteSchema, type SubmitNote } from "@/domain/submit-now";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
@@ -25,6 +27,8 @@ export interface SubmitState {
   role: string;
   /** The current handoff's worker can press Submit for this form. */
   canSubmit: boolean;
+  /** The submit lock is on: nothing is sent (domain/submit-lock.ts). */
+  locked?: boolean;
   /** Submit was already pressed once on this application. */
   pressed: boolean;
   /** Greenhouse is asking for the code it emailed: no Submit of ours. */
@@ -75,7 +79,7 @@ export async function getSubmitState(db: Db, userId: string, applicationId: stri
     }
   }
   const pressed = (await getAutoSubmitAttempt(db, applicationId)) !== null;
-  return { ...app, securityCode, canSubmit, pressed, note, noButton: button ?? null, proof: await getProof(db, userId, applicationId) };
+  return { ...app, locked: await isSubmitLocked(db, userId), securityCode, canSubmit, pressed, note, noButton: button ?? null, proof: await getProof(db, userId, applicationId) };
 }
 
 export interface ReadyView extends SubmitState {
@@ -139,9 +143,10 @@ export const noButtonMessage = (why: NoButtonWhy): string => `${NO_BUTTON_REASON
 export type SubmitOffer = { offer: true } | { offer: false; why: string };
 
 /** Whether "Submit" may be offered. The worker reads the form again before it presses anything. */
-export function submitOffer(s: Pick<SubmitState, "status" | "humanActionReason" | "canSubmit" | "pressed" | "noButton" | "proof" | "securityCode">, report: RunReport | null): SubmitOffer {
+export function submitOffer(s: Pick<SubmitState, "status" | "humanActionReason" | "canSubmit" | "pressed" | "noButton" | "proof" | "securityCode" | "locked">, report: RunReport | null): SubmitOffer {
   const no = (why: string): SubmitOffer => ({ offer: false, why });
   if (s.status !== "AWAITING_HUMAN" || s.humanActionReason !== "FINAL_REVIEW") return no("This application isn't waiting at the final review.");
+  if (s.locked) return no(SUBMIT_LOCKED);
   if (s.securityCode) return no(SECURITY_CODE_MESSAGE);
   if (s.pressed) return no("Submit was already pressed once. Check your email before pressing it again.");
   if (!s.canSubmit) return no("Submit this one in the live view.");
