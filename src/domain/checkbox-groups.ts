@@ -4,6 +4,7 @@ import {
   referralCandidates, type MappingResult,
 } from "./form-field-mapping";
 import { fitsOrigin, originCandidates } from "./referral-source";
+import { isSkillsChecklist, skillsToTick } from "./skills-checklist";
 
 /**
  * One answer for a group of tick boxes, the same in every filler (each used to know a different few). Pure; from the
@@ -65,6 +66,11 @@ export function mapCheckboxGroup(f: CheckboxGroup, a: CandidateAnswers): Mapping
   if (isReferralSourceLabel(f.label)) {
     const heard = heardFrom(options, a);
     return heard ? { kind: "VALUE", value: [heard.value], ...(heard.flag ? { flag: heard.flag } : {}) } : left;
+  }
+  // What the resume names, marked to check: the user may know more of the list than it says.
+  if (a.resumeText && isSkillsChecklist(f.label)) {
+    const known = skillsToTick(options, a.resumeText);
+    return known.length > 0 ? { kind: "VALUE", value: known, flag: "check" } : left;
   }
   if (WORK_KINDS_RE.test(n)) return tick(workKinds(options, a.remotePreference));
   // Boxes drawn where one answer is wanted (Yes / No, a degree, a range of years): the one the rules would choose.

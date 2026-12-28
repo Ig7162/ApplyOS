@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { inspectTarget } from "../generic/actions";
 import type { LocatorLike, PageLike } from "../types";
 import { WorkdayActor } from "./actor";
-import { blurActive, enterRunsSearchOnly, inspectWidget, listWidgetOptions, readDatePart, widgetState } from "./probe";
+import { blurActive, enterRunsSearchOnly, inspectWidget, listWidgetOptions, popupOpen, readDatePart, tagNeutralSpot, widgetState } from "./probe";
+import { schoolShortNames } from "@/domain/form-field-mapping";
 
 /** The widget handlers against a fake DOM, so they are covered where no Chrome is installed (flow.test.ts has the real one). */
+const NEUTRAL = '[data-applyos-neutral="1"]';
 const HOST = "https://acme.wd5.myworkdayjobs.com/en-US/External/job/x";
 
-function fake(setup: { widget: "dropdown" | "prompt" | "date"; options?: string[]; needsEnter?: boolean; enterSafe?: boolean; slowPolls?: number; sticky?: boolean }, optionWaitMs = 20) {
+function fake(setup: { widget: "dropdown" | "prompt" | "date"; options?: string[]; needsEnter?: boolean; enterSafe?: boolean; slowPolls?: number; sticky?: boolean; onlyClick?: boolean }, optionWaitMs = 20) {
   const actions: string[] = [];
   let button = "Select One";
   let query = "";
@@ -22,6 +24,10 @@ function fake(setup: { widget: "dropdown" | "prompt" | "date"; options?: string[
     const option = /data-applyos-opt="(\d+)"/.exec(selector);
     return {
       click: async () => {
+        if (selector === NEUTRAL) {
+          open = false;
+          return void actions.push("click heading");
+        }
         open = true;
         if (!option) return void actions.push(`click ${selector}`);
         const text = listed[Number(option[1])]!;
@@ -35,7 +41,7 @@ function fake(setup: { widget: "dropdown" | "prompt" | "date"; options?: string[
           searched = true;
           waiting = setup.slowPolls ?? 0;
         }
-        if (key === "Escape") open = false;
+        if (key === "Escape" && !setup.onlyClick) open = false;
         if (key === "Backspace") {
           query = "";
           if (setup.slowPolls !== undefined) searched = false;
@@ -77,6 +83,8 @@ function fake(setup: { widget: "dropdown" | "prompt" | "date"; options?: string[
         return { texts: listed, noItems: listed.length === 0 && (setup.sticky === undefined || open) };
       }
       if (fn === widgetState) return { text: button, pills, query };
+      if (fn === popupOpen) return setup.sticky !== undefined && open;
+      if (fn === tagNeutralSpot) return NEUTRAL;
       if (fn === enterRunsSearchOnly) return setup.enterSafe !== false;
       if (fn === blurActive && setup.sticky === false) open = false;
       if (fn === blurActive || fn === inspectTarget) return undefined;
@@ -119,6 +127,34 @@ describe("Workday widgets", () => {
     const closes = fake({ widget: "prompt", options: ["Duke University"], sticky: false });
     await expect(closes.actor.pickComboboxOption("i", "UNC Wilmington", [])).rejects.toMatchObject({ code: "NO_OPTION" });
     expect(closes.actions).not.toContain("press Escape");
+  });
+
+  it("clicks beside a list that neither leaving it nor Escape closes", async () => {
+    const f = fake({ widget: "prompt", options: ["Duke University"], sticky: true, onlyClick: true });
+    await expect(f.actor.pickComboboxOption("i", "UNC Wilmington", [])).rejects.toMatchObject({ code: "NO_OPTION" });
+    expect(f.actions.slice(-2)).toEqual(["press Escape", "click heading"]);
+  });
+
+  describe("a school that must be searched for", () => {
+    const UNCW = "University of North Carolina Wilmington";
+    const extra = { alt: [...schoolShortNames(UNCW), "Other", "Other school", "Other university", "Not listed", "My school is not listed"] };
+    const pick = async (options: string[], more: object = {}) => {
+      const f = fake({ widget: "prompt", options, needsEnter: true, ...more });
+      const flagged: string[] = [];
+      await f.actor.pickComboboxOption("i", UNCW, [], { ...extra, picked: (target) => flagged.push(target) }).catch((e: unknown) => flagged.push((e as { code: string }).code));
+      return { pills: f.state().pills, flagged };
+    };
+
+    it("finds it under its short name", async () => {
+      expect((await pick(["UNC Charlotte", "UNC Wilmington", "Other"])).pills).toEqual(["UNC Wilmington"]);
+    });
+    it("takes Other when no search shows it, a school of the same town included, and says so", async () => {
+      expect(await pick(["Duke University", "Wilmington University", "Other"])).toEqual({ pills: ["Other"], flagged: ["Other"] });
+    });
+    it("leaves it to the user when it may be there, or when the search never ran", async () => {
+      expect(await pick(["Univ of NC Wilmington", "Other"])).toEqual({ pills: [], flagged: ["NO_OPTION"] });
+      expect((await pick(["Duke University", "Other"], { needsEnter: false, enterSafe: false })).pills).toEqual([]);
+    });
   });
 
   it("fills a month and year, and refuses a value without them", async () => {

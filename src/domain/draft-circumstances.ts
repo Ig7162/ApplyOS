@@ -31,6 +31,13 @@ function showsProduction(own: string, clause: string): boolean {
   return lines(own).some((line) => /\b(production|enterprise)\b/i.test(line) && ((about.length === 0 && !api) || (api && API_RE.test(line)) || about.some((t) => termsIn(line).includes(t))));
 }
 
+/** What someone does with SQL beyond writing it: a question that lists such work is no backing for having done it. */
+const SQL_WORK: readonly RegExp[] = [
+  /\bquer(?:y|ies)\b[^.;]{0,30}\bjoins?\b|\bjoin(?:s|ed|ing)? (?:(?:multiple|several|many|related|the|two|\w+) )?tables\b|\b(?:sql|inner|outer|left|table) joins?\b/i,
+  /\bwindow functions?\b/i, /\bstored procedures?\b/i, /\bcommon table expressions?\b|\bCTEs?\b/i,
+  /\bquery (?:optimi[sz]ation|tuning)\b|\b(?:optimi[sz]\w*|tun(?:ed|ing)) (?:\w+ ){0,2}quer(?:y|ies)\b/i,
+];
+
 const PEOPLE = "(?:team|teams|people|engineers|developers|interns?|students|members|peers|group|squad|volunteers)";
 
 const CIRCUMSTANCES: readonly Circumstance[] = [
@@ -54,6 +61,7 @@ const CIRCUMSTANCES: readonly Circumstance[] = [
   { claim: /\b(used|using|followed|following|admired|loved|relied on|been (a|an) (\w+ )?(user|customer|fan|follower|subscriber))\b[^.;]{0,60}\b(for (years|months|a long time|a while|ages|as long as)|since|every day|daily|every week|regularly)\b|\b(am|['\u2019]m|been|as) an? (\w+ ){0,2}(user|customer|subscriber|follower) of\b|\b(long[- ]?time|daily|avid|regular|loyal) (user|customer|fan|follower|listener|reader|player)\b/i, backing: /\b(user|customer|fan|follower|subscriber) of\b/i },
   { claim: new RegExp(`\\b(?:runs?|running|ran|hosted|hosting|deployed|deploying|deploys?|launched)\\b[^.;,]{0,40}\\b(?:on|to|in|with|using)\\b[^.;,]{0,20}\\b${PLATFORM}\\b|\\b${PLATFORM}[ -](?:ready|hosted|deployed)\\b`, "i"), backing: showsHosting },
   { claim: /\b(production|enterprise)[ -](grade|ready|quality|level|scale)\b|\b(in|to|into) production\b|\bbattle[ -]tested\b/i, backing: showsProduction },
+  ...SQL_WORK.map((claim) => ({ claim, backing: claim })),
   { claim: /\bopen[ -]source (contribut\w+|maintain\w+)\b|\b(contribut\w+|maintain\w+)\b[^.;]{0,30}\bopen[ -]source\b/i, backing: /\bopen[ -]source\b/i },
   { claim: /\b(written|wrote|writing|authored) (\w+ )?documentation\b|\bdocumentation for\b|\bhand[ -]?offs?\b/i, backing: /\b(document\w*|hand[ -]?offs?)\b/i },
 ];

@@ -28,6 +28,11 @@ export interface FixtureOptions {
    * list lies over the fields below until Escape or a pick closes it.
    */
   slowLists?: boolean;
+  /**
+   * The school list does not hold the user's school, only one of the same town and "Other"; and an open list stays over
+   * the fields below through a blur and Escape, until something beside it is clicked.
+   */
+  unlistedSchool?: boolean;
 }
 
 const script = `
@@ -80,6 +85,7 @@ document.addEventListener('click', (e) => {
   const t = e.target;
   wd.clicks.push((t.textContent || '').trim().slice(0, 40));
   if (t.closest('[data-automation-id="DELETE_charm"], [data-automation-id="panel-set-delete-button"]')) wd.removed++;
+  if (OPTIONS.unlistedSchool && !t.closest('[data-popup]') && !t.matches('input[data-automation-id="searchBox"]') && !t.closest('button[aria-haspopup="listbox"]')) closeLists();
   const button = t.closest('button[aria-haspopup="listbox"]');
   if (button) {
     const open = document.querySelector('[data-popup="' + button.id + '"]');
@@ -107,7 +113,8 @@ function search(box, query) {
   const all = container.dataset.options.split('|');
   // Unsearched, Workday shows only the first few.
   const hits = query ? all.filter((o) => o.toLowerCase().includes(query.toLowerCase())) : all.slice(0, 2);
-  if (hits.length === 0) pop.textContent = 'No Items.';
+  if (hits.length === 0 && OPTIONS.unlistedSchool) pop.appendChild(el('<div role="option" data-automation-id="menuItem" aria-label="No Items.">No Items.</div>'));
+  else if (hits.length === 0) pop.textContent = 'No Items.';
   for (const o of hits) {
     const row = el('<div role="option" data-automation-id="menuItem"><div data-automation-id="promptOption">' + o + '</div></div>');
     row.onclick = () => {
@@ -118,7 +125,7 @@ function search(box, query) {
     };
     pop.appendChild(row);
   }
-  if (OPTIONS.slowLists) {
+  if (OPTIONS.slowLists || OPTIONS.unlistedSchool) {
     const at = container.getBoundingClientRect();
     pop.style.cssText = 'position:absolute;z-index:9;background:#fff;width:600px;height:400px;left:' + (at.left + scrollX) + 'px;top:' + (at.bottom + scrollY) + 'px';
   }
@@ -134,7 +141,7 @@ document.addEventListener('keydown', (e) => {
   else search(e.target, asked);
 });
 document.addEventListener('focusout', (e) => {
-  if (!OPTIONS.slowLists && e.target.matches('input[data-automation-id="searchBox"]')) setTimeout(() => { if (document.activeElement !== e.target) document.querySelectorAll('[data-popup="' + e.target.id + '"]').forEach((n) => n.remove()); }, 200);
+  if (!OPTIONS.slowLists && !OPTIONS.unlistedSchool && e.target.matches('input[data-automation-id="searchBox"]')) setTimeout(() => { if (document.activeElement !== e.target) document.querySelectorAll('[data-popup="' + e.target.id + '"]').forEach((n) => n.remove()); }, 200);
 });
 
 const STEPS = ['My Information', 'My Experience', 'Application Questions', 'Voluntary Disclosures', 'Self Identify', 'Review'];
@@ -240,7 +247,7 @@ const pages = {
     };
     const addSchool = () => {
       const n = ++schools;
-      panel('schools', 'Education', n, prompt('school' + n, 'School or University', true, ['Duke University', 'East Carolina University', 'University of North Carolina Wilmington', 'University of North Carolina at Charlotte']) +
+      panel('schools', 'Education', n, prompt('school' + n, 'School or University', true, OPTIONS.unlistedSchool ? ['Duke University', 'Wilmington University', 'University of North Carolina at Charlotte', 'Other'] : ['Duke University', 'East Carolina University', 'University of North Carolina Wilmington', 'University of North Carolina at Charlotte']) +
         dropdown('degree' + n, 'Degree', true, ['Associate Degree', "Bachelor's Degree", "Master's Degree"]) +
         prompt('field' + n, 'Field of Study', false, ['Biology', 'Computer Engineering', 'Computer Science'], '', true) +
         text('gpa' + n, 'Overall Result (GPA)', false) +

@@ -80,6 +80,8 @@ export interface FieldDescriptor {
   section?: string;
   /** The description under the question (field-help.ts). */
   help?: string;
+  /** A box that takes only a date. */
+  dateBox?: boolean;
 }
 
 export type NeedsHumanReason =
@@ -987,11 +989,15 @@ function gpaFor(n: string, a: CandidateAnswers): string | undefined {
 /** A link or a GPA asked for in a big box is still one short fact, not an essay. */
 export function isShortFactLabel(label: string): boolean {
   const n = normalizeLabel(label);
+  if (REFERRER_NAME_RE.test(n)) return true;
   if (PROSE_RE.test(n)) return false;
   return isGpaQuestion(n) || (LINK_WORDS_RE.test(n) && LINK_ASK_RE.test(n) && n.split(" ").length <= 20);
 }
 
-const EMPLOYEE_REFERRAL_RE = /\bemployee\b.*\b(tell|told|refer(red)?)\b.*\b(you|this (position|role|job|opening|opportunity))\b|\b(were you|have you been) referred\b.*\bemployee\b/;
+const EMPLOYEE_REFERRAL_RE = /\bemployee\b.*\b(tell|told|refer(red)?)\b.*\b(you|this (position|role|job|opening|opportunity))\b|\b(were you|have you been) referred\b.*\bemployee\b|^(were you|have you been) referred( (to|for) (this|the|our|us) ?(position|role|job|opening|opportunity|company|vacancy)?)?( by (anyone|someone|a friend( or .*)?))?$/;
+/** "If referred by a current employee, who referred you?": a name, wanted only of those who were. */
+const REFERRER_NAME_RE = /^if (you (were|have been|are) |you were )?referred\b.*\b(who (referred|recommended)|names?)\b/;
+const notReferred = (a: CandidateAnswers): boolean => a.referralSource !== undefined && !/refer|employee|friend/i.test(a.referralSource);
 export const isEmployeeReferralQuestion = (label: string): boolean => EMPLOYEE_REFERRAL_RE.test(normalizeLabel(label));
 
 /** A finished level in the words a list may use. */
@@ -1462,8 +1468,11 @@ const RULES: Rule[] = [
   {
     // Employer-specific: never a name. "No" only for a required one, when the saved source is plainly not a referral.
     name: "employeeReferral",
-    test: (n) => EMPLOYEE_REFERRAL_RE.test(n),
-    answer: (_n, f, a) => (f.required && a.referralSource && !/refer|employee|friend/i.test(a.referralSource) ? yesNo(false) : undefined),
+    test: (n) => EMPLOYEE_REFERRAL_RE.test(n) || REFERRER_NAME_RE.test(n),
+    answer: (n, f, a) => {
+      if (!f.required || !notReferred(a)) return undefined;
+      return REFERRER_NAME_RE.test(n) ? (TEXT_KINDS.has(f.kind) ? { text: "N/A", flag: "check" } : undefined) : yesNo(false);
+    },
   },
   {
     // First: these long labels can contain words other rules look for. Only choice and one-line fields.
@@ -1792,7 +1801,8 @@ const RULES: Rule[] = [
     answer: (_n, f, a, now) => {
       const start = a.earliestStartDate;
       if (!start) return undefined;
-      // A saved date that has passed means "now": a day gone by is never typed.
+      // A saved date that has passed means "now": a day gone by is never typed. A box that takes only a date gets today's.
+      if (f.dateBox && start < isoDay(now)) return { text: formatLongDate(isoDay(now)), flag: "check" };
       if (TEXT_KINDS.has(f.kind)) return { text: start < isoDay(now) ? "Immediately" : formatLongDate(start) };
       return { text: formatLongDate(start), pick: { kind: "startDate", start, today: isoDay(now), ...(a.educationEnd ? { graduation: a.educationEnd } : {}) } };
     },
@@ -1975,6 +1985,7 @@ function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): Mappin
       ...(f.kind === "combobox" && ans.school ? { school: true } : {}),
       ...(f.kind === "combobox" && ans.checkIf && ans.checkIf.length > 0 ? { checkIf: ans.checkIf } : {}),
       ...(ans.suggest && ans.suggest.length > 0 && f.kind !== "combobox" ? { suggest: ans.suggest } : {}),
+      ...(ans.flag && f.kind !== "combobox" ? { flag: ans.flag } : {}),
     };
   }
   return unanswered(f, "UNSUPPORTED_FIELD");
@@ -2369,7 +2380,7 @@ export function schoolCandidates(school: string): string[] {
 }
 
 /** What a school list offers when the school is not on it. */
-const OTHER_SCHOOL_OPTIONS = ["Other", "Other school", "Other university", "Not listed", "My school is not listed"];
+export const OTHER_SCHOOL_OPTIONS: readonly string[] = ["Other", "Other school", "Other university", "Not listed", "My school is not listed"];
 /** "Other (School Not Listed)", "School not listed". */
 const OTHER_SCHOOL_RE = /^(?:other )?(?:my )?(?:school|university|college|institution)(?: is)? not listed$/;
 
@@ -2381,11 +2392,40 @@ export function isOtherSchoolOption(text: string): boolean {
 const SCHOOL_GENERIC: ReadonlySet<string> = new Set(["university", "college", "school", "institute", "state", "of", "the", "at", "and"]);
 
 /** The last word of a school name that is not generic: "wilmington", "duke". */
-function tellingWord(name: string): string | undefined {
+export function tellingWord(name: string): string | undefined {
   return normalizeOptionText(name)
     .split(" ")
     .filter((t) => !SCHOOL_GENERIC.has(t))
     .at(-1);
+}
+
+/** The short names of a campus whose list may not spell it out: "University of North Carolina Wilmington" -> "UNC Wilmington", "UNCW". */
+export function schoolShortNames(school: string): string[] {
+  const names = schoolCandidates(school);
+  const spelled = names.map(normalizeOptionText);
+  const campus = names.flatMap((n) => /^(?:the )?university of north carolina(?:\s*[-,\u2013]\s*|\s+at\s+|\s+)(.+)$/i.exec(n)?.[1]?.trim() ?? [])[0];
+  const short = SCHOOL_ABBREV.flatMap(([re, full]) => {
+    const plain = re.source.split("|")[0]!.replace(/[\^$\\()]/g, "");
+    return /^[a-z]+$/.test(plain) && spelled.includes(normalizeOptionText(full)) ? [plain.toUpperCase()] : [];
+  });
+  return [...new Set([...(campus ? [`UNC ${campus}`] : []), ...short])].filter((n) => !spelled.includes(normalizeOptionText(n)));
+}
+
+/** Words that name the same school again, not another one: "UNC Wilmington (Main Campus)". */
+const SCHOOL_EXTRA: ReadonlySet<string> = new Set(["unc", "nc", "univ", "main", "campus", "usa", "us"]);
+
+/**
+ * Is this option another school that only shares the telling word ("Wilmington University" for UNC Wilmington)? Judged
+ * after mayBeSchool: it holds a name of its own, or nothing but the shared word before "University".
+ */
+export function isAnotherSchool(option: string, school: string): boolean {
+  if (isOtherSchoolOption(option)) return false;
+  const mine = new Set([...schoolCandidates(school), ...schoolShortNames(school)].flatMap((n) => normalizeOptionText(n).split(" ")));
+  const words = normalizeOptionText(option).split(" ").filter(Boolean);
+  const own = words.filter((w) => !SCHOOL_GENERIC.has(w) && !SCHOOL_EXTRA.has(w));
+  if (own.some((w) => !mine.has(w))) return true;
+  const named = [...mine].filter((w) => !SCHOOL_GENERIC.has(w) && !SCHOOL_EXTRA.has(w));
+  return own.length === 1 && named.length > 1 && /^(university|college)$/.test(words.at(-1) ?? "") && !words.some((w) => SCHOOL_EXTRA.has(w));
 }
 
 /**

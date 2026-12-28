@@ -21,6 +21,8 @@ import { actionCause, type ActionCause } from "@/domain/action-cause";
 export interface OptionsInfo {
   optionsSeen: number;
   optionsSample: string[];
+  /** How each search of a list went, in counts only. */
+  trail?: string;
 }
 
 const POLL_MS = 150;
@@ -64,6 +66,7 @@ export class ActionError extends Error {
   readonly step?: ActionStep;
   readonly optionsSeen?: number;
   readonly optionsSample?: string[];
+  readonly trail?: string;
   /** How (or whether) the field's own menu was located, plus structure-only diagnostics. Never contains text or values. */
   readonly via?: MenuVia;
   readonly diag?: MenuDiag;
@@ -80,6 +83,7 @@ export class ActionError extends Error {
     if (options) {
       this.optionsSeen = options.optionsSeen;
       this.optionsSample = options.optionsSample;
+      if (options.trail) this.trail = options.trail;
       this.via = options.via;
       this.diag = options.diag;
     }

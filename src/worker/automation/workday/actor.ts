@@ -1,18 +1,18 @@
 import { z } from "zod";
 import { workdayTenantHost } from "@/domain/workday-account";
-import { chooseComboboxOption, normalizeOptionText, searchQueries } from "@/domain/form-field-mapping";
+import { chooseComboboxOption, isAnotherSchool, isOtherSchoolOption, mayBeSchool, normalizeOptionText, searchQueries, tellingWord } from "@/domain/form-field-mapping";
 import { GenericActor } from "../generic/actions";
 import { ActionError, type ActorConfig, type ComboboxExtra } from "../greenhouse/actions";
 import type { PageLike } from "../types";
 import { parseDateValue } from "./date";
-import { blurActive, enterRunsSearchOnly, inspectWidget, listWidgetOptions, readDatePart, tagDateSpot, widgetState } from "./probe";
+import { blurActive, enterRunsSearchOnly, inspectWidget, listWidgetOptions, popupOpen, readDatePart, tagDateSpot, tagNeutralSpot, widgetState } from "./probe";
 
 /**
  * GenericActor plus Workday's widgets. On a Workday tenant the combobox and text methods recognise a dropdown button, a
  * prompt search box or a date widget and drive that; everywhere else they are GenericActor's own. It clicks only a
  * dropdown's own button, a prompt's own box and the options of the list they open. Enter is pressed in ONE place: a
- * prompt search box that cannot submit a form. Escape only closes a prompt's own list that stayed open. No Tab, no
- * submit, nothing is ever removed.
+ * prompt search box that cannot submit a form. Escape, or a click on a plain heading, only closes a list that stayed
+ * open. No Tab, no submit, nothing is ever removed.
  */
 
 const widgetSchema = z.object({
@@ -30,12 +30,22 @@ const partSchema = z.object({ value: z.string(), valuenow: z.string(), valuetext
 const POLL_MS = 150;
 const STABLE_POLLS = 3;
 const MAX_QUERIES = 5;
+/** A school: its spellings and short names, its telling word, then "Other". */
+const MAX_SCHOOL_QUERIES = 8;
+/** Searches that name no school: "University" lists hundreds. */
+const GENERIC_SCHOOL_QUERY = /^(the|universit\w*|colleges?|schools?|institut\w*)$/i;
 const UNSAFE_OPTION = /submit|send (my )?application|finish application/i;
 
 /** The index of the wanted option in a list, or null. */
 type Choose = (texts: string[], upTo?: number) => number | null;
+type Listed = z.infer<typeof listSchema>;
+/** Told what each search listed (`answered`: the list is the server's answer to it); may pick what `choose` would not. */
+type AfterSearch = (query: string, texts: string[], answered: boolean) => number | null;
 
 export class WorkdayActor extends GenericActor {
+  /** The box or button whose list was opened last: Escape goes there. */
+  private lastList: string | null = null;
+
   constructor(
     private readonly tenantPage: PageLike,
     private readonly timing: ActorConfig,
@@ -71,6 +81,7 @@ export class WorkdayActor extends GenericActor {
       return null;
     };
     if (w.widget === "dropdown") return this.pickDropdown(selector, choose);
+    if (targets.slice(1).some(isOtherSchoolOption)) return this.pickSchool(selector, targets, hints, extra);
     // Last, the unsearched list: its categories ("Job Board") are not found by searching.
     const queries = [...searchQueries(wanted, extra.alt ?? []).slice(0, MAX_QUERIES), ""];
     // An unsearched prompt shows only its first few options: a looser candidate ("Job Board") is not taken from that
@@ -80,6 +91,44 @@ export class WorkdayActor extends GenericActor {
       return at < 0 ? targets.length : at + 1;
     };
     return this.pickPrompt(selector, queries, choose, extra.keepSelected === true, allowed);
+  }
+
+  /**
+   * A school's search list: every spelling, then its telling word ("Wilmington"). "Other" is taken only once the server
+   * has answered that last search and nothing in any list could have been the school.
+   */
+  private pickSchool(selector: string, targets: string[], hints: string[], extra: ComboboxExtra): Promise<void> {
+    const [school = "", ...alt] = targets;
+    const names = targets.filter((t) => !isOtherSchoolOption(t));
+    const telling = tellingWord(school);
+    const queries = searchQueries(school, alt).filter((q) => !GENERIC_SCHOOL_QUERY.test(q)).slice(0, MAX_SCHOOL_QUERIES);
+    let near = false;
+    let searched = false;
+    let other: string | null = null;
+    const choose: Choose = (texts) => {
+      for (const name of names) {
+        const found = chooseComboboxOption(texts, name, hints, "exact");
+        if (found !== null) {
+          extra.picked?.(name, texts[found] ?? "");
+          return found;
+        }
+      }
+      const at = other === null ? -1 : texts.indexOf(other);
+      return at < 0 ? null : at;
+    };
+    const after: AfterSearch = (query, texts, answered) => {
+      if (isOtherSchoolOption(query)) {
+        const at = searched && !near ? texts.findIndex(isOtherSchoolOption) : -1;
+        if (at < 0) return null;
+        other = texts[at] ?? "";
+        extra.picked?.(alt.find((t) => normalizeOptionText(t) === normalizeOptionText(other ?? "")) ?? alt.find(isOtherSchoolOption) ?? "Other", other);
+        return at;
+      }
+      if (texts.some((t) => mayBeSchool(t, school) && !isAnotherSchool(t, school))) near = true;
+      if (answered && telling !== undefined && normalizeOptionText(query) === telling) searched = true;
+      return null;
+    };
+    return this.pickPrompt(selector, queries, choose, false, undefined, after);
   }
 
   override async pickComboboxBy(selector: string, value: string, choose: Choose, keepSelected = false, search = true): Promise<void> {
@@ -108,10 +157,11 @@ export class WorkdayActor extends GenericActor {
 
   /**
    * Polls until the same non-empty list shows a few times in a row, or "No Items" holds, or the wait runs out. A list
-   * equal to `stale` is still the one from before the search: the server's answer is waited for.
+   * equal to `stale` is still the one from before the search, an empty "No Items" one too: the server's answer is
+   * waited for.
    */
-  private async settled(page: PageLike, selector: string, widget: "dropdown" | "prompt", stale?: readonly string[]): Promise<z.infer<typeof listSchema>> {
-    const before = stale && stale.length > 0 ? JSON.stringify(stale) : null;
+  private async settled(page: PageLike, selector: string, widget: "dropdown" | "prompt", stale?: Listed): Promise<Listed> {
+    const before = stale && (stale.texts.length > 0 || stale.noItems) ? JSON.stringify(stale) : null;
     const deadline = Date.now() + this.timing.optionWaitMs;
     let prev = "";
     let repeats = 0;
@@ -122,7 +172,7 @@ export class WorkdayActor extends GenericActor {
       repeats = now === prev ? repeats + 1 : 1;
       prev = now;
       const settledEmpty = parsed.data.texts.length === 0 && parsed.data.noItems;
-      const old = before !== null && JSON.stringify(parsed.data.texts) === before;
+      const old = before !== null && now === before;
       if (repeats >= STABLE_POLLS && !old && (parsed.data.texts.length > 0 || settledEmpty)) return parsed.data;
       if (polls >= STABLE_POLLS && Date.now() >= deadline) return parsed.data;
       await this.timing.sleep(POLL_MS);
@@ -135,8 +185,8 @@ export class WorkdayActor extends GenericActor {
     return parsed.data;
   }
 
-  private missing(texts: string[]): ActionError {
-    return new ActionError("NO_OPTION", { optionsSeen: texts.length, optionsSample: texts.slice(0, 4).map((t) => t.slice(0, 40)) });
+  private missing(texts: string[], trail: string[] = []): ActionError {
+    return new ActionError("NO_OPTION", { optionsSeen: texts.length, optionsSample: texts.slice(0, 4).map((t) => t.slice(0, 40)), ...(trail.length > 0 ? { trail: trail.join(" ") } : {}) });
   }
 
   private safeIndex(texts: string[], choose: Choose): number | null {
@@ -147,6 +197,8 @@ export class WorkdayActor extends GenericActor {
   private pickDropdown(selector: string, choose: Choose): Promise<void> {
     return this.timed(async (_guarded, page) => {
       const button = page.locator(selector);
+      await this.closeLists(page);
+      this.lastList = selector;
       await button.click();
       const { texts } = await this.settled(page, selector, "dropdown");
       const idx = this.safeIndex(texts, choose);
@@ -164,7 +216,7 @@ export class WorkdayActor extends GenericActor {
     }, this.budget(1));
   }
 
-  private pickPrompt(selector: string, queries: string[], choose: Choose, multi: boolean, allowed?: (query: string) => number): Promise<void> {
+  private pickPrompt(selector: string, queries: string[], choose: Choose, multi: boolean, allowed?: (query: string) => number, afterSearch?: AfterSearch): Promise<void> {
     return this.timed(async (_guarded, page) => {
       const input = page.locator(selector);
       const holds = (pills: string[]) => pills.length > 0 && choose(pills) !== null;
@@ -182,25 +234,37 @@ export class WorkdayActor extends GenericActor {
         await input.press("ControlOrMeta+a");
         await input.press("Backspace");
       };
-      const choice = async (query: string, stale?: readonly string[]): Promise<{ texts: string[]; idx: number | null }> => {
-        const { texts } = await this.settled(page, selector, "prompt", stale);
-        return { texts, idx: this.safeIndex(texts, (t) => choose(t, allowed?.(query))) };
+      const choice = async (query: string, stale?: Listed): Promise<{ list: Listed; idx: number | null }> => {
+        const list = await this.settled(page, selector, "prompt", stale);
+        return { list, idx: this.safeIndex(list.texts, (t) => choose(t, allowed?.(query))) };
       };
+      await this.closeLists(page, selector);
+      this.lastList = selector;
       await input.click();
       let seen: string[] = [];
+      /** Per search: its length and how many options it listed ("E" = Enter ran it, "-" = no answer). Never its words. */
+      const trail: string[] = [];
       for (const query of queries) {
         await clear();
         // A newline or tab typed key by key would be Enter or Tab.
         if (query) await input.pressSequentially(query.replace(/[\r\n\t]+/g, " "), { delay: 25 });
         let found = await choice(query);
+        let answered = false;
         if (found.idx === null && query && (await page.evaluate(enterRunsSearchOnly, { selector }))) {
+          const typed = found.list;
           await input.press("Enter"); // Workday searches on Enter
-          found = await choice(query, found.texts);
+          found = await choice(query, typed);
+          // A list that did not change is still the answer when typing alone had already searched.
+          const { texts, noItems } = found.list;
+          const about = texts.every((t) => normalizeOptionText(t).includes(normalizeOptionText(query)));
+          answered = noItems || (texts.length > 0 && (about || JSON.stringify(found.list) !== JSON.stringify(typed)));
         }
+        trail.push(`${query.length}${answered ? "E" : ""}:${found.list.noItems || found.list.texts.length > 0 ? found.list.texts.length : "-"}`);
         // A single search result may be taken by Enter itself.
         const after = (await this.state(page, selector)).pills;
         if (after.length > before.length && holds(after)) return finish();
-        seen = found.texts;
+        seen = found.list.texts;
+        if (found.idx === null && afterSearch) found.idx = this.safeIndex(seen, (t) => afterSearch(query, t, answered));
         if (found.idx === null) continue;
         await page.locator(`[data-applyos-opt="${found.idx}"]`).click();
         if (holds((await this.state(page, selector)).pills)) return finish();
@@ -212,25 +276,37 @@ export class WorkdayActor extends GenericActor {
         }
       }
       await clear();
-      await this.closePrompt(page, selector);
-      throw this.missing(seen);
+      if (!(await this.closeLists(page))) trail.push("open");
+      throw this.missing(seen, trail);
     }, this.budget(queries.length));
   }
 
-  /** A list left open lies over the fields below it (the degree under a school): it is closed before moving on. */
-  private async closePrompt(page: PageLike, selector: string): Promise<void> {
-    const open = async (): Promise<boolean> => {
-      const parsed = listSchema.safeParse(await page.evaluate(listWidgetOptions, { selector, widget: "prompt" }));
-      return parsed.success && (parsed.data.texts.length > 0 || parsed.data.noItems);
+  /**
+   * A list left open lies over the fields below it (the degree under a school): it is closed before moving on, by
+   * leaving the box, then Escape, then a click on a plain heading, and looked at after each. False = still open.
+   * `own`: the box about to be used, whose list may stay.
+   */
+  private async closeLists(page: PageLike, own?: string): Promise<boolean> {
+    const open = async (): Promise<boolean> => (await page.evaluate(popupOpen, { selector: own ?? null })) === true;
+    const gone = async (): Promise<boolean> => {
+      for (let polls = 0; polls < STABLE_POLLS; polls += 1) {
+        if (!(await open())) return true;
+        await this.timing.sleep(POLL_MS);
+      }
+      return !(await open());
     };
+    if (!(await open())) return true;
     await page.evaluate(blurActive, undefined);
-    for (let polls = 0; polls < STABLE_POLLS; polls += 1) {
-      await this.timing.sleep(POLL_MS);
-      if (!(await open())) return;
+    if (await gone()) return true;
+    const box = this.lastList;
+    if (box !== null && (await page.locator(box).count()) === 1) {
+      await page.locator(box).press("Escape");
+      await page.evaluate(blurActive, undefined);
+      if (await gone()) return true;
     }
-    await page.locator(selector).press("Escape");
-    await page.evaluate(blurActive, undefined);
-    await this.timing.sleep(POLL_MS);
+    const spot = await page.evaluate(tagNeutralSpot, undefined);
+    if (typeof spot === "string") await page.locator(spot).click();
+    return gone();
   }
 
   private fillSpinDate(widget: Widget, value: string): Promise<void> {

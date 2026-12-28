@@ -46,7 +46,7 @@ import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draft
 import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
 import { accountSite, isAtsUrl, isForbidden, sameOrigin } from "./generic/urls";
 import { tabDecision, type TabPage } from "./tabs";
-import { ActionError, offeredOptions } from "./greenhouse/actions";
+import { ActionError, offeredOptions, type OptionsInfo } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
 import { installNameShim } from "./greenhouse-filler";
 import { readJobDescription } from "./job-description";
@@ -266,6 +266,7 @@ function mapGeneric(f: GenericField, ctx: FillerContext, besideSignature: boolea
     ...(f.options ? { options: f.options } : {}),
     ...(f.multi ? { multi: true } : {}),
     ...(f.help ? { help: f.help } : {}),
+    ...(f.widget === "datepicker" || f.widget === "date" ? { dateBox: true } : {}),
     ...(f.eeoSection ? { eeoSection: true } : {}),
     // A history section's contact boxes are about that entry, also when no repeated panel was made out.
     ...(f.section ? { section: f.section } : {}),
@@ -284,8 +285,10 @@ const mayShowOptions = (f: GenericField): boolean =>
  * What the NO_OPTION log line says the list offered. Address, city, ZIP and county lists can spell out where the user
  * lives, so only their shape goes in ("99999, Aaaaaa, AA"); EEO and other private questions say nothing.
  */
-function offeredForLog(f: GenericField, seen: { optionsSeen: number; optionsSample: string[] } | undefined) {
+function offeredForLog(f: GenericField, seen: OptionsInfo | undefined) {
   if (!seen || mayShowOptions(f)) return seen;
+  // A school or an employer that was searched for: only how many options each search listed.
+  if (f.entry && f.eeoSection !== true && !isEeoLabel(f.label)) return { optionsSeen: seen.optionsSeen, ...(seen.trail ? { trail: seen.trail } : {}) };
   const label = normalizeLabel(f.label);
   if (f.eeoSection === true || isEeoLabel(f.label) || f.entry || !(isPostalCodeLabel(f.label) || isHomeAddressLabel(f.label) || /\b(city|location|address|county)\b/.test(label))) return {};
   return { optionsSeen: seen.optionsSeen, optionsSample: seen.optionsSample.map((t) => t.replace(/\p{Lu}/gu, "A").replace(/\p{Ll}/gu, "a").replace(/\p{N}/gu, "9")) };
@@ -1391,7 +1394,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         if (resumeGate) resumeGate.page ??= onPage.number;
         const done = new Map<string, Done>();
         /** What a dropdown offered when nothing in it fitted: page text, for the log only. */
-        const offered = new Map<string, { optionsSeen: number; optionsSample: string[] }>();
+        const offered = new Map<string, OptionsInfo>();
         /** Why a field action failed, for the log only (codes). */
         const causes = new Map<string, string>();
         const needHuman = new Map<string, GenericField>();
@@ -1913,7 +1916,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   }
                   inARow = 0;
                 }
-                if (e.optionsSeen !== undefined) offered.set(keyOf(f), { optionsSeen: e.optionsSeen, optionsSample: (e.optionsSample ?? []).slice(0, 6).map((t) => t.slice(0, 60)) });
+                if (e.optionsSeen !== undefined) offered.set(keyOf(f), { optionsSeen: e.optionsSeen, optionsSample: (e.optionsSample ?? []).slice(0, 6).map((t) => t.slice(0, 60)), ...(e.trail ? { trail: e.trail } : {}) });
                 // Nothing to point at in a free street box: no picture is spent on it.
                 if (homeAddressPart(f.label) !== "addressLine1") stuck.set(keyOf(f), result);
                 if (e.code === "NO_OPTION" && !eeo && !f.entry && !child && !found) unanswered.set(keyOf(f), f);
