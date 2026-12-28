@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { transitionApplication } from "@/db/application-transitions";
 import { retryApplication, SubmitUnknownError } from "@/db/applications";
 import { applicationEvents, applications, submissions } from "@/db/schema";
+import { saveSubmitLock } from "@/db/submit-lock";
 import {
   claimSubmit, countAutoSubmitsToday, deleteOldScreenshots, getAutoSubmitSettings, listSubmissions, recordSubmitOutcome, saveAutoSubmitSettings,
 } from "@/db/submissions";
@@ -128,9 +129,10 @@ const ai: AiRuntime = {
   }),
 };
 
-async function run(after: AfterClick, settings: Partial<AutoSubmitSettings> | null = {}, tailoring?: RunDeps["tailoring"]) {
+async function run(after: AfterClick, settings: Partial<AutoSubmitSettings> | null = {}, tailoring?: RunDeps["tailoring"], locked = false) {
   const seeded = await seedApplication(db);
   if (settings) await saveAutoSubmitSettings(db, seeded.user.id, { enabled: true, dailyCap: 10, allowAiEssays: true, blockedCompanies: [], ...settings });
+  if (locked) await saveSubmitLock(db, seeded.user.id, true);
   const f = fakePage(after);
   const deps: RunDeps = {
     db, redis, createBlockingRedis: () => new Redis(`redis://127.0.0.1:${PORT}`, { maxRetriesPerRequest: null }),
@@ -148,6 +150,13 @@ async function run(after: AfterClick, settings: Partial<AutoSubmitSettings> | nu
 const handoffMessage = (events: Array<{ toStatus: string; message: string | null }>) => events.find((e) => e.toStatus === "AWAITING_HUMAN")?.message;
 
 describe("a run at the page to review", () => {
+  it("with automatic submission on and the submit lock on, presses nothing", async () => {
+    const r = await run("confirm", {}, undefined, true);
+    expect(r.clicks).toBe(0);
+    expect(r.rows).toEqual([]);
+    expect(r.after.failureCode).toBe("PREPARED");
+  });
+
   it.each([["no settings row", null], ["the setting off", { enabled: false }]])("with %s hands off exactly as before", async (_n, settings) => {
     const r = await run("confirm", settings);
     expect(r.clicks).toBe(0);
@@ -236,6 +245,17 @@ const load = async (id: string) => (await db.select().from(applications).where(e
 const recoverDeps = () => ({ db, redis, docker, workerHostId: "h", enqueue: vi.fn(async () => {}), log: pino({ level: "silent" }) });
 
 describe("the claim", () => {
+  it("is refused while the submit lock is on, for the user's tap and for automatic submission", async () => {
+    const a = await crashed(null);
+    const claim = { userId: a.user.id, applicationId: a.app.id, attempt: 0, beforeKey: "k", gate: { reasons: [], labels: [] } };
+    await saveSubmitLock(db, a.user.id, true);
+    expect(await claimSubmit(db, claim)).toEqual({ ok: false, why: "locked" });
+    await transitionApplication(db, { id: a.app.id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: "FINAL_REVIEW" });
+    expect(await claimSubmit(db, { ...claim, source: "USER" })).toEqual({ ok: false, why: "locked" });
+    await saveSubmitLock(db, a.user.id, false);
+    expect(await claimSubmit(db, { ...claim, source: "USER" })).toMatchObject({ ok: true });
+  });
+
   it("counts toward the daily cap and is once per application", async () => {
     const a = await crashed("unconfirmed");
     expect(await countAutoSubmitsToday(db, a.user.id)).toBe(1);

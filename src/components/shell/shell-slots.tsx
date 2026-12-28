@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { getDemoSettings } from "@/db/demo-mode";
 import { countAwaitingReview } from "@/db/review-queue";
 import { getAutoSubmitSettings } from "@/db/submissions";
+import { isSubmitLocked } from "@/db/submit-lock";
 import { isOpsAdmin } from "@/lib/ops-access";
 import { parseStored, WORKER_STALE_MS, WORKER_STATUS_KEY, workerStatusSchema } from "@/lib/ops-protocol";
 import { getRedis } from "@/lib/queue-server";
@@ -45,6 +46,17 @@ export async function DemoPill() {
   );
 }
 
+/** Shown the whole time the submit lock is on, so a real application is never held back by a forgotten test round. */
+export async function SubmitLockPill() {
+  const session = await getSession();
+  if (!session || !(await isSubmitLocked(db, session.userId))) return null;
+  return (
+    <Link href="/profile?tab=automation" className="inline-flex min-h-11 items-center">
+      <span className="rounded-full border border-warn-solid bg-warn px-2.5 py-0.5 text-xs font-medium text-warn-ink">Submit locked</span>
+    </Link>
+  );
+}
+
 export async function DemoMenuToggle() {
   const session = await getSession();
   if (!session) return null;
@@ -74,14 +86,14 @@ async function workerOnline(): Promise<boolean | null> {
 export async function StatusChip() {
   const session = await getSession();
   if (!session) return null;
-  const [online, auto] = await Promise.all([workerOnline(), getAutoSubmitSettings(db, session.userId)]);
+  const [online, auto, locked] = await Promise.all([workerOnline(), getAutoSubmitSettings(db, session.userId), isSubmitLocked(db, session.userId)]);
   return (
     <div className="border-t border-line px-2 pt-3 text-xs leading-relaxed text-muted">
       <p className="flex items-center gap-2 text-ink">
         <span aria-hidden className={`h-2 w-2 rounded-full ${online ? "bg-success-solid" : online === false ? "bg-danger-solid" : "bg-control-off"}`} />
         {online === null ? "Server status unknown" : online ? "Server online" : "Automation offline"}
       </p>
-      <p>{auto.enabled ? `Auto-submit on · cap ${auto.dailyCap}/day` : "Auto-submit off"}</p>
+      <p>{locked ? "Submit locked · nothing is sent" : auto.enabled ? `Auto-submit on · cap ${auto.dailyCap}/day` : "Auto-submit off"}</p>
     </div>
   );
 }

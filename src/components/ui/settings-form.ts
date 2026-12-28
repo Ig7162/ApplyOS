@@ -12,15 +12,20 @@ export const submitKeeping = (action: (data: FormData) => void) => (e: FormEvent
 
 /**
  * `onChange` for a switch or select that saves itself by posting its whole form, through the same action and
- * validation as before. `confirmOn` asks before something that lets things go out unread is switched on.
+ * validation as before. `confirmOn` asks before something that lets things go out unread is switched on, `confirmOff`
+ * before something that holds them back is switched off.
  */
-export const saveOnChange = (confirmOn?: string) => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+export const saveOnChange = (confirmOn?: string, confirmOff?: string) => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
   const field = e.currentTarget;
   const form = field.form;
   if (!form) return;
   const toggle = field instanceof HTMLInputElement && field.type === "checkbox" ? field : null;
   if (toggle?.checked && confirmOn && !window.confirm(confirmOn)) {
     toggle.checked = false;
+    return;
+  }
+  if (toggle && !toggle.checked && confirmOff && !window.confirm(confirmOff)) {
+    toggle.checked = true;
     return;
   }
   // Another field in the form is unusable: show which, and do not leave the switch looking saved.

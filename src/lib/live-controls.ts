@@ -64,9 +64,15 @@ export function leadAction(input: {
   submitBlocked?: boolean;
   /** At the final review: ApplyOS can press Submit for this form right now. */
   canSubmit?: boolean;
+  /** The submit lock is on: nobody can take control and nothing is sent. */
+  locked?: boolean;
   /** The handoff's own words: some can only be dealt with on the page. */
   detail?: string | null;
 }): { action: LeadAction; primary: boolean } {
+  if (input.locked) {
+    // What was answered here can still be handed back; it never sends.
+    return input.reason === "UNKNOWN_FIELD" && input.requiredLeft === 0 ? { action: "resume", primary: true } : { action: "none", primary: false };
+  }
   // Greenhouse's emailed code: typed and sent on the page, by the user.
   if (isSecurityCodeDetail(input.detail)) return input.controlling ? { action: "press", primary: false } : { action: "control", primary: true };
   if (input.controlling && input.reason === "FINAL_REVIEW") return input.canSubmit ? { action: "submit-now", primary: true } : { action: "press", primary: false };

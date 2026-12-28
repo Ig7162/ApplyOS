@@ -17,6 +17,8 @@ import { retryApplication, SubmitUnknownError } from "@/db/applications";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { getProof } from "@/db/form-proofs";
 import { getSubmitState } from "@/db/ready";
+import { saveSubmitLock } from "@/db/submit-lock";
+import { SUBMIT_LOCKED } from "@/domain/submit-lock";
 import { applicationEvents, applications, submissions, users } from "@/db/schema";
 import { countAutoSubmitsToday } from "@/db/submissions";
 import { reportEntry } from "@/domain/fill-report";
@@ -199,6 +201,19 @@ describe("without a proof of the filled form", () => {
 });
 
 describe("SUBMIT_NOW", () => {
+  it("presses nothing while the submit lock is on, even for a tap that reached the run", async () => {
+    const r = await start();
+    await saveSubmitLock(db, r.user.id, true);
+    expect(submitOffer((await r.state())!, null)).toEqual({ offer: false, why: SUBMIT_LOCKED });
+    await r.tap();
+    await waitFor(async () => (await r.state())?.note != null);
+    expect((await r.state())?.note).toMatchObject({ result: "BLOCKED", reasons: [SUBMIT_LOCKED] });
+    await r.done;
+    expect(r.state_.clicks).toBe(0);
+    expect((await rows()).filter((x) => x.applicationId === r.app.id)).toEqual([]);
+    expect((await r.load()).status).not.toBe("SUBMITTED");
+  });
+
   it("claims before the click, presses once and records the user as the source, with auto-submit off", async () => {
     const r = await start();
     await r.tap();
