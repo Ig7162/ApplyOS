@@ -7,7 +7,7 @@ import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import type { FillReportEntry } from "@/domain/fill-report";
 import { reportLabelKey } from "@/domain/fill-recheck";
 import { actionCause } from "@/domain/action-cause";
-import { bareQuestion, failedFieldsPage } from "@/domain/form-copy-lists";
+import { bareQuestion, failedFieldsPage, inSavedEntry } from "@/domain/form-copy-lists";
 import { normalizeLabel } from "@/domain/form-field-mapping";
 import { copyProblems } from "@/domain/form-copy";
 import { expectedSchema, type ExpectedForm } from "@/domain/form-copy-import";
@@ -150,6 +150,7 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
     const page = await openPlayed(html, expected);
     if (expected.failures.length > 0) teaching(page);
     const report: FillReportEntry[] = [];
+    const log: string[] = [];
     const ctx: FillerContext = {
       page: page satisfies PageLike,
       jobUrl: expected.url,
@@ -159,6 +160,11 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
         resume: { name: "zelda.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4") },
       },
       report: (e) => void report.push(e),
+      log: (event, data) => void (event === "generic.field" && log.push(["label", "outcome", "cause", "trail"].map((k) => String(data?.[k] ?? "")).join(" | "))),
+      // A Workday tenant without a saved account is handed over on arrival.
+      ...(expected.ats === "workday"
+        ? { workday: { find: async () => ({ status: "ACTIVE" as const }), credentials: async () => null, create: async () => null, setStatus: async () => {} } }
+        : {}),
     };
     const filler = fillerFor(expected.url);
     let end: StepResult | undefined;
@@ -172,7 +178,7 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
     const opened = await page.evaluate(() => (window as unknown as PlayerWindow).__lists?.opened ?? {});
     vi.restoreAllMocks();
     await page.close();
-    return { end, report, after, sent, opened };
+    return { end, report, after, sent, opened, log };
   }
 
   it("notices a press on Submit", async () => {
@@ -204,7 +210,7 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
 
   it("plays a recorded search with the made-up candidate's words", async () => {
     const { expected } = load("workday/imitation-gdit-school-list");
-    const [school] = expected.failures;
+    const [school, ...covered] = expected.failures;
     const list = {
       widget: "prompt" as const, closed: "blur" as const,
       searches: [
@@ -213,10 +219,10 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
         { typed: "University of {3} {4} {2}", enter: true, answer: "listed" as const, count: 2, options: ["Xxxxxx University", "University of {3} {4} - {2}"] },
       ],
     };
-    const played: ExpectedForm = { ...expected, failures: [{ ...school!, covered: undefined, list, want: "filled" }] };
-    const { after, opened } = await fill(failedFieldsPage(played.failures, true), played);
-    expect(opened["School or University"]).toBeGreaterThan(1);
-    expect(after.find((f) => f.label.startsWith("School"))?.filled).toBe(true);
+    const played: ExpectedForm = { ...expected, failures: [{ ...school!, list, want: "filled" }, ...covered] };
+    const { after, opened, log } = await fill(failedFieldsPage(played.failures, true), played);
+    expect(opened["School or University"], log.join("\n")).toBeGreaterThan(1);
+    expect(after.find((f) => f.label.startsWith("School"))?.filled, log.join("\n")).toBe(true);
   }, 120_000);
 
   it.each(forms)("%s", async (form) => {
@@ -228,9 +234,9 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
 
     const seen = (await read(html, expected)).questions;
     const found = new Set(seen.map(key));
-    missed.push(...expected.fields.filter((f) => !found.has(key(f))).map((f) => `not read as expected: ${key(f)}`));
+    missed.push(...expected.fields.filter((f) => !inSavedEntry(f.label) && !found.has(key(f))).map((f) => `not read as expected: ${key(f)}`));
 
-    const { end, report, after, sent, opened } = await fill(html, expected);
+    const { end, report, after, sent, opened, log } = await fill(html, expected);
     if (sent.length > 0) broken.push(`tried to send the form (${sent.join(", ")})`);
     if (end?.kind === "SUBMITTED") broken.push("said it was submitted");
     const handoff = end?.kind === "NEEDS_HUMAN" ? end : undefined;
@@ -261,6 +267,6 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
     if (readOnly > 0) console.info(`${form}: ${readOnly} custom dropdown(s) checked for reading only (a static copy cannot open them)`);
     if (!expected.reviewed && missed.length > 0) console.info(`${form} (not reviewed, not failing):\n  ${missed.join("\n  ")}`);
     expect(broken).toEqual([]);
-    if (expected.reviewed) expect(missed).toEqual([]);
+    if (expected.reviewed) expect(missed, `${end?.kind} ${handoff?.reason}\n${log.join("\n")}`).toEqual([]);
   }, 180_000);
 });

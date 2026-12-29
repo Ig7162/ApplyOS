@@ -157,6 +157,8 @@ export const hideList = (list: ListBehavior): ListBehavior => ({
 
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const ENTRY = / \((Work Experience|Education) (\d{1,2})\)$/;
+/** A field of a saved job or school: a look-only read leaves those out, they are answered from the history. */
+export const inSavedEntry = (label: string): boolean => ENTRY.test(label);
 /** The question without its mark and without the "(Education 1)" the scan adds. */
 export const bareQuestion = (label: string): string => label.replace(ENTRY, "").replace(/\s*\*\s*$/, "").trim();
 

@@ -53,11 +53,11 @@ export const REPLAY_URLS: Record<FormCopyAts, string> = {
 };
 
 export function draftExpected(ats: FormCopyAts, capturedAt: string, fields: FormManifest["copies"][number]["fields"], source: ExpectedForm["source"] = "captured", failures: FormManifest["copies"][number]["failures"] = []): ExpectedForm {
-  const plays = new Set(failures.filter((f) => f.list).map((f) => f.label));
+  const plays = new Set(failures.filter((f) => f.list || f.covered).map((f) => f.label));
   return {
     reviewed: false, source, ats, url: REPLAY_URLS[ats], capturedAt,
     fields: fields.map((f) => (f.kind === "combobox" && !plays.has(f.label) ? { ...f, readOnly: true } : f)),
-    failures: failures.map((f) => ({ ...f, want: f.kind === "combobox" && !f.list ? ("reached" as const) : ("filled" as const) })),
+    failures: failures.map((f) => ({ ...f, want: f.kind === "combobox" && f.covered && !f.list ? ("reached" as const) : ("filled" as const) })),
     wrong: [],
   };
 }

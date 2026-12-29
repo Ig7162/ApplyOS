@@ -13,14 +13,12 @@
     {
       "label": "Degree* (Education 1)",
       "kind": "combobox",
-      "required": true,
-      "readOnly": true
+      "required": true
     },
     {
       "label": "Field of Study* (Education 1)",
       "kind": "combobox",
-      "required": true,
-      "readOnly": true
+      "required": true
     }
   ],
   "wrong": [],
