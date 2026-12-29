@@ -1384,13 +1384,16 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         // ---------- fill this page ----------
         const keys = s.fields.map(keyOf);
         const shape = shapeOf(here, s.fields);
+        let fresh = false;
         const served = memory.number !== 0 && s.fields.length > 0 && shape === memory.shape;
         if (!served && (memory.url !== here || memory.number === 0 || (memory.keys.size > 0 && !keys.some((k) => memory.keys.has(k))))) {
           memory = newPage(memory.id + 1);
           memory.number = pageNumber(here, s.fields.map((f) => f.label));
+          fresh = true;
         }
         memory.url = here;
         const onPage = memory;
+        if (fresh) await ctx.formSeen?.(s.fields);
         if (resumeGate) resumeGate.page ??= onPage.number;
         const done = new Map<string, Done>();
         /** What a dropdown offered when nothing in it fitted: page text, for the log only. */
@@ -2379,8 +2382,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               ...(d.outcome === "FILLED" ? receiptFrom(readAs.get(key), closestTo.get(key)) : {}),
             }));
           }
-          if (!d.field.eeoSection && !isEeoLabel(d.field.label) && !d.field.entry) {
-            await ctx.snapshot?.({ selector: d.field.selector, label: d.field.label, kind: d.field.kind, outcome: d.outcome });
+          if (!d.field.eeoSection && !isEeoLabel(d.field.label)) {
+            await ctx.snapshot?.({
+              selector: d.field.selector, label: d.field.label, kind: d.field.kind, outcome: d.outcome, required: d.field.required,
+              entry: d.field.entry !== undefined, widget: d.field.widget, cause: causes.get(key), list: actor.lists.of(d.field.selector),
+            });
           }
         }
 

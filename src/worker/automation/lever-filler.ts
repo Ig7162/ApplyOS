@@ -289,7 +289,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, corrected, snapshot: keepStructure, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, corrected, snapshot: keepStructure, formSeen, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const actor = new LeverActor(page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("lever.actor_stuck") });
@@ -335,6 +335,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
 
       let fields = await readLeverFields(page, true);
       log("lever.fields_found", { count: fields.length });
+      await formSeen?.(fields);
       if (fields.length === 0) throw new FormNotFoundError("Lever form has no recognizable fields");
       yield { kind: "CONTINUE" };
 
@@ -797,7 +798,7 @@ export function createLeverFiller(opts: LeverOptions = {}): FormFiller {
             ...(o.outcome === "FILLED" ? receiptFrom(viaIntent.has(f.selector) || matched.has(f.selector) ? via.get(f.selector) : undefined, matched.has(f.selector) ? closest.get(f.selector) : undefined) : {}),
           }));
         }
-        if (!isEeoName(f.name)) await keepStructure?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });
+        if (!isEeoName(f.name)) await keepStructure?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome, required: f.required, list: actor.lists.of(f.selector) });
       }
       log("lever.summary", counts);
       for (const [selector, answerId] of fromPast) if (outcomes.get(selector)?.outcome === "FILLED") learned?.used(answerId);

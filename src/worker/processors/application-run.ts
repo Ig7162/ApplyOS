@@ -7,6 +7,7 @@ import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { applicationEvents, applications, candidateProfiles, preparedApplications } from "@/db/schema";
 import { saveFailureSnapshot } from "@/db/failure-snapshots";
+import { saveFormCopy } from "@/db/form-copies";
 import { listLearnedAnswers, markLearnedAnswerUsed } from "@/db/learned-answers";
 import { listCorrections } from "@/db/corrections";
 import { heldForReadiness, recordSiteOutcome } from "@/db/site-readiness";
@@ -14,6 +15,7 @@ import { classifyAttempt, HOLD_RECHECK_MS } from "@/domain/site-readiness";
 import { CORRECTION_ID_PREFIX, correctionForRun } from "@/domain/corrections";
 import { withReceipt } from "@/domain/answer-source";
 import { createFailureCapture } from "../automation/failure-snapshot";
+import { createFailedForms } from "../automation/form-copy-failed";
 import { knownValues } from "@/domain/failure-snapshot-known";
 import { isAnswered } from "@/domain/inline-fix";
 import { loadForecasts } from "@/db/question-forecast";
@@ -105,7 +107,7 @@ import { formatRunnerDiagnostics, isContainerGone, toSingleLineReason } from "..
 import { createStartStopwatch } from "../docker/start-timing";
 import { needsEgressPreflight, preflightEgress, type PreflightResult } from "../docker/egress-preflight";
 import { buildRunnerContainerSpec, runnerCdpUrl, runnerHealthUrl } from "../docker/spec";
-import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike } from "../automation/types";
+import type { AutomationLog, FailedField, FileUpload, FillerContext, FormFiller, PageLike } from "../automation/types";
 import { parseSignalEntries, waitForHuman } from "../wait-for-human";
 import type { RunSignal } from "@/queue/signals";
 
@@ -1155,13 +1157,19 @@ export async function processApplicationRun(job: Job, token: string | undefined,
 
     const inbox = d.mail ? await d.mail.open(app.userId, app.company).catch(() => (log.warn("verification inbox unavailable"), null)) : null;
 
-    const snapshot = d.env.FAILURE_SNAPSHOTS
+    const known = knownValues(resume, answers);
+    const capture = d.env.FAILURE_SNAPSHOTS
       ? createFailureCapture({
           page, ats: app.atsProvider ?? "unknown", log: autoLog,
-          known: knownValues(resume, answers),
+          known,
           save: async (record) => void (await saveFailureSnapshot(d.db, app.userId, record)),
         })
       : undefined;
+    const failedForms = d.env.FORM_LIBRARY ? createFailedForms({ page, known, log: autoLog, save: (row) => saveFormCopy(d.db, app.userId, row) }) : undefined;
+    const snapshot = async (field: FailedField): Promise<void> => {
+      if (!field.entry) await capture?.(field);
+      await failedForms?.failed(field);
+    };
 
     const boardHint = await loadBoardHint(d.db, app.url);
     report.saved(profile.answers);
@@ -1170,7 +1178,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       page, jobUrl: app.jobUrl, signal: ac.signal, log: autoLog,
       userEdits: () => ({ formTouched: hadControl, values: fixedValues }),
       ...(d.storage ? { proofShot } : {}),
-      ...(snapshot ? { snapshot } : {}),
+      snapshot,
+      ...(failedForms ? { formSeen: failedForms.seen } : {}),
       report: (entry) => {
         const hit = entry.source === "past_answer" ? replayed.get(entry.label) : undefined;
         const relabeled = hit ? relabelReplayed(entry, hit.origin, hit.was, hit.typed) : entry;

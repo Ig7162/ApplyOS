@@ -305,7 +305,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, corrected, snapshot, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo: eeoIn, log: logIn, ai, report, onDescription, learned, prepared, corrected, snapshot, formSeen, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const eeo = eeoIn ?? null;
@@ -356,6 +356,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
 
       const fields = await readAshbyFields(page, true);
       log("ashby.fields_found", { count: fields.length });
+      await formSeen?.(fields);
       if (fields.length === 0) throw new FormNotFoundError("Ashby form has no recognizable fields");
       yield { kind: "CONTINUE" };
 
@@ -805,7 +806,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
             ...(o.outcome === "FILLED" ? receiptFrom(viaIntent.has(f.id) || matched.has(f.id) ? via.get(f.id) : undefined, matched.has(f.id) ? closest.get(f.id) : undefined) : {}),
           }));
         }
-        if (!f.eeoSection && !isEeoLabel(f.label)) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });
+        if (!f.eeoSection && !isEeoLabel(f.label)) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome, required: f.required, list: actor.lists.of(f.selector) });
       }
       log("ashby.summary", counts);
       for (const [id, answerId] of fromPast) if (outcomes.get(id)?.outcome === "FILLED") learned?.used(answerId);

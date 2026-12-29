@@ -18,7 +18,7 @@ export type FormCopyAts = (typeof FORM_COPY_ATS)[number];
 
 export const formCopyFieldSchema = z.object({ label: z.string().max(2000), kind: z.string().max(40), required: z.boolean() });
 export type FormCopyField = z.infer<typeof formCopyFieldSchema>;
-export const formCopyFields = (questions: readonly XrayQuestion[]): FormCopyField[] =>
+export const formCopyFields = (questions: readonly Pick<XrayQuestion, "label" | "kind" | "required">[]): FormCopyField[] =>
   questions.map(({ label, kind, required }) => ({ label, kind, required }));
 
 export function atsOfHost(host: string): FormCopyAts {

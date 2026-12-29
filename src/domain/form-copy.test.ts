@@ -98,6 +98,22 @@ describe("importing a download", () => {
     expect(plan.forms[0]).toMatchObject({ name: "careers-acme-com-00000000", expected: { reviewed: false, source: "captured", fields: [{ readOnly: true }], wrong: [] } });
   });
 
+  it("drafts a form that failed with its lists playing, and refuses a contact detail inside one", () => {
+    const failed = (option: string) => {
+      const files = zipOf([good], ["Team"]);
+      const manifest = JSON.parse(files[0]!.content) as FormManifest;
+      manifest.copies[0]!.failures = [
+        { label: "Team", kind: "combobox", required: true, outcome: "DEGRADED:NO_OPTION", list: { widget: "combobox", searches: [{ typed: "", enter: false, answer: "listed", count: 1, options: [option] }] } },
+        { label: "Office", kind: "combobox", required: true, outcome: "DEGRADED:FAILED", covered: { cause: "COVERED_MENU", by: "Team" } },
+      ];
+      return planImport([{ path: "manifest.json", content: JSON.stringify(manifest) }, ...files.slice(1)]);
+    };
+    const [form] = failed("Platform").forms;
+    expect(form).toMatchObject({ name: "careers-acme-com-00000000-failed", expected: { reviewed: false, failures: [{ label: "Team", want: "filled" }, { label: "Office", want: "reached" }] } });
+    expect(form!.expected.fields[0]).not.toHaveProperty("readOnly");
+    expect(failed("Call 910-555-0188").refused).toHaveLength(1);
+  });
+
   it.each([
     ["a script", "<script>x()</script>"],
     ["an event handler", '<div onclick="x()">a</div>'],

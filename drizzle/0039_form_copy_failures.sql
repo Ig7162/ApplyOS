@@ -1,0 +1,1 @@
+ALTER TABLE "form_copies" ADD COLUMN "failures" jsonb DEFAULT '[]'::jsonb NOT NULL;

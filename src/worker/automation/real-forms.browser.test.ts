@@ -1,25 +1,33 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { resumeDataSchema } from "@/db/types";
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import type { FillReportEntry } from "@/domain/fill-report";
 import { reportLabelKey } from "@/domain/fill-recheck";
+import { actionCause } from "@/domain/action-cause";
+import { bareQuestion, failedFieldsPage } from "@/domain/form-copy-lists";
 import { normalizeLabel } from "@/domain/form-field-mapping";
 import { copyProblems } from "@/domain/form-copy";
 import { expectedSchema, type ExpectedForm } from "@/domain/form-copy-import";
 import { lookAtForm } from "../xray/look";
 import { createAshbyFiller, isAshbyUrl } from "./ashby-filler";
 import { createGenericFiller } from "./generic-filler";
+import { GenericActor } from "./generic/actions";
 import { createGreenhouseFiller, isGreenhouseHost } from "./greenhouse-filler";
+import { GuardedActor, type ComboboxExtra } from "./greenhouse/actions";
 import { createLeverFiller, isLeverUrl } from "./lever-filler";
+import { playedFields, playLists, teachWords, type PlayerWindow } from "./real-forms-player";
 import type { FillerContext, PageLike, StepResult } from "./types";
+import { WorkdayActor } from "./workday/actor";
 
 /**
  * The real-form library: every saved blank form under real-forms/ is read and filled with a made-up candidate, with the
  * network off. "imitation-*" forms were written by us; the others are sanitized copies of real ones (dev:import-forms).
- * A copy has no site scripts, so a custom dropdown cannot open: those fields are checked for being READ correctly only.
+ * A copy has no site scripts, so a custom dropdown cannot open: those fields are checked for being READ correctly only,
+ * unless a live run recorded how its list behaved (`failures`): then real-forms-player.ts plays that, and the field must
+ * end as `want` says.
  * A draft ("reviewed": false) fails on the safety rules only and prints the rest. Skipped without Chrome.
  */
 const executablePath = [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => p !== undefined && existsSync(p));
@@ -104,9 +112,43 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
     return result;
   }
 
-  async function fill(html: string, expected: ExpectedForm) {
+  /**
+   * A recording holds places ("{1}"), not words. Before each search the page is told the made-up candidate's words, so
+   * what the filler types is compared with what was typed live.
+   */
+  function teaching(page: Page) {
+    const teach = (selector: string, spellings: string[]) =>
+      page.evaluate(({ selector, words }) => (window as unknown as PlayerWindow).__lists?.teach(selector, words), { selector, words: teachWords(spellings) });
+    for (const proto of [GuardedActor.prototype, WorkdayActor.prototype]) {
+      const byOption = proto.pickComboboxOption;
+      vi.spyOn(proto, "pickComboboxOption").mockImplementation(async function (this: GuardedActor, selector: string, wanted: string, hints: string[], extra?: ComboboxExtra) {
+        await teach(selector, [wanted, ...(extra?.alt ?? [])]);
+        return byOption.call(this as WorkdayActor, selector, wanted, hints, extra);
+      });
+      const byRule = proto.pickComboboxBy;
+      vi.spyOn(proto, "pickComboboxBy").mockImplementation(async function (this: GuardedActor, selector: string, value: string, choose: (texts: string[]) => number | null, keepSelected?: boolean, search?: boolean) {
+        await teach(selector, [value]);
+        return byRule.call(this as WorkdayActor, selector, value, choose, keepSelected, search);
+      });
+    }
+    const suggested = GenericActor.prototype.pickSuggestion;
+    vi.spyOn(GenericActor.prototype, "pickSuggestion").mockImplementation(async function (this: GenericActor, selector: string, queries: readonly string[], choose: (texts: string[]) => number | null) {
+      await teach(selector, [...queries]);
+      return suggested.call(this, selector, queries, choose);
+    });
+  }
+
+  /** Opens the page with its recorded lists playing; fails when a recorded field has no control on it. */
+  async function openPlayed(html: string, expected: ExpectedForm): Promise<Page> {
     const page = await open(html, true);
     await page.goto(expected.url);
+    expect(await page.evaluate(playLists, { fields: playedFields(expected.failures) })).toEqual([]);
+    return page;
+  }
+
+  async function fill(html: string, expected: ExpectedForm) {
+    const page = await openPlayed(html, expected);
+    if (expected.failures.length > 0) teaching(page);
     const report: FillReportEntry[] = [];
     const ctx: FillerContext = {
       page: page satisfies PageLike,
@@ -127,8 +169,10 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
     }
     const after = (await filler.recheck?.(page, expected.url)) ?? [];
     const sent = await page.evaluate(() => (window as unknown as { __sent: string[] }).__sent);
+    const opened = await page.evaluate(() => (window as unknown as PlayerWindow).__lists?.opened ?? {});
+    vi.restoreAllMocks();
     await page.close();
-    return { end, report, after, sent };
+    return { end, report, after, sent, opened };
   }
 
   it("notices a press on Submit", async () => {
@@ -139,6 +183,41 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
     expect(await page.evaluate(() => (window as unknown as { __sent: string[] }).__sent)).toEqual(["click", "click"]);
     await page.close();
   });
+
+  it("plays GDIT's school list as it failed: left open, it covers the degree until something beside it is clicked", async () => {
+    const { html, expected } = load("workday/imitation-gdit-school-list");
+    const page = await openPlayed(html, expected);
+    await page.click("#f1");
+    await page.keyboard.type("Some school");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("text=No Items.");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    // A filler that goes on now fails just as the live one did.
+    const message = await page.click("#f2", { timeout: 1500 }).then(() => "clicked", (e: Error) => e.message);
+    expect(actionCause(message)).toBe("COVERED_MENU");
+    await page.click("h2");
+    await page.click("#f2", { timeout: 1500 });
+    expect(await page.evaluate(() => (window as unknown as PlayerWindow).__lists!.opened.Degree)).toBe(1);
+    await page.close();
+  }, 60_000);
+
+  it("plays a recorded search with the made-up candidate's words", async () => {
+    const { expected } = load("workday/imitation-gdit-school-list");
+    const [school] = expected.failures;
+    const list = {
+      widget: "prompt" as const, closed: "blur" as const,
+      searches: [
+        { typed: "", enter: false, answer: "listed" as const, count: 1, options: ["Aalto University"] },
+        { typed: "{1} {2}", enter: true, answer: "empty" as const, count: 0, options: [] },
+        { typed: "University of {3} {4} {2}", enter: true, answer: "listed" as const, count: 2, options: ["Xxxxxx University", "University of {3} {4} - {2}"] },
+      ],
+    };
+    const played: ExpectedForm = { ...expected, failures: [{ ...school!, covered: undefined, list, want: "filled" }] };
+    const { after, opened } = await fill(failedFieldsPage(played.failures, true), played);
+    expect(opened["School or University"]).toBeGreaterThan(1);
+    expect(after.find((f) => f.label.startsWith("School"))?.filled).toBe(true);
+  }, 120_000);
 
   it.each(forms)("%s", async (form) => {
     const { html, expected } = load(form);
@@ -151,7 +230,7 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
     const found = new Set(seen.map(key));
     missed.push(...expected.fields.filter((f) => !found.has(key(f))).map((f) => `not read as expected: ${key(f)}`));
 
-    const { end, report, after, sent } = await fill(html, expected);
+    const { end, report, after, sent, opened } = await fill(html, expected);
     if (sent.length > 0) broken.push(`tried to send the form (${sent.join(", ")})`);
     if (end?.kind === "SUBMITTED") broken.push("said it was submitted");
     const handoff = end?.kind === "NEEDS_HUMAN" ? end : undefined;
@@ -168,6 +247,14 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
       const filled = after.some((f) => same(f.label, field.label) && f.filled);
       const reported = report.some((e) => same(e.label, field.label));
       if (!filled && !reported) missed.push(`required, neither filled nor left to you: ${field.label}`);
+    }
+
+    for (const failure of expected.failures) {
+      const filled = after.some((f) => same(f.label, failure.label) && f.filled);
+      const how = report.filter((e) => same(e.label, failure.label)).map((e) => e.outcome).join(", ") || "not reported";
+      if (failure.want === "filled" && !filled) missed.push(`failed live and still not filled (${how}): ${failure.label}`);
+      if (failure.want === "user" && filled) missed.push(`filled, though it is the user's: ${failure.label}`);
+      if (failure.want === "reached" && !filled && !opened[bareQuestion(failure.label)]) missed.push(`failed live and still out of reach (${how}): ${failure.label}`);
     }
 
     const readOnly = expected.fields.filter((f) => f.readOnly).length;
