@@ -32,7 +32,9 @@ import { cardClass } from "@/components/ui/card";
 import { menuItemClass, RowMenu } from "@/components/ui/row-menu";
 import { TabSection, Tabs } from "@/components/ui/tabs";
 import { isGreyedButton, isNoticeGate } from "@/domain/block-page";
-import { CONFIRM_CONTROL, CONTROL_LOCKED, confirmSubmit, controlNeedsConfirm, SUBMIT_LOCKED } from "@/domain/submit-lock";
+import { SendSheet } from "@/components/ready/send-sheet";
+import type { SendFacts } from "@/domain/send-facts";
+import { CONFIRM_CONTROL, CONTROL_LOCKED, controlNeedsConfirm, SUBMIT_LOCKED } from "@/domain/submit-lock";
 import { canDisconnect, cancelButton, dropConnection, handoffLine, leadAction, NOT_SUBMITTED } from "@/lib/live-controls";
 import { isLiveStatus, reconnectDelayMs, shouldAutoConnect, type LiveConn } from "@/lib/live-reconnect";
 import { connectionPill, INITIAL_VIEW, viewReducer, zoomSettings } from "@/lib/live-view-state";
@@ -87,7 +89,7 @@ const SUBMIT_GIVE_UP_MS = 90_000;
 const EXHAUSTED = "Could not reach the live view. Click Reconnect to try again.";
 const UNEXPECTED_CLOSE = "Connection closed by the server (the run may have changed state).";
 
-export function LiveViewer({ applicationId, initial, demo, header, task, inline = false, prepared, preparedTitle, preparedSentence, preparedAction, preparedMenu, evidence, retry, submitted, support, notReady }: {
+export function LiveViewer({ applicationId, initial, demo, header, task, inline = false, prepared, preparedTitle, preparedSentence, preparedAction, preparedMenu, evidence, retry, submitted, support, notReady, sendFacts }: {
   applicationId: string;
   initial: LiveStatus;
   /** Demo mode: the live browser shows real data, so Highlights is the view that opens. */
@@ -116,6 +118,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   support?: ReactNode;
   /** The card of a queued job held as not ready. */
   notReady?: ReactNode;
+  /** What the sheet before Submit names. */
+  sendFacts?: SendFacts | undefined;
 }) {
   const router = useRouter();
   const screen = useRef<HTMLDivElement>(null);
@@ -132,6 +136,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   /** A Submit tap made here, until the worker answers. `since` is null while it is being sent. */
   const [submitting, setSubmitting] = useState<{ since: string | null } | null>(null);
   const [submitResult, setSubmitResult] = useState<string | null>(null);
+  /** Submit was tapped: the sheet asks before anything is sent. */
+  const [asking, setAsking] = useState(false);
   const [view, dispatch] = useReducer(viewReducer, INITIAL_VIEW);
   const [wasConnected, setWasConnected] = useState(false);
   const touch = useTouchScreen();
@@ -424,7 +430,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
 
   /** Lets go of the browser first, so the worker never presses while the user drives. */
   async function submitNow() {
-    if (!window.confirm(confirmSubmit(header?.company))) return;
+    setAsking(false);
     setSubmitting({ since: null });
     setSubmitResult(null);
     dispatch({ type: "exit" });
@@ -583,7 +589,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
     <button type="button" className={className} disabled={busy} onClick={resume}>I&apos;m done, resume</button>
   );
   const submitButton = (className: string) => (
-    <button type="button" className={className} disabled={busy || submitting !== null} onClick={() => void submitNow()}>
+    <button type="button" className={className} disabled={busy || submitting !== null} onClick={() => setAsking(true)}>
       {submitting ? "Finishing up\u2026" : "Submit"}
     </button>
   );
@@ -841,6 +847,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
       ) : status.status === "QUEUED" ? null : (
         <RunTimelinePanel />
       )}
+      <SendSheet open={asking && lead.action === "submit-now" && !locked} company={header?.company} facts={sendFacts} onSend={() => void submitNow()} onClose={() => setAsking(false)} />
     </div>
   );
 }

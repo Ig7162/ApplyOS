@@ -16,6 +16,8 @@ export interface FileUpload {
   name: string;
   mimeType: string;
   buffer: Buffer;
+  /** Resumes only: which stored file this is, for the review ("Tailored for Acme"). The run takes it off before the file is handed to a page. */
+  resume?: { key: string; tailored: boolean } | undefined;
 }
 
 /** Minimal Page surface the automation uses (Playwright's Page satisfies it structurally; index.ts checks it with `satisfies`). */

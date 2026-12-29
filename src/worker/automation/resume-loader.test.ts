@@ -7,7 +7,7 @@ const storage = (data: Uint8Array | null): ObjectStorage => ({ put: async () => 
 const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 1, 2]);
 
 describe("loadResumeFile", () => {
-  it("returns an in-memory payload typed by magic bytes with a generic name", async () => {
+  it("returns an in-memory payload typed by magic bytes; the run names it after the candidate", async () => {
     const f = await loadResumeFile(storage(pdf), KEY);
     expect(f).toMatchObject({ name: "resume.pdf", mimeType: "application/pdf" });
     expect(f?.buffer.length).toBe(7);

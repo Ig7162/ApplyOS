@@ -57,6 +57,7 @@ import { verifySession } from "@/lib/session";
 import { buildQuestions } from "@/domain/ask-flow";
 import { isSiteBlockedNotes } from "@/domain/block-page";
 import { preparedCard } from "@/domain/prepared-card";
+import { sendFactsOf } from "@/lib/send-facts-load";
 import { listClearanceWarnings } from "@/db/posting-warnings";
 import { CLEARANCE_WARNING } from "@/domain/posting-requirements";
 
@@ -197,6 +198,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
           evidence={demo.on ? null : <SubmissionEvidence userId={userId} applicationId={app.id} submitted={app.status === "SUBMITTED"} />}
           retry={<RetryForm id={app.id} unknown={app.failureCode === "SUBMIT_UNKNOWN"} />}
           submitted={app.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={app.id} /> : null}
+          sendFacts={sendFactsOf(report)}
           support={<CopyDiagnostics applicationId={app.id} />}
           initial={{ submitLocked, submitBlocked, proven: proof?.proven === true, needs: app.status === "AWAITING_HUMAN" ? (sections?.needsYou.map((e) => e.label) ?? []) : [], status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
         />

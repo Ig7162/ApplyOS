@@ -10,6 +10,28 @@ export function SourceLine({ entry }: { entry: FillReportEntry }) {
   return line ? <p className="break-words text-xs text-muted">{line}</p> : null;
 }
 
+/** What an AI-written answer rests on, and the words in it that nothing the user has said shows. */
+export function BasedOn({ entry }: { entry: FillReportEntry }) {
+  if (entry.outcome !== "AI_DRAFT" || entry.value === undefined) return null;
+  const { basis, vague } = entry.from ?? {};
+  const none = basis && basis.profile.length === 0 && basis.posting.length === 0;
+  return (
+    <div className="flex flex-col gap-0.5 text-xs">
+      {vague && vague.length > 0 ? (
+        <p className="break-words text-warn-ink">Check that this is true: {vague.map((v) => `“${v}”`).join(", ")}. Your profile doesn&apos;t say it.</p>
+      ) : null}
+      {basis && basis.profile.length > 0 ? <p className="break-words text-muted">Based on your profile: {basis.profile.join(" · ")}</p> : null}
+      {basis && basis.posting.length > 0 ? <p className="break-words text-muted">From the job post: {basis.posting.join(" · ")}</p> : null}
+      {none ? <p className="text-muted">The AI didn&apos;t name anything in your profile that this is based on.</p> : null}
+    </div>
+  );
+}
+
+/** Opens the very resume file that went on the form. */
+export function OpenResume({ applicationId }: { applicationId: string }) {
+  return <a href={`/api/applications/${applicationId}/resume-file`} target="_blank" rel="noopener" className="tap text-sm text-link underline">Open the file</a>;
+}
+
 /** A self-ID row: its answer is never kept, so the source line says all there is to say. */
 export const onlySourceLine = (entry: FillReportEntry): boolean => entry.source === "eeo" && entry.value === undefined && sourceLine(entry) !== "";
 

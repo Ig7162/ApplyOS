@@ -8,7 +8,9 @@ import { getAutoSubmitAttempt } from "@/db/submissions";
 import { isSubmitLocked } from "@/db/submit-lock";
 import { getLatestTailored, getTailoringState, getTailorSubject } from "@/db/tailored-resumes";
 import { applicationEvents, applications, jobPostings, type ApplicationStatus } from "@/db/schema";
-import { requiredLeft } from "@/domain/fill-report";
+import { attachedResume } from "@/domain/answer-source";
+import { allEntries, requiredLeft } from "@/domain/fill-report";
+import { vagueInBullet } from "@/domain/vague-claims";
 import { scoreFit, type FitResult } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { NO_BUTTON_REASONS, noButtonWhy, type NoButtonWhy } from "@/domain/submit-button";
@@ -88,13 +90,25 @@ export interface ReadyView extends SubmitState {
   /** Why it scores that, most important first. */
   fitReasons: FitResult["reasons"];
   report: RunReport | null;
+  /** Which resume is on the form, going by the file that went up. */
+  resume: ReturnType<typeof attachedResume>;
+  /** A tailored version was approved, but another file is on the form. */
+  approvedUnused: boolean;
   /** Only when an approved tailored version is what is on the form. */
   tailored: {
+    /** The tailored resume was edited after this file went up. */
+    newer: boolean;
     allVerified: boolean;
     needsLook: number;
     ownClaims: number;
     /** Only the bullets whose wording differs from the profile's. */
-    changed: { where: string; original: string; text: string }[];
+    changed: {
+      where: string;
+      original: string;
+      text: string;
+      /** Phrases the bullet it was made from does not show (domain/vague-claims.ts). */
+      vague: string[];
+    }[];
   } | null;
 }
 
@@ -112,30 +126,30 @@ async function fitFor(db: Db, userId: string, applicationId: string, now: Date):
   return scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile);
 }
 
-async function tailoredBadge(db: Db, userId: string, applicationId: string): Promise<ReadyView["tailored"]> {
+async function tailoredBadge(db: Db, userId: string, applicationId: string, on: ReadyView["resume"]): Promise<Pick<ReadyView, "tailored" | "approvedUnused">> {
   const [row, state, subject] = await Promise.all([
     getLatestTailored(db, userId, applicationId),
     getTailoringState(db, userId, applicationId),
     getTailorSubject(db, userId, applicationId),
   ]);
-  if (row?.status !== "APPROVED" || !subject || (state?.resumeUsed !== "TAILORED" && state?.resumeUsed !== "SWAPPED")) return null;
+  const approved = row?.status === "APPROVED";
+  // The file that went up decides. Forms filled before that was recorded go by what the run noted.
+  const used = on?.file ? on.file.tailored : state?.resumeUsed === "TAILORED" || state?.resumeUsed === "SWAPPED";
+  if (!row || !subject || !used || !(approved || on?.file)) return { tailored: null, approvedUnused: approved && !used };
   const { content, verification: { allVerified, needsLook, ownClaims } } = draftView(row, subject.source, subject.company);
   const changed = [
     ...content.experience.map((e) => ({ where: e.company, bullets: e.bullets })),
     ...content.projects.map((e) => ({ where: e.name, bullets: e.bullets })),
-  ].flatMap((e) => e.bullets.filter((b) => b.text !== b.original).map((b) => ({ where: e.where, original: b.original, text: b.text })));
-  return { allVerified, needsLook, ownClaims, changed };
+  ].flatMap((e) => e.bullets.filter((b) => b.text !== b.original).map((b) => ({ where: e.where, original: b.original, text: b.text, vague: vagueInBullet(b.text, b.original) })));
+  return { tailored: { newer: on?.file ? on.file.key !== row.fileKey : false, allVerified, needsLook, ownClaims, changed }, approvedUnused: false };
 }
 
 export async function getReadyView(db: Db, userId: string, applicationId: string, keyring: EeoKeyring | null, now = new Date()): Promise<ReadyView | null> {
   const state = await getSubmitState(db, userId, applicationId);
   if (!state) return null;
-  const [fit, report, tailored] = await Promise.all([
-    fitFor(db, userId, applicationId, now),
-    getRunReport(db, userId, applicationId, keyring),
-    tailoredBadge(db, userId, applicationId),
-  ]);
-  return { ...state, fit: fit?.score ?? null, fitReasons: fit?.reasons ?? [], report, tailored };
+  const [fit, report] = await Promise.all([fitFor(db, userId, applicationId, now), getRunReport(db, userId, applicationId, keyring)]);
+  const resume = report?.readable ? attachedResume(allEntries(report.view)) : null;
+  return { ...state, fit: fit?.score ?? null, fitReasons: fit?.reasons ?? [], report, resume, ...(await tailoredBadge(db, userId, applicationId, resume)) };
 }
 
 export const noButtonMessage = (why: NoButtonWhy): string => `${NO_BUTTON_REASONS[why]}. Open the live view and press it yourself.`;

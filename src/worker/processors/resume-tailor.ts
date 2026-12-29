@@ -349,7 +349,7 @@ export function createRunTailoring(d: {
       if (file || (await isTailoringEnabled(d.db, userId))) {
         await setTailoringState(d.db, userId, applicationId, { resumeUsed: file ? "TAILORED" : "ORIGINAL" });
       }
-      return file;
+      return file && key ? { ...file, resume: { key, tailored: true } } : null;
     },
     captured,
     autoUse: (userId) => isTailorAutoUse(d.db, userId),
@@ -382,7 +382,7 @@ export function createRunTailoring(d: {
         await removeOwn(d.storage, userId, [draft.staleKey]).catch(() => log.warn({ applicationId }, "resume.stale_delete_failed"));
         await setTailoringState(d.db, userId, applicationId, { resumeUsed: "TAILORED", generation: null });
         log.info({ applicationId }, "resume.auto_tailored");
-        return { kind: "TAILORED", file, readFirst: needsReading({ ...draft, autoApproved: true }) };
+        return { kind: "TAILORED", file: { ...file, resume: { key: draft.fileKey, tailored: true } }, readFirst: needsReading({ ...draft, autoApproved: true }) };
       } catch (e) {
         // The run itself is ending: nothing to record.
         if (signal.aborted) {
