@@ -1,5 +1,5 @@
 {
-  "id": "2b7ae200-8da5-4a8d-831a-3c2252823fe2",
+  "id": "b44c529f-e7ba-4413-88cf-0755a28fde03",
   "prevId": "f0ec111e-3b37-4f29-8f98-fedb199aa452",
   "version": "7",
   "dialect": "postgresql",
@@ -1811,13 +1811,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "failures": {
-          "name": "failures",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'[]'::jsonb"
         },
         "captured_at": {
           "name": "captured_at",
@@ -4613,6 +4606,18 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true
+        },
+        "seen": {
+          "name": "seen",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "seen_at": {
+          "name": "seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",

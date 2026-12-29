@@ -47,7 +47,7 @@ import type { LintReport } from "@/domain/resume-lint";
 import type { XrayQuestion } from "@/domain/xray";
 import type { TailoredResume } from "@/domain/resume-tailor";
 import type { PreparedEnvelope } from "@/lib/prepared-crypto";
-import type { StoredReportEntries } from "@/lib/report-crypto";
+import type { ReportEnvelope, StoredReportEntries } from "@/lib/report-crypto";
 import type { VaultEnvelope } from "@/lib/workday-crypto";
 import type { ConsentEnvelope } from "@/lib/consent-crypto";
 
@@ -373,6 +373,9 @@ export const runReports = pgTable(
     entries: jsonb("entries").$type<StoredReportEntries>().notNull(),
     /** Counts only (no personal data), so lists need no decryption. */
     counts: jsonb("counts").$type<ReportCounts>().notNull(),
+    /** The answers as the user last looked at them in this attempt, same envelope. Null = never looked, or no key. */
+    seen: jsonb("seen").$type<ReportEnvelope>(),
+    seenAt: timestamp("seen_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [

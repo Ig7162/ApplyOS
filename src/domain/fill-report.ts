@@ -33,6 +33,8 @@ const fixSchema = z.object({ state: z.enum(["FILLED", "FAILED", "BUSY", "SAVED"]
 export type FixMark = z.infer<typeof fixSchema>;
 
 const fromText = z.string().max(200);
+export const BASIS_MAX = 5;
+export const VAGUE_MAX = 5;
 /** Where the answer came from, recorded at fill time (answer-source.ts words it). All optional: old reports still read. */
 export const answerFromSchema = z.object({
   /** The rule that answered (form-field-mapping.ts). */
@@ -53,6 +55,12 @@ export const answerFromSchema = z.object({
   corrected: z.literal(true).optional(),
   /** The page already held something else than the saved answer. */
   site: z.object({ had: fromText, mine: fromText }).optional(),
+  /** Resume uploads: the very file that went up (its storage key), and whether it was written for this job. */
+  file: z.object({ tailored: z.boolean(), key: z.string().max(200), company: fromText.optional() }).optional(),
+  /** AI essays: the user's facts and the job post's details the model says it used, each found there (draft-basis.ts). Empty = it named none. */
+  basis: z.object({ profile: z.array(fromText).max(BASIS_MAX), posting: z.array(fromText).max(BASIS_MAX) }).optional(),
+  /** AI essays: phrases the user's own words do not show (vague-claims.ts). */
+  vague: z.array(fromText).max(VAGUE_MAX).optional(),
 });
 export type AnswerFrom = z.infer<typeof answerFromSchema>;
 
@@ -179,7 +187,7 @@ export function reportEntry(input: ReportValueInput & { required: boolean; optio
 /** The values inside `from` pass the same sanitizer as the answer itself; a hidden one takes its line with it. */
 function cleanFrom(input: ReportValueInput & { from?: AnswerFrom | undefined }): { from?: AnswerFrom } {
   if (!input.from) return {};
-  const { closest, site, ...rest } = input.from;
+  const { closest, site, basis, vague, ...rest } = input.from;
   const clean = (value: string): string | undefined => {
     const shown = sanitizeReportValue({ label: input.label, kind: input.kind, outcome: "FILLED", source: input.source, value });
     return shown === undefined ? undefined : truncate(shown, 200);
@@ -187,7 +195,14 @@ function cleanFrom(input: ReportValueInput & { from?: AnswerFrom | undefined }):
   const c = closest === undefined ? undefined : clean(closest);
   const had = site ? clean(site.had) : undefined;
   const mine = site ? clean(site.mine) : undefined;
-  const from: AnswerFrom = { ...rest, ...(c !== undefined ? { closest: c } : {}), ...(had !== undefined && mine !== undefined ? { site: { had, mine } } : {}) };
+  const cleanAll = (values: readonly string[]): string[] => values.flatMap((v) => clean(v) ?? []);
+  const from: AnswerFrom = {
+    ...rest,
+    ...(c !== undefined ? { closest: c } : {}),
+    ...(had !== undefined && mine !== undefined ? { site: { had, mine } } : {}),
+    ...(basis ? { basis: { profile: cleanAll(basis.profile), posting: cleanAll(basis.posting) } } : {}),
+    ...(vague && vague.length > 0 ? { vague: cleanAll(vague) } : {}),
+  };
   return Object.values(from).some((v) => v !== undefined) ? { from } : {};
 }
 
@@ -235,6 +250,9 @@ export function buildReportView(entries: readonly FillReportEntry[]): ReportView
   const autoAck = of("AUTO_ACK");
   return { needsYou, ai, filled, autoAck, skipped, counts: { filled: filled.length + autoAck.length, ai: ai.length, needsYou: needsYou.length, skipped: skipped.length } };
 }
+
+/** Every entry of a report, in the order the review lists them. */
+export const allEntries = (view: ReportView): FillReportEntry[] => [...view.needsYou, ...view.ai, ...view.filled, ...view.autoAck, ...view.skipped];
 
 /** Required fields still waiting for the user. */
 export const requiredLeft = (view: ReportView): number => view.needsYou.filter((e) => e.required).length;

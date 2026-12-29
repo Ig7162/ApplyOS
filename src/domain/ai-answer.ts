@@ -17,6 +17,9 @@ import { isTextingQuestion } from "./texting";
 import { offerDeadlineText } from "./saved-answers";
 import { judgeChoice, judgeTypedYesNo, type ChoiceVerdict } from "./choice-claims";
 import { dropSentences, trimDraft } from "./draft-repair";
+import { draftBasis } from "./draft-basis";
+import type { AnswerFrom } from "./fill-report";
+import { vagueInAnswer } from "./vague-claims";
 import { draftEvidence, unsupportedClaim, type DraftClaim, type DraftEvidence } from "./draft-claims";
 import { workKey, type ResumeFacts } from "./resume-facts";
 import {
@@ -593,11 +596,15 @@ export function parseChoiceReply(
 const PLACEHOLDER_RE = /\[[^\]]*\]|\{\{|\}\}|<[^>]+>|\blorem ipsum\b|\bTODO\b/;
 const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
 
-export type WriteReply = { kind: "DRAFT"; text: string; confidence: "high" | "medium" } | {
+/** What the review shows about a draft: what it is based on, and phrases the candidate's own words do not show. */
+export type DraftNotes = Pick<AnswerFrom, "basis" | "vague">;
+
+export type WriteReply = { kind: "DRAFT"; text: string; confidence: "high" | "medium"; notes: DraftNotes } | {
       kind: "UNSUPPORTED";
       code: DraftClaim;
       /** The draft without the sentences that claimed too much, when that is still an answer and passes every check. */
       rest?: string;
+      restNotes?: DraftNotes;
     }
   | { kind: "DECLINED" }
   | { kind: "INVALID" };
@@ -624,7 +631,7 @@ export function parseDraftBatch(raw: string, questions: AiQuestion[], context: A
 function checkDraft(value: unknown, q: AiQuestion, context: AiContext): WriteReply {
   const parsed = writeReplySchema.safeParse(value);
   if (!parsed.success) return { kind: "INVALID" };
-  const { answer, confidence: c } = parsed.data;
+  const { answer, confidence: c, usedFacts } = parsed.data;
   if (answer === null || answer.trim() === "" || c === "low") return { kind: "DECLINED" };
   const lines = answer.replace(/\r\n?/g, "\n").trim();
   const whole = q.kind === "text" ? lines.replace(/\s+/g, " ") : lines;
@@ -644,13 +651,17 @@ function checkDraft(value: unknown, q: AiQuestion, context: AiContext): WriteRep
   }
   const evidence = evidenceOf(context);
   const claimIn = (t: string) => unsupportedClaim(t, evidence, context.job);
+  const notesOn = (t: string): DraftNotes => {
+    const vague = vagueInAnswer(t, evidence.own);
+    return { basis: draftBasis(usedFacts, t, evidence.all, context.job.posting), ...(vague.length > 0 ? { vague } : {}) };
+  };
   const claim = claimIn(text);
   if (claim) {
     const rest = dropSentences(text, (sentence) => claimIn(sentence) !== null);
-    return { kind: "UNSUPPORTED", code: claim, ...(rest !== null && claimIn(rest) === null && judgeTypedYesNo(q.label, rest, evidence, context.job) !== "REFUSE" ? { rest } : {}) };
+    return { kind: "UNSUPPORTED", code: claim, ...(rest !== null && claimIn(rest) === null && judgeTypedYesNo(q.label, rest, evidence, context.job) !== "REFUSE" ? { rest, restNotes: notesOn(rest) } : {}) };
   }
   // "Yes, ..." typed into a box says as much as picking "Yes".
   const said = judgeTypedYesNo(q.label, text, evidence, context.job);
   if (said === "REFUSE") return { kind: "UNSUPPORTED", code: "UNSUPPORTED_ANSWER" };
-  return { kind: "DRAFT", text, confidence: said === "CHECK" || text !== whole ? "medium" : c };
+  return { kind: "DRAFT", text, confidence: said === "CHECK" || text !== whole ? "medium" : c, notes: notesOn(text) };
 }

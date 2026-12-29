@@ -13,7 +13,8 @@ import { listCorrections } from "@/db/corrections";
 import { heldForReadiness, recordSiteOutcome } from "@/db/site-readiness";
 import { classifyAttempt, HOLD_RECHECK_MS } from "@/domain/site-readiness";
 import { CORRECTION_ID_PREFIX, correctionForRun } from "@/domain/corrections";
-import { withReceipt } from "@/domain/answer-source";
+import { withAttachedFile, withReceipt } from "@/domain/answer-source";
+import { resumeFileName } from "@/domain/resume-file-name";
 import { createFailureCapture } from "../automation/failure-snapshot";
 import { createFailedForms } from "../automation/form-copy-failed";
 import { knownValues } from "@/domain/failure-snapshot-known";
@@ -47,7 +48,7 @@ import { approvedNeedsReading, getApprovedTailoredId, getResumeFacts, getTailori
 import { loadEeoKeyring } from "@/lib/eeo-crypto";
 import { usableVaultKeyring, type VaultKeyring } from "@/lib/workday-crypto";
 import { stillAllowed } from "@/domain/replay";
-import { createPreparedCapture, demoteRuleCopies, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedHit, type PreparedOrigin, type PreparedWas } from "@/domain/prepared";
+import { createPreparedCapture, demoteRuleCopies, findPrepared, neededLabels, PREPARED_ID_PREFIX, relabelReplayed, type PreparedHit, type PreparedOrigin, type PreparedWas, type PreparedWrote } from "@/domain/prepared";
 import { mappedValues } from "@/domain/profile-save";
 import { reportLabelKey, type RecheckField } from "@/domain/fill-recheck";
 import type { HumanReason } from "@/domain/application-transition";
@@ -998,7 +999,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     resumeUnread = tailoredUsed && approvedUnread;
     if (!resumeFile && prof.baseResumeKey) {
       try {
-        resumeFile = await d.loadResume(prof.baseResumeKey);
+        const original = await d.loadResume(prof.baseResumeKey);
+        resumeFile = original && { ...original, resume: { key: prof.baseResumeKey, tailored: false } };
       } catch (e) {
         log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load the stored resume; continuing without it");
       }
@@ -1038,7 +1040,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     // "I agree" given while no form was open: this run's only, gone once read.
     let grant = await takeConsentGrant(d.db, app.userId, id, attempt, readKeyring()).catch(() => null);
     /** Who wrote each replayed answer, by report label. */
-    const replayed = new Map<string, { origin: PreparedOrigin; typed?: true | undefined; was?: PreparedWas | undefined }>();
+    const replayed = new Map<string, { origin: PreparedOrigin; typed?: true | undefined; was?: PreparedWas | undefined; wrote?: PreparedWrote | undefined }>();
     /** The parked answers for a question, without "yours" on an old copy of what the rules say. */
     const parkedFor = (q: { label: string; kind: string; options?: readonly string[] | undefined }) =>
       demoteRuleCopies(prior?.answers ?? [], q.label, mappedValues({ ...q, required: true }, answers));
@@ -1094,7 +1096,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     // "Tailor and use automatically": off, or with an approved version already in hand, nothing changes.
     const autoTailor =
       d.tailoring && !tailoredUsed ? await d.tailoring.autoUse(app.userId).catch((e: unknown) => (tailorFailed(e), false)) : false;
-    const profile: FillerContext["profile"] = { fullName: basics.fullName, email: basics.email, answers, resume: resumeFile };
+    /** Every resume goes up under the candidate's own name, a tailored one too: the name must not give that away. */
+    const named = ({ name, mimeType, buffer }: FileUpload): FileUpload => ({ name: resumeFileName(basics.fullName, name), mimeType, buffer });
+    /** Which stored file `profile.resume` is. */
+    let resumeSource = resumeFile?.resume;
+    const profile: FillerContext["profile"] = { fullName: basics.fullName, email: basics.email, answers, resume: resumeFile && named(resumeFile) };
     let tailorTried = false;
     let capturedPosting = "";
     const onDescription = async (text: string): Promise<void> => {
@@ -1118,7 +1124,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         const result = await tailoring.tailorNow(app.userId, id, text, ac.signal);
         // Unchanged if the upload point was passed meanwhile: the form holds what it was given.
         if (result.kind === "TAILORED" && !ac.signal.aborted && !profile.resumeReached) {
-          profile.resume = result.file;
+          profile.resume = named(result.file);
+          resumeSource = result.file.resume;
           resumeUnread = result.readFirst !== false;
           tailoredOnForm = await getApprovedTailoredId(d.db, app.userId, id);
         }
@@ -1182,8 +1189,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       ...(failedForms ? { formSeen: failedForms.seen } : {}),
       report: (entry) => {
         const hit = entry.source === "past_answer" ? replayed.get(entry.label) : undefined;
-        const relabeled = hit ? relabelReplayed(entry, hit.origin, hit.was, hit.typed) : entry;
-        const reported = withReceipt(relabeled, { corrected: verdicts.get(entry.label), replayed: hit?.typed === true, past: pastAnswers });
+        const relabeled = hit ? relabelReplayed(entry, hit.origin, hit.was, hit.typed, hit.wrote) : entry;
+        const reported = withReceipt(withAttachedFile(relabeled, profile.resume && { name: profile.resume.name, resume: resumeSource }, app.company), { corrected: verdicts.get(entry.label), replayed: hit?.typed === true, past: pastAnswers });
         report.add(reported);
         timeline.field(reported);
         checkpointSoon();
@@ -1191,7 +1198,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       prepared: (question) => {
         const found = findPrepared(question, parkedFor(question));
         const hit = found && stillAllowed(question, found, today, knownFacts(profile.answers)) ? found : null;
-        if (hit) replayed.set(reportLabelKey(question.label), { origin: hit.origin, typed: hit.typed, was: hit.was });
+        if (hit) replayed.set(reportLabelKey(question.label), { origin: hit.origin, typed: hit.typed, was: hit.was, wrote: hit.wrote });
         return hit;
       },
       corrected: (question) => {
@@ -1474,13 +1481,25 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       const onSwapResume = async (tailoredResumeId: string) => {
         activeAt = Date.now();
         formChanged = true;
+        let swapped: { file: FileUpload; key: string } | null = null;
         await swapResume({
-          db: d.db, userId: app.userId, applicationId: id, tailoredResumeId, loadResume: d.loadResume,
+          db: d.db, userId: app.userId, applicationId: id, tailoredResumeId, company: app.company,
+          loadResume: async (key) => {
+            const file = await d.loadResume(key);
+            swapped = file && { file: named(file), key };
+            return file && named(file);
+          },
           ...(step.replaceResume ? { replace: step.replaceResume } : {}), report, signal: ac.signal, log,
         });
         const state = await getTailoringState(d.db, app.userId, id).catch(() => null);
         if (state?.resumeUsed === "SWAPPED") {
           tailoredOnForm = tailoredResumeId;
+          // A later page that asks again gets the resume the user chose, and says which one it is.
+          const now = swapped as { file: FileUpload; key: string } | null;
+          if (now) {
+            profile.resume = now.file;
+            resumeSource = { key: now.key, tailored: true };
+          }
           timeline.step("RESUME_UPLOADED", { label: "Resume" });
         }
         if (reprove) await untilAborted(reprove(page), ac.signal);

@@ -6,7 +6,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { submitNowAction, submitProgressAction } from "@/app/applications/[id]/ready/actions";
 import { buttonClass } from "@/components/ui/button";
-import { confirmSubmit } from "@/domain/submit-lock";
+import type { SendFacts } from "@/domain/send-facts";
+import { SendSheet } from "./send-sheet";
 
 const POLL_MS = 2000;
 /** The worker waits 30 s for the site to confirm; this allows for the reads around it. */
@@ -32,7 +33,7 @@ export const NotNow = () => (
 
 type Phase = { kind: "idle" } | { kind: "sending"; since: string | null } | { kind: "stopped"; message: string; reasons: string[] };
 
-export function ReadyActions({ applicationId, company, offerSubmit, why = null, locked = false }: {
+export function ReadyActions({ applicationId, company, offerSubmit, why = null, locked = false, facts }: {
   applicationId: string;
   company: string;
   offerSubmit: boolean;
@@ -40,7 +41,10 @@ export function ReadyActions({ applicationId, company, offerSubmit, why = null, 
   why?: string | null;
   /** The submit lock is on: the live view cannot send it either. */
   locked?: boolean;
+  /** What the sheet before Submit names. */
+  facts?: SendFacts | undefined;
 }) {
+  const [asking, setAsking] = useState(false);
   const router = useRouter();
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const since = phase.kind === "sending" ? phase.since : null;
@@ -75,7 +79,7 @@ export function ReadyActions({ applicationId, company, offerSubmit, why = null, 
   }, [since, applicationId, router]);
 
   const submit = async () => {
-    if (!window.confirm(confirmSubmit(company))) return;
+    setAsking(false);
     setPhase({ kind: "sending", since: null });
     const r = await submitNowAction(applicationId, true).catch(() => ({ ok: false as const, error: "Couldn't reach ApplyOS. Try again." }));
     setPhase(r.ok ? { kind: "sending", since: r.at } : { kind: "stopped", message: r.error, reasons: [] });
@@ -98,9 +102,10 @@ export function ReadyActions({ applicationId, company, offerSubmit, why = null, 
         {submitting ? (
           <>
             <Link href={live} className={buttonClass("secondary", big)}>Edit answers</Link>
-            <button type="button" onClick={() => void submit()} disabled={phase.kind === "sending"} className={buttonClass("primary", `${big} max-sm:flex-1 sm:px-8`)}>
+            <button type="button" onClick={() => setAsking(true)} disabled={phase.kind === "sending"} className={buttonClass("primary", `${big} max-sm:flex-1 sm:px-8`)}>
               {phase.kind === "sending" ? "Submitting…" : "Submit"}
             </button>
+            <SendSheet open={asking} company={company} facts={facts} onSend={() => void submit()} onClose={() => setAsking(false)} />
           </>
         ) : (
           <Link href={live} className={buttonClass(locked ? "secondary" : "primary", `${big} max-sm:flex-1`)}>{locked ? "Watch live view" : "Open live view"}</Link>
