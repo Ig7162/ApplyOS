@@ -1158,7 +1158,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     const inbox = d.mail ? await d.mail.open(app.userId, app.company).catch(() => (log.warn("verification inbox unavailable"), null)) : null;
 
     const known = knownValues(resume, answers);
-    const capture = d.env.FAILURE_SNAPSHOTS
+    const keepStructure = d.env.FAILURE_SNAPSHOTS
       ? createFailureCapture({
           page, ats: app.atsProvider ?? "unknown", log: autoLog,
           known,
@@ -1167,7 +1167,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       : undefined;
     const failedForms = d.env.FORM_LIBRARY ? createFailedForms({ page, known, log: autoLog, save: (row) => saveFormCopy(d.db, app.userId, row) }) : undefined;
     const snapshot = async (field: FailedField): Promise<void> => {
-      if (!field.entry) await capture?.(field);
+      if (!field.entry) await keepStructure?.(field);
       await failedForms?.failed(field);
     };
 
