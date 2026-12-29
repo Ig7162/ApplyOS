@@ -3,6 +3,7 @@ import Link from "next/link";
 import { DemoToggle } from "@/components/demo/demo-toggle";
 import { db } from "@/db";
 import { getDemoSettings } from "@/db/demo-mode";
+import { countPreparedForUser } from "@/db/prepared";
 import { countAwaitingReview } from "@/db/review-queue";
 import { getAutoSubmitSettings } from "@/db/submissions";
 import { isSubmitLocked } from "@/db/submit-lock";
@@ -14,13 +15,14 @@ import { getSession } from "@/lib/session";
 export async function NeedsYouBadge() {
   const session = await getSession();
   if (!session) return null;
-  // Waiting right now. Prepared forms are counted beside it on /review, not in it.
-  const n = await countAwaitingReview(db, session.userId);
+  // Open right now, plus saved ones that wait for the user: the number in the review page's title.
+  const [open, saved] = await Promise.all([countAwaitingReview(db, session.userId), countPreparedForUser(db, session.userId)]);
+  const n = open + saved;
   if (n === 0) return null;
   return (
     <span className="font-mono text-xs font-medium text-warn-ink">
       {n}
-      <span className="sr-only"> need you</span>
+      <span className="sr-only"> waiting for you</span>
     </span>
   );
 }

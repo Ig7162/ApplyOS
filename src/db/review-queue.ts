@@ -1,5 +1,5 @@
 /** Owner-scoped reads for the review queue (/review) and its nav badge. */
-import { and, asc, count, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, notInArray, or } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { listProofs, type StoredProof } from "@/db/form-proofs";
 import { listReportCounts } from "@/db/run-reports";
@@ -67,6 +67,31 @@ export async function countAwaitingReview(db: Db, userId: string): Promise<numbe
     .from(applications)
     .where(and(eq(applications.userId, userId), eq(applications.status, "AWAITING_HUMAN")));
   return row?.n ?? 0;
+}
+
+export interface UnfinishedItem {
+  id: string;
+  company: string;
+  role: string;
+  jobUrl: string;
+  failureCode: string | null;
+  failedAt: Date;
+}
+
+const UNFINISHED_DAYS = 7;
+
+/** Runs that ended without a form for the user, newest first: failed ones of the last week. Never discarded ones. */
+export async function listUnfinished(db: Db, userId: string, now = new Date()): Promise<UnfinishedItem[]> {
+  const rows = await db
+    .select({ id: applications.id, company: applications.company, role: applications.role, jobUrl: applications.jobUrl, failureCode: applications.failureCode, failedAt: applications.failedAt })
+    .from(applications)
+    .where(and(
+      eq(applications.userId, userId), eq(applications.status, "FAILED"),
+      or(isNull(applications.failureCode), notInArray(applications.failureCode, ["PREPARED", "CANCELLED"])),
+      gte(applications.failedAt, new Date(now.getTime() - UNFINISHED_DAYS * 24 * 60 * 60_000)),
+    ))
+    .orderBy(desc(applications.failedAt), asc(applications.id));
+  return rows.flatMap(({ failedAt, ...r }) => (failedAt ? [{ ...r, failedAt }] : []));
 }
 
 export async function countSubmittedSince(db: Db, userId: string, since: Date): Promise<number> {

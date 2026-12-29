@@ -7,7 +7,7 @@ import { applications, jobPostings, jobSources, preparedApplications } from "@/d
 import { parseEeoKey } from "@/lib/eeo-crypto";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import {
-  announcePrepared, discardPrepared, expirePreparedAnswers, getHoldSettings, listPrepared, loadPrepared, resumePrepared, savePrepared,
+  announcePrepared, countPreparedForUser, discardPrepared, expirePreparedAnswers, getHoldSettings, listPrepared, loadPrepared, resumePrepared, savePrepared,
   setKeepOpenSeconds, type SavePrepared,
 } from "./prepared";
 
@@ -95,8 +95,11 @@ describe("list, open and discard", () => {
     const [source] = await db.insert(jobSources).values({ ats: "LEVER", slug: `acme-${p.id}`, label: "Acme" }).returning();
     await db.insert(jobPostings).values({ sourceId: source!.id, externalId: "1", title: "Engineer", url: "https://jobs.lever.co/a/1", urlNormalized: p.normalized });
     expect((await listPrepared(db, p.userId))[0]?.postingClosed).toBe(false);
+    expect(await countPreparedForUser(db, p.userId)).toBe(1);
     await db.update(jobPostings).set({ closedAt: new Date() }).where(eq(jobPostings.sourceId, source!.id));
     expect((await listPrepared(db, p.userId))[0]?.postingClosed).toBe(true);
+    // Nobody's turn any more: it leaves the badge.
+    expect(await countPreparedForUser(db, p.userId)).toBe(0);
   });
 });
 

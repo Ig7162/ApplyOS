@@ -16,13 +16,13 @@ import {
   listOpenNights,
   listOvernightUsers,
   markReleased,
-  nightCounts,
+  nightReport,
   reserveNightSlot,
   returnNightSlot,
   summaryEmailAddress,
   writeSummary,
 } from "@/db/overnight";
-import { nightOf, summaryText, type NightCounts, type OvernightSettings } from "@/domain/overnight";
+import { nightOf, summaryText, type NightReport, type OvernightSettings } from "@/domain/overnight";
 import { overnightMessage } from "@/domain/push-messages";
 import type { SendPush } from "@/lib/push";
 import type { Mailer } from "@/worker/mail/mailer";
@@ -94,7 +94,7 @@ async function releaseForUser(deps: OvernightDeps, userId: string, s: OvernightS
   return released;
 }
 
-export function summaryMail(to: string, from: string, night: string, userId: string, counts: NightCounts) {
+export function summaryMail(to: string, from: string, night: string, userId: string, counts: NightReport) {
   return {
     from: { name: "ApplyOS", address: from },
     replyTo: from,
@@ -109,7 +109,7 @@ async function summarize(deps: OvernightDeps, userId: string, night: string, rel
   const now = deps.now();
   const s = await getOvernightSettings(deps.db, userId);
   if (s.enabled && nightOf(s, now) === night) return false;
-  const counts = await nightCounts(deps.db, userId, night);
+  const counts = await nightReport(deps.db, userId, night);
   if (counts.running > 0) {
     // First time seen closed: wait for runs still going, but not for ever (a later night's tick also ends the wait).
     const closedRecently = s.enabled && nightOf(s, new Date(now.getTime() - SUMMARY_GRACE_MS)) === night;

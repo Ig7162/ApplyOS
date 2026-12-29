@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Presence } from "@/components/presence/presence";
-import { FINISHING } from "@/domain/ending";
+import { ENDING_TITLES, FINISHING, preparedEnding } from "@/domain/ending";
 import { Suspense, type ReactNode } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { PhoneAsk } from "@/components/ask/phone-ask";
@@ -184,6 +184,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
             ? {
                 prepared: <PreparedDetails item={prepared} now={new Date()} headed />,
                 preparedTitle: preparedCard(prepared).title,
+                preparedState: { label: ENDING_TITLES[preparedEnding(prepared).ending], stuck: preparedEnding(prepared).ending === "CANT" },
                 preparedSentence: preparedCard(prepared).sentence,
                 // One filled button: beside an account card that offers to create it, that one leads.
                 preparedAction: isSiteBlockedNotes(prepared.notes) && subject?.jobUrl ? (

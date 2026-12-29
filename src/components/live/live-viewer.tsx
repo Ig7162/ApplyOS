@@ -47,7 +47,7 @@ const VIEWS = [
 ];
 /** The first tab is the one that opens. */
 const DEMO_VIEWS = [...VIEWS].reverse();
-const STATUS_LABEL: Record<string, string> = { QUEUED: "Queued", RUNNING: "Running", AWAITING_HUMAN: "Needs you", SUBMITTED: "Submitted", FAILED: "Failed" };
+const STATUS_LABEL: Record<string, string> = { QUEUED: "Queued", RUNNING: "Filling now", AWAITING_HUMAN: "Needs you", SUBMITTED: "Submitted", FAILED: "Failed" };
 
 const REASONS: Record<string, string> = {
   CAPTCHA: "A CAPTCHA needs you.",
@@ -86,10 +86,10 @@ const PRESS_THERE = "Press Submit on the page. ApplyOS checks for the confirmati
 const CHECK_MS = 8000;
 const SUBMIT_GIVE_UP_MS = 90_000;
 
-const EXHAUSTED = "Could not reach the live view. Click Reconnect to try again.";
+const EXHAUSTED = "Could not reach the live view. Press Reconnect to try again.";
 const UNEXPECTED_CLOSE = "Connection closed by the server (the run may have changed state).";
 
-export function LiveViewer({ applicationId, initial, demo, header, task, inline = false, prepared, preparedTitle, preparedSentence, preparedAction, preparedMenu, evidence, retry, submitted, support, notReady, sendFacts }: {
+export function LiveViewer({ applicationId, initial, demo, header, task, inline = false, prepared, preparedTitle, preparedState, preparedSentence, preparedAction, preparedMenu, evidence, retry, submitted, support, notReady, sendFacts }: {
   applicationId: string;
   initial: LiveStatus;
   /** Demo mode: the live browser shows real data, so Highlights is the view that opens. */
@@ -105,6 +105,8 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
   preparedAction?: ReactNode;
   /** The prepared card's title and its one sentence (domain/prepared-card.ts). */
   preparedTitle?: string | undefined;
+  /** The same state name as in the lists (domain/ending.ts). `stuck` = nothing more can be done here. */
+  preparedState?: { label: string; stuck: boolean } | undefined;
   preparedSentence?: string | undefined;
   /** Overflow entries for a prepared application (Discard). */
   preparedMenu?: ReactNode;
@@ -610,7 +612,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
     ) : null;
 
   const pill = parked ? (
-    <Badge variant="prepared">Prepared</Badge>
+    <Badge variant={preparedState?.stuck ? "prepared" : "needs-you"}>{preparedState?.label ?? "Waiting for you"}</Badge>
   ) : (
     <Badge variant={badgeVariantFor(status.status as BadgeStatus)}>{notReady && status.status === "QUEUED" ? "Not ready yet" : (STATUS_LABEL[status.status] ?? status.status)}</Badge>
   );
@@ -636,7 +638,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
     { label: "Whole screen", run: () => aim("screen") },
     ...(steps.found && awaiting ? [{ label: "Go to the field again", run: steps.current }] : []),
     ...(controlling && reason === "FINAL_REVIEW" ? [{ label: "I'm done, resume", run: () => void resume() }] : []),
-    ...(canDisconnect(conn, autoPending) ? [{ label: "Disconnect", run: userDisconnect }] : [{ label: "Watch", run: () => userConnect("VIEW") }]),
+    ...(canDisconnect(conn, autoPending) ? [{ label: "Disconnect", run: userDisconnect }] : [{ label: "Reconnect", run: () => userConnect("VIEW") }]),
   ];
   const dock =
     controlling && typing ? (
@@ -736,7 +738,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
       {parked ? (
         <section aria-labelledby="prepared-title" className={`${cardClass} flex flex-col gap-4`}>
           <div>
-            <h2 id="prepared-title" className="text-base font-semibold">{preparedTitle ?? "The form is saved for you"}</h2>
+            <h2 id="prepared-title" className="text-base font-semibold">{preparedTitle ?? "Waiting for you"}</h2>
             {preparedSentence ? <p className="mt-1 text-sm text-muted">{preparedSentence}</p> : null}
           </div>
           {prepared}
@@ -796,7 +798,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
                       ? null
                       : autoPending || conn === "connecting" || conn === "idle"
                         ? { text: wasConnected ? "Reconnecting to the browser…" : "Connecting to the browser…", busy: true }
-                        : { text: "Not connected. Press Watch to connect again.", busy: false }
+                        : { text: "Not connected. Press Reconnect to try again.", busy: false }
                   }
                   phone={
                     touch
@@ -824,7 +826,7 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
                         </>
                       ) : null}
                       {conn === "connected" || conn === "connecting" || autoPending ? null : (
-                        <button type="button" className={btn} disabled={busy} onClick={() => userConnect("VIEW")}>Watch</button>
+                        <button type="button" className={btn} disabled={busy} onClick={() => userConnect("VIEW")}>Reconnect</button>
                       )}
                       {/* On a phone it lives in the full-screen menu, which keeps this row to one line. */}
                       {!touch && canDisconnect(conn, autoPending) ? <button type="button" className={buttonClass("ghost")} onClick={userDisconnect}>Disconnect</button> : null}

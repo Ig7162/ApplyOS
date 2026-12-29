@@ -1,5 +1,5 @@
 import { SECURITY_CODE_MESSAGE } from "./security-code";
-import { summaryText, type NightCounts } from "./overnight";
+import { hasTurn, morningText, summaryText, type NightReport } from "./overnight";
 
 /**
  * Everything a push notification may say. It is shown on a locked phone and passes through Apple's or Google's
@@ -118,10 +118,8 @@ export function testMessage(): PushMessage {
 }
 
 /** The morning summary. Counts only (domain/overnight.ts). */
-export function overnightMessage(counts: NightCounts): PushMessage {
-  const ready = counts.prepared;
-  if (ready > 0) {
-    return { title: "ApplyOS", body: `${ready} application${ready === 1 ? "" : "s"} to review`, url: "/review/batch" };
-  }
-  return { title: "ApplyOS", body: summaryText(counts), url: "/review" };
+export function overnightMessage(report: NightReport): PushMessage {
+  return hasTurn(report)
+    ? { title: "ApplyOS", body: morningText(report), url: report.prepared > 0 ? "/review/batch" : "/review" }
+    : { title: "ApplyOS", body: summaryText(report), url: "/review" };
 }
