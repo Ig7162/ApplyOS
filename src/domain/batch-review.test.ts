@@ -22,7 +22,8 @@ describe("batch review", () => {
   });
 
   it("maps keys, ignoring modifiers, typing and repeated open/discard", () => {
-    expect(["j", "k", "o", "d", "x"].map((k) => keyCommand(key(k)))).toEqual(["next", "prev", "open", "discard", null]);
+    expect(["j", "k", "o", "g", "d", "x"].map((k) => keyCommand(key(k)))).toEqual(["next", "prev", "open", "approve", "discard", null]);
+    expect(keyCommand(key("g", { repeat: true }))).toBeNull();
     expect(keyCommand(key("d", { metaKey: true }))).toBeNull();
     expect(keyCommand(key("d", { typing: true }))).toBeNull();
     expect(keyCommand(key("d", { repeat: true }))).toBeNull();

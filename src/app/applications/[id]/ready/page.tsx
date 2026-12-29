@@ -1,6 +1,5 @@
 import { verificationLabel } from "@/domain/claim-verification";
 import { Suspense } from "react";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
@@ -8,6 +7,7 @@ import { loadDemo } from "@/db/demo-mode";
 import { getReadyView, submitOffer } from "@/db/ready";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { ActionBar, NotNow, ReadyActions, RefreshWhileFilling } from "@/components/ready/ready-actions";
+import { NextUp } from "@/components/ready/next-up";
 import { OutcomeSection } from "@/components/applications/outcome-section";
 import { Presence } from "@/components/presence/presence";
 import { OpenPreparedForm } from "@/components/review/prepared-list";
@@ -27,7 +27,6 @@ import { sendFactsOf } from "@/lib/send-facts-load";
 import { CheckChip } from "@/components/live/check-chip";
 import { ScreeningCard } from "@/components/screening/screening-card";
 import { Badge } from "@/components/ui/badge";
-import { buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { Initial } from "@/components/ui/initial";
 import { pageClass } from "@/components/ui/page";
@@ -60,7 +59,6 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
   const offer = submitOffer(view, report);
   const filling = view.status === "QUEUED" || view.status === "RUNNING";
   const prepared = view.failureCode === "PREPARED";
-  const live = `/applications/${id}/live`;
   const answered = report?.readable ? [...report.view.ai, ...report.view.filled] : [];
   const all = report?.readable ? allEntries(report.view) : [];
   const agreed = report?.readable ? report.view.autoAck : [];
@@ -244,7 +242,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
           </div>
         </ActionBar>
       ) : view.status === "SUBMITTED" ? (
-        <Link href={live} className={buttonClass("secondary", "self-start")}>See the details</Link>
+        <NextUp userId={userId} applicationId={id} mask={demo.mask} />
       ) : (
         <ReadyActions applicationId={id} company={view.company} locked={view.locked === true} facts={facts} offerSubmit={offer.offer} why={!offer.offer && view.status === "AWAITING_HUMAN" ? offer.why : null} />
       )}

@@ -129,10 +129,11 @@ const ai: AiRuntime = {
   }),
 };
 
-async function run(after: AfterClick, settings: Partial<AutoSubmitSettings> | null = {}, tailoring?: RunDeps["tailoring"], locked = false) {
+async function run(after: AfterClick, settings: Partial<AutoSubmitSettings> | null = {}, tailoring?: RunDeps["tailoring"], locked = false, approved = false) {
   const seeded = await seedApplication(db);
   if (settings) await saveAutoSubmitSettings(db, seeded.user.id, { enabled: true, dailyCap: 10, allowAiEssays: true, blockedCompanies: [], ...settings });
   if (locked) await saveSubmitLock(db, seeded.user.id, true);
+  if (approved) await db.update(applications).set({ approvedAt: new Date() }).where(eq(applications.id, seeded.app.id));
   const f = fakePage(after);
   const deps: RunDeps = {
     db, redis, createBlockingRedis: () => new Redis(`redis://127.0.0.1:${PORT}`, { maxRetriesPerRequest: null }),
@@ -226,6 +227,17 @@ describe("a run at the page to review", () => {
     const r = await run("confirm", { blockedCompanies: ["Acme"] });
     expect(r.clicks).toBe(0);
     expect(handoffMessage(r.events)).toBe("Not submitted automatically: This company is on your blocked list. Review it.");
+  });
+});
+
+describe("after Looks good", () => {
+  it("never submits by itself, though the same form would be submitted without it", async () => {
+    expect((await run("confirm")).clicks).toBe(1);
+    const r = await run("confirm", {}, undefined, false, true);
+    expect(r.clicks).toBe(0);
+    expect(r.rows).toEqual([]);
+    expect(r.after.status).not.toBe("SUBMITTED");
+    expect(handoffMessage(r.events)).toContain("submitting it is yours");
   });
 });
 

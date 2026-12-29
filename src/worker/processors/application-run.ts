@@ -63,7 +63,7 @@ import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, ty
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { getAppliedCompanyKeys, getJobOrigin, getJobOutsideUS } from "@/db/screening-facts";
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
-import { finishWorkdayMessage, needsYouMessage, preparedMessage, readyMessage, submittedMessage, uncheckedMessage, type PushMessage } from "@/domain/push-messages";
+import { finishWorkdayMessage, needsYouMessage, preparedMessage, readyMessage, refilledMessage, submittedMessage, uncheckedMessage, type PushMessage } from "@/domain/push-messages";
 import type { SendPush } from "@/lib/push";
 import type { AiRuntime } from "../ai/session";
 import type { RunTailoring } from "./resume-tailor";
@@ -89,7 +89,7 @@ import { setCoverLetterForUser } from "./cover-letter-set";
 import type { RunCoverLetters } from "./cover-letter";
 import { createWorkdayVault } from "./workday-vault";
 import { watchInbox, type InboxWatch, type RunMail } from "./mail-verification";
-import { furthestEarlierEntries } from "@/db/run-reports";
+import { compareWithSeen, furthestEarlierEntries, getRunReport } from "@/db/run-reports";
 import type { FillReportEntry } from "@/domain/fill-report";
 import { CODE_WALL_NOTE, isCodeWall, MAIL_WORDS } from "@/domain/verification-mail";
 import { isWorkdayFinishDetail } from "@/domain/workday-account";
@@ -277,6 +277,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       overnightHold: applications.overnightHold, overnightNight: applications.overnightNight, fastLane: applications.fastLane,
       url: applications.jobUrlNormalized, startedAt: applications.startedAt, atsProvider: applications.atsProvider,
       autoReturn: applications.autoReturn,
+      approvedAt: applications.approvedAt,
     })
     .from(applications)
     .where(eq(applications.id, id));
@@ -1288,7 +1289,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
             page, target: step.submit, isConfirmed: step.isResolved, entries: report.entries(), ai, eeoConsented: eeoRead.eeo !== null,
             proven: isProven(proofNow),
             humanTouched: everAwaited, signal: ac.signal, log: autoLog,
-            ...(prior && !prior.autoEligible ? { preparedHold: true } : {}),
+            // "Looks good" asks for the form to be filled again, never for it to be sent: Submit stays the user's.
+            ...((prior && !prior.autoEligible) || app.approvedAt ? { preparedHold: true } : {}),
             ...(resumeUnread ? { unreadResume: true } : {}),
             onPressed: () => { pressedSubmit = true; },
             onConfirmed: () => { autoConfirmed = true; },
@@ -1409,6 +1411,14 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         told = true;
         if (codeStep) return notify(securityCodeMessage(pushRef, app.fastLane));
         if (step.reason === "UNKNOWN_FIELD" && (await deckTells())) return;
+        if (step.reason === "FINAL_REVIEW" && app.approvedAt && isProven(proofNow)) {
+          const keys = readKeyring();
+          const compared = await getRunReport(d.db, app.userId, id, keys)
+            .then((now) => compareWithSeen(d.db, app.userId, id, now, keys))
+            .catch(() => null);
+          // Not comparable: the usual words, which ask for a look.
+          return notify(compared ? refilledMessage(pushRef, compared.changes.length) : readyMessage(pushRef, app.fastLane));
+        }
         if (step.reason === "FINAL_REVIEW" && app.autoReturn && isProven(proofNow)) {
           // One "Ready to submit" per application, however often it comes back.
           const first = await d.db
@@ -1659,6 +1669,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           now: Date.now(), waitStartedAt, activeAt: Math.max(activeAt, Number(control) || 0),
           viewerSeenAt: viewer === null ? null : Number(viewer), busy: watch?.searching() === true,
           attended: app.fastLane || openedByUser,
+          // Only the finished form is worth holding: one with a question goes back to the others.
+          approved: app.approvedAt !== null && step.reason === "FINAL_REVIEW",
           // Without the key nothing typed could be kept, so the form stays open as long as presence would hold it.
           keepOpenSeconds: readKeyring() ? hold.keepOpenSeconds : hold.parkAfterMinutes * 60,
           parkAfterMinutes: hold.parkAfterMinutes, ...(d.holdSecondMs !== undefined ? { secondMs: d.holdSecondMs } : {}),

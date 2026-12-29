@@ -198,14 +198,16 @@ async function lockPrepared(tx: Db, userId: string, id: string): Promise<boolean
 
 /**
  * "Open & finish": FAILED(PREPARED) -> QUEUED. The daily run cap is not charged again. Null when it is not this user's
- * or no longer prepared. The caller enqueues the job.
+ * or no longer prepared. The caller enqueues the job. `approved`: "Looks good" pressed on what the form held.
  */
-export async function resumePrepared(db: Db, userId: string, id: string) {
-  const app = await db.transaction(async (tx) =>
-    (await lockPrepared(tx, userId, id))
-      ? transitionApplication(tx, { id, from: "FAILED", to: "QUEUED", actor: "USER", message: "Opening the prepared application" })
-      : null,
-  );
+export async function resumePrepared(db: Db, userId: string, id: string, options: { approved?: boolean } = {}) {
+  const app = await db.transaction(async (tx) => {
+    if (!(await lockPrepared(tx, userId, id))) return null;
+    await tx.update(applications).set({ approvedAt: options.approved ? new Date() : null }).where(and(eq(applications.id, id), eq(applications.userId, userId)));
+    return transitionApplication(tx, {
+      id, from: "FAILED", to: "QUEUED", actor: "USER", message: options.approved ? "You said it looks good; filling it again" : "Opening the prepared application",
+    });
+  });
   if (app) await refreshPreparedNotification(db, userId);
   return app;
 }

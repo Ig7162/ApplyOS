@@ -90,6 +90,12 @@ export function readyMessage(app: ApplicationRef, urgent: boolean): PushMessage 
   return { title: `${clip(app.company)} is ready — tap to review`, body: clip(app.role), url: readyPath(app.applicationId), ...(urgent ? { urgent: true } : {}) };
 }
 
+/** A form the user said looks good is filled again. `changed`: how many answers differ from what they read. */
+export function refilledMessage(app: ApplicationRef, changed: number): PushMessage {
+  const what = changed === 0 ? "ready to submit" : changed === 1 ? "1 answer changed, look again" : `${changed} answers changed, look again`;
+  return { title: `${clip(app.company)}: ${what}`, body: clip(app.role), url: readyPath(app.applicationId) };
+}
+
 /** First-hour mode queued a strong new job. `urgent` is off during the overnight window (quiet hours then hold it back). */
 export function firstHourMessage(app: ApplicationRef, urgent: boolean): PushMessage {
   return {
