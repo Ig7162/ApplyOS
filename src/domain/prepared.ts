@@ -38,6 +38,10 @@ export type PreparedOrigin = z.infer<typeof originSchema>;
 const wasSchema = z.object({ source: z.enum(["profile", "saved_answer", "past_answer"]), from: answerFromSchema.optional() });
 export type PreparedWas = z.infer<typeof wasSchema>;
 
+/** For a draft the AI wrote: what its review notes said, so a refilled form shows them again. */
+const wroteSchema = answerFromSchema.pick({ basis: true, vague: true });
+export type PreparedWrote = z.infer<typeof wroteSchema>;
+
 export const preparedAnswerSchema = z.object({
   labelKey: z.string().min(1).max(2000),
   kind: kindSchema,
@@ -46,6 +50,7 @@ export const preparedAnswerSchema = z.object({
   /** "you" rows only: the user was seen to type it. Rows from before this mark were stamped "you" by a mere page read. */
   typed: z.literal(true).optional(),
   was: wasSchema.optional(),
+  wrote: wroteSchema.optional(),
 });
 export type PreparedAnswer = z.infer<typeof preparedAnswerSchema>;
 export const preparedAnswersSchema = z.array(preparedAnswerSchema).max(MAX_ANSWERS);
@@ -81,7 +86,10 @@ function isWhatWeWrote(e: FillReportEntry, values: readonly string[]): boolean {
   return shown !== undefined && fold(shown) === fold(e.value);
 }
 
-type Writer = Pick<PreparedAnswer, "origin" | "typed" | "was">;
+type Writer = Pick<PreparedAnswer, "origin" | "typed" | "was" | "wrote">;
+
+const wroteOf = (e: FillReportEntry): PreparedWrote | undefined =>
+  e.from?.basis || e.from?.vague ? { ...(e.from.basis ? { basis: e.from.basis } : {}), ...(e.from.vague ? { vague: e.from.vague } : {}) } : undefined;
 
 /** Who the report says wrote this entry, given what was known about the answer before. */
 function writerOf(e: FillReportEntry, seen: PreparedAnswer | undefined): Writer {
@@ -91,7 +99,10 @@ function writerOf(e: FillReportEntry, seen: PreparedAnswer | undefined): Writer 
   if (e.source === "you" && e.from?.again) return { origin: "you" };
   const origin = originOf(e);
   if (origin === "you") return { origin, typed: true };
-  if (origin !== "rules") return { origin };
+  if (origin !== "rules") {
+    const wrote = wroteOf(e);
+    return { origin, ...(wrote ? { wrote } : {}) };
+  }
   // A past answer replayed under its old name: whoever wrote it first still did.
   if (e.source === "past_answer" && seen && seen.origin !== "you") return { origin: seen.origin, ...(seen.was ? { was: seen.was } : {}) };
   if (e.from?.again || (e.source !== "profile" && e.source !== "saved_answer" && e.source !== "past_answer")) {
@@ -211,6 +222,7 @@ export interface PreparedHit extends LearnedHit {
   origin: PreparedOrigin;
   typed?: true | undefined;
   was?: PreparedWas | undefined;
+  wrote?: PreparedWrote | undefined;
 }
 
 /** A wording the model may not answer today: an answer it gave under older rules is not typed back. */
@@ -236,18 +248,22 @@ export function findPrepared(
     // The candidate's own email and phone come from the profile as it is now, not from a copy a rule made earlier.
     .filter((a) => a.labelKey === key && compatible(a.kind, q.kind) && !notOurs(q.label, a.origin) && !(a.origin === "rules" && (q.kind === "email" || q.kind === "tel")))
     .sort((a, b) => Number(b.kind === q.kind) - Number(a.kind === q.kind))
-    .map((a) => ({ id: `${PREPARED_ID_PREFIX}${a.labelKey}|${a.kind}`, values: a.values, origin: a.origin, typed: a.typed, was: a.was }));
+    .map((a) => ({ id: `${PREPARED_ID_PREFIX}${a.labelKey}|${a.kind}`, values: a.values, origin: a.origin, typed: a.typed, was: a.was, wrote: a.wrote }));
   const limit = TYPED.has(q.kind) ? Math.min(MAX_VALUE, q.maxLength ?? MAX_VALUE) : null;
   for (const c of candidates) {
     const hit = resolveStored(q, [c], limit);
-    if (hit) return { ...hit, origin: c.origin, ...(c.typed ? { typed: c.typed } : {}), ...(c.was ? { was: c.was } : {}) };
+    if (hit) return { ...hit, origin: c.origin, ...(c.typed ? { typed: c.typed } : {}), ...(c.was ? { was: c.was } : {}), ...(c.wrote ? { wrote: c.wrote } : {}) };
   }
   return null;
 }
 
 /** A replayed answer is reported as whoever wrote it first, not as a "past answer". */
-export function relabelReplayed(entry: FillReportEntry, origin: PreparedOrigin, was?: PreparedWas, typed?: boolean): FillReportEntry {
-  if (origin === "ai" || origin === "draft") return { ...entry, outcome: origin === "ai" ? "AI_FILLED" : "AI_DRAFT", source: "ai" };
+export function relabelReplayed(entry: FillReportEntry, origin: PreparedOrigin, was?: PreparedWas, typed?: boolean, wrote?: PreparedWrote): FillReportEntry {
+  if (origin === "ai" || origin === "draft") {
+    const base = { ...entry, outcome: origin === "ai" ? ("AI_FILLED" as const) : ("AI_DRAFT" as const), source: "ai" as const };
+    if (!wrote) return base;
+    return { ...base, from: { ...entry.from, ...wrote }, ...(wrote.vague && wrote.vague.length > 0 ? { flag: "check" as const } : {}) };
+  }
   // "you" without proof of typing is never claimed as typed.
   if (origin === "you") return { ...entry, source: "you", ...(typed ? {} : { from: { ...entry.from, again: true as const } }) };
   const source: FillSource = was?.source ?? "saved_answer";

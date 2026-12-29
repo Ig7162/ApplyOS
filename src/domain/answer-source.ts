@@ -87,14 +87,40 @@ const day = (iso: string): string => {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 };
 
-function ruleLine(e: Traced): string {
+type Attached = NonNullable<AnswerFrom["file"]>;
+
+/** Which resume it is, going by the file that went up. */
+export const resumeLine = (f: Attached): string => (f.tailored ? (f.company ? `Tailored for ${f.company}` : "Tailored for this job") : "Your original");
+
+function fileLine(e: Traced & { value?: string | undefined }): string {
+  if (e.from?.file) return resumeLine(e.from.file);
+  if (/cover[ _-]?letter/i.test(`${e.label} ${e.value ?? ""}`)) return "Your cover letter";
+  return "Your resume. ApplyOS didn't record which version.";
+}
+
+/** Records which stored file an upload was: only when the entry names the very file the run holds. */
+export function withAttachedFile(entry: FillReportEntry, file: { name: string; resume?: { key: string; tailored: boolean } | undefined } | null, company: string): FillReportEntry {
+  if (entry.kind !== "file" || entry.outcome !== "FILLED" || entry.source !== "profile" || !file?.resume || entry.value !== file.name) return entry;
+  return { ...entry, from: { ...entry.from, file: { ...file.resume, ...(company ? { company: company.slice(0, 200) } : {}) } } };
+}
+
+/** What the form holds as the resume. `file` null = one went up before ApplyOS kept track of which. Null = none went up. */
+export function attachedResume(entries: readonly FillReportEntry[]): { entry: FillReportEntry; file: Attached | null } | null {
+  const uploads = entries.filter((e) => e.kind === "file" && e.outcome === "FILLED" && !/cover[ _-]?letter/i.test(`${e.label} ${e.value ?? ""}`));
+  const known = uploads.filter((e) => e.from?.file).at(-1);
+  if (known) return { entry: known, file: known.from!.file! };
+  const some = uploads.find((e) => /\b(resume|cv|curriculum vitae)\b/i.test(`${e.label} ${(e.value ?? "").replace(/[_.]/g, " ")}`));
+  return some ? { entry: some, file: null } : null;
+}
+
+function ruleLine(e: Traced & { value?: string | undefined }): string {
   const from = { ...traceRule(e), ...e.from };
   if (ENTRY_RE.test(e.label)) return "Your profile: work and education history";
   if (from.rule === "experienceYears") return "Worked out from your job dates";
   const words = from.rule ? RULE_WORDS[from.rule] : undefined;
   // A question only /setup knows, or a rule that reads a saved answer: name the question it matched.
   if (from.ask && (!words || (from.rule && SAVED_RULES.has(from.rule)) || e.source === "saved_answer")) return `Your saved answer: ${from.ask}`;
-  if (e.kind === "file") return "Your profile: Resume";
+  if (e.kind === "file") return fileLine(e);
   const saved = from.rule ? SAVED_RULES.has(from.rule) : e.source === "saved_answer";
   const head = saved ? "Your saved answer" : "Your profile";
   return words ? `${head}: ${words}` : head;

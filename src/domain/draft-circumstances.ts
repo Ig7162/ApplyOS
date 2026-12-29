@@ -78,7 +78,7 @@ const DENIAL_RE =
   /\b(?:i|i['’]ve)\b[^.;]{0,25}?\b(?:(?:have|had)(?: not|n['’]t)(?! only)|haven['’]t|hadn['’]t|(?:have|had) never(?! been (?:more|so))|never (?:worked|used|built|led|managed|had|done|deployed|written|been (?:on|in|part|a)\b)|(?:have|had) (?:yet to|no\b[^.;]{0,30}\bexperience)|lack(?:ed)? (?:direct |prior |formal |professional |hands[ -]on )?experience|(?:do not|don['’]t|did not|didn['’]t) (?:have\b[^.;]{0,30}\bexperience|work|use|build|lead)|(?:am|was) not (?:experienced|familiar))|\bi['’]ve (?:not(?! only)|never(?! been (?:more|so)))\b|\bmy (?:\w+ ){0,3}experience (?:has not|hasn['’]t|does not|doesn['’]t|did not|didn['’]t) includ/i;
 
 /** Clauses that can stand alone: "... , and I'm excited to" is judged apart from what came before it. */
-const clauses = (text: string): string[] =>
+export const clauses = (text: string): string[] =>
   text.split(/(?<=[.!?])\s+|\n+|;|,?\s+(?=(?:and|but|so|which is why) (?:I\b|I['’]))|,\s+(?=I\b|I['’])/).map((c) => c.trim()).filter(Boolean);
 
 /** A circumstance stated as the candidate's own that `own` (their bullets, projects, impacts, summary) does not show. */
@@ -89,14 +89,26 @@ export function unsupportedCircumstance(text: string, own: string): boolean {
     CIRCUMSTANCES.some(({ claim, backing }) => {
       const hit = claim.exec(clause);
       if (!hit || (backing instanceof RegExp ? backing.test(own) : backing(own, clause, hit[0]))) return false;
-      const before = clause.slice(0, hit.index);
-      // "I want to work with distributed teams" is a wish; "I have led teams and want to" is still a claim.
-      if (INTENT_RE.test(before) && !/\bi( have|'ve|’ve| had)\b|\bmy ([\w-]+ ){0,5}(experience|background|internship|time|projects?)\b/i.test(before)) return false;
-      if (INTENT_RE.test(clause) && !OWN_RE.test(clause)) return false;
-      return OWN_RE.test(clause) || /\bi\b|\bmy\b/i.test(clause);
+      return saidOfThemselves(clause, hit.index);
     }),
   );
 }
+
+/** Whether what stands at `index` of a clause is said of the candidate's own past, not of a wish or the employer. */
+export function saidOfThemselves(clause: string, index: number): boolean {
+  const before = clause.slice(0, index);
+  // "I want to work with distributed teams" is a wish; "I have led teams and want to" is still a claim.
+  if (INTENT_RE.test(before) && !/\bi( have|'ve|’ve| had)\b|\bmy ([\w-]+ ){0,5}(experience|background|internship|time|projects?)\b/i.test(before)) return false;
+  if (INTENT_RE.test(clause) && !OWN_RE.test(clause)) return false;
+  return OWN_RE.test(clause) || /\bi\b|\bmy\b/i.test(clause);
+}
+
+/** The circumstances a resume line states that `own` does not show, in the line's words. All of a resume line is a claim. */
+export const circumstancesIn = (line: string, own: string): string[] =>
+  CIRCUMSTANCES.flatMap(({ claim, backing }) => {
+    const hit = claim.exec(line);
+    return !hit || (backing instanceof RegExp ? backing.test(own) : backing(own, line, hit[0])) ? [] : [hit[0]];
+  });
 
 // ---------- a degree not yet finished ----------
 

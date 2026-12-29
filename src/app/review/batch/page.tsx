@@ -12,6 +12,7 @@ import { DeckBanner } from "@/components/review/deck-banner";
 import { db } from "@/db";
 import { getBatch } from "@/db/batch-review";
 import { loadDemo } from "@/db/demo-mode";
+import { loadChanges } from "@/lib/changes-load";
 import { loadProofViews } from "@/lib/proof-load";
 import { reportKeyring } from "@/lib/report-keyring";
 import { verifySession } from "@/lib/session";
@@ -26,6 +27,7 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
   const { total, sort } = batch;
   const demo = await loadDemo(db, userId);
   const cards = demo.mask(batch.cards);
+  const changes = demo.on ? new Map() : new Map(await Promise.all(batch.cards.map(async (c) => [c.id, await loadChanges(db, userId, c.id, c.report, reportKeyring())] as const)));
   const proofs = demo.mask(await loadProofViews(db, userId, cards.map((c) => c.id), { demo: demo.on }));
 
   return (
@@ -36,7 +38,7 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
         {total > cards.length ? <p className="text-xs text-muted">{cards.length} of {total} are loaded.</p> : null}
         <BatchDeck
           key={sort}
-          cards={cards.map((c) => ({ id: c.id, kind: c.kind, name: `${c.role} at ${c.company}`, body: <BatchCardBody card={c} now={now} proof={proofs.get(c.id)} demo={demo.on} /> }))}
+          cards={cards.map((c) => ({ id: c.id, kind: c.kind, name: `${c.role} at ${c.company}`, body: <BatchCardBody card={{ ...c, changes: changes.get(c.id) ?? null }} now={now} proof={proofs.get(c.id)} demo={demo.on} /> }))}
         />
       </LinkTabs>
       <DeckBanner userId={userId} />

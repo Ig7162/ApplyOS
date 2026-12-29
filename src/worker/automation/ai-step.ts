@@ -15,6 +15,7 @@ import {
   parseDraftBatch,
   parseWriteReply,
   type AiQuestion,
+  type DraftNotes,
   type DraftProblem,
   type ChatMessage,
   type WriteReply,
@@ -82,8 +83,8 @@ const draftMaxTokens = (n: number): number => WRITE_MAX_TOKENS + TOKENS_PER_EXTR
 type Confidence = "high" | "medium" | "low";
 /** What the model's reply says about one field. */
 type Verdict =
-  | { kind: "ANSWER"; values: string[]; confidence?: Confidence; check?: boolean }
-  | { kind: "UNSUPPORTED"; code: DraftProblem; rest?: string }
+  | { kind: "ANSWER"; values: string[]; confidence?: Confidence; check?: boolean; notes?: DraftNotes }
+  | { kind: "UNSUPPORTED"; code: DraftProblem; rest?: string; restNotes?: DraftNotes }
   | { kind: "DECLINED" }
   | { kind: "INVALID" };
 /** A field with the short id it has in the prompt. */
@@ -101,11 +102,11 @@ interface Batch {
   /** By prompt id; null = the whole reply is unreadable. */
   read: (text: string, questions: AiQuestion[]) => Map<string, Verdict> | null;
   /** Takes a reply the honesty checks refused, instead of reporting it: it is asked for once more. */
-  blocked?: (item: Item, refusal: { code: DraftProblem; rest?: string }, provider: ProviderName | null) => void;
+  blocked?: (item: Item, refusal: { code: DraftProblem; rest?: string; restNotes?: DraftNotes }, provider: ProviderName | null) => void;
 }
 
 // A draft's confidence only decides the "Check this" mark: the gate's own confidence test is about choices.
-const draftVerdict = (r: WriteReply): Verdict => (r.kind === "DRAFT" ? { kind: "ANSWER", values: [r.text], ...(r.confidence !== "high" ? { check: true } : {}) } : r.kind === "INVALID" ? { kind: "UNSUPPORTED", code: "UNUSABLE_DRAFT" } : r);
+const draftVerdict = (r: WriteReply): Verdict => (r.kind === "DRAFT" ? { kind: "ANSWER", values: [r.text], notes: r.notes, ...(r.confidence !== "high" ? { check: true } : {}) } : r.kind === "INVALID" ? { kind: "UNSUPPORTED", code: "UNUSABLE_DRAFT" } : r);
 
 /** Which part failed: the model call, or one of the page actions around it. */
 type Stage = "model" | "options" | "apply" | "refill";
@@ -154,11 +155,11 @@ export async function runAiStep(
   const pageError = (q: AiQuestion, provider: ProviderName | null, e: ActionError, stage: Stage) =>
     report(q, "AI_ERROR", provider, e.code === "TIMEOUT" ? "APPLY_TIMEOUT" : e.code, { stage, ...(e.step ? { step: e.step } : {}) });
 
-  const applied: Array<{ candidate: AiCandidate; answer: string[]; provider: ProviderName; confidence?: "high" | "medium" | "low"; check: boolean }> = [];
-  const tryApply = async (candidate: AiCandidate, answer: string[], provider: ProviderName, confidence?: "high" | "medium" | "low", check = false) => {
+  const applied: Array<{ candidate: AiCandidate; answer: string[]; provider: ProviderName; confidence?: "high" | "medium" | "low"; check: boolean; notes?: DraftNotes | undefined }> = [];
+  const tryApply = async (candidate: AiCandidate, answer: string[], provider: ProviderName, confidence?: "high" | "medium" | "low", check = false, notes?: DraftNotes) => {
     try {
       await candidate.apply(answer);
-      applied.push({ candidate, answer, provider, ...(confidence ? { confidence } : {}), check: check || (confidence !== undefined && confidence !== "high") });
+      applied.push({ candidate, answer, provider, ...(confidence ? { confidence } : {}), notes, check: check || (confidence !== undefined && confidence !== "high") || (notes?.vague?.length ?? 0) > 0 });
     } catch (e) {
       signal.throwIfAborted();
       if (!(e instanceof ActionError)) throw e;
@@ -220,7 +221,7 @@ export async function runAiStep(
     for (const { candidate, question } of chunk) {
       signal.throwIfAborted();
       const verdict = verdicts.get(question.id) ?? { kind: "DECLINED" };
-      if (verdict.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check);
+      if (verdict.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check, verdict.notes);
       else if (verdict.kind === "DECLINED") {
         leftToUser(question);
         report(candidate.question, "AI_DECLINED", res.provider);
@@ -300,7 +301,7 @@ export async function runAiStep(
   );
 
   const writeContext = withPosting(ai.context, opts.posting);
-  const refused: Array<Item & { code: DraftProblem; rest?: string; provider: ProviderName | null }> = [];
+  const refused: Array<Item & { code: DraftProblem; rest?: string; restNotes?: DraftNotes; provider: ProviderName | null }> = [];
   const essays: Batch = {
       task: "WRITE",
       maxItems: MAX_BATCH_DRAFTS,
@@ -311,14 +312,14 @@ export async function runAiStep(
       read: (text, qs) => {
         const [first, ...rest] = qs;
         if (first && rest.length === 0) {
-          const reply = parseWriteReply(text, first, ai.context);
+          const reply = parseWriteReply(text, first, writeContext);
           return new Map([[first.id, draftVerdict(reply)]]);
         }
-        const replies = parseDraftBatch(text, qs, ai.context);
+        const replies = parseDraftBatch(text, qs, writeContext);
         return replies ? new Map([...replies].map(([id, r]): [string, Verdict] => [id, draftVerdict(r)])) : null;
       },
   };
-  await runBatch({ ...essays, blocked: (item, { code, rest }, provider) => refused.push({ ...item, code, provider, ...(rest ? { rest } : {}) }) }, texts, "d");
+  await runBatch({ ...essays, blocked: (item, { code, rest, restNotes }, provider) => refused.push({ ...item, code, provider, ...(rest ? { rest } : {}), ...(restNotes ? { restNotes } : {}) }) }, texts, "d");
 
   // One more try for the drafts the checks refused, all in one call. The checks are the same; no third try: what then
   // passes of either draft, without the sentences that claimed too much, is written for the user to look at.
@@ -327,15 +328,16 @@ export async function runAiStep(
     const questions = refused.map((r) => r.question);
     const res = await ai.ask(essays.task, withCorrection(essays.messages(questions), refused.map((r) => ({ id: r.question.id, code: r.code }))), essays.maxTokens(refused.length), signal);
     const verdicts = res.ok ? essays.read(res.text, questions) : null;
-    for (const { candidate, question, code, rest, provider } of refused) {
+    for (const { candidate, question, code, rest, restNotes, provider } of refused) {
       signal.throwIfAborted();
       const verdict = verdicts?.get(question.id);
-      if (res.ok && verdict?.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check);
+      if (res.ok && verdict?.kind === "ANSWER") await tryApply(candidate, verdict.values, res.provider as ProviderName, verdict.confidence, verdict.check, verdict.notes);
       else {
-        const left = (verdict?.kind === "UNSUPPORTED" ? verdict.rest : undefined) ?? rest;
+        const again = verdict?.kind === "UNSUPPORTED" && verdict.rest ? verdict : null;
+        const left = again?.rest ?? rest;
         const by = res.provider ?? provider;
         if (left && by) {
-          await tryApply(candidate, [left], by, "medium", true);
+          await tryApply(candidate, [left], by, "medium", true, again ? again.restNotes : restNotes);
           continue;
         }
         leftToUser(question);
@@ -360,7 +362,7 @@ export async function runAiStep(
       }
     }
     if (lost.length > 0) now = await opts.filled(ids);
-    for (const { candidate, answer, provider, confidence, check } of applied) {
+    for (const { candidate, answer, provider, confidence, check, notes } of applied) {
       const q = candidate.question;
       if (!now.has(q.id)) {
         report(q, "AI_ERROR", provider, "NOT_STUCK");
@@ -372,7 +374,7 @@ export async function runAiStep(
       const draft = isTextKind(q.kind);
       counts[draft ? "drafted" : "filled"] += 1;
       report(q, draft ? "AI_DRAFT" : "AI_FILLED", provider);
-      const entry = reportEntry({ label: q.label, kind: q.kind, required: q.required, outcome: draft ? "AI_DRAFT" : "AI_FILLED", source: "ai", value: answer, ...(check ? { flag: "check" as const } : {}) });
+      const entry = reportEntry({ label: q.label, kind: q.kind, required: q.required, outcome: draft ? "AI_DRAFT" : "AI_FILLED", source: "ai", value: answer, ...(check ? { flag: "check" as const } : {}), ...(notes ? { from: notes } : {}) });
       opts.report?.(confidence ? { ...entry, confidence } : entry);
     }
   }
