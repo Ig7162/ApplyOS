@@ -1,6 +1,7 @@
 /** Turning the /system download into test fixtures under src/worker/automation/real-forms. Pure. */
 import { z } from "zod";
 import { copyProblems, FORM_COPY_ATS, formCopyFieldSchema, MAX_FORM_COPY_BYTES, type FormCopyAts } from "./form-copy";
+import { formFailureSchema, formFailuresSchema, MAX_FORM_FAILURES } from "./form-copy-lists";
 
 export const manifestSchema = z.object({
   version: z.literal(1),
@@ -13,6 +14,7 @@ export const manifestSchema = z.object({
         capturedAt: z.string().max(40),
         signature: z.string().regex(/^[0-9a-f]{8,64}$/),
         fields: z.array(formCopyFieldSchema).max(300),
+        failures: formFailuresSchema.optional(),
       }),
     )
     .max(500),
@@ -30,6 +32,13 @@ export const expectedSchema = z.object({
   capturedAt: z.string().max(40),
   /** `readOnly`: a custom dropdown. A static copy has no site scripts, so it cannot open: only the reading is checked. */
   fields: z.array(formCopyFieldSchema.extend({ readOnly: z.boolean().optional() })).max(300),
+  /**
+   * What a live run could not fill. The replay makes these lists behave as recorded (real-forms-player.ts). `want`: the
+   * field must end "filled", be left to the "user", or (its list was never seen) at least be "reached".
+   */
+  failures: z.array(formFailureSchema.extend({ want: z.enum(["filled", "user", "reached"]) })).max(MAX_FORM_FAILURES).default([]),
+  /** What was NOT recorded but rebuilt by hand, and from what. */
+  reconstructed: z.string().max(1000).optional(),
   /** Answers that must never appear. */
   wrong: z.array(z.object({ label: z.string(), value: z.string() })).max(300),
 });
@@ -43,10 +52,12 @@ export const REPLAY_URLS: Record<FormCopyAts, string> = {
   other: "https://careers.example.test/apply",
 };
 
-export function draftExpected(ats: FormCopyAts, capturedAt: string, fields: FormManifest["copies"][number]["fields"], source: ExpectedForm["source"] = "captured"): ExpectedForm {
+export function draftExpected(ats: FormCopyAts, capturedAt: string, fields: FormManifest["copies"][number]["fields"], source: ExpectedForm["source"] = "captured", failures: FormManifest["copies"][number]["failures"] = []): ExpectedForm {
+  const plays = new Set(failures.filter((f) => f.list || f.covered).map((f) => f.label));
   return {
     reviewed: false, source, ats, url: REPLAY_URLS[ats], capturedAt,
-    fields: fields.map((f) => (f.kind === "combobox" ? { ...f, readOnly: true } : f)),
+    fields: fields.map((f) => (f.kind === "combobox" && !plays.has(f.label) ? { ...f, readOnly: true } : f)),
+    failures: failures.map((f) => ({ ...f, want: f.kind === "combobox" && f.covered && !f.list ? ("reached" as const) : ("filled" as const) })),
     wrong: [],
   };
 }
@@ -68,10 +79,11 @@ export function planImport(entries: readonly { path: string; content: string }[]
     const html = byPath.get(copy.file);
     const problems = html === undefined ? ["it is missing"] : html.length > MAX_FORM_COPY_BYTES ? ["it is too big"] : copyProblems(html);
     // Field wording goes into expected.json, so it is held to the same rule.
-    const wording = copyProblems(copy.fields.map((f) => f.label).join("\n")).filter((p) => /email|phone/.test(p));
+    const lists = (copy.failures ?? []).flatMap((f) => [f.label, ...(f.list?.searches ?? []).flatMap((s) => [s.typed, ...s.options])]);
+    const wording = copyProblems([...copy.fields.map((f) => f.label), ...lists].join("\n")).filter((p) => /email|phone/.test(p));
     const why = [...new Set([...problems, ...wording])];
     if (why.length > 0 || html === undefined) plan.refused.push({ file: copy.file, why: why.join(", ") });
-    else plan.forms.push({ ats: copy.ats, name: formDirName(copy.host, copy.signature), html, expected: draftExpected(copy.ats, copy.capturedAt, copy.fields) });
+    else plan.forms.push({ ats: copy.ats, name: `${formDirName(copy.host, copy.signature)}${copy.failures?.length ? "-failed" : ""}`, html, expected: draftExpected(copy.ats, copy.capturedAt, copy.fields, "captured", copy.failures) });
   }
   return plan;
 }

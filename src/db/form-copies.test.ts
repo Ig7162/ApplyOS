@@ -35,6 +35,17 @@ describe("form copies", () => {
     expect(await countFormCopies(db, other.user.id)).toBe(0);
   });
 
+  it("keeps what failed on a form through a later look, and counts failed forms apart from looks", async () => {
+    const { user } = await seedApplication(db);
+    const failures = [{ label: "Team", kind: "combobox", required: true, outcome: "DEGRADED:NO_OPTION" }];
+    await saveFormCopy(db, user.id, row("failed", { failures }), at(1));
+    await saveFormCopy(db, user.id, row("failed", { html: "<p>looked</p>" }), at(2));
+    for (let i = 0; i < FORM_COPIES_PER_ATS + 1; i++) await saveFormCopy(db, user.id, row(`look${i}`), at(3 + i));
+    const kept = await listFormCopies(db, user.id);
+    expect(kept).toHaveLength(FORM_COPIES_PER_ATS + 1);
+    expect(kept.find((r) => r.signature === "failed")).toMatchObject({ html: "<p>looked</p>", failures });
+  });
+
   it("deletes copies after 90 days", async () => {
     const { user } = await seedApplication(db);
     await saveFormCopy(db, user.id, row("old"), new Date(Date.now() - 91 * 86_400_000));

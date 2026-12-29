@@ -5,7 +5,6 @@
  */
 import { z } from "zod";
 import { scrubber, type KnownValues } from "./failure-snapshot";
-import type { XrayQuestion } from "./xray";
 
 export const MAX_FORM_COPY_BYTES = 400 * 1024;
 export const FORM_COPY_RETENTION_DAYS = 90;
@@ -18,7 +17,7 @@ export type FormCopyAts = (typeof FORM_COPY_ATS)[number];
 
 export const formCopyFieldSchema = z.object({ label: z.string().max(2000), kind: z.string().max(40), required: z.boolean() });
 export type FormCopyField = z.infer<typeof formCopyFieldSchema>;
-export const formCopyFields = (questions: readonly XrayQuestion[]): FormCopyField[] =>
+export const formCopyFields = (questions: readonly FormCopyField[]): FormCopyField[] =>
   questions.map(({ label, kind, required }) => ({ label, kind, required }));
 
 export function atsOfHost(host: string): FormCopyAts {

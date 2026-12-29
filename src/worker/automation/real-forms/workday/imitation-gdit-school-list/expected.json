@@ -1,0 +1,73 @@
+{
+  "reviewed": true,
+  "source": "imitation",
+  "ats": "workday",
+  "url": "https://example.wd1.myworkdayjobs.com/en-US/careers/job/Engineer_R1/apply/applyManually",
+  "capturedAt": "imitation",
+  "fields": [
+    {
+      "label": "School or University * (Education 1)",
+      "kind": "combobox",
+      "required": true
+    },
+    {
+      "label": "Degree * (Education 1)",
+      "kind": "combobox",
+      "required": true
+    },
+    {
+      "label": "Field of Study * (Education 1)",
+      "kind": "combobox",
+      "required": true
+    }
+  ],
+  "wrong": [],
+  "reconstructed": "Rebuilt from two live rounds on GDIT's form (December 28, 2026), not recorded there. Seen live: the school search ended NO_OPTION, then Degree and Field of Study failed as COVERED_MENU. Assumed: the markup, that every search said \"No Items.\", that only a click beside the list closes it, and that all three are required.",
+  "failures": [
+    {
+      "label": "School or University * (Education 1)",
+      "kind": "combobox",
+      "required": true,
+      "widget": "prompt",
+      "outcome": "DEGRADED:NO_OPTION",
+      "list": {
+        "widget": "prompt",
+        "closed": "click",
+        "searches": [
+          {
+            "typed": "{1} {2}",
+            "enter": true,
+            "answer": "empty",
+            "count": 0,
+            "options": []
+          }
+        ]
+      },
+      "want": "user"
+    },
+    {
+      "label": "Degree * (Education 1)",
+      "kind": "combobox",
+      "required": true,
+      "widget": "dropdown",
+      "outcome": "DEGRADED:FAILED",
+      "covered": {
+        "cause": "COVERED_MENU",
+        "by": "School or University * (Education 1)"
+      },
+      "want": "reached"
+    },
+    {
+      "label": "Field of Study * (Education 1)",
+      "kind": "combobox",
+      "required": true,
+      "widget": "prompt",
+      "outcome": "DEGRADED:FAILED",
+      "covered": {
+        "cause": "COVERED_MENU",
+        "by": "School or University * (Education 1)"
+      },
+      "want": "reached"
+    }
+  ]
+}

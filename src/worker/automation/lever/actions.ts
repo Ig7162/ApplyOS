@@ -1,3 +1,4 @@
+import { ListTrace, ListTraces } from "@/domain/form-copy-lists";
 import { locationQueries, matchLocations, type Place } from "@/domain/location-suggestions";
 import { readSelectOptions, abortablePage, ActionError, ActionQueue, runTimed, type ActorConfig } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
@@ -21,6 +22,8 @@ export type LeverActorConfig = ActorConfig;
 
 export class LeverActor {
   private readonly queue: ActionQueue;
+  /** How the lists that gave no answer behaved, by field; never the words typed. */
+  readonly lists = new ListTraces();
 
   constructor(
     private readonly page: PageLike,
@@ -106,7 +109,8 @@ export class LeverActor {
   pickLocation(selector: string, place: Place, hiddenSelector: string): Promise<void> {
     const queries = locationQueries(place);
     const budget = queries.reduce((ms, q) => ms + this.cfg.optionWaitMs + 4 * SUGGESTION_POLL_MS + TYPE_DELAY_MS * q.length, this.cfg.fieldTimeoutMs);
-    return this.timed(async (page) => {
+    const trace = new ListTrace("combobox", queries);
+    return this.lists.run(selector, trace, () => this.timed(async (page) => {
       const input = await this.target(page, selector);
       await input.click();
       let seen: string[] = [];
@@ -114,6 +118,7 @@ export class LeverActor {
         for (const key of CLEAR_KEYS) await input.press(key);
         await input.pressSequentially(query, { delay: TYPE_DELAY_MS });
         const { texts, index, ambiguous } = await this.awaitSuggestion(page, selector, place);
+        trace.saw(query, texts);
         if (index !== null) {
           await (await this.target(page, `[data-applyos-loc="${index}"]`)).click();
           if ((await page.locator(hiddenSelector).inputValue()).trim() === "") throw new ActionError("NOT_STUCK");
@@ -123,7 +128,7 @@ export class LeverActor {
         if (ambiguous) break;
       }
       throw new ActionError("NO_OPTION", { optionsSeen: seen.length, optionsSample: seen.slice(0, 4).map((t) => t.slice(0, 40)) });
-    }, budget);
+    }, budget));
   }
 
   /**

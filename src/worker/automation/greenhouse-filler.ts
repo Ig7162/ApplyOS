@@ -286,7 +286,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, corrected, snapshot, boardHint, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, corrected, snapshot, formSeen, boardHint, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
@@ -375,6 +375,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       const mayTouch = (f: RawField) => !f.eeoSection || (eeo !== undefined && eeo !== null) || consent(f);
       const fields = (await readFormFields(page, true)).filter(mayTouch);
       log("greenhouse.fields_found", { count: fields.length });
+      await formSeen?.(fields);
       if (fields.length === 0) throw new FormNotFoundError("Greenhouse form has no recognizable fields");
       yield { kind: "CONTINUE" };
 
@@ -988,7 +989,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             ...(o.outcome === "FILLED" ? receiptFrom(viaIntent.has(f.selector) || matched.has(f.selector) ? via.get(f.selector) : undefined, matched.has(f.selector) ? closest.get(f.selector) : undefined) : {}),
           }));
         }
-        if (!eeoFields.has(f.selector) && !f.eeoSection) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });
+        if (!eeoFields.has(f.selector) && !f.eeoSection) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome, required: f.required, list: actor.lists.of(f.selector) });
         if (o.via !== undefined && o.diag !== undefined) log("greenhouse.menu_probe", { label: labelForLog(f.label), via: o.via, ...o.diag, expanded: o.diag.expanded ?? "absent" });
       }
       log("greenhouse.summary", counts);
