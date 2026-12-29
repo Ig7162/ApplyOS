@@ -54,9 +54,14 @@ export function VerificationInbox({ connection, ready, demo }: {
       <p className="max-w-[65ch] text-sm">
         When a job site emails you a code or link during a run, ApplyOS reads that email and carries on.
       </p>
+      {!connection ? (
+        <p className="max-w-[65ch] text-sm text-muted">
+          You can skip this. Without it, ApplyOS stops at those emails and asks you for the code. Everything else works the same.
+        </p>
+      ) : null}
       <Explain label="What is read?">
         <p>An app password technically opens your whole mailbox. ApplyOS only looks at new mail from the site a run is on, while that run waits for it. Nothing is marked read, moved, deleted or saved.</p>
-        <p>You can revoke the app password in your Google account at any time.</p>
+        <p>The app password is saved encrypted. Whoever runs this server could still read it. You can revoke it in your Google account at any time.</p>
         <p>Password resets, sign-in alerts, “are you human” codes, texts and authenticator codes stay yours.</p>
       </Explain>
       {!ready ? <p className="text-sm text-muted">The person who runs this server needs to set it up first.</p> : null}

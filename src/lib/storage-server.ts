@@ -2,11 +2,11 @@ import "server-only";
 import { createHmac } from "node:crypto";
 import path from "node:path";
 import { loadAuthEnv } from "./auth-env";
-import { LocalDiskStorage, type ObjectStorage } from "./storage";
+import { LocalDiskStorage, type ObjectStorage, type UserFiles } from "./storage";
 
-const g = globalThis as unknown as { applyosStorage?: ObjectStorage };
+const g = globalThis as unknown as { applyosStorage?: ObjectStorage & UserFiles };
 
-export function getStorage(): ObjectStorage {
+export function getStorage(): ObjectStorage & UserFiles {
   g.applyosStorage ??= new LocalDiskStorage(path.resolve(process.env.STORAGE_DIR ?? ".data/uploads"));
   return g.applyosStorage;
 }

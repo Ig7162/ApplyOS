@@ -31,7 +31,13 @@ function Field({ label, error, ...input }: FieldProps) {
   );
 }
 
-export function AuthForm({ mode, action, next }: { mode: "login" | "signup"; action: Action; next?: string }) {
+export function AuthForm({ mode, action, next, notice }: {
+  mode: "login" | "signup";
+  action: Action;
+  next?: string;
+  /** One line above the form, e.g. after an account was deleted. */
+  notice?: string;
+}) {
   const [state, formAction, pending] = useActionState(action, {});
   const isSignup = mode === "signup";
   return (
@@ -41,6 +47,7 @@ export function AuthForm({ mode, action, next }: { mode: "login" | "signup"; act
         <h1 className="text-2xl font-semibold tracking-tight">{isSignup ? "Create your account" : "Sign in"}</h1>
         <p className="text-sm text-muted">Your job applications, on autopilot — you stay in control.</p>
       </div>
+      {notice ? <p role="status" className="rounded-lg bg-inset px-3 py-2 text-center text-sm">{notice}</p> : null}
       <form action={formAction} className="flex flex-col gap-4">
         {next ? <input type="hidden" name="next" value={next} /> : null}
         {isSignup ? <Field label="Name" name="name" autoComplete="name" error={state.fieldErrors?.name?.[0]} /> : null}
@@ -54,6 +61,11 @@ export function AuthForm({ mode, action, next }: { mode: "login" | "signup"; act
           error={state.fieldErrors?.password?.[0]}
         />
         {state.error ? <p role="alert" className="rounded-[10px] bg-danger px-3 py-2 text-sm text-danger-ink">{state.error}</p> : null}
+        {isSignup ? (
+          <p className="text-sm text-muted">
+            The person who runs this server can read what you save here, and AI services help write your answers. You can delete your account at any time.
+          </p>
+        ) : null}
         <button type="submit" disabled={pending} className={buttonClass("primary", "w-full")}>
           {pending ? "Please wait…" : isSignup ? "Sign up" : "Sign in"}
         </button>

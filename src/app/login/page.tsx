@@ -6,17 +6,20 @@ import { getSession } from "@/lib/session";
 import { safeNextPath } from "@/lib/safe-redirect";
 import { signInAction } from "../actions-auth";
 
-async function LoginContent({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
-  const next = safeNextPath((await searchParams).next);
+type Params = Promise<{ next?: string; deleted?: string }>;
+
+async function LoginContent({ searchParams }: { searchParams: Params }) {
+  const params = await searchParams;
+  const next = safeNextPath(params.next);
   if (await getSession()) redirect(next);
   return (
     <main className="flex flex-1 items-center justify-center p-4 sm:p-8">
-      <AuthForm mode="login" action={signInAction} next={next} />
+      <AuthForm mode="login" action={signInAction} next={next} notice={params.deleted === "1" ? "Your account and everything in it is deleted." : undefined} />
     </main>
   );
 }
 
-export default function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
+export default function LoginPage({ searchParams }: { searchParams: Params }) {
   return (
     <Suspense fallback={<PageSkeleton />}>
       <LoginContent searchParams={searchParams} />
