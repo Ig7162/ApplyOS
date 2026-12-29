@@ -6,7 +6,7 @@ import { detectAts } from "./job-url";
 import type { HumanReason } from "./application-transition";
 
 /** Raise when a filler change could make a failing site work: older failures then stop counting. */
-export const FILLER_GENERATION = 8;
+export const FILLER_GENERATION = 9;
 /** A failure older than this says nothing about today's filler. */
 export const EVIDENCE_MAX_AGE_MS = 14 * 24 * 60 * 60_000;
 export const SITE_OUTCOME_RETENTION_DAYS = 90;

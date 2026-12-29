@@ -633,6 +633,18 @@ Ten more real jobs, nothing submitted. Tests: `domain/live-round-3.test.ts`, `wo
 - A question put to the candidate ("Are you authorized to work ...") under a work-history heading is not part of the job entry, question mark or not (`generic/refine.ts`).
 - Left to the user: the number of internships "completed" while one is running, a self-rating, "who referred you" when nobody did, "have you led a project".
 
+### Third live round (December 28, night)
+
+All twenty runs of the day gone through, nothing submitted. Tests: `domain/run-review-fixes.test.ts`, `workday/actor.test.ts`, `workday/flow.test.ts`.
+
+- A box that takes only a date (`dateBox`) gets today's date, marked to check, once the saved start date has passed; "Immediately" goes only into words.
+- Workday schools (`WorkdayActor.pickSchool`): every spelling, the short names (`schoolShortNames`), the telling word, and "Other" only after the server answered that search and nothing listed could be the school (`mayBeSchool` and not `isAnotherSchool`). Marked to check.
+- An option list left open is closed by leaving the box, then Escape, then a click on a plain heading, and looked at after each (`closeLists`). The NO_OPTION log has a `trail` of counts per search ("38E:0" = 38 letters typed, Enter pressed, nothing listed), never the words.
+- A "which of these technologies" checklist is ticked from the resume (`skills-checklist.ts`), marked to check: a box only when every word of it is backed. How well or how long stays the user's.
+- "Were you referred?" is No, and a required "who referred you" is "N/A", only when the saved source is plainly not a person.
+- The AI never answers what the user would change or do differently (`isHindsightQuestion`; no `aiBlockReason`, so it can still be typed and reused in the app), and may not claim SQL work (joins, window functions ...) the resume does not show.
+- Not a miss: a required cover letter waits for the user's approval unless they let ApplyOS use its letters by itself; a source of "Company website" when the job was queued from the company's own link (marked to check).
+
 ## Run reports (review screen)
 
 - A parked row with no report (deleted after 30 days) has an unknown filled count, never "Nothing was filled".

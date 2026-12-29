@@ -120,6 +120,11 @@ const HEADLINE_RE = /^(your |professional |profile |resume |linkedin )*headline$
 /** A list of legal standings, whatever the question above it says. */
 const LEGAL_OPTION_RE = /\b(u ?s|united states) (citizen|person)\b|\bcitizen of\b|\bpermanent resident\b|\bgreen ?card\b/;
 const SELF_RATING_RE = /\brate (your|yourself)\b|\bself rat\w+|\bon a scale (of|from) \d/;
+/** What the candidate thinks of their own work now: nothing on file says it, and a model asked for it makes one up. */
+const HINDSIGHT_RE =
+  /\b(?:what|how|anything|something)\b.{0,20}\b(?:would|could|d) you (?:have )?(?:chang\w*|do(?:ne)? (?:it |this |that |things? )?differently|redo)\b|\b(?:would|could) you (?:have )?(?:do|done|approach\w*|buil[dt]) (?:it |this |that |things? )?differently\b|\b(?:biggest|worst|greatest) (?:mistake|failure|regret)\b/;
+/** Never put to the model; the user may type and reuse the answer like any other, so this is no aiBlockReason. */
+export const isHindsightQuestion = (label: string): boolean => HINDSIGHT_RE.test(normalizeLabel(label));
 const HOUSEHOLD_RE = /\b(immediate family|household)\b/;
 
 /**
