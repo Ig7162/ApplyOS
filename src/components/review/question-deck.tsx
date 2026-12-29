@@ -8,6 +8,8 @@ import { getInlineFixStateAction } from "@/app/applications/[id]/live/inline-fix
 import { answerDeckAction, getDeckProgressAction, tickDeckAction, type DeckProgress, type DeckSent } from "@/app/review/questions/actions";
 import { FixControl } from "@/components/live/inline-fix";
 import { SaveOffer } from "@/components/live/save-offer";
+import { BUTTONS_MAX, OptionButtons } from "@/components/review/option-buttons";
+import { QuestionList } from "@/components/review/question-list";
 import { buttonClass } from "@/components/ui/button";
 import type { DeckCardView, DeckView, DeckWallView } from "@/lib/deck-view";
 
@@ -60,6 +62,7 @@ export function QuestionDeck({ view }: { view: DeckView }) {
     setShown(mergeCards(shown, view.cards));
   }
   const [index, setIndex] = useState(0);
+  const [listed, setListed] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string[]>>({});
   const [marks, setMarks] = useState<Record<string, Mark>>({});
   const [keep, setKeep] = useState<Record<string, boolean>>({});
@@ -150,7 +153,11 @@ export function QuestionDeck({ view }: { view: DeckView }) {
       <header className="flex shrink-0 flex-col gap-2 border-b border-line px-4 pb-3 pt-[max(0.5rem,env(safe-area-inset-top))] sm:border-0">
         <div className="flex items-center justify-between gap-2">
           <Link href="/review" className="inline-flex !min-h-12 items-center text-base text-link">‹ Review</Link>
-          {card ? <p className="font-mono text-sm text-muted" aria-live="polite">{index + 1} of {total}</p> : null}
+          {card ? (
+            <button type="button" aria-expanded={listed} onClick={() => setListed(!listed)} className="inline-flex !min-h-12 items-center gap-1.5 px-2 text-base text-link">
+              {listed ? "Back to the question" : <><span className="font-mono text-sm" aria-live="polite">{index + 1} of {total}</span> See all</>}
+            </button>
+          ) : null}
           {card ? <Link href="/review" className="inline-flex !min-h-12 items-center text-base text-link">Not now</Link> : <span />}
         </div>
         {total > 0 ? (
@@ -161,18 +168,23 @@ export function QuestionDeck({ view }: { view: DeckView }) {
       </header>
 
       <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">
-        {card ? (
+        {card && listed ? (
+          <QuestionList cards={shown} saved={(id) => marks[id]?.state === "saved"} current={index} onOpen={(to) => { go(to); setListed(false); }} />
+        ) : card ? (
           <form id="deck-form" key={card.id} onSubmit={submit} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1">
               <p className="text-sm font-medium text-muted">{card.reach} · {card.companies}{card.role ? ` · ${card.role}` : ""}</p>
               <h1 id="deck-question" className={`whitespace-pre-line break-words font-semibold leading-snug ${card.title.length > 160 ? "text-base" : "text-[1.375rem]"}`}>{card.title}</h1>
+              {card.type === "form" || card.type === "consent" ? null : <p className="text-sm text-muted">{card.keeps}</p>}
               {card.help ? <p className="whitespace-pre-line break-words text-sm text-muted">{card.help}</p> : null}
               {card.wordings.length > 1 ? <p className="text-sm text-muted">Asked as: {card.wordings.join(" · ")}</p> : null}
               {card.note ? <p className="text-sm text-warn-ink">{card.note}</p> : null}
               {card.mixed ? <p className="text-sm text-muted">These forms offer different choices. One that has no match stays open.</p> : null}
             </div>
 
-            {card.type === "answer" || card.type === "fact" ? (
+            {(card.type === "answer" || card.type === "fact") && card.input === "select" && card.options.length <= BUTTONS_MAX ? (
+              <OptionButtons options={card.options} value={values[0]} onPick={(o) => setDrafts((all) => ({ ...all, [card.id]: [o] }))} labelledBy="deck-question" disabled={locked} />
+            ) : card.type === "answer" || card.type === "fact" ? (
               <FixControl
                 fix={{ input: card.input, options: card.options }}
                 label={card.title}
@@ -219,7 +231,7 @@ export function QuestionDeck({ view }: { view: DeckView }) {
         )}
       </main>
 
-      {card ? (
+      {card && !listed ? (
         <nav aria-label="Questions" className="flex shrink-0 items-center gap-2 border-t border-line bg-card px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:border-0 sm:bg-transparent">
           <button type="button" className={big("secondary", "min-w-20")} disabled={index === 0} onClick={() => go(index - 1)}>Back</button>
           {!done ? <button type="button" className={big("ghost")} onClick={() => go(index + 1)}>Skip</button> : null}

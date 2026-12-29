@@ -199,6 +199,15 @@ export function formAnswer(e: FillReportEntry, s: SaveSources): string[] | null 
   return mappedValues(e, buildCandidateAnswers(s.resume, s.preferences, s.common, { facts: s.facts, private: s.private, grants: s.grants ?? {} }));
 }
 
+/**
+ * `formAnswer`, for judging what a question means before anything is saved: a choice whose options were not read is
+ * taken for the plain yes / no or list it may be.
+ */
+export function answerIfSaved(e: FillReportEntry, s: SaveSources): string[] | null {
+  const choice = e.kind === "select" || e.kind === "radio" || e.kind === "yesno";
+  return formAnswer(choice && !e.options?.length ? { ...e, kind: "combobox" } : e, s);
+}
+
 export function planSave(e: FillReportEntry, target: SaveTarget, values: readonly string[], s: SaveSources): SaveWrite | null {
   if (values.length !== 1) return null;
   const typed = values[0]!.trim();

@@ -120,6 +120,15 @@ const HEADLINE_RE = /^(your |professional |profile |resume |linkedin )*headline$
 /** A list of legal standings, whatever the question above it says. */
 const LEGAL_OPTION_RE = /\b(u ?s|united states) (citizen|person)\b|\bcitizen of\b|\bpermanent resident\b|\bgreen ?card\b/;
 const SELF_RATING_RE = /\brate (your|yourself)\b|\bself rat\w+|\bon a scale (of|from) \d/;
+/** How good they say they are: only theirs to say, and the same on the next form. */
+export const isSelfRatingLabel = (label: string): boolean => SELF_RATING_RE.test(normalizeLabel(label));
+/** Their own judgement against this job's list, which is another list on the next form. */
+export const isRequirementsLabel = (normalized: string): boolean => MINIMUM_RE.test(normalized) || MEETS_RE.test(normalized);
+/** Never the model's, and nobody's but the candidate's to state: ratings, language levels, years, the job's minimum. */
+export function isOwnStatement(label: string): boolean {
+  const n = normalizeLabel(label);
+  return isSelfRatingLabel(label) || isRequirementsLabel(n) || PROFICIENCY_RE.test(n) || CURRENT_JOB_RE.test(n) || isExperienceYearsLabel(label) || isHighestEducationLabel(label);
+}
 /** What the candidate thinks of their own work now: nothing on file says it, and a model asked for it makes one up. */
 const HINDSIGHT_RE =
   /\b(?:what|how|anything|something)\b.{0,20}\b(?:would|could|d) you (?:have )?(?:chang\w*|do(?:ne)? (?:it |this |that |things? )?differently|redo)\b|\b(?:would|could) you (?:have )?(?:do|done|approach\w*|buil[dt]) (?:it |this |that |things? )?differently\b|\b(?:biggest|worst|greatest) (?:mistake|failure|regret)\b/;

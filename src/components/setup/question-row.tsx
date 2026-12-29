@@ -4,7 +4,10 @@ import { useActionState } from "react";
 import { saveAnswerAction, type SetupFormState } from "@/app/setup/actions";
 import { buttonClass } from "@/components/ui/button";
 import { fieldClass } from "@/components/ui/field";
-import type { CatalogEntry } from "@/domain/setup-catalog";
+import type { CatalogEntry, SetupInputType } from "@/domain/setup-catalog";
+
+/** One answer per line (as domain/setup-catalog.ts, which is too much to send to the browser). */
+const LINES: ReadonlySet<SetupInputType> = new Set(["technologies", "ratings", "industries", "startMonths"]);
 
 export interface QuestionProps {
   entry: Pick<CatalogEntry, "id" | "question" | "help" | "input" | "options">;
@@ -42,7 +45,7 @@ export function QuestionRow({ entry, values, fromProfile, stopped }: QuestionPro
   const [state, action, pending] = useActionState<SetupFormState, FormData>(saveAnswerAction, {});
   const id = `q-${entry.id}`;
   const current = values?.[0];
-  const typed = state.typed ?? values?.join(entry.input === "technologies" ? "\n" : ", ") ?? "";
+  const typed = state.typed ?? values?.join(LINES.has(entry.input) ? "\n" : ", ") ?? "";
   const describedBy = entry.help ? `${id}-help` : undefined;
   const common = { "aria-labelledby": id, "aria-describedby": describedBy, className: fieldClass, name: "value" };
   const save = (
@@ -72,7 +75,7 @@ export function QuestionRow({ entry, values, fromProfile, stopped }: QuestionPro
         {save}
       </div>
     );
-  } else if (entry.input === "technologies") {
+  } else if (LINES.has(entry.input)) {
     control = (
       <div className="flex flex-col items-start gap-2">
         <textarea key={typed} {...common} rows={4} defaultValue={typed} />

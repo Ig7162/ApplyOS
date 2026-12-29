@@ -6,7 +6,7 @@ import { loadPrepared, savePrepared } from "@/db/prepared";
 import { cardId, loadDeck } from "@/db/question-deck";
 import { recordWaiting } from "@/db/returns";
 import { saveRunReport } from "@/db/run-reports";
-import { saveSetupAnswer } from "@/db/setup-answers";
+import { getSetupRecord, saveSetupAnswer } from "@/db/setup-answers";
 import { applications, candidateProfiles, formXrays, preparedApplications } from "@/db/schema";
 import { resumeDataSchema } from "@/db/types";
 import { reportEntry } from "@/domain/fill-report";
@@ -129,6 +129,37 @@ describe("answerDeckAction", () => {
     const [after] = await t.db.select().from(candidateProfiles).where(eq(candidateProfiles.id, s.profileId));
     expect(resumeDataSchema.parse(after!.resumeData).education[0]!.gpa).toBe("3.7");
     expect((await s.cards()).cards).toEqual([]);
+  });
+
+  it("saves how the user rates themselves once, and uses it under every wording", async () => {
+    const s = await seed(
+      ["prepared", { label: "How would you rate your Python skills on a scale of 1 to 5?", kind: "select", options: ["1", "2", "3", "4", "5"] }],
+      ["waiting", { label: "Rate your proficiency in Python (1 = beginner, 5 = expert)", kind: "select", options: ["1 - Beginner", "2", "3", "4", "5 - Expert"] }],
+      // Its list was never read: the run picks from it.
+      ["prepared", { label: "Please rate your Python skills from 1 to 5", kind: "combobox" }],
+    );
+    const deck = await s.cards();
+    expect(deck.cards).toMatchObject([{ type: "fact", jobs: 3, scope: "later" }]);
+    expect(await answerDeckAction(cardId(deck.cards[0]!.key), ["6"])).toMatchObject({ ok: false });
+    expect(await answerDeckAction(cardId(deck.cards[0]!.key), ["5"])).toMatchObject({ ok: true, left: [] });
+    expect((await getSetupRecord(t.db, s.userId, keyring)).facts.ratings).toEqual([{ name: "Python", level: 5 }]);
+    expect(state.sent).toMatchObject([{ id: s.ids[1], kind: "FILL_FIELD", values: ["5 - Expert"], resume: true }]);
+    // Both prepared ones carry on by themselves, up to the final review like any run.
+    expect(await statusOf(s.ids[0]!)).toMatchObject({ status: "QUEUED", autoReturn: true });
+    expect(await statusOf(s.ids[2]!)).toMatchObject({ status: "QUEUED", autoReturn: true });
+  });
+
+  it("answers a start month for the forms that ask about it, and nothing for one that asks more", async () => {
+    const YN = ["Yes", "No"];
+    const s = await seed(
+      ["prepared", { label: "Will you be available to begin full-time employment in September 2027?*", kind: "radio", options: YN }],
+      ["prepared", { label: "Can you start full time in September 2027 in our Houston office?", kind: "radio", options: YN }],
+    );
+    const card = (await s.cards()).cards.find((c) => c.type === "fact")!;
+    expect(await answerDeckAction(cardId(card.key), ["No"])).toMatchObject({ ok: true, touched: [s.ids[0]] });
+    expect((await getSetupRecord(t.db, s.userId, keyring)).facts.startMonths).toEqual([{ month: "2027-09", fullTime: true, yes: false }]);
+    expect(await statusOf(s.ids[1]!)).toMatchObject({ status: "FAILED" });
+    expect((await s.cards()).cards.map((c) => c.members[0]!.applicationId)).toEqual([s.ids[1]]);
   });
 
   it("leaves a form that cannot take the answer open for that job only", async () => {

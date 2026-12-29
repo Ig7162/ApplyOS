@@ -28,7 +28,9 @@ import { employerKey } from "@/domain/employer-details";
 import { exactOptionIndex, learnableValues, learnedValueSchema } from "@/domain/learned-answers";
 import type { PermissionKey } from "@/domain/permissions";
 import { bankAnswerKind } from "@/domain/question-bank";
+import type { NamedQuestion } from "@/domain/named-questions";
 import { catalogEntry, parseSetupAnswer, type SetupSources } from "@/domain/setup-catalog";
+import { withNamed } from "@/domain/setup-questions";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { decryptSetup, encryptSetup, setupEnvelopeSchema } from "@/lib/setup-crypto";
 
@@ -184,6 +186,17 @@ export async function saveSetupAnswer(db: Db, userId: string, id: string, posted
     }),
   );
   return saved ? { ok: true } : NO_PROFILE;
+}
+
+/** Saves the answer about one named skill, industry or month (domain/named-questions.ts); the others stay as they are. */
+export async function saveNamedFact(db: Db, userId: string, question: NamedQuestion, posted: string): Promise<SaveResult> {
+  return db.transaction(async (tx): Promise<SaveResult> => {
+    const row = await lockSetup(tx, userId);
+    const next = setupFactsSchema.safeParse(withNamed(question, posted, setupFactsSchema.safeParse(row.facts).data ?? EMPTY_SETUP_FACTS));
+    if (!next.success) return { ok: false, error: "Not saved: check the answer, or remove some on Setup." };
+    await tx.update(setupAnswers).set({ facts: next.data, updatedAt: new Date() }).where(eq(setupAnswers.userId, userId));
+    return { ok: true };
+  });
 }
 
 /**

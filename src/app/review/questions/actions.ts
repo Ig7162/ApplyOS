@@ -10,7 +10,7 @@ import { saveLearnedAnswers } from "@/db/learned-answers";
 import { loadSaveSources, saveForNextTime } from "@/db/profile-save";
 import { cardId, loadDeck } from "@/db/question-deck";
 import { applications, preparedApplications } from "@/db/schema";
-import { saveResumeFact, saveSetupAnswer } from "@/db/setup-answers";
+import { saveNamedFact, saveResumeFact, saveSetupAnswer } from "@/db/setup-answers";
 import { releaseSettled } from "@/db/xray";
 import { normalizeLabel } from "@/domain/form-field-mapping";
 import { checkFixValues, INLINE_TEXT_MAX, INLINE_VALUES_MAX } from "@/domain/inline-fix";
@@ -108,6 +108,8 @@ function finish(out: Applied): DeckAnswerResult {
   return { ok: true, sent: out.sent, touched: [...out.touched], left: [...out.left] };
 }
 
+const CHOICE_KINDS: ReadonlySet<string> = new Set(["select", "radio", "combobox"]);
+
 /** "Save and use": the profile or /setup fact first, then every form that asked for it. */
 async function answerFact(userId: string, card: DeckCard, value: string): Promise<DeckAnswerResult> {
   const fact = card.fact!;
@@ -115,8 +117,8 @@ async function answerFact(userId: string, card: DeckCard, value: string): Promis
   if (posted === null) return { ok: false, error: INVALID };
   const keyring = reportKeyring();
   const to = fact.target;
-  if (to.store === "setup") {
-    const done = await saveSetupAnswer(db, userId, to.id, [posted], keyring);
+  if (to.store === "setup" || to.store === "named") {
+    const done = to.store === "named" ? await saveNamedFact(db, userId, to.question, posted) : await saveSetupAnswer(db, userId, to.id, [posted], keyring);
     if (!done.ok) return { ok: false, error: done.error };
   } else {
     const done = await saveResumeFact(
@@ -129,7 +131,12 @@ async function answerFact(userId: string, card: DeckCard, value: string): Promis
   const out = nothing();
   const sources = await loadSaveSources(db, userId, keyring);
   for (const m of card.members) {
-    // A prepared or queued job's own rules read the saved fact when it runs.
+    // A prepared or queued job's own rules read the saved fact when it runs. They also pick from a list that was never
+    // read, which a value kept now could only match by luck.
+    if (m.mode === "prepared" && m.item.entry && CHOICE_KINDS.has(m.item.kind) && !m.item.entry.options?.length) {
+      out.touched.add(m.applicationId);
+      continue;
+    }
     const typed = m.mode !== "queued" && m.item.fix && m.item.entry && sources ? formAnswer(m.item.entry, sources) : null;
     if (typed) await toForm(out, m, () => submitInlineFixAction(m.applicationId, m.item.label, typed, true));
     else if (m.mode === "waiting" || (m.mode === "prepared" && m.item.fix)) out.left.add(m.company);

@@ -22,14 +22,14 @@ const field = (label: string, more: Partial<FieldDescriptor> = {}): FieldDescrip
 
 describe("start date boxes", () => {
   const passed = answers({ earliestStartDate: "2026-12-20" });
-  it("gives a date-only box today's date once the saved one has passed, marked to check", () => {
+  it("gives the next work day once the saved one has passed, in a date box and in words", () => {
     for (const label of ["Date Available *", "Available to Start (required)"]) {
-      expect(mapField(field(label, { dateBox: true }), passed, null, NOW)).toEqual({ kind: "VALUE", value: "December 28, 2026", flag: "check" });
+      expect(mapField(field(label, { dateBox: true }), passed, null, NOW)).toEqual({ kind: "VALUE", value: "December 29, 2026" });
+      expect(mapField(field(label), passed, null, NOW)).toEqual({ kind: "VALUE", value: "December 29, 2026" });
     }
   });
-  it("keeps the saved date while it is ahead, and words in a plain box", () => {
+  it("keeps the saved date while it is ahead", () => {
     expect(mapField(field("Date Available *", { dateBox: true }), answers({ earliestStartDate: "2027-01-11" }), null, NOW)).toMatchObject({ value: "January 11, 2027" });
-    expect(mapField(field("Date Available *"), passed, null, NOW)).toMatchObject({ value: "Immediately" });
     expect(mapField(field("Date Available *", { dateBox: true }), answers(), null, NOW).kind).toBe("NEEDS_HUMAN");
   });
 });

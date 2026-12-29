@@ -3,6 +3,8 @@
  * offer deadline: which question it is and which of the form's options answers it. No I/O, and no option is invented.
  */
 
+import { ratingIndex } from "./named-questions";
+
 export type PickSpec =
   | { kind: "location"; ordinal: number; saved: string[]; openToAny: boolean }
   /** One "which office would you prefer" question (no ordinal). */
@@ -14,6 +16,8 @@ export type PickSpec =
   | { kind: "travel"; percent: number; yes?: boolean }
   /** The yearly pay the user asks for, against a list of ranges. */
   | { kind: "payRange"; amount: number }
+  /** The user's own rating, 1 to 5, against a list of exactly those five. */
+  | { kind: "rating"; level: number }
   /** The saved figure is a yearly one: the option that means yearly, never an hourly or other one. */
   | { kind: "yearlyPay" };
 
@@ -361,6 +365,7 @@ function payBounds(option: string): { low: number; high: number } | null {
 /** The index of the option that answers, or null (the human chooses). */
 export function pickSavedAnswer(spec: PickSpec, options: readonly string[]): number | null {
   if (spec.kind === "startDate") return startDateIndex(options, spec);
+  if (spec.kind === "rating") return ratingIndex(options, spec.level);
   if (spec.kind === "travel") return travelIndex(options, spec);
   if (spec.kind === "yearlyPay") {
     const hits = options.flatMap((o, i) => (/^(salary|salaried|annual(ly)?|yearly|per (year|annum))( salary| pay)?$/i.test(o.trim()) ? [i] : []));

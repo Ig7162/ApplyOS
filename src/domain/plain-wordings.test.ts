@@ -117,9 +117,9 @@ describe("other questions live forms left blank", () => {
     const home = { ...field, label: "Where are you based? This role is in Raleigh, NC.", options: ["I live nearby.", "I plan to relocate to Raleigh, NC.", "Neither."] };
     expect(mapField(home, ANSWERS, null, now).kind).toBe("NEEDS_HUMAN");
   });
-  it("types 'Immediately' for a start date that has passed, never the old day", () => {
+  it("gives the next work day for a start date that has passed, never the old day", () => {
     expect(ask("How soon can you start?")).toBe("January 11, 2027");
-    expect(ask("How soon can you start?", "text", undefined, { ...ANSWERS, earliestStartDate: "2026-06-01" })).toBe("Immediately");
+    expect(ask("How soon can you start?", "text", undefined, { ...ANSWERS, earliestStartDate: "2026-06-01" })).toBe("December 28, 2026");
   });
   it("answers whether they have graduated, except in the month itself", () => {
     expect(ask("Have you graduated yet?", "radio", YN, { ...ANSWERS, educationEnd: "2026-05" })).toBe("Yes");

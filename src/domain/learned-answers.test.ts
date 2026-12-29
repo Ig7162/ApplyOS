@@ -9,6 +9,16 @@ describe("findLearned", () => {
     expect(findLearned({ ...q, options: ["platform.", "Growth"] }, [saved()])).toEqual({ id: "a", value: "platform." });
     expect(findLearned({ ...q, label: "Preferred team (second)" }, [saved()])).toBeNull();
   });
+  it("also under a wording that only adds words around the same question, the exact one first", () => {
+    expect(findLearned({ ...q, label: "Please select your preferred team (select one)" }, [saved()])?.value).toBe("Platform");
+    expect(findLearned({ ...q, label: "What is your preferred team?" }, [saved({ id: "b", values: ["Growth"], labelKey: "please select your preferred team" }), saved({ labelKey: "what is your preferred team" })])?.id).toBe("a");
+    for (const label of ["Preferred team lead", "Second preferred team", "Team preferred by your manager"]) expect(findLearned({ ...q, label }, [saved()]), label).toBeNull();
+  });
+  it("keeps how the user rates themselves, on that very scale", () => {
+    const label = "On a scale of 1-10, how would you rate your Python skills?";
+    expect(isLearnableQuestion({ label, kind: "text" })).toBe(true);
+    expect(isLearnableQuestion({ label: "Do you meet the minimum qualifications?", kind: "radio" })).toBe(false);
+  });
   it("needs every saved value among the offered options", () => {
     expect(findLearned({ ...q, options: ["Platform Infra", "Growth"] }, [saved()])).toBeNull();
     const many = saved({ kind: "checkboxes", values: ["C#", "Go"] });
