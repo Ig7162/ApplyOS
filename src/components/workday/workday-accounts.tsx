@@ -2,7 +2,7 @@ import { deleteWorkdayAccountAction } from "@/app/profile/workday-actions";
 import { Badge } from "@/components/ui/badge";
 import { buttonClass } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/confirm-button";
-import { FeatureCard } from "@/components/ui/feature-card";
+import { Explain, FeatureCard } from "@/components/ui/feature-card";
 import type { WorkdayAccountRow } from "@/db/workday-accounts";
 import { WORKDAY_STATUS_LABEL } from "@/domain/workday-account";
 import { RevealPassword } from "./reveal-password";
@@ -26,6 +26,9 @@ export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, dem
       <p className="text-sm text-muted">
         ApplyOS asks before making each account, then signs in itself. You verify the email.
       </p>
+      <Explain label="Who can see these passwords?">
+        <p>You can, with your ApplyOS password. They are saved encrypted, but whoever runs this server could read them. Each one is made up for that site and used nowhere else.</p>
+      </Explain>
       {!vaultReady ? (
         <p role="alert" className="text-sm text-danger-ink">
           This server isn&apos;t set up to store account passwords, so no account can be created or used.

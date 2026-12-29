@@ -30,6 +30,7 @@ import { Corrections } from "@/components/profile/corrections";
 import { loadTopQuestions } from "@/db/handoff-killer";
 import { reportKeyring } from "@/lib/report-keyring";
 import { cardClass } from "@/components/ui/card";
+import { buttonClass } from "@/components/ui/button";
 import { FeatureCard } from "@/components/ui/feature-card";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
@@ -238,6 +239,12 @@ async function ProfileContent() {
             </SettingsGroup>
             <SettingsGroup title="Privacy">
               <PrivacySection settings={demoSettings} />
+              <FeatureCard
+                level={3}
+                title="Your data"
+                status="What is saved, who can read it, what goes to AI, and deleting your account."
+                action={<Link href="/your-data" className={buttonClass("secondary")}>Open</Link>}
+              />
               <AppearanceSection />
             </SettingsGroup>
             <SettingsGroup title="Accounts">

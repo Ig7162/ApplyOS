@@ -19,6 +19,7 @@ export const MORE_LINKS: readonly { label: string; href: string }[] = [
   { label: "Skills", href: "/skills" },
   { label: "ATS mirror", href: "/ats-mirror" },
   { label: "Portfolio", href: "/portfolio" },
+  { label: "Your data", href: "/your-data" },
   { label: "Phone app", href: "/profile?tab=automation#phone" },
 ];
 

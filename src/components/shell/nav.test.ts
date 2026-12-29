@@ -22,6 +22,7 @@ describe("app shell", () => {
   it("opens More on the sidebar for the pages it holds", () => {
     expect(isUnderMore("/network")).toBe(true);
     expect(isUnderMore("/insights")).toBe(true);
+    expect(isUnderMore("/your-data")).toBe(true);
     expect(isUnderMore("/applications")).toBe(false);
     // Network is no longer a tab of its own: More holds it.
     expect(activeSection("/network")).toBeNull();
