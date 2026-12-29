@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { workdayTenantHost } from "@/domain/workday-account";
-import { chooseComboboxOption, isAnotherSchool, isOtherSchoolOption, mayBeSchool, normalizeOptionText, searchQueries, tellingWord } from "@/domain/form-field-mapping";
+import { chooseComboboxOption, isAnotherSchool, isOtherSchoolOption, mayBeSchool, normalizeOptionText, OTHER_SCHOOL_OPTIONS, searchQueries, tellingWord } from "@/domain/form-field-mapping";
 import { GenericActor } from "../generic/actions";
 import { ActionError, type ActorConfig, type ComboboxExtra } from "../greenhouse/actions";
 import type { PageLike } from "../types";
@@ -81,7 +81,8 @@ export class WorkdayActor extends GenericActor {
       return null;
     };
     if (w.widget === "dropdown") return this.pickDropdown(selector, choose);
-    if (targets.slice(1).some(isOtherSchoolOption)) return this.pickSchool(selector, targets, hints, extra);
+    // The school wordings, all of them: a source or a degree may end in "Other" too.
+    if (OTHER_SCHOOL_OPTIONS.every((o) => targets.includes(o))) return this.pickSchool(selector, targets, hints, extra);
     // Last, the unsearched list: its categories ("Job Board") are not found by searching.
     const queries = [...searchQueries(wanted, extra.alt ?? []).slice(0, MAX_QUERIES), ""];
     // An unsearched prompt shows only its first few options: a looser candidate ("Job Board") is not taken from that

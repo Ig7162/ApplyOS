@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aiBlockReason } from "./ai-answer";
+import { aiBlockReason, isHindsightQuestion } from "./ai-answer";
 import { buildCandidateAnswers } from "./candidate-answers";
 import { mapCheckboxGroup } from "./checkbox-groups";
 import { unsupportedCircumstance } from "./draft-circumstances";
@@ -79,8 +79,11 @@ describe("what the AI may say", () => {
   });
   it("leaves hindsight to the user", () => {
     const facts = { workAuthorization: true, sponsorship: true, relocation: true, previouslyEmployed: true };
-    expect(aiBlockReason({ label: "Pick one decision you made in that project. Why did you do it that way, and what would you change now? *", kind: "textarea" }, facts)).toBe("NOT_ESTABLISHED");
-    expect(aiBlockReason({ label: "Tell us about a project you built. What did you own yourself?", kind: "textarea" }, facts)).toBeNull();
+    const HINDSIGHT = "Pick one decision you made in that project. Why did you do it that way, and what would you change now? *";
+    expect(isHindsightQuestion(HINDSIGHT)).toBe(true);
+    // Still theirs to type in the app and to reuse.
+    expect(aiBlockReason({ label: HINDSIGHT, kind: "textarea" }, facts)).toBeNull();
+    for (const label of ["Tell us about a project you built. What did you own yourself?", "What would you bring to our team?", "Why would you like to change jobs?"]) expect(isHindsightQuestion(label), label).toBe(false);
   });
 });
 

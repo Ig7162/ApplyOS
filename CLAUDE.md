@@ -642,7 +642,7 @@ All twenty runs of the day gone through, nothing submitted. Tests: `domain/run-r
 - An option list left open is closed by leaving the box, then Escape, then a click on a plain heading, and looked at after each (`closeLists`). The NO_OPTION log has a `trail` of counts per search ("38E:0" = 38 letters typed, Enter pressed, nothing listed), never the words.
 - A "which of these technologies" checklist is ticked from the resume (`skills-checklist.ts`), marked to check: a box only when every word of it is backed. How well or how long stays the user's.
 - "Were you referred?" is No, and a required "who referred you" is "N/A", only when the saved source is plainly not a person.
-- The AI never answers what the user would change or do differently, and may not claim SQL work (joins, window functions ...) the resume does not show.
+- The AI never answers what the user would change or do differently (`isHindsightQuestion`; no `aiBlockReason`, so it can still be typed and reused in the app), and may not claim SQL work (joins, window functions ...) the resume does not show.
 - Not a miss: a required cover letter waits for the user's approval unless they let ApplyOS use its letters by itself; a source of "Company website" when the job was queued from the company's own link (marked to check).
 
 ## Run reports (review screen)

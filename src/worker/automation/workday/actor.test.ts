@@ -157,6 +157,12 @@ describe("Workday widgets", () => {
     });
   });
 
+  it("keeps a source ending in Other an ordinary search: the saved one before a looser one", async () => {
+    const f = fake({ widget: "prompt", options: ["Job Board", "Employee Referral", "LinkedIn", "Other"], needsEnter: true, slowPolls: 0 });
+    await f.actor.pickComboboxOption("i", "LinkedIn", [], { alt: ["Job Board", "Other"], match: "contains" });
+    expect(f.state().pills).toEqual(["LinkedIn"]);
+  });
+
   it("fills a month and year, and refuses a value without them", async () => {
     const f = fake({ widget: "date" });
     await f.actor.fillText("d", "2026-06", "text");

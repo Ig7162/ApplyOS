@@ -121,7 +121,10 @@ const HEADLINE_RE = /^(your |professional |profile |resume |linkedin )*headline$
 const LEGAL_OPTION_RE = /\b(u ?s|united states) (citizen|person)\b|\bcitizen of\b|\bpermanent resident\b|\bgreen ?card\b/;
 const SELF_RATING_RE = /\brate (your|yourself)\b|\bself rat\w+|\bon a scale (of|from) \d/;
 /** What the candidate thinks of their own work now: nothing on file says it, and a model asked for it makes one up. */
-const HINDSIGHT_RE = /\b(?:what|how|anything|something)\b.{0,20}\b(?:would|could|d) you (?:have )?(?:chang\w*|do(?:ne)? (?:it |this |that |things? )?differently|improve|redo)\b|\b(?:would|could) you (?:have )?(?:do|done|approach\w*|buil[dt]) (?:it |this |that |things? )?differently\b|\b(?:biggest|worst|greatest) (?:mistake|failure|regret)\b/;
+const HINDSIGHT_RE =
+  /\b(?:what|how|anything|something)\b.{0,20}\b(?:would|could|d) you (?:have )?(?:chang\w*|do(?:ne)? (?:it |this |that |things? )?differently|redo)\b|\b(?:would|could) you (?:have )?(?:do|done|approach\w*|buil[dt]) (?:it |this |that |things? )?differently\b|\b(?:biggest|worst|greatest) (?:mistake|failure|regret)\b/;
+/** Never put to the model; the user may type and reuse the answer like any other, so this is no aiBlockReason. */
+export const isHindsightQuestion = (label: string): boolean => HINDSIGHT_RE.test(normalizeLabel(label));
 const HOUSEHOLD_RE = /\b(immediate family|household)\b/;
 
 /**
@@ -184,7 +187,6 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   // Promises about the candidate's time, their standing against the job's minimum, and how good they say they are.
   if (SCHEDULE_RE.test(n) && ASKED_OF_YOU_RE.test(n)) return "COMMITMENT";
   if (MINIMUM_RE.test(n) || MEETS_RE.test(n) || HEADLINE_RE.test(n) || SELF_RATING_RE.test(n) || (!isTextKind(q.kind) && isCodingLanguagePreference(q.label))) return "NOT_ESTABLISHED";
-  if (HINDSIGHT_RE.test(n)) return "NOT_ESTABLISHED";
   if (HOUSEHOLD_RE.test(n)) return "EMPLOYER";
   // Worked out from the dated history (experience-answers.ts) or left to the user.
   if (isExperienceYearsLabel(q.label) || isHighestEducationLabel(q.label)) return "NOT_ESTABLISHED";

@@ -9,7 +9,7 @@ import { applyCorrection, ASK_NOTE, BLANK_NOTE, type Correction } from "./correc
 import { isFollowUpLabel } from "./follow-up";
 import { z } from "zod";
 import { ackCategories, isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
-import { aiBlockReason, knownFacts, type AiQuestionKind } from "./ai-answer";
+import { aiBlockReason, isHindsightQuestion, knownFacts, type AiQuestionKind } from "./ai-answer";
 import type { CandidateAnswers } from "./candidate-answers";
 import { companyKey } from "./company-match";
 import { isCoverLetterField, type CoverLetterMode } from "./cover-letter";
@@ -255,7 +255,7 @@ export function questionStatus(q: XrayQuestion, c: AnswerContext): QuestionStatu
   if (signature) return { status: "yours", reason: "Signatures are yours", fix: PERMISSIONS };
   if (c.aiOn && AI_KINDS.has(q.kind)) {
     const kind = q.kind as AiQuestionKind;
-    if (aiBlockReason({ label: q.label, kind, ...(q.options.length > 0 ? { options: q.options } : {}), ...(q.help ? { help: q.help } : {}) }, knownFacts(c.answers)) === null) return { status: "draft" };
+    if (!isHindsightQuestion(q.label) && aiBlockReason({ label: q.label, kind, ...(q.options.length > 0 ? { options: q.options } : {}), ...(q.help ? { help: q.help } : {}) }, knownFacts(c.answers)) === null) return { status: "draft" };
   }
 
   const company = namesCompany(q.label, c.company);

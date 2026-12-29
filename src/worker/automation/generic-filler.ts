@@ -16,7 +16,7 @@ import { intentLabels } from "../ai/intent";
 import { isSetupFactQuestion } from "@/domain/setup-questions";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
-import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind, type DraftProblem, withCorrection } from "@/domain/ai-answer";
+import { aiBlockReason, isHindsightQuestion, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind, type DraftProblem, withCorrection } from "@/domain/ai-answer";
 import { isWorkdayFinishDetail, isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
 import { chooseComboboxOption, isEeoLabel, mapAcknowledgment, mapField, mootFollowUp, isDeadlineQuestion, isShortFactLabel, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
@@ -2038,7 +2038,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             // Prose never goes into a date box or an unlabelled scale.
             if (!kind || f.widget === "datepicker" || (f.widget === "range" && !f.options)) continue;
             const blocked = (q: AiQuestion) =>
-              aiBlockReason(q, ai.facts) !== null || isSetupFactQuestion(q.label) || isOpenDegreeChoice(q.label, q.options) ||
+              aiBlockReason(q, ai.facts) !== null || isHindsightQuestion(q.label) || isSetupFactQuestion(q.label) || isOpenDegreeChoice(q.label, q.options) ||
               // Any one option that reads like a consent makes the whole group the human's.
               (q.options ?? []).some((o) => aiBlockReason({ label: o, kind: "select" }, ai.facts) === "ATTESTATION");
             const refuse = (outcome: "AI_BLOCKED" | "AI_DECLINED") => {
