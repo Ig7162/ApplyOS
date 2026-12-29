@@ -255,7 +255,7 @@ export function questionStatus(q: XrayQuestion, c: AnswerContext): QuestionStatu
   if (signature) return { status: "yours", reason: "Signatures are yours", fix: PERMISSIONS };
   if (c.aiOn && AI_KINDS.has(q.kind)) {
     const kind = q.kind as AiQuestionKind;
-    if (!isHindsightQuestion(q.label) && aiBlockReason({ label: q.label, kind, ...(q.options.length > 0 ? { options: q.options } : {}), ...(q.help ? { help: q.help } : {}) }, knownFacts(c.answers)) === null) return { status: "draft" };
+    if (!isHindsightQuestion(q.label) && !isSetupFactQuestion(q.label) && aiBlockReason({ label: q.label, kind, ...(q.options.length > 0 ? { options: q.options } : {}), ...(q.help ? { help: q.help } : {}) }, knownFacts(c.answers)) === null) return { status: "draft" };
   }
 
   const company = namesCompany(q.label, c.company);

@@ -90,7 +90,7 @@ describe("date boxes that take only a full date", () => {
   });
   it("types a saved start date, and never one that has passed", () => {
     expect(planAshbyField(date("What is your earliest start date?"), ANSWERS, null, false, now)).toEqual({ do: "text", value: "01/11/2027" });
-    expect(planAshbyField(date("How soon can you start?"), { ...ANSWERS, earliestStartDate: "2026-06-01" }, null, false, now)).toEqual({ do: "text", value: "12/27/2026", flag: "check" });
+    expect(planAshbyField(date("How soon can you start?"), { ...ANSWERS, earliestStartDate: "2026-06-01" }, null, false, now)).toEqual({ do: "text", value: "12/28/2026" });
   });
   it("leaves any other date to the user", () => {
     expect(planAshbyField(date("Date of your last performance review"), ANSWERS, null, false, now)).toEqual({ do: "human" });

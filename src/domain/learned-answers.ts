@@ -7,7 +7,7 @@ import { isAgreementLabel } from "./field-help";
 import { isFollowUpLabel } from "./follow-up";
 import { z } from "zod";
 import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
-import { aiBlockReason, scrubContact, type AiQuestionKind } from "./ai-answer";
+import { aiBlockReason, isSelfRatingLabel, scrubContact, type AiQuestionKind } from "./ai-answer";
 import { reportLabelKey, type RecheckField } from "./fill-recheck";
 import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
 import { hasPersonalData, isOneTimeCodeLabel, isSignatureBlockLabel } from "./label-safety";
@@ -78,7 +78,8 @@ export function isLearnableQuestion(q: LearnedQuestion): boolean {
   const reason = aiBlockReason({ label: q.label, kind: aiKind, ...(q.options ? { options: [...q.options] } : {}) }, FACTS);
   // Relocation willingness is kept from the model, but the user's own answer carries over.
   // So do legal and government history: only the user's own word ever answers them.
-  return reason === null || reason === "COMMITMENT" || reason === "HISTORY";
+  // How they rate themselves is theirs too, word for word the same question.
+  return reason === null || reason === "COMMITMENT" || reason === "HISTORY" || (reason === "NOT_ESTABLISHED" && isSelfRatingLabel(q.label));
 }
 
 /** The values worth keeping, or null: nothing, an essay, or contact details. */
@@ -145,6 +146,18 @@ export interface LearnedHit {
   value: string | string[];
 }
 
+const LEAD_RE = /^(?:please )?(?:(?:select|choose|indicate|specify|enter|provide|state) )?(?:(?:what is|whats|which is) )?(?:your |the )?/;
+const TAIL_RE = /(?: (?:required|optional|(?:please )?(?:select|choose)(?: (?:one|an option|one option|an answer))?|yes no|yes or no))+$/;
+
+/**
+ * A normalized label without the words around a question that never change what it asks: "Please select your preferred
+ * team (select one)" and "Preferred team". Everything else, order included, must be the same.
+ */
+export function askKey(labelKey: string): string {
+  const bare = labelKey.replace(TAIL_RE, "").replace(LEAD_RE, "").trim();
+  return bare.split(" ").length >= 2 ? bare : labelKey;
+}
+
 /** The past answer for this question, or null. Choice values must all be options the form offers now. */
 export function findLearned(
   q: LearnedQuestion & { multi?: boolean | undefined; maxLength?: number | undefined },
@@ -153,8 +166,8 @@ export function findLearned(
   if (answers.length === 0 || !isLearnableQuestion(q)) return null;
   const key = normalizeLabel(q.label);
   const candidates = answers
-    .filter((a) => a.labelKey === key && compatible(a.kind, q.kind))
-    .sort((a, b) => Number(b.kind === q.kind) - Number(a.kind === q.kind) || (b.updatedAt?.getTime() ?? 0) - (a.updatedAt?.getTime() ?? 0));
+    .filter((a) => (a.labelKey === key || askKey(a.labelKey) === askKey(key)) && compatible(a.kind, q.kind))
+    .sort((a, b) => Number(b.labelKey === key) - Number(a.labelKey === key) || Number(b.kind === q.kind) - Number(a.kind === q.kind) || (b.updatedAt?.getTime() ?? 0) - (a.updatedAt?.getTime() ?? 0));
   return resolveStored(q, candidates, TEXT_LIKE.has(q.kind as LearnedKind) ? Math.min(MAX_LEARNED_TEXT, q.maxLength ?? MAX_LEARNED_TEXT) : null);
 }
 

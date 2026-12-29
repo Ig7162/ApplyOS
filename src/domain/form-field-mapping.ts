@@ -43,6 +43,7 @@ import {
 } from "./saved-answers";
 import { chooseSavedOption, coversAbroad, type SavedChoiceKind, searchTextFor, normalizeGpa } from "./saved-choice";
 import { isTextingQuestion, textingAnswer } from "./texting";
+import { startDay, usDay } from "./work-days";
 import { classifySetupQuestion, isSetupFactQuestion, setupAnswer, type SetupAnswer } from "./setup-questions";
 import { mapEeoOptions, planEeo, type EeoAnswers, type EeoPick } from "./eeo-mapping";
 
@@ -1025,6 +1026,11 @@ function resolveSetup(f: FieldDescriptor, ans: SetupAnswer): MappingResult {
     // A text box takes the figure when asked for it, else a plain yes or no that is honest.
     return ans.exact || yes !== undefined ? resolveAnswer(f, { text }) : unanswered(f, "NO_ANSWER");
   }
+  if ("rating" in ans) {
+    // A box says nothing about its scale: only a wording that does is answered there.
+    if (TEXT_KINDS.has(f.kind) && !ans.scale) return unanswered(f, "NO_ANSWER");
+    return resolveAnswer(f, { text: String(ans.rating), pick: { kind: "rating", level: ans.rating } });
+  }
   if ("years" in ans) {
     if (f.kind === "select" || f.kind === "radio") {
       const hit = ans.option(options);
@@ -1801,10 +1807,12 @@ const RULES: Rule[] = [
     answer: (_n, f, a, now) => {
       const start = a.earliestStartDate;
       if (!start) return undefined;
-      // A saved date that has passed means "now": a day gone by is never typed. A box that takes only a date gets today's.
-      if (f.dateBox && start < isoDay(now)) return { text: formatLongDate(isoDay(now)), flag: "check" };
-      if (TEXT_KINDS.has(f.kind)) return { text: start < isoDay(now) ? "Immediately" : formatLongDate(start) };
-      return { text: formatLongDate(start), pick: { kind: "startDate", start, today: isoDay(now), ...(a.educationEnd ? { graduation: a.educationEnd } : {}) } };
+      // "Can you start in September 2027?" is a yes or a no.
+      if (classifySetupQuestion(f.label)?.id === "startMonths") return undefined;
+      // The user's own rule: a day gone by is never typed, the next work day is.
+      const day = startDay(start, now);
+      if (TEXT_KINDS.has(f.kind)) return { text: formatLongDate(day) };
+      return { text: formatLongDate(day), pick: { kind: "startDate", start: day, today: usDay(now), ...(a.educationEnd ? { graduation: a.educationEnd } : {}) } };
     },
   },
   {

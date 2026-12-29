@@ -1,3 +1,4 @@
+import { startDay } from "@/domain/work-days";
 import { plainWording } from "@/domain/plain-wordings";
 import { mapCheckboxGroup } from "@/domain/checkbox-groups";
 import { withFieldHelp } from "./field-help";
@@ -180,10 +181,9 @@ export function planAshbyField(f: AshbyField, answers: CandidateAnswers, eeo: Ee
   if (f.kind === "date") {
     const asked = plainWording(f.label);
     const typed = (iso: string) => `${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.slice(0, 4)}`;
-    const today = now.toISOString().slice(0, 10);
     const start = isStartDateLabel(asked ? normalizeLabel(asked) : n) && /^\d{4}-\d{2}-\d{2}$/.test(answers.earliestStartDate ?? "") ? answers.earliestStartDate! : null;
-    // A saved date that has passed means "now": a day gone by is never typed.
-    if (start) return { do: "text", value: typed(start < today ? today : start), ...(start < today ? { flag: "check" as const } : {}) };
+    // A day gone by is never typed: the next work day is.
+    if (start) return { do: "text", value: typed(startDay(start, now)) };
     if (asked !== "Graduation date" && !isGraduationDateLabel(f.label)) return unanswered;
     const end = answers.educationEnd ?? "";
     if (/^\d{4}-\d{2}-\d{2}$/.test(end)) return { do: "text", value: typed(end) };

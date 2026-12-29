@@ -13,6 +13,7 @@ const FACTS = setupFactsSchema.parse({
   openToInternship: true, holidays: true, relativeAtFinancialFirm: false, referralSecondChoice: "Company website", currentlyEmployed: true, contactCurrentEmployer: false, currentlyEnrolled: true, relativesAtEmployers: false,
   workedForGovernment: false, debarred: false, otherPaidWork: false, textsOk: true, livedInUsThreeOfFive: true,
   highestCompletedEducation: "bachelor", certifications: ["AWS Cloud Practitioner"],
+  ledProject: true, ratings: [{ name: "Python", level: 4 }], industries: [{ name: "healthcare", yes: false }], startMonths: [{ month: "2027-09", fullTime: true, yes: true }],
   technologies: [{ name: "React", years: 2 }, { name: "C++", years: 0 }, { name: "Go", years: 0.5 }],
   linkedinUrl: "https://linkedin.com/in/sam", githubUrl: "https://github.com/sam", portfolioUrl: "https://sam.example.com",
 });
@@ -66,6 +67,16 @@ describe("setup catalog", () => {
     const e = (id: string) => SETUP_CATALOG.find((x) => x.id === id)!;
     expect(parseSetupAnswer(e("technologies"), ["React: 2\nC#: 0.5"])).toEqual({ ok: true, value: [{ name: "React", years: 2 }, { name: "C#", years: 0.5 }] });
     expect(parseSetupAnswer(e("technologies"), ["React two"]).ok).toBe(false);
+    expect(parseSetupAnswer(e("ratings"), ["python: 5\nPublic speaking: 3"])).toEqual({ ok: true, value: [{ name: "Python", level: 5 }, { name: "Public speaking", level: 3 }] });
+    expect(parseSetupAnswer(e("ratings"), ["Python: 9"]).ok).toBe(false);
+    expect(parseSetupAnswer(e("industries"), ["Pharma: no; Healthcare: yes"])).toEqual({ ok: true, value: [{ name: "pharmaceutical", yes: false }, { name: "healthcare", yes: true }] });
+    expect(parseSetupAnswer(e("startMonths"), ["September 2027 full time: yes"])).toEqual({ ok: true, value: [{ month: "2027-09", fullTime: true, yes: true }] });
+    expect(parseSetupAnswer(e("startMonths"), ["Fall 2027: yes"]).ok).toBe(false);
+    // What is shown is read back as it was.
+    for (const id of ["ratings", "industries", "startMonths"]) {
+      const shown = savedValue(e(id), { resume, preferences: {}, common: null, facts: FACTS, private: { clearanceLevel: null } })!.values;
+      expect(parseSetupAnswer(e(id), [shown.join("\n")])).toEqual({ ok: true, value: FACTS[id as "ratings"] });
+    }
     expect(parseSetupAnswer(e("linkedinUrl"), ["javascript:alert(1)"]).ok).toBe(false);
     expect(parseSetupAnswer(e("weekends"), [""])).toEqual({ ok: true, value: undefined });
     expect(parseSetupAnswer(e("travelPercent"), ["33"]).ok).toBe(false);
