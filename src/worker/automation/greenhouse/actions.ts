@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ListTrace, ListTraces } from "@/domain/form-copy-lists";
 import { chooseComboboxOption, searchQueries, type ComboboxMatch, normalizeOptionText } from "@/domain/form-field-mapping";
 import type { DomWindow } from "../generic/dom";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
@@ -458,6 +459,8 @@ export interface ComboboxExtra {
 
 export class GuardedActor {
   private readonly queue: ActionQueue;
+  /** How the lists that gave no answer behaved, by field; never the words typed. */
+  readonly lists = new ListTraces();
 
   constructor(
     private readonly page: PageLike,
@@ -701,13 +704,15 @@ export class GuardedActor {
       }
       return null;
     };
-    return this.timed(async (page) => {
+    const trace = new ListTrace("combobox", targets);
+    return this.lists.run(selector, trace, () => this.timed(async (page) => {
       const input = this.loc(page, selector);
       await page.evaluate(blurCombobox, undefined);
       let last: MenuProbe | null = null;
       for (const query of queries) {
         const { probe, stable } = await this.typeQuery(page, input, selector, query, extra.keepSelected, at, extra.once);
         last = probe;
+        trace.saw(query, probe.texts, { empty: probe.noOptions });
         if (!stable || probe.texts.length === 0) continue;
         let idx = matchIn(probe.texts);
         if (idx === null) {
@@ -727,6 +732,7 @@ export class GuardedActor {
       // The typed words may have filtered the answer away: the whole list is read once and matched again.
       if (!extra.once && last) {
         const whole = await this.settledMenu(page, input, selector, at);
+        trace.saw("", whole.probe.texts, { empty: whole.probe.noOptions });
         if (whole.stable && whole.probe.texts.length > 0) {
           const idx = matchIn(whole.probe.texts);
           if (idx !== null) {
@@ -739,7 +745,7 @@ export class GuardedActor {
       }
       await page.evaluate(blurCombobox, undefined); // and its list closed, so it covers nothing below
       throw this.noOption(last ?? (await this.probe(page, selector)));
-    }, this.comboboxBudget(queries.length) + STALE_RECHECK_MS * queries.length, at);
+    }, this.comboboxBudget(queries.length) + STALE_RECHECK_MS * queries.length, at));
   }
 
   /**
@@ -748,7 +754,8 @@ export class GuardedActor {
    */
   pickComboboxBy(selector: string, value: string, choose: (texts: string[]) => number | null, keepSelected = false, search = true): Promise<void> {
     const at: Progress = { step: "open" };
-    return this.timed(async (page) => {
+    const trace = new ListTrace("combobox", [value]);
+    return this.lists.run(selector, trace, () => this.timed(async (page) => {
       const input = this.loc(page, selector);
       await page.evaluate(blurCombobox, undefined);
       await input.click();
@@ -756,9 +763,11 @@ export class GuardedActor {
       let { probe, stable } = await this.settledMenu(page, input, selector, at);
       let idx = stable ? choose(probe.texts) : null;
       const whole = probe;
+      trace.saw("", probe.texts, { empty: probe.noOptions });
       // A ranked rule needs the whole list: a filtered one would change which option is "second".
       if (idx === null && search) {
         ({ probe, stable } = await this.typeQuery(page, input, selector, value, keepSelected, at));
+        trace.saw(value, probe.texts, { empty: probe.noOptions });
         idx = stable ? choose(probe.texts) : null;
       }
       if (idx === null || SUBMIT_LIKE.test(probe.texts[idx] ?? "")) {
@@ -768,7 +777,7 @@ export class GuardedActor {
       }
       mark(at, "click");
       await this.clickOption(page, selector, idx);
-    }, this.comboboxBudget(2), at);
+    }, this.comboboxBudget(2), at));
   }
 
   /**

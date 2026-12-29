@@ -18,6 +18,7 @@ import {
 import type { LetterContent, LetterLint } from "../domain/cover-letter";
 import type { SnapshotNode } from "../domain/failure-snapshot";
 import type { FormCopyField } from "../domain/form-copy";
+import type { FormFailure } from "../domain/form-copy-lists";
 import type { WaitingFor } from "../domain/auto-return";
 import type { OutcomeStage } from "../domain/outcomes";
 import type { OvernightSource } from "../domain/overnight";
@@ -1514,6 +1515,8 @@ export const formCopies = pgTable(
     signature: text("signature").notNull(),
     fields: jsonb("fields").$type<FormCopyField[]>().notNull(),
     html: text("html").notNull(),
+    /** The fields a live run could not fill and how their lists behaved (domain/form-copy-lists.ts). No answers. */
+    failures: jsonb("failures").$type<FormFailure[]>().notNull().default([]),
     capturedAt: timestamp("captured_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("form_copies_form_uq").on(t.userId, t.hostFamily, t.signature), index("form_copies_captured_idx").on(t.capturedAt)],
