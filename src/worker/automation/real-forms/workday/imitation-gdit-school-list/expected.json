@@ -6,17 +6,17 @@
   "capturedAt": "imitation",
   "fields": [
     {
-      "label": "School or University* (Education 1)",
+      "label": "School or University * (Education 1)",
       "kind": "combobox",
       "required": true
     },
     {
-      "label": "Degree* (Education 1)",
+      "label": "Degree * (Education 1)",
       "kind": "combobox",
       "required": true
     },
     {
-      "label": "Field of Study* (Education 1)",
+      "label": "Field of Study * (Education 1)",
       "kind": "combobox",
       "required": true
     }
@@ -25,7 +25,7 @@
   "reconstructed": "Rebuilt from two live rounds on GDIT's form (December 28, 2026), not recorded there. Seen live: the school search ended NO_OPTION, then Degree and Field of Study failed as COVERED_MENU. Assumed: the markup, that every search said \"No Items.\", that only a click beside the list closes it, and that all three are required.",
   "failures": [
     {
-      "label": "School or University* (Education 1)",
+      "label": "School or University * (Education 1)",
       "kind": "combobox",
       "required": true,
       "widget": "prompt",
@@ -46,26 +46,26 @@
       "want": "user"
     },
     {
-      "label": "Degree* (Education 1)",
+      "label": "Degree * (Education 1)",
       "kind": "combobox",
       "required": true,
       "widget": "dropdown",
       "outcome": "DEGRADED:FAILED",
       "covered": {
         "cause": "COVERED_MENU",
-        "by": "School or University* (Education 1)"
+        "by": "School or University * (Education 1)"
       },
       "want": "reached"
     },
     {
-      "label": "Field of Study* (Education 1)",
+      "label": "Field of Study * (Education 1)",
       "kind": "combobox",
       "required": true,
       "widget": "prompt",
       "outcome": "DEGRADED:FAILED",
       "covered": {
         "cause": "COVERED_MENU",
-        "by": "School or University* (Education 1)"
+        "by": "School or University * (Education 1)"
       },
       "want": "reached"
     }

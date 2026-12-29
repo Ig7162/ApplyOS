@@ -141,8 +141,11 @@ describe.skipIf(!executablePath)("replaying the form library", () => {
   /** Opens the page with its recorded lists playing; fails when a recorded field has no control on it. */
   async function openPlayed(html: string, expected: ExpectedForm): Promise<Page> {
     const page = await open(html, true);
+    // On every load: the filler opens the address itself, and a list set up once would be dead again by then.
+    const setup = JSON.stringify({ fields: playedFields(expected.failures) });
+    await page.addInitScript({ content: `addEventListener("DOMContentLoaded", () => { window.__unplayed = (${playLists.toString()})(${setup}); });` });
     await page.goto(expected.url);
-    expect(await page.evaluate(playLists, { fields: playedFields(expected.failures) })).toEqual([]);
+    expect(await page.evaluate(() => (window as unknown as { __unplayed?: string[] }).__unplayed)).toEqual([]);
     return page;
   }
 
