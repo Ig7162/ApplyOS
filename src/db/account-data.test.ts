@@ -2,7 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestDb, seedApplication } from "@/test/pglite";
 import { deleteUserData, isOnlyUser, liveApplicationIds, loadDataCounts } from "./account-data";
-import { applicationEvents, applications, candidateProfiles, contacts, learnedAnswers, sessions, users, userSettings } from "./schema";
+import { applicationEvents, applications, candidateProfiles, contacts, learnedAnswers, sessions, users, userSettings, verifications } from "./schema";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 beforeAll(async () => {
@@ -34,6 +34,7 @@ describe("account data", () => {
   it("deletes everything of that user and nothing of anyone else's", async () => {
     const mine = await seed();
     const theirs = await seed();
+    await t.db.insert(verifications).values({ identifier: "hashed", value: mine.userId, expiresAt: new Date(Date.now() + 60_000) });
     const files = vi.fn(async () => undefined);
     expect(await deleteUserData(t.db, mine.userId, files)).toEqual({ deleted: true, applicationIds: [mine.id] });
     expect(files).toHaveBeenCalledOnce();
@@ -44,6 +45,7 @@ describe("account data", () => {
       expect({ table, n: left?.n }).toEqual({ table, n: 0 });
     }
     expect(await t.db.select().from(users).where(eq(users.id, mine.userId))).toEqual([]);
+    expect(await t.db.select().from(verifications).where(eq(verifications.value, mine.userId))).toEqual([]);
     expect(await t.db.select().from(applicationEvents).where(eq(applicationEvents.applicationId, mine.id))).toEqual([]);
     expect(await loadDataCounts(t.db, theirs.userId)).toMatchObject({ savedAnswers: 1, applications: 1, contacts: 1 });
     expect(await t.db.select().from(sessions).where(eq(sessions.userId, theirs.userId))).toHaveLength(1);

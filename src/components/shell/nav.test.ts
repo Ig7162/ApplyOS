@@ -12,6 +12,7 @@ describe("app shell", () => {
 
   it("is absent for signed-out pages, and yields to a page's own bottom bar", () => {
     expect(hasShell("/login")).toBe(false);
+    expect(hasShell("/reset-password")).toBe(false);
     expect(hasShell("/review")).toBe(true);
     expect(hasOwnBottomBar("/applications/abc/live")).toBe(true);
     expect(hasOwnBottomBar("/applications/abc/ready")).toBe(true);
