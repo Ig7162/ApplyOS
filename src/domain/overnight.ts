@@ -3,6 +3,7 @@
  * The window is wall-clock time, so it follows daylight saving by itself; [start, end) and it may cross midnight.
  */
 import { z } from "zod";
+import { turnText, turnTotal, type TurnCounts } from "./turn";
 
 export const OVERNIGHT_SOURCES = ["queued", "queued_and_matches"] as const;
 export type OvernightSource = (typeof OVERNIGHT_SOURCES)[number];
@@ -101,6 +102,35 @@ export interface NightCounts {
   failed: number;
 }
 
-export function summaryText(c: NightCounts): string {
-  return `Overnight: ${c.filled} filled, ${c.submitted} submitted, ${c.needsYou} need you (${c.prepared} prepared)`;
+/** The counts, and what each one still needs. Only while the applications can be looked at: a stored night has the counts. */
+export interface NightReport extends NightCounts {
+  turn: TurnCounts;
+  /** Failed, or parked where nothing more can be done. */
+  unfinished: number;
+  /** Submit was pressed and nothing confirmed it. */
+  unsure: number;
 }
+
+/** "2 submitted, 7 ready, 3 need an answer, 1 didn't finish". */
+function nightParts(c: NightCounts | NightReport): string[] {
+  const waiting = "turn" in c ? turnText(c.turn) : c.needsYou > 0 ? `${c.needsYou} waiting for you` : "";
+  const unfinished = "turn" in c ? c.unfinished : c.failed;
+  return [
+    c.submitted > 0 ? `${c.submitted} submitted` : "",
+    waiting,
+    "turn" in c && c.unsure > 0 ? `${c.unsure} may have been sent` : "",
+    unfinished > 0 ? `${unfinished} didn't finish` : "",
+  ].filter((part) => part !== "");
+}
+
+export function summaryText(c: NightCounts | NightReport): string {
+  return `Overnight: ${nightParts(c).join(", ") || "nothing was filled"}`;
+}
+
+/** The notification's words: what waits comes first. */
+export function morningText(c: NightReport): string {
+  const parts = nightParts({ ...c, submitted: 0 });
+  return [...parts, ...(c.submitted > 0 ? [`${c.submitted} submitted`] : [])].join(", ");
+}
+
+export const hasTurn = (c: NightReport): boolean => turnTotal(c.turn) > 0;

@@ -26,7 +26,7 @@ export function OpenPreparedForm({ id, variant = "primary", label = "Open & fini
   );
 }
 
-const DISCARD_CONFIRM = "Discard this prepared application? The filled form is thrown away and this cannot be undone.";
+const DISCARD_CONFIRM = "Discard this application? The filled form is thrown away and this cannot be undone.";
 
 /** "Discard" as an overflow menu entry. */
 export function DiscardPreparedItem({ id, className }: { id: string; className: string }) {
@@ -75,7 +75,7 @@ export function PreparedDetails({ item, now, headed = false }: { item: PreparedI
       ))}
       {item.reason === "FINAL_REVIEW" && item.proof && !headed ? <span className="text-xs text-muted">{proofLine(item.proof.result)} · {formatCheckedAt(item.proof.result.at, "UTC")} UTC</span> : null}
       <span className="text-xs text-muted">
-        Prepared {formatWait(item.preparedAt, now)} ago{item.tailored ? " · tailored resume" : ""}
+        Saved {formatWait(item.preparedAt, now)} ago{item.tailored ? " · tailored resume" : ""}
         {item.saved || item.filled === 0 ? "" : " · will be filled again from your profile"}
       </span>
       {item.postingClosed ? <span className="text-xs font-medium text-danger-ink">Posting closed</span> : null}
@@ -93,7 +93,7 @@ export function PreparedList({ items, now, prompts, defaultOpen }: {
 }) {
   if (items.length === 0) return null;
   return (
-    <SummaryBox title="Prepared" hint="Applications parked for you" count={items.length} defaultOpen={defaultOpen}>
+    <SummaryBox title="Saved for you" hint="Closed until you open them" count={items.length} defaultOpen={defaultOpen}>
       {ENDING_ORDER.map((ending) => ({ ending, rows: items.filter((i) => preparedEnding(i).ending === ending) }))
         .filter((g) => g.rows.length > 0)
         .map((g) => (

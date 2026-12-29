@@ -4,7 +4,8 @@
  */
 import type { HumanReason } from "./application-transition";
 import { isNoticeGate, isSiteBlockedNotes, NOTICE_GATE_PREFIX, noticeGateNote, PRIVACY_GATE_MESSAGE, SITE_BLOCKED_MESSAGE } from "./block-page";
-import { preparedEnding } from "./ending";
+import { ENDING_TITLES, preparedEnding } from "./ending";
+import { detectAts } from "./job-url";
 import { emptyParkReason } from "./stop-reason";
 
 export interface PreparedCardFacts {
@@ -14,6 +15,7 @@ export interface PreparedCardFacts {
   filled?: number | undefined;
   humanTouched: boolean;
   proof?: { proven: boolean } | null | undefined;
+  jobUrl?: string | undefined;
 }
 
 export interface PreparedCardText {
@@ -24,6 +26,7 @@ export interface PreparedCardText {
   checkEmail: boolean;
 }
 
+export const MORE_PAGES = "This form has several pages. The next ones may ask more.";
 const WHEN_READY = "Open it when you're ready";
 const fold = (text: string): string => text.toLowerCase().replace(/['’]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
@@ -52,7 +55,7 @@ export function preparedCard(item: PreparedCardFacts): PreparedCardText {
   // The boxes in front of a sign-in are not the application: what comes after it has not been seen, let alone filled.
   const behindSignIn = item.reason === "LOGIN_REQUIRED" || item.reason === "WORKDAY_ACCOUNT";
   const before = behindSignIn && empty === null ? (item.filled ?? 0) : 0;
-  const title = empty ?? (behindSignIn ? "Not filled yet: it needs you to sign in" : "The form is saved for you");
+  const title = empty ?? (behindSignIn ? "Not filled yet: it needs you to sign in" : ENDING_TITLES[view.ending]);
   const sentence = notice
     ? noticeSentence(notice)
     : blocked
@@ -63,10 +66,13 @@ export function preparedCard(item: PreparedCardFacts): PreparedCardText {
   const notes = item.notes.filter((n) => !isNoticeGate(n) && !(blocked && isSiteBlockedNotes([n])));
   const beforeWall = before > 0 ? [`Only the ${before === 1 ? "box" : `${before} boxes`} before the sign-in ${before === 1 ? "is" : "are"} filled.`] : [];
   const atWall = item.reason === "CAPTCHA" || item.reason === "LOGIN_REQUIRED" || item.reason === "WORKDAY_ACCOUNT";
+  // Parked at a question part way: what is listed covers only the pages it reached.
+  const isWorkday = item.jobUrl !== undefined && URL.canParse(item.jobUrl) && detectAts(new URL(item.jobUrl)) === "workday";
+  const morePages = isWorkday && item.reason === "UNKNOWN_FIELD" ? [MORE_PAGES] : [];
   return {
     title,
     sentence,
-    extras: unsaid([...beforeWall, ...needs, ...notes], [title, sentence]),
+    extras: unsaid([...beforeWall, ...needs, ...morePages, ...notes], [title, sentence]),
     checkEmail: item.humanTouched && item.filled !== 0 && !notice && !blocked && !(atWall && !item.filled),
   };
 }

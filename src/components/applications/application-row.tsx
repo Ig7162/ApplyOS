@@ -139,7 +139,7 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
           ) : null}
           {notReady && !demo ? <RunAnyway id={r.id} className={menuItemClass} /> : null}
           {r.status === "QUEUED" ? <IdForm id={r.id} action={cancelApplicationAction} className={danger}>Cancel</IdForm> : null}
-          {at === "prepared" ? <IdForm id={r.id} action={discardPreparedAction} className={danger} confirm="Discard this prepared application? The filled form is thrown away and this cannot be undone.">Discard</IdForm> : null}
+          {at === "prepared" ? <IdForm id={r.id} action={discardPreparedAction} className={danger} confirm="Discard this application? The filled form is thrown away and this cannot be undone.">Discard</IdForm> : null}
         </RowMenu>
       </div>
       {formLine ? <div className="col-span-full">{formLine}</div> : null}

@@ -17,7 +17,7 @@ const KIND: Readonly<Record<StepKind, { icon: string; label: string; tone: strin
   WAITING_FOR_YOU: { icon: "!", label: "Waiting for you", tone: "bg-warn text-warn-ink" },
   RESUMED: { icon: "▶", label: "Resumed", tone: "bg-teal-badge text-teal-badge-ink" },
   SUBMITTED: { icon: "★", label: "Submitted", tone: "bg-indigo-badge text-indigo-badge-ink" },
-  PARKED: { icon: "‖", label: "Saved as prepared", tone: "bg-neutral-badge text-neutral-badge-ink" },
+  PARKED: { icon: "‖", label: "Saved for you", tone: "bg-neutral-badge text-neutral-badge-ink" },
   FAILED: { icon: "✕", label: "Failed", tone: "bg-danger text-danger-ink" },
 };
 

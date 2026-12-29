@@ -13,6 +13,8 @@ export const RECOVERABLE: ReadonlySet<FailureCode> = new Set<FailureCode>([
   "AUTOMATION_ERROR", "RUN_TIMEOUT", "RUNNER_LOST", "WORKER_LOST", "WORKER_SHUTDOWN", "NETWORK_ERROR",
 ]);
 
-export const recoveryNote = (n: number): string => `The browser was lost; starting again from the saved place (${n} of ${MAX_RECOVERIES})`;
+/** Also how the morning summary finds the runs that crashed (db/overnight.ts). */
+export const RECOVERY_NOTE_START = "The browser was lost; starting again";
+export const recoveryNote = (n: number): string => `${RECOVERY_NOTE_START} from the saved place (${n} of ${MAX_RECOVERIES})`;
 export const KEPT_NOTE = "ApplyOS hit a problem, so your form was saved";
 export const MAYBE_PRESSED_NOTE = "You may already have pressed Submit on the site — check your email before finishing this one";
