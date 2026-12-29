@@ -6,7 +6,7 @@ import { getSession } from "@/lib/session";
 import { safeNextPath } from "@/lib/safe-redirect";
 import { signInAction } from "../actions-auth";
 
-type Params = Promise<{ next?: string; deleted?: string }>;
+type Params = Promise<{ next?: string; deleted?: string; reset?: string }>;
 
 async function LoginContent({ searchParams }: { searchParams: Params }) {
   const params = await searchParams;
@@ -14,7 +14,7 @@ async function LoginContent({ searchParams }: { searchParams: Params }) {
   if (await getSession()) redirect(next);
   return (
     <main className="flex flex-1 items-center justify-center p-4 sm:p-8">
-      <AuthForm mode="login" action={signInAction} next={next} notice={params.deleted === "1" ? "Your account and everything in it is deleted." : undefined} />
+      <AuthForm mode="login" action={signInAction} next={next} notice={params.deleted === "1" ? "Your account and everything in it is deleted." : params.reset === "1" ? "Your new password is saved. Sign in with it." : undefined} />
     </main>
   );
 }

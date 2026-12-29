@@ -122,6 +122,28 @@ ssh -t -i ~/.ssh/oracle_applyos ubuntu@applyos 'cd applyos && bash scripts/serve
 nothing is running, then sign in and open an application and your resume. A backup you have never restored is not
 proven. Deleted data (for example old screenshots) stays in backups until they are pruned.
 
+## Password reset emails (optional)
+
+"Forgot password?" sends its link through your own Gmail. Until this is set, the page says reset isn't set up.
+
+1. Turn on 2-Step Verification for the Google account.
+2. Open <https://myaccount.google.com/apppasswords>, make an app password named "ApplyOS" and copy the 16 letters. Work or
+   school accounts and accounts with Advanced Protection may not offer it.
+3. On the server, in `~/applyos`, add two lines to `.env`:
+
+   ```bash
+   RESET_MAIL_GMAIL_ADDRESS=you@gmail.com
+   RESET_MAIL_APP_PASSWORD=abcdefghijklmnop
+   ```
+
+4. Restart the website. It rebuilds, so it is down for a few minutes:
+   `docker compose --profile runtime restart web`
+5. Ask for a reset with your own account to check it. If nothing comes: `docker compose --profile runtime logs --tail 50 web`
+   and look for `reset mail` (`EAUTH` = Google refused the address or the app password).
+
+Changing your Google password cancels app passwords: make a new one then. These settings send reset links only; outreach
+mail stays off unless you set its own (`SERVER_MAIL_SMTP_URL`). Copy the two lines to the `.env` on your Mac.
+
 ## Phone app (iPhone)
 
 Follow [HTTPS and the phone app](oracle-hosting.md#https-and-the-phone-app): it is the same on Azure. Nothing needs to be

@@ -60,12 +60,13 @@ export interface LeavesServer {
   what: string;
 }
 
-export function otherRecipients(set: { fieldPictures: boolean; jobReader: boolean; mailConnected: boolean }): LeavesServer[] {
+export function otherRecipients(set: { fieldPictures: boolean; jobReader: boolean; mailConnected: boolean; resetMail: boolean }): LeavesServer[] {
   return [
     { to: "The job's site", what: "Your answers as they are typed into its form, and the whole application on Submit." },
     ...(set.fieldPictures ? [{ to: "Google", what: "A small picture of one form control when ApplyOS can't make it out, with your answers painted over." }] : []),
     ...(set.jobReader ? [{ to: "Jina Reader", what: "Links to jobs and company sites, to read their text. Nothing about you." }] : []),
     ...(set.mailConnected ? [{ to: "Gmail", what: "ApplyOS signs in to find the code or link a job site just sent you." }] : []),
+    ...(set.resetMail ? [{ to: "The Gmail account of this server's owner", what: "Your email address and a one-time link, when you ask for a new password. That mail stays in their Sent folder." }] : []),
     { to: "Your phone's notification service", what: "Notifications, encrypted, if you turned them on." },
     { to: "People you write to", what: "Outreach emails, only the ones you approve." },
     { to: "The ApplyOS project on GitHub", what: "If this server's owner turned it on: a nightly list of sites and questions that failed, without your answers." },

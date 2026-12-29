@@ -1,7 +1,7 @@
 import { and, count, eq, isNotNull } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import {
-  applications, candidateProfiles, contacts, coverLetters, learnedAnswers, mailConnections, tailoredResumes, users, workdayAccounts,
+  applications, candidateProfiles, contacts, coverLetters, learnedAnswers, mailConnections, tailoredResumes, users, verifications, workdayAccounts,
 } from "@/db/schema";
 import { isLive } from "@/domain/application-status";
 import type { DataCounts } from "@/domain/your-data";
@@ -58,6 +58,8 @@ export async function deleteUserData(db: Db, userId: string, removeFiles: () => 
     if (live > 0) return { deleted: false, live };
     // Before the user: an application holds on to its profile (ON DELETE RESTRICT).
     await tx.delete(applications).where(eq(applications.userId, userId));
+    // Open password reset links: they name the user without a foreign key.
+    await tx.delete(verifications).where(eq(verifications.value, userId));
     await tx.delete(users).where(eq(users.id, userId));
     await removeFiles();
     return { deleted: true, applicationIds: apps.map((a) => a.id) };
