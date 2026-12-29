@@ -34,7 +34,7 @@ describe("your data", () => {
 
   it("lists the other places only when they are used", () => {
     const names = (set: Parameters<typeof otherRecipients>[0]) => otherRecipients(set).map((r) => r.to);
-    expect(names({ fieldPictures: false, jobReader: false, mailConnected: false })).not.toContain("Gmail");
-    expect(names({ fieldPictures: true, jobReader: true, mailConnected: true })).toEqual(expect.arrayContaining(["Google", "Jina Reader", "Gmail", "The job's site"]));
+    expect(names({ fieldPictures: false, jobReader: false, mailConnected: false, resetMail: false })).not.toContain("Gmail");
+    expect(names({ fieldPictures: true, jobReader: true, mailConnected: true, resetMail: true })).toEqual(expect.arrayContaining(["Google", "Jina Reader", "Gmail", "The Gmail account of this server's owner", "The job's site"]));
   });
 });
