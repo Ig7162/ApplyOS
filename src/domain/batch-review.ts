@@ -104,7 +104,7 @@ export function stepIndex(index: number, delta: 1 | -1, length: number): number 
   return length === 0 ? -1 : (index + delta + length) % length;
 }
 
-export type BatchCommand = "next" | "prev" | "open" | "discard";
+export type BatchCommand = "next" | "prev" | "open" | "approve" | "discard";
 
 export interface KeyInput {
   key: string;
@@ -116,13 +116,13 @@ export interface KeyInput {
   typing: boolean;
 }
 
-const KEYS: Readonly<Record<string, BatchCommand>> = { j: "next", k: "prev", o: "open", d: "discard" };
+const KEYS: Readonly<Record<string, BatchCommand>> = { j: "next", k: "prev", o: "open", g: "approve", d: "discard" };
 
 export function keyCommand(e: KeyInput): BatchCommand | null {
   if (e.ctrlKey || e.metaKey || e.altKey || e.typing) return null;
   const command = KEYS[e.key.toLowerCase()] ?? null;
-  // Holding a key may move through cards, never open or discard again and again.
-  if (e.repeat && (command === "open" || command === "discard")) return null;
+  // Holding a key may move through cards, never act on one after the other.
+  if (e.repeat && command !== "next" && command !== "prev") return null;
   return command;
 }
 

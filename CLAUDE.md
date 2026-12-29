@@ -751,7 +751,14 @@ Queued applications for jobs likely to close soon run first. No migration, no mo
 
 ## Batch review mode
 
-`/review/batch` ("Review all (N)" on `/review`): one card at a time over FINAL_REVIEW handoffs and prepared applications, merged oldest first (`mergeBatch`, `src/domain/batch-review.ts`; owner-scoped reads in `src/db/batch-review.ts`, 50 oldest loaded). A card shows ATS, fit score when the feed knows the posting, the resume that is on the form, what changed since the last look, the handoff note / gate reasons and the run report panel (never EEO values; never log entries). Actions: open live view, "Open & finish" (the `/review` action), Skip (client only), Discard with confirm (`review/batch/actions.ts`: `discardPrepared`, or `requestRunCancel` for a waiting final review). Nothing is submitted from here, and there is no "I submitted it" (no action supports it). Keys j/k/o/d (`keyCommand`), swipe left/right, bottom bar under `sm`; refreshes every 10 s and keeps the position.
+`/review/batch` ("Review all (N)" on `/review`): one card at a time over FINAL_REVIEW handoffs and prepared applications, merged oldest first (`mergeBatch`, `src/domain/batch-review.ts`; owner-scoped reads in `src/db/batch-review.ts`, 50 oldest loaded). A card shows ATS, fit score when the feed knows the posting, the resume that is on the form, what changed since the last look, the handoff note / gate reasons and the run report panel (never EEO values; never log entries). One main button per card (`DeckLead`): Review & submit (open at final review), Looks good (saved and complete), Answer, or Open & finish. Skip is client only; Discard with confirm is in the card's menu (`review/batch/actions.ts`: `discardPrepared`, or `requestRunCancel` for a waiting final review). Nothing is submitted from here, and there is no "I submitted it" (no action supports it). Keys j/k/g/o/d (`keyCommand`), swipe left/right with a one-time hint (localStorage), dots up to 12 cards, bottom bar under `sm`; refreshes every 10 s and keeps the position.
+
+### Looks good
+
+- `approveBatchAction` -> `db/approve.ts` `approvePrepared`: stores the answers that were on screen as seen, stamps `applications.approved_at` (migration 0041) and queues the refill. **It is not a yes to submit.** An approved run always carries the gate's `preparedHold`, so automatic submission leaves it alone; Submit stays the user's press, and the Submit lock is untouched.
+- Refused when the report on the card is no longer the current one, holds no stored values, a question is open (`domain/approve-form.ts` `mayApprove`), or in demo mode.
+- The refilled form is held at least 10 min (`APPROVED_GRACE_SECONDS`), then saved again. The push says "ready to submit" only when nothing differs from what was approved, else how many answers changed (`refilledMessage`); the ready page lists them. Opening a saved form the usual way clears `approved_at`.
+- After a Submit the ready page's bar holds `NextUp`: "Next: <company>, N left".
 
 ## Run start speed and the warm-pool next step
 

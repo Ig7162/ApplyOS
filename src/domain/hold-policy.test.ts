@@ -13,6 +13,8 @@ describe("shouldPark", () => {
     ["past the grace, nobody there", 45, {}, true],
     ["fast lane or opened by the user: 3 minutes", 179, { attended: true }, false],
     ["fast lane past 3 minutes", 180, { attended: true }, true],
+    ["said to look good: 10 minutes", 599, { attended: true, approved: true }, false],
+    ["said to look good, and nobody came", 600, { attended: true, approved: true }, true],
     ["a longer setting wins over 3 minutes", 200, { attended: true, keepOpenSeconds: 300 }, false],
     ["a submit or mail lookup is under way", 5000, { busy: true }, false],
     ["watched", 300, { viewerSeenAt: base.now + 290_000 }, false],

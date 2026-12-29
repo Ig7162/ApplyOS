@@ -8,6 +8,7 @@ import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { approvePrepared } from "@/db/approve";
 import { listNotifications } from "@/db/feed";
 import { listPrepared, loadPrepared, resumePrepared } from "@/db/prepared";
 import { getRunReport } from "@/db/run-reports";
@@ -132,6 +133,20 @@ describe("parking and reopening", () => {
     expect(push.mock.calls).toEqual([
       [user.id, { title: "Acme is ready — tap to review", body: "Engineer", url: `/applications/${a.id}/ready` }],
     ]);
+  });
+
+  it("fills an approved form again, says it is ready, and saves it again when nobody comes", async () => {
+    const { app: a, user } = await seedApplication(db);
+    const push = vi.fn<NonNullable<RunDeps["push"]>>(async () => ({ sent: 1, removed: 0, failed: 0 }));
+    await run(a.id, deps(form({ Team: "Growth" }).filler));
+    expect((await app(a.id)).failureCode).toBe("PREPARED");
+    const shown = await getRunReport(db, user.id, a.id, keyring);
+    expect(await approvePrepared(db, user.id, a.id, shown!.savedAt, keyring)).toMatchObject({ ok: true });
+
+    await run(a.id, deps(form().filler, {}, { push }), 1);
+    expect(await app(a.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED", submittedAt: null });
+    expect(await db.select().from(submissions).where(eq(submissions.applicationId, a.id))).toEqual([]);
+    expect(push.mock.calls.map(([, m]) => m.title)).toEqual(["Acme: ready to submit"]);
   });
 
   it("keeps the furthest attempt's answers when a later one stops at a code", async () => {
