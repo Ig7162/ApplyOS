@@ -3,7 +3,7 @@ import { preparedEnding } from "./ending";
 
 type Saved = Parameters<typeof preparedEnding>[0];
 
-/** Filled to its review with nothing left to answer. Its answers must also be stored (the caller checks the report). */
+/** Filled to its review with nothing left to answer, and really the application (never a lone email box). Its answers must also be stored (the caller checks the report). */
 export function mayApprove(p: Saved): boolean {
   const { ending } = preparedEnding(p);
   return ending === "READY" || ending === "CHECK";

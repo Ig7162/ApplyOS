@@ -21,6 +21,7 @@ import { listPrepared } from "@/db/prepared";
 import { heldForReadiness } from "@/db/site-readiness";
 import { countSubmittedSince, getReviewCardDetails, getReviewQueue, listUnfinished } from "@/db/review-queue";
 import { getLastSummary, listRestarted, nightIds, nightReport } from "@/db/overnight";
+import { getOvernightSettings } from "@/db/overnight-settings";
 import { getPreparedWorkdayPrompt, getWorkdayPrompt } from "@/db/workday-accounts";
 import { loadForecasts } from "@/db/question-forecast";
 import { UpcomingQuestions } from "@/components/live/upcoming-questions";
@@ -74,6 +75,7 @@ async function ReviewContent() {
   const queue = demo.mask(await getReviewQueue(db, userId));
   const prepared = demo.mask(await listPrepared(db, userId));
   const now = new Date();
+  const { timeZone } = await getOvernightSettings(db, userId);
   const [submitted, details, fresh, failed, night] = await Promise.all([
     countSubmittedSince(db, userId, new Date(now.getTime() - WEEK_MS)),
     getReviewCardDetails(db, userId, queue.awaiting.map((a) => a.id)),
@@ -142,7 +144,7 @@ async function ReviewContent() {
       <DeckBanner userId={userId} />
 
       <ReviewLists queue={queue} details={details} now={now} prompts={prompts} formLines={formLines} notReady={notReady} saved={mine.length}>
-        <PreparedList items={mine} now={now} prompts={preparedPrompts} defaultOpen={queue.awaiting.length === 0 || preparedPrompts.size > 0} />
+        <PreparedList timeZone={timeZone} items={mine} now={now} prompts={preparedPrompts} defaultOpen={queue.awaiting.length === 0 || preparedPrompts.size > 0} />
         <UnfinishedList failed={unfinished} stuck={stuck} lastNight={ran} now={now} />
       </ReviewLists>
       <ReviewNotifier items={notify} />

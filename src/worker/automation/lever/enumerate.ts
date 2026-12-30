@@ -131,7 +131,7 @@ export function enumerateLeverFields(arg: { tag: boolean }): unknown[] {
       options = opts.filter((o) => o.value !== "" && !PLACEHOLDER.test(textOf(o))).map((o) => textOf(o).slice(0, 300));
       const chosen = opts[sel.selectedIndex];
       filled = sel.value !== "" && chosen !== undefined && !PLACEHOLDER.test(textOf(chosen));
-      if (chosen) held = { value: textOf(chosen).slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled === true, first: sel.selectedIndex === 0 } };
+      if (chosen) held = { value: textOf(chosen).slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled === true, first: sel.selectedIndex === 0, initial: chosen.defaultSelected } };
     } else {
       selector = selectorFor(el);
       if (tag === "textarea") kind = "textarea";

@@ -20,7 +20,7 @@ import { matchEquivalent, polarity } from "./option-equivalence";
 import { answerIfSaved, COMBINED_RE, currentValue, saveTargetFor, type SaveSources } from "./profile-save";
 import { catalogEntry, catalogIdFor, parseSetupAnswer, type CatalogEntry } from "./setup-catalog";
 import { classifySetupQuestion, namedValue, withNamed } from "./setup-questions";
-import type { QuestionStatus, XrayQuestion } from "./xray";
+import { namesCompany, type QuestionStatus, type XrayQuestion } from "./xray";
 
 export const REJECTED_NOTE = "The site didn't accept your earlier answer.";
 export const DECK_COMPANIES = 3;
@@ -268,7 +268,7 @@ export function reportItems(
     const blocked = type === "form" ? blockedHere(e) : null;
     out.items.push({
       label: e.label, text: e.wording ?? e.label, kind: e.kind, type, fix, fact, entry: e,
-      perJob: consent || refused || corrected || type === "form" || dependsOnForm(normalizeLabel(e.label), e.kind) || hasPersonalData(e.label) || (e.help !== undefined && isTitleLabel(e.label)),
+      perJob: consent || refused || corrected || type === "form" || dependsOnForm(e.label, e.kind, fix?.options) || hasPersonalData(e.label) || (e.help !== undefined && isTitleLabel(e.label)),
       ...(refused ? { again: true, note: e.note ?? REJECTED_NOTE } : corrected ? { note: ASK_NOTE } : e.note ? { note: e.note } : {}),
       ...(blocked ? { why: blocked.why, ...(blocked.link ? { link: blocked.link } : {}) } : {}),
     });
@@ -303,11 +303,10 @@ export function xrayItems(
     const base = { label: q.label, text: q.label, kind: q.kind, entry };
     const fact = sources ? (factFor(entry, [entry], sources) ?? undefined) : undefined;
     if (status.status === "ask") {
-      const labelKey = normalizeLabel(q.label);
       out.push({
         ...base, type: "answer", fix: xrayFix(q), fact,
         ofCompany: status.scope === "company",
-        perJob: own || (dependsOnForm(labelKey, q.kind) && status.scope !== "company"),
+        perJob: own || (dependsOnForm(q.label, q.kind, q.options) && status.scope !== "company"),
       });
     } else if (fact) {
       out.push({ ...base, type: "answer", fix: null, fact, perJob: false });
@@ -415,7 +414,7 @@ export function buildDeck(apps: readonly DeckApp[]): Deck {
     const card: DeckCard = {
       key, type, title: fact?.title ?? first.text, ...input, wordings, fact, members,
       note: first.note, why: first.why, link: first.link, help: fact ? fact.help : first.entry?.help, finishes: 0,
-      scope: fact ? "later" : type !== "answer" || first.perJob ? "job" : members.some((m) => isLearnableQuestion({ label: m.item.label, kind: m.item.kind, options: m.item.fix?.options })) ? "later" : "these", jobs: ids.length, companies: [],
+      scope: fact ? "later" : type !== "answer" || first.perJob ? "job" : members.some((m) => isLearnableQuestion({ label: m.item.label, kind: m.item.kind, options: m.item.fix?.options }) && !namesCompany(m.item.label, m.company)) ? "later" : "these", jobs: ids.length, companies: [],
     };
     const finishing = ids.filter((id) => {
       const app = byId.get(id)!;

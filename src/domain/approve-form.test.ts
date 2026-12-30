@@ -14,6 +14,7 @@ describe("Looks good", () => {
     ["nothing was filled", { filled: 0 }],
     ["it stopped at a sign-in", { reason: "LOGIN_REQUIRED" as const }],
     ["the posting closed", { postingClosed: true }],
+    ["it is only an email box", { proof: { proven: false, result: { problems: ["NOT_APPLICATION" as const] } } }],
   ])("is not offered when %s", (_name, over) => {
     expect(mayApprove({ ...saved, ...over })).toBe(false);
   });

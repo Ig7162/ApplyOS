@@ -21,6 +21,7 @@ describe("what is waiting for the user", () => {
     const counts = { needsYou: 0, filled: 12, ai: 2 };
     expect(waitingEnding({ reason: "FINAL_REVIEW", counts, proof: { proven: true } })).toBe("READY");
     expect(waitingEnding({ reason: "FINAL_REVIEW", counts, proof: null })).toBe("CHECK");
+    expect(waitingEnding({ reason: "FINAL_REVIEW", counts, proof: { proven: false, result: { problems: ["NOT_APPLICATION"] } } })).toBe("SIGN_IN");
     expect(waitingEnding({ reason: "UNKNOWN_FIELD", counts: { ...counts, needsYou: 2 } })).toBe("ANSWER");
     expect(waitingEnding({ reason: "CAPTCHA", counts: null })).toBe("SIGN_IN");
   });

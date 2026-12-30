@@ -45,6 +45,27 @@ export function vagueInAnswer(text: string, own: string): string[] {
   );
 }
 
+/** People a line can put to work: "customers resolve issues". Plural, so "a customer's org" is not one. */
+const DOERS = ["customers", "clients", "users", "teams", "engineers", "developers", "admins", "administrators", "agents", "employees", "students", "colleagues", "managers", "analysts", "technicians", "operators", "partners"];
+const DEEDS = [
+  "resolv", "fix", "solv", "troubleshoot", "diagnos", "debug", "investigat", "identif", "detect", "manag", "track", "access", "complet", "deploy", "launch", "process", "creat",
+  "monitor", "submit", "approv", "handl", "adopt", "review", "schedul", "upload", "download", "search", "analy[sz]", "automat", "report", "order", "book", "sav", "ship", "build", "find", "rely", "reli",
+];
+const ACTIVE_RE = new RegExp(`\\b(${DOERS.join("|")})(?: (?:can|could|now|to|who|that|directly|quickly|easily))* (${DEEDS.join("|")})(?:e|es|s|y|ies|ing)?\\b(?: [\\w'’-]+){0,4}`, "gi");
+const PASSIVE_RE = new RegExp(`\\b(${DEEDS.join("|")})(?:ed|d|ied)? by (?:[\\w'’-]+ ){0,2}(${DOERS.join("|")})\\b`, "gi");
+
+/**
+ * Somebody doing something the original never says they do: a launch to a customer's production org is not "customers
+ * resolve issues in production". Every number and tool can be right in a line whose meaning moved like that.
+ */
+function newDeeds(text: string, original: string): string[] {
+  const said = (doer: string, deed: string): boolean => new RegExp(`\\b${doer.toLowerCase().replace(/s$/, "")}`, "i").test(original) && new RegExp(`\\b${deed}`, "i").test(original);
+  return [
+    ...[...text.matchAll(ACTIVE_RE)].filter((m) => !said(m[1]!, m[2]!)).map((m) => m[0]),
+    ...[...text.matchAll(PASSIVE_RE)].filter((m) => !said(m[2]!, m[1]!)).map((m) => m[0]),
+  ];
+}
+
 /** Phrases of a tailored resume line that the line it was made from does not show. */
 export function vagueInBullet(text: string, original: string): string[] {
   if (text === original) return [];
@@ -52,5 +73,5 @@ export function vagueInBullet(text: string, original: string): string[] {
     const hit = claim.exec(text);
     return hit && !backing.test(original) ? [hit[0]] : [];
   });
-  return distinct([...hits, ...circumstancesIn(text, original)]);
+  return distinct([...hits, ...circumstancesIn(text, original), ...newDeeds(text, original)]);
 }

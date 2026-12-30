@@ -7,6 +7,7 @@ import { bulletBacking, type SourceEntry, type SourceResume } from "./resume-fac
 import { backedNumbers, type LintIssue } from "./resume-lint";
 import { numbersIn } from "./resume-numbers";
 import type { TailoredBullet, TailoredResume } from "./resume-tailor";
+import { vagueInBullet } from "./vague-claims";
 import { containsWord, findTerm, isSupported, mentions, normalizeText, termsIn, type Term } from "./resume-terms";
 
 export type ClaimSource = "bullet" | "impact" | "project";
@@ -36,6 +37,8 @@ export interface BulletCheck {
   claims: Claim[];
   /** The profile bullet this was written from is no longer what it was. */
   sourceChanged: boolean;
+  /** Phrases the bullet it was written from does not show: for the user to judge. Every number can be right beside one. */
+  says: string[];
 }
 
 export interface Verification {
@@ -47,7 +50,9 @@ export interface Verification {
   first: string | null;
   /** Flagged claims the user confirmed as their own. */
   ownClaims: number;
-  /** Nothing needs a look and nothing rests on the user's confirmation. */
+  /** Lines with wording that says more than the bullet they were written from. */
+  saysMore: number;
+  /** Every number and technology is backed, nothing rests on the user's confirmation, and no line says more than its own bullet. */
   allVerified: boolean;
 }
 
@@ -107,7 +112,7 @@ function checkBullet(bullet: TailoredBullet, entry: SourceEntry | undefined, iss
   const status: BulletStatus =
     errors.length > 0 ? "fix" : sourceChanged || unbacked.some(wrote) ? "check" : confirmed.size > 0 ? "claimed" : unbacked.length > 0 || typed.length > 0 ? "yours" : "verified";
   const subjects = new Set([...unbacked.map((c) => c.value), ...[...errors, ...typed].map(subject)]);
-  return { status, claims, sourceChanged, count: status === "verified" ? 0 : status === "claimed" ? subjects.size : Math.max(1, subjects.size) };
+  return { status, claims, sourceChanged, says: vagueInBullet(bullet.text, bullet.original), count: status === "verified" ? 0 : status === "claimed" ? subjects.size : Math.max(1, subjects.size) };
 }
 
 export function verifyClaims(content: TailoredResume, source: SourceResume, issues: LintIssue[]): Verification {
@@ -116,6 +121,7 @@ export function verifyClaims(content: TailoredResume, source: SourceResume, issu
   const bullets: Record<string, BulletCheck> = {};
   // Skills and resume-wide errors sit above the bullets on screen, so they come first.
   let needsLook = issues.filter((i) => i.severity === "error" && (i.at === undefined || i.at === "skills")).length;
+  let saysMore = 0;
   let first: string | null = needsLook > 0 ? "general" : null;
   for (const entry of [...content.experience, ...content.projects]) {
     const from = entries.find((e) => e.id === entry.id);
@@ -123,17 +129,19 @@ export function verifyClaims(content: TailoredResume, source: SourceResume, issu
       const at = `${entry.id}:${bullet.source}`;
       const { count, ...check } = checkBullet(bullet, from, issues.filter((i) => i.at === at), listed);
       bullets[at] = check;
+      if (check.says.length > 0) saysMore += 1;
       needsLook += count;
       if (count > 0) first ??= at;
     }
   }
   const ownClaims = new Set(issues.filter((i) => i.confirmed).map((i) => `${i.at}:${subject(i)}`)).size;
-  return { bullets, needsLook, first, ownClaims, allVerified: needsLook === 0 && ownClaims === 0 };
+  return { bullets, needsLook, first, ownClaims, saysMore, allVerified: needsLook === 0 && ownClaims === 0 && saysMore === 0 };
 }
 
-/** The draft's one-line status. */
-export function verificationLabel({ needsLook, ownClaims }: Pick<Verification, "needsLook" | "ownClaims">): string {
+/** The draft's one-line status. It names what was checked: nothing here can tell whether a sentence is true. */
+export function verificationLabel({ needsLook, ownClaims, saysMore }: Pick<Verification, "needsLook" | "ownClaims" | "saysMore">): string {
   if (needsLook > 0) return `${needsLook} ${needsLook === 1 ? "claim needs" : "claims need"} a look`;
-  if (ownClaims > 0) return `Verified, with ${ownClaims} of your own claims`;
-  return "✓ Every claim verified";
+  if (saysMore > 0) return `${saysMore} ${saysMore === 1 ? "line says" : "lines say"} more than yours: check ${saysMore === 1 ? "it" : "them"}`;
+  if (ownClaims > 0) return `Numbers and tools match your profile, with ${ownClaims} of your own claims`;
+  return "✓ Numbers and tools match your profile";
 }

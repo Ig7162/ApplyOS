@@ -14,6 +14,7 @@ import { isDeadlineQuestion, isEeoLabel, isOfficeAttendanceLabel, isSpokenLangua
 import {
   compatible,
   FOLLOW_UP_RE,
+  isAboutOneJob,
   isLearnableQuestion,
   learnedKindSchema,
   NOT_REUSABLE_RE,
@@ -142,6 +143,7 @@ export function yourselfReason(entry: Pick<PastEntry, "label" | "kind" | "option
   if (isEeoLabel(entry.label)) return "Voluntary self-identification is always yours";
   if (isSignatureLabel(entry.label) || isSignatureDateLabel(entry.label)) return "Signatures are always yours";
   if (PER_JOB_RE.test(n)) return "Written fresh for each job";
+  if (isAboutOneJob(entry)) return "About this job only";
   if (NOT_REUSABLE_RE.test(n)) return "About one employer or another person";
   if (FOLLOW_UP_RE.test(n) || isFollowUpLabel(n)) return "Depends on the question before it";
   const kind = (learnedKindSchema.safeParse(entry.kind).data ?? entry.kind) as AiQuestionKind;

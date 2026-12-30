@@ -877,11 +877,14 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       } else {
         const found = [groupQuestion(group), readable(byIds(attr(el, "aria-describedby"), el)), wrapperQuestion(group)].find((t) => t !== "" && !optionWord(t));
         const label = found || placeholderName(el);
+        const on = type === "radio" ? (group.find((r) => (r as HTMLInputElement).checked) as HTMLInputElement | undefined) : undefined;
         push(el, {
           kind: type === "radio" ? "radio" : "checkboxes",
           label,
           required: group.some((r) => isRequired(label, r)),
           filled: group.some((r) => (r as HTMLInputElement).checked),
+          // "No answer", chosen by the site itself, is no answer (domain/empty-value.ts).
+          ...(on ? { held: { value: (optionLabel(on) || "chosen").slice(0, 400), option: { first: group[0] === on, initial: on.defaultChecked } } } : {}),
           // "4 stars" reads as 4, so a saved number finds it.
           options: group.every((r) => starOf(r) !== "") ? group.map(starOf) : group.map(optionLabel),
           optionSelectors: group.map((r) => selectorOf(aidOf(r))),
@@ -948,7 +951,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
           ...base,
           kind: select.multiple ? "unknown" : "select",
           filled: chosen !== undefined && !placeholder(chosen),
-          ...(chosen ? { held: { value: clean(chosen.textContent).slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled, first: select.selectedIndex === 0 } } } : {}),
+          ...(chosen ? { held: { value: clean(chosen.textContent).slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled, first: select.selectedIndex === 0, initial: chosen.defaultSelected } } } : {}),
           options: Array.from(select.options).filter((o) => !placeholder(o) && !o.disabled).map((o) => clean(o.textContent)).slice(0, 10000),
         });
       } else if (type === "file") {

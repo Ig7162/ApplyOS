@@ -5,6 +5,8 @@ import { estimateByUrl } from "@/db/closing-soon";
 import type { Db } from "@/db/application-transitions";
 import { getFitProfile, getJobCriteria } from "@/db/jobs";
 import { getOvernightSettings } from "@/db/overnight-settings";
+import { preparedEnding, type Ending } from "@/domain/ending";
+import { waitingEnding } from "@/domain/turn";
 import { listPrepared, type PreparedItem } from "@/db/prepared";
 import { getReviewQueue } from "@/db/review-queue";
 import { getRunReport, type RunReport } from "@/db/run-reports";
@@ -36,9 +38,12 @@ export interface Batch {
   sort: BatchSort;
 }
 
-async function entries(db: Db, userId: string): Promise<{ all: BatchEntry[]; prepared: PreparedItem[] }> {
+const DONE: Readonly<Partial<Record<Ending, 1 | 2>>> = { READY: 2, CHECK: 1 };
+
+async function entries(db: Db, userId: string): Promise<{ all: BatchEntry[]; prepared: PreparedItem[]; done: ReadonlyMap<string, 0 | 1 | 2> }> {
   const [queue, prepared] = await Promise.all([getReviewQueue(db, userId), listPrepared(db, userId)]);
-  return { all: mergeBatch(queue.awaiting, prepared), prepared };
+  const endings = [...queue.awaiting.map((a) => [a.id, waitingEnding(a)] as const), ...prepared.map((p) => [p.id, preparedEnding(p).ending] as const)];
+  return { all: mergeBatch(queue.awaiting, prepared), prepared, done: new Map(endings.map(([id, ending]) => [id, (ending && DONE[ending]) ?? 0])) };
 }
 
 /** EEO values are never sanitized into a report; this drops them again in case an old row holds one. */
@@ -52,7 +57,7 @@ function withoutEeoValues(report: RunReport | null): RunReport | null {
 
 /** `wanted` absent: the morning stack when something was parked last night, else oldest first. */
 export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | null, now = new Date(), wanted?: BatchSort): Promise<Batch> {
-  const { all, prepared } = await entries(db, userId);
+  const { all, prepared, done } = await entries(db, userId);
   const overnight = await getOvernightSettings(db, userId);
   const sort: BatchSort = wanted ?? (prepared.some((p) => isFromLastNight(overnight, p.preparedAt, now)) ? "morning" : "oldest");
   if (all.length === 0) return { cards: [], total: 0, sort };
@@ -80,7 +85,7 @@ export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | nul
       const signals = jobSignalsSchema.safeParse(posting.signals);
       fit = scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile).score;
     }
-    return [{ ...entry, app, fit, urgency: estimates.get(app.key)?.urgency ?? null, posting: posting ? { postedAt: posting.postedAt, lastSeenAt: posting.lastSeenAt, closed: posting.closedAt !== null } : null }];
+    return [{ ...entry, app, fit, done: done.get(entry.id) ?? 0, urgency: estimates.get(app.key)?.urgency ?? null, posting: posting ? { postedAt: posting.postedAt, lastSeenAt: posting.lastSeenAt, closed: posting.closedAt !== null } : null }];
   });
   const shown = (sort === "morning" ? morningStack(ranked, now) : ranked).slice(0, BATCH_LIMIT);
   const tailored = await db

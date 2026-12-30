@@ -1,6 +1,7 @@
 /** What is waiting for the user, counted once for the headline, the badge, the morning summary and its notification. Pure. */
 import type { HumanReason } from "./application-transition";
-import { endingOf, type Ending } from "./ending";
+import { endingOf, notTheForm, type Ending } from "./ending";
+import type { ProofResult } from "./proof";
 
 export interface TurnCounts {
   /** Filled and proven: only Submit is left. */
@@ -20,10 +21,10 @@ export function countTurn(endings: readonly (Ending | null)[]): TurnCounts {
 export const turnTotal = (t: TurnCounts): number => t.ready + t.check + t.answer + t.signIn;
 
 /** A form still open in the browser, as the review list knows it. */
-export function waitingEnding(item: { reason: HumanReason | null; counts: { needsYou: number; filled: number; ai: number } | null; proof?: { proven: boolean } | null | undefined }): Ending | null {
+export function waitingEnding(item: { reason: HumanReason | null; counts: { needsYou: number; filled: number; ai: number } | null; proof?: { proven: boolean; result?: Pick<ProofResult, "problems"> } | null | undefined }): Ending | null {
   const { reason, counts } = item;
   return endingOf({
-    status: "AWAITING_HUMAN", reason, proven: item.proof?.proven,
+    status: "AWAITING_HUMAN", reason, proven: item.proof?.proven, notApplication: notTheForm(item.proof),
     needs: reason === "UNKNOWN_FIELD" ? (counts?.needsYou ?? 0) : 0,
     ...(counts ? { filled: counts.filled + counts.ai } : {}),
   })?.ending ?? null;

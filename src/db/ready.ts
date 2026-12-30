@@ -101,6 +101,9 @@ export interface ReadyView extends SubmitState {
     allVerified: boolean;
     needsLook: number;
     ownClaims: number;
+    saysMore: number;
+    /** The file on the form was recorded, so what was checked is what went up. */
+    recorded: boolean;
     /** Only the bullets whose wording differs from the profile's. */
     changed: {
       where: string;
@@ -136,12 +139,12 @@ async function tailoredBadge(db: Db, userId: string, applicationId: string, on: 
   // The file that went up decides. Forms filled before that was recorded go by what the run noted.
   const used = on?.file ? on.file.tailored : state?.resumeUsed === "TAILORED" || state?.resumeUsed === "SWAPPED";
   if (!row || !subject || !used || !(approved || on?.file)) return { tailored: null, approvedUnused: approved && !used };
-  const { content, verification: { allVerified, needsLook, ownClaims } } = draftView(row, subject.source, subject.company);
+  const { content, verification: { allVerified, needsLook, ownClaims, saysMore } } = draftView(row, subject.source, subject.company);
   const changed = [
     ...content.experience.map((e) => ({ where: e.company, bullets: e.bullets })),
     ...content.projects.map((e) => ({ where: e.name, bullets: e.bullets })),
   ].flatMap((e) => e.bullets.filter((b) => b.text !== b.original).map((b) => ({ where: e.where, original: b.original, text: b.text, vague: vagueInBullet(b.text, b.original) })));
-  return { tailored: { newer: on?.file ? on.file.key !== row.fileKey : false, allVerified, needsLook, ownClaims, changed }, approvedUnused: false };
+  return { tailored: { newer: on?.file ? on.file.key !== row.fileKey : false, allVerified, needsLook, ownClaims, saysMore, recorded: on?.file !== undefined && on?.file !== null, changed }, approvedUnused: false };
 }
 
 export async function getReadyView(db: Db, userId: string, applicationId: string, keyring: EeoKeyring | null, now = new Date()): Promise<ReadyView | null> {

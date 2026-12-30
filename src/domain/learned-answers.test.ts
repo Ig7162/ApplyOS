@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { normalizeLabel } from "./form-field-mapping";
 import { collectLearned, findLearned, isLearnableQuestion, learnableValues, type CapturedAnswer, type LearnedAnswer } from "./learned-answers";
 
 const saved = (over: Partial<LearnedAnswer> = {}): LearnedAnswer => ({ id: "a", labelKey: "preferred team", kind: "select", values: ["Platform"], ...over });
@@ -53,6 +54,34 @@ describe("never learned", () => {
     expect(isLearnableQuestion({ label, kind })).toBe(false);
     const row = saved({ labelKey: label.toLowerCase(), kind: "text", values: ["x"] });
     expect(findLearned({ label, kind }, [row])).toBeNull();
+  });
+
+  // The first four are real ones that were offered as "kept for later forms".
+  it.each([
+    ["What got you excited about this role?", "text"],
+    ["Please enter the job code number in the job posting", "text"],
+    ["Do you have reliable transportation to South Campus?", "radio"],
+    ["What is your classification?", "select"],
+    ["What drew you to this team?", "select"],
+    ["Which position are you applying for?", "select"],
+    ["Are you able to commute to Durham, NC?", "yesno"],
+    ["Can you work from our Raleigh office three days a week?", "radio"],
+    ["Have you used our product?", "radio"],
+  ])("about one job, so not kept, and one kept before is not used again: %s", (label, kind) => {
+    expect(isLearnableQuestion({ label, kind })).toBe(false);
+    expect(findLearned({ label, kind, options: ["Yes", "No"] }, [saved({ labelKey: normalizeLabel(label), kind: kind as LearnedAnswer["kind"], values: ["Yes"] })])).toBeNull();
+  });
+
+  it.each([
+    ["How did you hear about this position?", "select"],
+    ["Will you now or in the future require sponsorship to work for our company?", "radio"],
+    ["Do you have a reliable means of transportation?", "radio"],
+    ["Do you have experience with React?", "radio"],
+    ["Do you live in North Carolina?", "radio"],
+    ["Which shift do you prefer?", "select"],
+    ["Years Of Travel Experience In Sales", "text"],
+  ])("about the candidate, so still kept: %s", (label, kind) => {
+    expect(isLearnableQuestion({ label, kind })).toBe(true);
   });
 
   it("skips essays and contact details in values", () => {

@@ -22,6 +22,18 @@ describe("the deck screen", () => {
     expect(out).not.toContain("Question b");
   });
 
+  it("counts the questions as Review does, and what only the form can take apart", () => {
+    const cards = [card("a"), card("b"), card("c", { type: "form", scope: "job", keeps: "For this job only." })];
+    expect(html(cards)).toContain("1 of 2");
+    expect(html([cards[2]!])).toContain("On the form: 1 of 1");
+  });
+
+  it("does not say it is kept anyway above a box that asks whether to keep it", () => {
+    const out = html([card("a", { offer: { gap: false } })]);
+    expect(out).toContain("Save this for next time?");
+    expect(out).not.toContain("Asked once. Kept for later forms too.");
+  });
+
   it("says Save and use for a fact, and is read only in demo mode", () => {
     expect(html([card("a", { type: "fact", title: "Your GPA" })])).toContain("Save and use");
     const demo = html([card("a", { offer: { gap: true } })], true);
