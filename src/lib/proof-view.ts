@@ -3,11 +3,14 @@
  * The caller masks it in demo mode and passes `pictures: false` there.
  */
 import type { StoredProof } from "@/db/form-proofs";
+import { notTheForm } from "@/domain/ending";
 import { PROBLEM_TEXT, proofLine, REASON_TEXT } from "@/domain/proof";
 import { newProofKey, signStorageKey } from "@/lib/storage";
 
 export interface ProofView {
   proven: boolean;
+  /** The page was no application, so its answers are not counted as checked. */
+  notApplication?: boolean;
   line: string;
   when: string;
   problems: string[];
@@ -32,6 +35,7 @@ export function proofView(
   const secret = o.signingSecret;
   return {
     proven: proof.proven,
+    ...(notTheForm(proof) ? { notApplication: true } : {}),
     line: proofLine(result),
     when: formatCheckedAt(result.at, o.timeZone),
     problems: result.problems.map((p) => PROBLEM_TEXT[p]),

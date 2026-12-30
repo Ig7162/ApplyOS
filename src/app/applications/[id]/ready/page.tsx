@@ -138,7 +138,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
 
       <section aria-labelledby="receive-title" className="flex min-w-0 flex-col gap-4">
         <div>
-          <h2 id="receive-title" className="break-words text-base font-semibold">What {view.company} {sent ? "received" : "will receive"}</h2>
+          <h2 id="receive-title" className="break-words text-base font-semibold">{proof?.notApplication && !sent ? "Filled so far" : <>What {view.company} {sent ? "received" : "will receive"}</>}</h2>
           {summary ? <p className={`text-sm ${requiredBlank > 0 ? "text-danger-ink" : "text-muted"}`}>{summary}</p> : null}
         </div>
         {wrong ? <CorrectionNotice applicationId={id} /> : null}
@@ -162,10 +162,8 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
           <section aria-labelledby="resume-title" className={`${cardClass} flex flex-col gap-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 id="resume-title" className="text-sm font-semibold">Resume</h3>
-              {tailored ? (
-                <Badge variant={tailored.allVerified || tailored.needsLook === 0 ? "verified" : "needs-you"}>
-                  {tailored.allVerified ? "Every claim verified" : verificationLabel(tailored)}
-                </Badge>
+              {tailored?.recorded && !tailored.newer ? (
+                <Badge variant={tailored.needsLook === 0 && tailored.saysMore === 0 ? "verified" : "needs-you"}>{verificationLabel(tailored)}</Badge>
               ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-x-3 text-sm">

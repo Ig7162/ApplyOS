@@ -47,6 +47,12 @@ describe("claim verification", () => {
     expect(claim(v, "p0:0", "relational databases")!.sources).toEqual([{ from: "project", via: "PostgreSQL" }]);
   });
 
+  it("is not all verified when every number is right and the meaning moved", () => {
+    const v = check(tailor(`${SUPPORT}, letting customers resolve issues in production`, API));
+    expect(v.bullets["w0:0"]!.says).toEqual(["customers resolve issues in production"]);
+    expect(v).toMatchObject({ needsLook: 0, saysMore: 1, allVerified: false });
+  });
+
   it("does not verify GitHub Actions on a Task Manager bullet, even without a lint report", () => {
     const content = tailor(SUPPORT, `${API} using GitHub Actions`);
     for (const v of [check(content), verifyClaims(content, source, [])]) {

@@ -8,7 +8,7 @@ import { followUpState, gatedResult, replayed, type ChildState } from "./follow-
 import { asksToAgree, blocksThePage, coversTheForm, dialogMessage, offersToSendCode, isResumeGate, RESUME_GATE_STUCK, SEND_CODE_MESSAGE } from "@/domain/ready-check";
 import { findDisabilityBoxes } from "./disability-form";
 import { isOneTimeCodeLabel } from "@/domain/label-safety";
-import { holdsCandidate } from "@/domain/application-like";
+import { addSigns, isApplication, NO_SIGNS } from "@/domain/application-like";
 import { isIdentifierSignIn, isSignInHost, signInMessage } from "@/domain/sign-in-page";
 import { HandoffCapError } from "./form-not-found";
 import { isSiteBlocked, siteBlockedStep } from "./site-blocked";
@@ -564,7 +564,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let passwordAsks = 0;
       let filledAny = false;
       /** The candidate's name, email, phone or resume has been on a form of this run (domain/application-like.ts). */
-      let candidateSeen = false;
+      /** What shows that this is an application, over every page so far. */
+      let signs = NO_SIGNS;
       /** A resume pop-up was given the file: the fields that already held something before it (the rest is the site's guess). */
       let resumeGate: { held: ReadonlySet<string>; page: number | null } | null = null;
       let resumeGateUsed = false;
@@ -960,7 +961,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           missing: [...formPages].some((number) => number !== memory.number && !committed.has(number)),
         }),
         page: () => memory.number || 1,
-        identity: () => candidateSeen,
+        identity: () => isApplication(signs),
       };
       const proofDeps = { signal, log, sleep, edits: ctx.userEdits };
 
@@ -995,7 +996,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (x.jobCountries?.length && x.jobCountries.every((c) => !/^(us|usa|u\.s\.a?\.?|united states( of america)?)$/i.test(c.trim()))) profile.answers.jobOutsideUS = true;
         };
         noteCountries(s);
-        candidateSeen ||= holdsCandidate(s.fields);
+        signs = addSigns(signs, s.fields);
         const embeds = (x: PageScan) => x.iframes.some((src) => adapterFor(src) !== undefined || sameOrigin(src, here));
         const ready = (x: PageScan) => !x.busy && (hasForm(x) || embeds(x) || walled(x) || x.controls.some((c) => classify(x, c) !== null && c.region !== "cookie") || x.controls.some(isSubmitControl));
         for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && !ready(s); i++) {
@@ -1051,7 +1052,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             log("agent.resume_gate", { outcome: closed ? "CLOSED" : "OPEN" });
             if (closed) {
               filledAny = true;
-              candidateSeen = true;
+              signs = { ...signs, named: true };
               resumeGate = { held, page: null };
               report?.(reportEntry({ label: "Resume", kind: "file", required: false, outcome: "FILLED", source: "profile", value: profile.resume.name }));
               // The site reads the file and writes its guesses into the form.
@@ -2399,7 +2400,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           step(pageState, actions, "none", "moved");
           continue;
         }
-        candidateSeen ||= holdsCandidate(s.fields) || [...done.values()].some((d) => d.outcome === "RESUME_UPLOADED");
+        signs = addSigns(signs, s.fields);
+        if ([...done.values()].some((d) => d.outcome === "RESUME_UPLOADED")) signs = { ...signs, named: true };
         onPage.keys = new Set(s.fields.map(keyOf));
         if (needHuman.size > 0) log("generic.needs_human_fields", { count: needHuman.size });
 
@@ -2717,8 +2719,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const notReady = (end: PageScan, userHadIt: boolean): boolean => {
         if (blocksThePage(end.dialog) || offersToSendCode(end.dialog)) return true;
         if (!filledAny && !(userHadIt && (userFilled || end.reviewPage || end.fields.some((f) => f.filled)))) return true;
-        // No name, email, phone or resume anywhere: a search box or a sign-up, not an application.
-        if (!candidateSeen && !holdsCandidate(end.fields) && !end.reviewPage) return true;
+        // No name or resume anywhere, or just an email box: a search, a sign-up or a sign-in step, not an application.
+        if (!isApplication(addSigns(signs, end.fields)) && !end.reviewPage) return true;
         if (end.reviewPage || end.controls.some(isSubmitControl)) return false;
         return find(end, "next") !== undefined || (nextFailed && !userHadIt) || !end.controls.some((c) => canSend(c, end));
       };

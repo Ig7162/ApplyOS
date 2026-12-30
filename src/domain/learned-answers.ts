@@ -9,7 +9,7 @@ import { z } from "zod";
 import { isSignatureDateLabel, isSignatureLabel } from "./acknowledgments";
 import { aiBlockReason, isSelfRatingLabel, scrubContact, type AiQuestionKind } from "./ai-answer";
 import { reportLabelKey, type RecheckField } from "./fill-recheck";
-import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
+import { isEeoLabel, isReferralSourceLabel, normalizeLabel, rulesRecognize } from "./form-field-mapping";
 import { hasPersonalData, isOneTimeCodeLabel, isSignatureBlockLabel } from "./label-safety";
 
 export const MAX_LEARNED_TEXT = 200;
@@ -57,7 +57,36 @@ export const NOT_REUSABLE_RE =
 /** A follow-up: what it asks depends on the question before it. */
 export const FOLLOW_UP_RE = /^(if (yes|so|no|not|other|applicable)\b|please (specify|explain)$|other( please specify)?$|details?$)/;
 /** Free text written for one job. */
-export const PER_JOB_RE = /\b(why|describe|tell us|explain|cover letter|interests? you|interested in|excites? you)\b/;
+export const PER_JOB_RE = /\b(why|describe|tell us|explain|cover letter|interests? you|interested in|excites? you|(got|gets|get|made|makes) you (excited|interested)|excited (about|by|for|to)|(attracts?|attracted|draws?|drew|appeals? to|motivates?) you)\b/;
+
+/** The posting itself: its code, or what it says. */
+const POSTING_RE = /\b(job|position|posting|requisition|req|vacancy|opening|role) (code|codes|number|numbers|id|ids|no|reference)\b|\b(in|on|from|of) (the|this|our) (job )?(posting|advert|advertisement|ad|listing|job description)\b|\b(position|job|role)( title)? (are you |you are |you re |being )?(applying|applied) (for|to)\b/;
+/** What the applicant is sorted into, in this employer's own terms. */
+const THEIR_TERMS_RE = /^(what is |whats |what s |please (select|enter|state|provide) )?(your )?(current )?(employee |applicant |student |job )?classification$/;
+/** This role, this team, this employer. */
+const THIS_ONE_RE = /\b(this|the) (specific |particular )?(role|job|position|posting|opening|vacancy|requisition|opportunity|internship|program|programme|team|company|employer|organi[sz]ation|location|office|site|facility|campus|department|project)\b|\b(our|us)\b/;
+const PLACE = "campus|office|offices|headquarters|hq|plant|warehouse|branch|site|facility|store|hospital|clinic|terminal|airport|building|laborator(?:y|ies)|lab|center|centre|station|depot|yard";
+/** Getting to a place that is named: "transportation to South Campus", "commute to our Durham office". */
+const NAMED_SITE_RE = new RegExp(`\\b(?:to|at|in|from|near|on) (?:(?:the|our|its) )?(?!(?:an?|any|the|our|your|home|work|each|every|on) )(?:[\\p{L}\\p{N}]+ ){1,3}(?:${PLACE})\\b`, "u");
+const GETTING_THERE = "commut\\w*|transportation|relocat\\w*|travel\\w*|report\\w*|on[- ]?site|in[- ]person|drive|shifts?";
+/** The same with a city or a region, told by its capital letter: "commute to Durham". */
+const NAMED_PLACE_RE = new RegExp(`\\b(?:${GETTING_THERE})\\b[^.?!]{0,40}?\\b(?:to|at|in|from|near) (?:the )?(?!(?:United States|USA?|U\\.S\\.)(?![\\w]))\\p{Lu}[\\p{L}'’-]+`, "u");
+
+/**
+ * Is the question about this job, this posting, this employer or a place it names? Such an answer is never kept for
+ * another form, and one kept before this rule is never used again (`findLearned`). A question the rules answer from the
+ * profile ("Will you need sponsorship for this position?") is about the candidate, however it is worded.
+ */
+export function isAboutOneJob(q: { label: string; kind: string; options?: readonly string[] | undefined }): boolean {
+  const n = normalizeLabel(q.label);
+  if (POSTING_RE.test(n) || THEIR_TERMS_RE.test(n) || NAMED_SITE_RE.test(n)) return true;
+  // In Title Case Like This a capital says nothing.
+  const words = q.label.split(/\s+/).filter((w) => /^\p{L}{4,}/u.test(w));
+  const titled = words.length > 0 && words.filter((w) => /^\p{Lu}/u.test(w)).length / words.length > 0.6;
+  if (!titled && NAMED_PLACE_RE.test(q.label)) return true;
+  if (!THIS_ONE_RE.test(n) || isReferralSourceLabel(q.label)) return false;
+  return !rulesRecognize({ label: q.label, kind: q.kind, required: true, ...(q.options ? { options: [...q.options] } : {}) });
+}
 
 const TEXT_LIKE: ReadonlySet<LearnedKind> = new Set(["text", "textarea", "url"]);
 
@@ -74,6 +103,7 @@ export function isLearnableQuestion(q: LearnedQuestion): boolean {
   if (q.eeoSection || isEeoLabel(q.label) || isSignatureLabel(q.label) || isSignatureDateLabel(q.label)) return false;
   if (CONTACT_LABEL_RE.test(n) || NOT_REUSABLE_RE.test(n) || FOLLOW_UP_RE.test(n) || isFollowUpLabel(q.label)) return false;
   if (TEXT_LIKE.has(kind.data) && PER_JOB_RE.test(n)) return false;
+  if (isAboutOneJob(q)) return false;
   const aiKind: AiQuestionKind = kind.data === "url" ? "text" : kind.data;
   const reason = aiBlockReason({ label: q.label, kind: aiKind, ...(q.options ? { options: [...q.options] } : {}) }, FACTS);
   // Relocation willingness is kept from the model, but the user's own answer carries over.

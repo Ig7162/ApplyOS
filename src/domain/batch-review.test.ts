@@ -60,6 +60,8 @@ describe("morning stack", () => {
       now,
     ).map((c) => c.id);
     expect(order).toEqual(["old-post", "high", "not-seen", "unknown", "older-wait", "low", "closed"]);
+    // One that is ready to send comes before a better fit that still needs a file.
+    expect(morningStack([{ ...card("needs-file", 95), done: 0 }, { ...card("ready", 60), done: 2 }, { ...card("unchecked", 90), done: 1 }], now).map((c) => c.id)).toEqual(["ready", "unchecked", "needs-file"]);
   });
 
   it("knows what was parked last night", () => {

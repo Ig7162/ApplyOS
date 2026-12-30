@@ -1,4 +1,5 @@
 import type { ReviewItem } from "@/db/review-queue";
+import { notTheForm } from "@/domain/ending";
 import { stopAction, stopReason } from "@/domain/stop-reason";
 
 export interface ReviewCardText {
@@ -10,7 +11,7 @@ export interface ReviewCardText {
 /** The words on one "Needs you" row: a single action, named by what the user has to do. */
 export function reviewCard({ reason, counts, proof }: Pick<ReviewItem, "reason" | "counts" | "proof">): ReviewCardText {
   return {
-    why: stopReason({ reason, needsYou: counts?.needsYou, proven: proof?.proven }),
+    why: stopReason({ reason, needsYou: counts?.needsYou, proven: proof?.proven, notApplication: notTheForm(proof) }),
     action: stopAction(reason),
     filled: counts ? `${counts.filled + counts.ai} filled` : null,
   };

@@ -40,7 +40,7 @@ export function BatchCardBody({ card, now, proof, demo = false }: { card: BatchC
         <p className={muted}>
           {card.ats ? (ATS[card.ats] ?? card.ats) : "Other site"}
           {card.fit !== null ? ` · fit ${card.fit}` : ""}
-          {card.kind === "waiting" ? ` · ${proof?.proven ? "ready to submit" : "filled, not checked yet"}, waiting ${formatWait(card.since, now)}` : card.prepared ? ` · ${ENDING_TITLES[preparedEnding(card.prepared).ending].toLowerCase()}` : ""}
+          {card.kind === "waiting" ? ` · ${proof?.notApplication ? "not the application yet" : proof?.proven ? "ready to submit" : "filled, not checked yet"}, waiting ${formatWait(card.since, now)}` : card.prepared ? ` · ${ENDING_TITLES[preparedEnding(card.prepared).ending].toLowerCase()}` : ""}
         </p>
         <p className="text-sm font-medium">Left to do: {(card.prepared ? emptyParkReason({ reason: card.prepared.reason, filled: card.prepared.filled, needs: card.prepared.needs.length, notes: card.prepared.notes }) : null) ?? whatsLeft(card.prepared ? card.prepared.reason : "FINAL_REVIEW", card.prepared?.needs ?? [])}</p>
         {/* The prepared details below say it for parked cards. */}

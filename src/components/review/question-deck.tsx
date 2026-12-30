@@ -71,6 +71,9 @@ export function QuestionDeck({ view }: { view: DeckView }) {
 
   const total = shown.length;
   const card = shown[index];
+  // Questions are counted as the banner on Review counts them; what only the form can take is counted apart.
+  const alike = shown.map((c) => (c.type === "form") === (card?.type === "form"));
+  const place = `${card?.type === "form" ? "On the form: " : ""}${alike.slice(0, index + 1).filter(Boolean).length} of ${alike.filter(Boolean).length}`;
   const ended = card === undefined;
   const demo = view.demo;
 
@@ -155,7 +158,7 @@ export function QuestionDeck({ view }: { view: DeckView }) {
           <Link href="/review" className="inline-flex !min-h-12 items-center text-base text-link">‹ Review</Link>
           {card ? (
             <button type="button" aria-expanded={listed} onClick={() => setListed(!listed)} className="inline-flex !min-h-12 items-center gap-1.5 px-2 text-base text-link">
-              {listed ? "Back to the question" : <><span className="font-mono text-sm" aria-live="polite">{index + 1} of {total}</span> See all</>}
+              {listed ? "Back to the question" : <><span className="font-mono text-sm" aria-live="polite">{place}</span> See all</>}
             </button>
           ) : null}
           {card ? <Link href="/review" className="inline-flex !min-h-12 items-center text-base text-link">Not now</Link> : <span />}
@@ -175,7 +178,7 @@ export function QuestionDeck({ view }: { view: DeckView }) {
             <div className="flex flex-col gap-1">
               <p className="text-sm font-medium text-muted">{card.reach} · {card.companies}{card.role ? ` · ${card.role}` : ""}</p>
               <h1 id="deck-question" className={`whitespace-pre-line break-words font-semibold leading-snug ${card.title.length > 160 ? "text-base" : "text-[1.375rem]"}`}>{card.title}</h1>
-              {card.type === "form" || card.type === "consent" ? null : <p className="text-sm text-muted">{card.keeps}</p>}
+              {card.type === "form" || card.type === "consent" ? null : <p className="text-sm text-muted">{card.offer && card.scope === "later" ? "Kept for forms that ask it in these words. Tick below to save it for other wordings too." : card.keeps}</p>}
               {card.help ? <p className="whitespace-pre-line break-words text-sm text-muted">{card.help}</p> : null}
               {card.wordings.length > 1 ? <p className="text-sm text-muted">Asked as: {card.wordings.join(" · ")}</p> : null}
               {card.note ? <p className="text-sm text-warn-ink">{card.note}</p> : null}

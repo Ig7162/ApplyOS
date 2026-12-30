@@ -98,6 +98,11 @@ describe("vague claims", () => {
     ["Led the CI migration", "Led migration of CI", []],
     ["Reduced flaky tests, which led to faster releases", "Reduced flaky tests for faster releases", []],
     ["Built the CI pipeline with Playwright", "Built CI with Playwright", []],
+    // Every word is near the original's, and the meaning is another: the real case.
+    ["Built a support console, letting customers resolve issues directly in production", "Built a support console and launched it to a customer's production org", ["customers resolve issues directly in production"]],
+    ["Built an export tool adopted by three teams", "Built an export tool", ["adopted by three teams"]],
+    ["Built a console where customers track orders", "Built a console customers use to track their orders", []],
+    ["Launched a support console to a customer's production org", "Built a support console and launched it to a customer's production org", []],
   ])("bullet: %s", (now, original, want) => expect(vagueInBullet(now, original)).toEqual(want));
 
   it("leaves an untouched bullet alone, whatever it says", () => {

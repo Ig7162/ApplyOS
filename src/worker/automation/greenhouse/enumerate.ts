@@ -265,7 +265,7 @@ export function enumerateFormFields(arg: EnumerateArg): unknown[] {
         .map((o: HTMLOptionElement) => (o.textContent || "").replace(/\s+/g, " ").trim());
       filled = sel.value !== "";
       const chosen = sel.options && sel.options[sel.selectedIndex];
-      if (chosen) held = { value: (chosen.textContent || "").slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled === true, first: sel.selectedIndex === 0 } };
+      if (chosen) held = { value: (chosen.textContent || "").slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled === true, first: sel.selectedIndex === 0, initial: chosen.defaultSelected } };
     } else if (isFile) {
       kind = "file";
       selector = selectorFor(el);

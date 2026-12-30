@@ -1,3 +1,4 @@
+import type { StoredProof } from "@/db/form-proofs";
 import type { PreparedItem } from "@/db/prepared";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -12,6 +13,7 @@ import { menuItemClass, RowMenu } from "@/components/ui/row-menu";
 import { TagRow } from "@/components/ui/tag-row";
 import type { ApplicationRow as Row } from "@/db/applications";
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
+import { notTheForm } from "@/domain/ending";
 import { formatReportCounts, type ReportCounts } from "@/domain/fill-report";
 import { detectAts } from "@/domain/job-url";
 import { pipelineStage } from "@/domain/pipeline";
@@ -43,9 +45,9 @@ export interface ApplicationRowProps {
   /** Recorded outcome, already masked for demo mode. */
   outcome: string | null;
   /** The parked row of a prepared application. */
-  parked?: Pick<PreparedItem, "reason" | "needs" | "notes" | "proof"> | undefined;
-  /** A waiting final review: the filled form passed the proof check. */
-  proven?: boolean | undefined;
+  parked?: Pick<PreparedItem, "reason" | "needs" | "notes" | "proof" | "postingClosed"> | undefined;
+  /** A waiting final review: the form check of its current attempt. */
+  proof?: StoredProof | undefined;
   /** Something the posting asks for that the user said they do not have. */
   warning?: string | undefined;
   /** A queued application's "Form read" line. */
@@ -66,7 +68,7 @@ function IdForm({ id, action, children, className, confirm }: { id: string; acti
 }
 
 /** One application: who, where it stands, at most two tags, one action, and the rest behind a menu. */
-export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proven, notReady, demo }: ApplicationRowProps) {
+export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proof, notReady, demo }: ApplicationRowProps) {
   const at = pipelineStage(r);
   const live = `/applications/${r.id}/live` as const;
   const status = statusLine({
@@ -78,7 +80,9 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
     tonight: r.overnightHold,
     notReady: notReady !== undefined,
     autoReturn: r.autoReturn,
-    proven: proven ?? parked?.proof?.proven,
+    proven: proof?.proven ?? parked?.proof?.proven,
+    notApplication: notTheForm(proof ?? parked?.proof),
+    ...(parked?.postingClosed ? { postingClosed: true } : {}),
     submittedOn: submission?.submittedAt?.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
   });
   const ats = URL.canParse(r.jobUrl) ? ATS_NAME[detectAts(new URL(r.jobUrl)) ?? ""] : undefined;
