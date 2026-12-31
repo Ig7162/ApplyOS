@@ -65,8 +65,8 @@ describe("based in the US", () => {
 
 describe("a bare Authorization heading", () => {
   const help = "Are you legally authorized to work in the United States?";
-  it("is the work-authorization question under it", () => {
-    expect(value(ask("Authorization", all, ["Yes", "No"], { help }))).toBe("Yes");
+  it("stays the user's: help never answers an agreement title", () => {
+    expect(value(ask("Authorization", all, ["Yes", "No"], { help }))).toBeNull();
   });
   it("grants nothing else", () => {
     expect(value(ask("Authorization", all, ["Yes", "No"], { help: "Do you authorize us to contact your employer?" }))).toBeNull();

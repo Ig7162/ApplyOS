@@ -1928,7 +1928,7 @@ export function mapField(field: FieldDescriptor, saved: CandidateAnswers, eeo?: 
   if (whole.kind !== "NEEDS_HUMAN" && whole.kind !== "SKIP") return whole;
   if (field.eeoSection || field.kind === "file" || field.kind === "checkbox" || answers.unlinked?.has(normalizeLabel(field.label))) return whole;
   // A heading with the question in its description: the same guards as a preamble, and only when it is only a heading.
-  const described = field.help && isTitleLabel(field.label) ? headingQuestion(field.label, field.help) : null;
+  const described = field.help && isTitleLabel(field.label) && !isAgreementLabel(field.label) ? helpQuestion(field.help) : null;
   const question = finalQuestion(field.label) ?? described;
   if (!question) return whole;
   const bare: FieldDescriptor = { ...field, label: question };
@@ -1936,16 +1936,6 @@ export function mapField(field: FieldDescriptor, saved: CandidateAnswers, eeo?: 
   const alone = mapWholeLabel(bare, answers, undefined, now);
   // Only a plain answer: nothing is agreed to on the strength of part of a label.
   return alone.kind === "VALUE" && !alone.ack ? alone : whole;
-}
-
-/**
- * The one question under a heading. An agreement title grants nothing, with one exception: a bare "Authorization" over a
- * plain work-authorization question is that question.
- */
-function headingQuestion(label: string, help: string): string | null {
-  if (!isAgreementLabel(label)) return helpQuestion(help);
-  const asked = /^(work )?authori[sz]ation$/.test(normalizeLabel(label)) ? helpQuestion(help) : null;
-  return asked && /\b(authori[sz]ed to work|eligible to work|right to work|legally (eligible|entitled|authori[sz]ed) to work)\b/.test(normalizeLabel(asked)) ? asked : null;
 }
 
 function mapWholeLabel(field: FieldDescriptor, answers: CandidateAnswers, eeo?: EeoAnswers | null, now?: Date): MappingResult {
