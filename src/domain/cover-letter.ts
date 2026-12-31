@@ -47,7 +47,7 @@ export function isCoverLetterField(f: { label: string; kind: string; zone?: stri
 
 /* --------------------------------- content -------------------------------- */
 
-export const claimCodeSchema = z.enum(["UNSUPPORTED_TECH", "UNSUPPORTED_NUMBER", "UNSUPPORTED_ATTRIBUTION", "UNSUPPORTED_CIRCUMSTANCE", "UNFINISHED_DEGREE", "CONTACT", "LINK"]);
+export const claimCodeSchema = z.enum(["UNSUPPORTED_TECH", "UNSUPPORTED_NUMBER", "UNSUPPORTED_ATTRIBUTION", "UNSUPPORTED_CIRCUMSTANCE", "UNFINISHED_DEGREE", "UNSUPPORTED_ANSWER", "CONTACT", "LINK"]);
 const issueCodeSchema = z.enum([...claimCodeSchema.options, "PLACEHOLDER", "TEMPLATE", "LENGTH"]);
 
 export const letterContentSchema = z.object({
@@ -94,6 +94,7 @@ const MESSAGES: Record<LetterIssue["code"], string> = {
   UNSUPPORTED_NUMBER: "Has a number your profile does not show",
   UNSUPPORTED_ATTRIBUTION: "Ties a technology to a job whose bullets do not show it",
   UNSUPPORTED_CIRCUMSTANCE: "Says you worked in a way your profile does not show",
+  UNSUPPORTED_ANSWER: "Answers something your resume does not show",
   UNFINISHED_DEGREE: "Calls a degree finished that is not yet",
   CONTACT: "Contains an email address or phone number",
   LINK: "Contains a link that is not one of yours",

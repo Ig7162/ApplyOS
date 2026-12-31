@@ -14,7 +14,7 @@ export async function GET() {
   const files = rows.map((r, i) => ({ path: `copies/${i + 1}.html`, content: r.html }));
   const manifest: FormManifest = {
     version: 1,
-    copies: rows.map((r, i) => ({ file: `copies/${i + 1}.html`, ats: r.ats, host: r.host, capturedAt: r.capturedAt.toISOString(), signature: r.signature, fields: r.fields })),
+    copies: rows.map((r, i) => ({ file: `copies/${i + 1}.html`, ats: r.ats, host: r.host, capturedAt: r.capturedAt.toISOString(), signature: r.signature, fields: r.fields, ...(r.failures.length > 0 ? { failures: r.failures } : {}) })),
   };
   return new Response(Buffer.from(createZip([{ path: "manifest.json", content: JSON.stringify(manifest, null, 2) }, ...files])), {
     headers: {

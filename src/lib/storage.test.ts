@@ -5,7 +5,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   LocalDiskStorage,
   isValidResumeKey,
+  newCropKey,
+  newProofKey,
   newResumeKey,
+  newRunSnapshotKey,
+  newSubmissionKey,
   resumeKeyOwner,
   signStorageKey,
   sniffResume,
@@ -46,6 +50,28 @@ describe("LocalDiskStorage", () => {
     const s = new LocalDiskStorage(dir);
     await expect(s.get("../../etc/passwd")).rejects.toThrow();
     await expect(s.put("resumes/../../x.pdf", new Uint8Array([1]))).rejects.toThrow();
+  });
+});
+
+describe("deleteUser", () => {
+  const other = "11111111-2222-3333-4444-666666666666";
+  it("removes every file of that user and nobody else's", async () => {
+    const s = new LocalDiskStorage(dir);
+    const app = "99999999-2222-3333-4444-555555555555";
+    const keysOf = (user: string) => [
+      newResumeKey(user, "pdf"), newSubmissionKey(user, app, 1, "before"), newRunSnapshotKey(user, app, 1, 0), newCropKey(user, app, 1, "Why us?"), newProofKey(user, app, 1, 0),
+    ];
+    const mine = keysOf(USER);
+    const theirs = keysOf(other);
+    for (const key of [...mine, ...theirs]) await s.put(key, new Uint8Array([1]));
+    await s.deleteUser(USER);
+    for (const key of mine) expect(await s.get(key)).toBeNull();
+    for (const key of theirs) expect(await s.get(key)).not.toBeNull();
+    await s.deleteUser(USER); // nothing left: still fine
+  });
+  it("refuses anything that is not a whole user id", async () => {
+    const s = new LocalDiskStorage(dir);
+    for (const bad of ["", ".", "..", "../..", `${other}/..`, "1111", `${other}\n`]) await expect(s.deleteUser(bad)).rejects.toThrow();
   });
 });
 

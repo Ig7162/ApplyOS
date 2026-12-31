@@ -104,6 +104,7 @@ export async function retryApplicationAction(formData: FormData): Promise<void> 
     if (!(err instanceof TransitionConflictError || err instanceof SubmitUnknownError)) throw err;
   }
   revalidatePath("/applications");
+  revalidatePath("/review");
 }
 
 /** Holds a queued application, or retries a failed one, for the overnight window. Never enqueues a run job. */

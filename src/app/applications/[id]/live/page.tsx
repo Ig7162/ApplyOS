@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Presence } from "@/components/presence/presence";
-import { FINISHING } from "@/domain/ending";
+import { ENDING_TITLES, FINISHING, preparedEnding } from "@/domain/ending";
 import { Suspense, type ReactNode } from "react";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { PhoneAsk } from "@/components/ask/phone-ask";
@@ -13,6 +13,7 @@ import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { loadDemo } from "@/db/demo-mode";
 import { loadSaveOffers } from "@/db/profile-save";
+import { isSubmitLocked } from "@/db/submit-lock";
 import { getSubmitState, noButtonMessage } from "@/db/ready";
 import { getRunReport } from "@/db/run-reports";
 import { loadForecasts } from "@/db/question-forecast";
@@ -56,6 +57,7 @@ import { verifySession } from "@/lib/session";
 import { buildQuestions } from "@/domain/ask-flow";
 import { isSiteBlockedNotes } from "@/domain/block-page";
 import { preparedCard } from "@/domain/prepared-card";
+import { sendFactsOf } from "@/lib/send-facts-load";
 import { listClearanceWarnings } from "@/db/posting-warnings";
 import { CLEARANCE_WARNING } from "@/domain/posting-requirements";
 
@@ -119,6 +121,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const finalReview = app.status === "AWAITING_HUMAN" ? app.humanActionReason === "FINAL_REVIEW" : prepared?.reason === "FINAL_REVIEW";
   const proof = finalReview ? demo.mask((await loadProofViews(db, userId, [app.id], { demo: demo.on })).get(app.id) ?? null) : null;
   const noButton = app.humanActionReason === "FINAL_REVIEW" ? (await getSubmitState(db, userId, app.id))?.noButton : null;
+  const submitLocked = app.status === "AWAITING_HUMAN" && (await isSubmitLocked(db, userId));
   const submitBlocked = noButton ? noButtonMessage(noButton) : null;
   const clearanceAsked = (await listClearanceWarnings(db, userId, [app.id], reportKeyring())).has(app.id);
   const needsNow = app.status === "AWAITING_HUMAN" || prepared !== undefined;
@@ -181,6 +184,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
             ? {
                 prepared: <PreparedDetails item={prepared} now={new Date()} headed />,
                 preparedTitle: preparedCard(prepared).title,
+                preparedState: { label: ENDING_TITLES[preparedEnding(prepared).ending], stuck: preparedEnding(prepared).ending === "CANT" },
                 preparedSentence: preparedCard(prepared).sentence,
                 // One filled button: beside an account card that offers to create it, that one leads.
                 preparedAction: isSiteBlockedNotes(prepared.notes) && subject?.jobUrl ? (
@@ -192,11 +196,12 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
                 preparedMenu: <DiscardPreparedItem id={app.id} className={`${menuItemClass} text-danger-ink`} />,
               }
             : {})}
-          evidence={demo.on ? null : <SubmissionEvidence userId={userId} applicationId={app.id} />}
+          evidence={demo.on ? null : <SubmissionEvidence userId={userId} applicationId={app.id} submitted={app.status === "SUBMITTED"} />}
           retry={<RetryForm id={app.id} unknown={app.failureCode === "SUBMIT_UNKNOWN"} />}
           submitted={app.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={app.id} /> : null}
+          sendFacts={sendFactsOf(report)}
           support={<CopyDiagnostics applicationId={app.id} />}
-          initial={{ submitBlocked, proven: proof?.proven === true, needs: app.status === "AWAITING_HUMAN" ? (sections?.needsYou.map((e) => e.label) ?? []) : [], status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
+          initial={{ submitLocked, submitBlocked, proven: proof?.proven === true, needs: app.status === "AWAITING_HUMAN" ? (sections?.needsYou.map((e) => e.label) ?? []) : [], status: app.status, failureCode: app.failureCode, humanActionReason: app.humanActionReason, humanActionDetail: app.humanActionDetail }}
         />
       </RunStepsProvider>
       {finalReview ? <div className={`${cardClass} mb-4`}><ProofLine view={proof} /></div> : null}

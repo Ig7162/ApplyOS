@@ -4,6 +4,7 @@ import { ConfirmButton } from "@/components/ui/confirm-button";
 import { fieldClass as input } from "@/components/ui/field";
 import { db } from "@/db";
 import { listLearnedAnswers, type SavedAnswerRow } from "@/db/learned-answers";
+import { isAboutOneJob } from "@/domain/learned-answers";
 
 
 function Field({ answer }: { answer: SavedAnswerRow }) {
@@ -50,7 +51,10 @@ export async function LearnedAnswers({ userId }: { userId: string }) {
         <li key={a.id} className="flex flex-col gap-2 px-4 py-3">
           <div>
             <p className="text-sm font-medium">{a.label}</p>
-            <p className="text-xs text-muted">Used {a.timesUsed} {a.timesUsed === 1 ? "time" : "times"}</p>
+            <p className="text-xs text-muted">
+              Used {a.timesUsed} {a.timesUsed === 1 ? "time" : "times"}
+              {isAboutOneJob({ label: a.label, kind: a.kind, options: a.optionsSeen }) ? ". It's about one job, so it isn't used on other forms." : ""}
+            </p>
           </div>
           <form key={a.updatedAt?.getTime()} action={updateLearnedAnswerAction} className="flex flex-wrap items-center gap-2">
             <input type="hidden" name="id" value={a.id} />

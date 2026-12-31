@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { DEFAULT_DAILY_RUN_CAP, getDailyRunCap, getRunsUsedToday, setDailyRunCap, withRunSlot } from "./run-quota";
-import { countAwaitingReview, getReviewQueue } from "./review-queue";
+import { countAwaitingReview, getReviewQueue, listUnfinished } from "./review-queue";
 import { transitionApplication } from "./application-transitions";
 
 let ctx: Awaited<ReturnType<typeof createTestDb>>;
@@ -53,5 +53,19 @@ describe("review queue", () => {
     expect(await countAwaitingReview(db, mine.user.id)).toBe(1);
     expect((await getReviewQueue(db, other.user.id)).queued.map((x) => x.id)).toEqual([other.app.id]);
     expect(await countAwaitingReview(db, other.user.id)).toBe(0);
+  });
+
+  it("lists what didn't finish in the last week, not discarded or saved ones", async () => {
+    const end = async (failureCode: "RUNNER_LOST" | "CANCELLED" | "PREPARED") => {
+      const s = await seedApplication(db);
+      await transitionApplication(db, { id: s.app.id, from: "QUEUED", to: "RUNNING", actor: "WORKER" });
+      await transitionApplication(db, { id: s.app.id, from: "RUNNING", to: "FAILED", actor: "WORKER", failureCode, failureReason: "x" });
+      return s;
+    };
+    const lost = await end("RUNNER_LOST");
+    expect(await listUnfinished(db, lost.user.id)).toMatchObject([{ id: lost.app.id, failureCode: "RUNNER_LOST" }]);
+    expect(await listUnfinished(db, lost.user.id, new Date(Date.now() + 8 * 24 * 60 * 60_000))).toEqual([]);
+    expect(await listUnfinished(db, (await end("CANCELLED")).user.id)).toEqual([]);
+    expect(await listUnfinished(db, (await end("PREPARED")).user.id)).toEqual([]);
   });
 });

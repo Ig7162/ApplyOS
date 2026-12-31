@@ -5,7 +5,6 @@ import { buildCandidateAnswers } from "./candidate-answers";
 import {
   aiBlockReason,
   buildAiContext,
-  withCorrection,
   buildChoiceMessages,
   buildWriteMessages,
   knownFacts,
@@ -146,8 +145,8 @@ describe("parseWriteReply", () => {
   const write = (answer: unknown, confidence = "high", extra: object = {}) => JSON.stringify({ answer, confidence, usedFacts: ["Built CI"], ...extra });
 
   it("accepts a grounded draft and flattens it for a one-line input", () => {
-    expect(parseWriteReply(write("I built CI.\nIt was fun."), essay, context)).toEqual({ kind: "DRAFT", text: "I built CI.\nIt was fun.", confidence: "high" });
-    expect(parseWriteReply(write("a\nb"), { ...essay, kind: "text" }, context)).toEqual({ kind: "DRAFT", text: "a b", confidence: "high" });
+    expect(parseWriteReply(write("I built CI.\nIt was fun."), essay, context)).toEqual({ kind: "DRAFT", text: "I built CI.\nIt was fun.", confidence: "high", notes: { basis: { profile: ["Built CI"], posting: [] } } });
+    expect(parseWriteReply(write("a\nb"), { ...essay, kind: "text" }, context)).toEqual({ kind: "DRAFT", text: "a b", confidence: "high", notes: { basis: { profile: [], posting: [] } } });
     expect(parseWriteReply(write("See https://github.com/zq."), essay, context).kind).toBe("DRAFT");
   });
 
@@ -165,14 +164,14 @@ describe("parseWriteReply", () => {
     ["placeholder", write("I love [Company].")],
     ["foreign link", write("Visit https://evil.example/x")],
     ["email", write("Write to a@b.co")],
+    ["too long", write("word ".repeat(151))],
     ["control character", write("a\u0007b")],
   ])("rejects %s", (_n, raw) => {
     expect(parseWriteReply(raw, essay, context).kind).toBe("INVALID");
   });
 
-  it("refuses a draft over the word limit or the box's maxlength", () => {
-    expect(parseWriteReply(write("word ".repeat(151)), essay, context)).toEqual({ kind: "UNSUPPORTED", code: "TOO_LONG" });
-    expect(parseWriteReply(write("123456"), { ...essay, maxLength: 5 }, context)).toEqual({ kind: "UNSUPPORTED", code: "TOO_LONG" });
+  it("honours maxlength", () => {
+    expect(parseWriteReply(write("123456"), { ...essay, maxLength: 5 }, context).kind).toBe("INVALID");
   });
 });
 
@@ -185,7 +184,7 @@ it("never asks the model which office the candidate prefers", () => {
 describe("self-assessment and residency-status lists are the user's", () => {
   it("never asks whether the candidate meets the job's requirements", () => {
     for (const label of ["Do you meet all of the requirements in the position description *", "Do you possess the qualifications listed above?", "Are you qualified for this role?"]) {
-      expect(aiBlockReason({ label, kind: "select", options: ["Yes", "No"] }, all)).toBe("SELF_ASSESSMENT");
+      expect(aiBlockReason({ label, kind: "select", options: ["Yes", "No"] }, all)).toBe("NOT_ESTABLISHED");
       expect(isLearnableQuestion({ label, kind: "select" })).toBe(false);
     }
   });
@@ -196,15 +195,5 @@ describe("self-assessment and residency-status lists are the user's", () => {
     expect(aiBlockReason({ label: "Please select one", kind: "select", options }, all)).toBe("LEGAL_STATUS");
     expect(aiBlockReason({ label: "Which applies to you?", kind: "radio", options: ["Lawful permanent resident", "Other"] }, all)).toBe("LEGAL_STATUS");
     expect(aiBlockReason({ label: "Export Compliance", kind: "text" }, all)).toBe("LEGAL_STATUS");
-  });
-});
-
-describe("a draft that is only too long", () => {
-  it("is asked for once more, shorter, and never cut by code", () => {
-    const q = { ...essay, maxLength: 40 };
-    const long = JSON.stringify({ answer: "I enjoy building small and dependable tools for people who use them.", confidence: "high", usedFacts: [] });
-    expect(parseWriteReply(long, q, context)).toEqual({ kind: "UNSUPPORTED", code: "TOO_LONG" });
-    const [system] = withCorrection(buildWriteMessages(context, q), [{ id: "d1", code: "TOO_LONG" }]);
-    expect(system?.content).toContain("too long");
   });
 });

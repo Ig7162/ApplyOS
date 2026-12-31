@@ -2,8 +2,9 @@ import { isValidResumeKey, sniffResume, type ObjectStorage } from "@/lib/storage
 import type { FileUpload } from "./types";
 
 /**
- * Loads the stored base resume as an in-memory upload payload. The type comes from the file's magic bytes, and the
- * upload name is generic so the file name carries no personal data. Returns null when there is nothing usable.
+ * Loads a stored resume as an in-memory upload payload. The type comes from the file's magic bytes. The name here is
+ * generic; the run names the file after the candidate before it goes on a form (domain/resume-file-name.ts), since the
+ * employer is given the name anyway. Returns null when there is nothing usable.
  */
 export async function loadResumeFile(storage: ObjectStorage, key: string | null): Promise<FileUpload | null> {
   if (!key || !isValidResumeKey(key)) return null;

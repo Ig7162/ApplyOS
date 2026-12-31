@@ -42,6 +42,23 @@ describe("live page run controls", () => {
   });
 });
 
+describe("live page while Submit is locked", () => {
+  const locked = (humanActionReason: string) =>
+    renderToStaticMarkup(
+      createElement(
+        RunStepsProvider,
+        { applicationId: "a", initial: [], snapshots: {}, live: false } as unknown as Parameters<typeof RunStepsProvider>[0],
+        createElement(LiveViewer, { applicationId: "a", initial: { status: "AWAITING_HUMAN", failureCode: null, humanActionReason, humanActionDetail: null, submitLocked: true, canSubmit: true } as never }),
+      ),
+    );
+  it.each(["FINAL_REVIEW", "UNKNOWN_FIELD", "CAPTCHA"])("%s: says so and offers neither control nor Submit", (reason) => {
+    const html = locked(reason);
+    expect(html).toContain("Submit is locked for a test round");
+    for (const text of ["Take control", "Review &amp; submit", ">Submit<"]) expect(html).not.toContain(text);
+    expect(html).toContain("Cancel run");
+  });
+});
+
 describe("review panel", () => {
   const entries: FillReportEntry[] = [{ label: "Portfolio", kind: "text", required: true, outcome: "NEEDS_YOU", source: "none" }];
   const report = { readable: true, valuesStored: true, view: buildReportView(entries), counts: buildReportView(entries).counts };

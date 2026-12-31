@@ -16,17 +16,19 @@ export interface StopFacts {
   detail?: string | null;
   /** A current, full proof of the form (domain/proof.ts). */
   proven?: boolean | undefined;
+  /** The page that was checked is not the application (domain/ending.ts `notTheForm`). */
+  notApplication?: boolean | undefined;
 }
 
 const questions = (n: number) => (n === 1 ? "1 question" : n > 1 ? `${n} questions` : "Questions for you");
 
-export function stopReason({ reason, needsYou, labels = [], detail, proven }: StopFacts): string {
+export function stopReason({ reason, needsYou, labels = [], detail, proven, notApplication }: StopFacts): string {
   if (isNoticeGate(detail)) return "Agree to the site's notice";
   if (isGreyedButton(detail)) return "Button greyed out";
   if (isSecurityCodeDetail(detail)) return "Security code needed";
   switch (reason) {
     case "FINAL_REVIEW":
-      return proven ? "Ready to submit" : ENDING_TITLES.CHECK;
+      return notApplication ? "Not the application yet" : proven ? "Ready to submit" : ENDING_TITLES.CHECK;
     case "CAPTCHA":
       return "CAPTCHA";
     case "LOGIN_REQUIRED":
@@ -90,6 +92,7 @@ export interface StatusFacts {
   submittedOn?: string | null;
   /** A current, full proof of the form (domain/proof.ts). */
   proven?: boolean | undefined;
+  notApplication?: boolean | undefined;
   /** A parked application's row and report: why it stopped, how much was filled, what it still asks. */
   parked?: { reason: HumanReason | null; filled?: number | undefined; needs: number; notes?: readonly string[] | undefined } | undefined;
 }
@@ -106,7 +109,7 @@ export function statusLine(f: StatusFacts): { text: string; tone: StatusTone } {
     case "prepared": {
       const p = f.parked;
       const { ending, sentence } = endingOf({
-        status: "FAILED", failureCode: "PREPARED", reason: p?.reason ?? null, needs: p?.needs ?? f.needsYou ?? 0, filled: p?.filled, proven: f.proven,
+        status: "FAILED", failureCode: "PREPARED", reason: p?.reason ?? null, needs: p?.needs ?? f.needsYou ?? 0, filled: p?.filled, proven: f.proven, notApplication: f.notApplication,
         blocked: isSiteBlockedNotes(p?.notes), notice: isPrivacyGateNotes(p?.notes), ...(f.postingClosed ? { postingClosed: true } : {}),
       })!;
       if (ending === "CANT") return { text: `${ENDING_TITLES.CANT} · ${sentence}`, tone: "prepared" };

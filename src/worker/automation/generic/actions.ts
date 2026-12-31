@@ -1,3 +1,4 @@
+import { ListTrace } from "@/domain/form-copy-lists";
 import { z } from "zod";
 import { abortablePage, ActionError, blurCombobox, fieldShowsValue, GuardedActor, type ActorConfig } from "../greenhouse/actions";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
@@ -368,8 +369,10 @@ export class GenericActor extends GuardedActor {
   }
 
   pickFromMenu(selector: string, choose: (texts: string[]) => number | null): Promise<void> {
-    return this.timed(async (guarded, raw) => {
+    const trace = new ListTrace("menu");
+    return this.lists.run(selector, trace, () => this.timed(async (guarded, raw) => {
       const { probe, stable } = await this.openMenu(guarded, raw, selector);
+      trace.saw("", probe.texts, { empty: probe.noOptions });
       const idx = stable ? choose(probe.texts) : null;
       if (idx === null) {
         await this.closeMenu(raw, selector);
@@ -381,17 +384,19 @@ export class GenericActor extends GuardedActor {
       const after = await inspect(raw, selector);
       const shows = after.text.includes(picked) || (await raw.evaluate(fieldShowsValue, { inputSelector: selector })) === true;
       if (!shows) throw new ActionError("NOT_STUCK");
-    }, this.menuBudget());
+    }, this.menuBudget()));
   }
 
   /** Types into an autocomplete and clicks the suggestion `choose` names; queries are tried in turn. */
   pickSuggestion(selector: string, queries: readonly string[], choose: (texts: string[]) => number | null): Promise<void> {
-    return this.timed(async (guarded) => {
+    const trace = new ListTrace("combobox", queries);
+    return this.lists.run(selector, trace, () => this.timed(async (guarded) => {
       const input = guarded.locator(selector);
       let last = null;
       for (const query of queries) {
         const { probe, stable } = await this.typeQuery(guarded, input, selector, query);
         last = probe;
+        trace.saw(query, probe.texts, { empty: probe.noOptions });
         const idx = stable ? choose(probe.texts) : null;
         if (idx === null) continue;
         await this.clickOption(guarded, selector, idx);
@@ -399,7 +404,7 @@ export class GenericActor extends GuardedActor {
       }
       if (!last) throw new ActionError("NO_OPTION");
       throw this.noOption(last);
-    }, this.menuBudget() * queries.length);
+    }, this.menuBudget() * queries.length));
   }
 
   /**

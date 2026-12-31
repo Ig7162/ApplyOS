@@ -6,7 +6,7 @@ import { ConfirmButton } from "@/components/ui/confirm-button";
 import { MoreList } from "@/components/ui/more-list";
 import type { PreparedItem } from "@/db/prepared";
 import { isSiteBlockedNotes, noticeGateNote } from "@/domain/block-page";
-import { ENDING_ORDER, ENDING_TITLES, preparedEnding } from "@/domain/ending";
+import { ENDING_ORDER, ENDING_TITLES, notTheForm, preparedEnding } from "@/domain/ending";
 import { emptyParkReason } from "@/domain/stop-reason";
 import { formatWait } from "@/domain/wait-time";
 import { proofLine } from "@/domain/proof";
@@ -26,7 +26,7 @@ export function OpenPreparedForm({ id, variant = "primary", label = "Open & fini
   );
 }
 
-const DISCARD_CONFIRM = "Discard this prepared application? The filled form is thrown away and this cannot be undone.";
+const DISCARD_CONFIRM = "Discard this application? The filled form is thrown away and this cannot be undone.";
 
 /** "Discard" as an overflow menu entry. */
 export function DiscardPreparedItem({ id, className }: { id: string; className: string }) {
@@ -63,7 +63,7 @@ export function PreparedActions({ id, variant = "primary", postingUrl, label = "
  * What one prepared application is waiting for, each thing once (domain/prepared-card.ts). Labels and reasons only.
  * `headed` = the card around this already shows the title and the sentence.
  */
-export function PreparedDetails({ item, now, headed = false }: { item: PreparedItem; now: Date; headed?: boolean }) {
+export function PreparedDetails({ item, now, headed = false, timeZone }: { item: PreparedItem; now: Date; headed?: boolean; /** The user's own. Absent = the form check is shown elsewhere on the card. */ timeZone?: string | undefined }) {
   const card = preparedCard(item);
   const empty = emptyParkReason({ reason: item.reason, filled: item.filled, needs: item.needs.length, notes: item.notes });
   const extras = headed || noticeGateNote(item.notes) || isSiteBlockedNotes(item.notes) ? card.extras : [...unsaid(empty ? [empty] : [], [card.sentence]), ...card.extras];
@@ -73,9 +73,9 @@ export function PreparedDetails({ item, now, headed = false }: { item: PreparedI
       {extras.map((line) => (
         <span key={line} className={muted}>{line}</span>
       ))}
-      {item.reason === "FINAL_REVIEW" && item.proof && !headed ? <span className="text-xs text-muted">{proofLine(item.proof.result)} · {formatCheckedAt(item.proof.result.at, "UTC")} UTC</span> : null}
+      {item.reason === "FINAL_REVIEW" && item.proof && timeZone && !headed && !notTheForm(item.proof) ? <span className="text-xs text-muted">{proofLine(item.proof.result)} · {formatCheckedAt(item.proof.result.at, timeZone)}</span> : null}
       <span className="text-xs text-muted">
-        Prepared {formatWait(item.preparedAt, now)} ago{item.tailored ? " · tailored resume" : ""}
+        Saved {formatWait(item.preparedAt, now)} ago{item.tailored ? " · tailored resume" : ""}
         {item.saved || item.filled === 0 ? "" : " · will be filled again from your profile"}
       </span>
       {item.postingClosed ? <span className="text-xs font-medium text-danger-ink">Posting closed</span> : null}
@@ -84,7 +84,8 @@ export function PreparedDetails({ item, now, headed = false }: { item: PreparedI
   );
 }
 
-export function PreparedList({ items, now, prompts, defaultOpen }: {
+export function PreparedList({ items, now, prompts, defaultOpen, timeZone }: {
+  timeZone: string;
   items: readonly PreparedItem[];
   now: Date;
   /** Shown inside a row: the Workday account question. */
@@ -93,7 +94,7 @@ export function PreparedList({ items, now, prompts, defaultOpen }: {
 }) {
   if (items.length === 0) return null;
   return (
-    <SummaryBox title="Prepared" hint="Applications parked for you" count={items.length} defaultOpen={defaultOpen}>
+    <SummaryBox title="Saved for you" hint="Closed until you open them" count={items.length} defaultOpen={defaultOpen}>
       {ENDING_ORDER.map((ending) => ({ ending, rows: items.filter((i) => preparedEnding(i).ending === ending) }))
         .filter((g) => g.rows.length > 0)
         .map((g) => (
@@ -105,7 +106,7 @@ export function PreparedList({ items, now, prompts, defaultOpen }: {
           <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
             <div className="flex min-w-0 flex-col">
               <span className="text-sm"><span className="font-medium">{item.company}</span> <span className="text-muted">{item.role}</span></span>
-              <PreparedDetails item={item} now={now} />
+              <PreparedDetails item={item} now={now} timeZone={timeZone} />
             </div>
             {item.needs.length > 0 ? <Link href={`/applications/${item.id}/ask`} className={buttonClass("secondary")}>Answer</Link> : null}
             <PreparedActions id={item.id} variant="secondary" label={preparedEnding(item).ending === "CHECK" ? "Open & check" : undefined} postingUrl={isSiteBlockedNotes(item.notes) ? item.jobUrl : undefined} />

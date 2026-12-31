@@ -8,6 +8,8 @@ import { z } from "zod";
 export const DEFAULT_KEEP_OPEN_SECONDS = 45;
 /** The user is waiting on this one ("Do it now", or they opened it themselves). */
 export const ATTENDED_GRACE_SECONDS = 180;
+/** "Looks good" on a saved form: the user is going through the others, and comes back to press Submit. */
+export const APPROVED_GRACE_SECONDS = 600;
 /** A viewer or question screen last heard from this long ago is gone. */
 export const VIEWER_FRESH_MS = 30_000;
 export const KEEP_OPEN_CHOICES = [45, 120, 300, 600, 1800] as const;
@@ -37,6 +39,8 @@ export interface HoldInput {
   busy: boolean;
   /** Fast lane, or a run the user opened themselves. */
   attended: boolean;
+  /** The user said the saved form looks good and is coming back to submit it. */
+  approved?: boolean;
   keepOpenSeconds: number;
   /** The longest presence alone holds a browser (`park_after_minutes`). */
   parkAfterMinutes: number;
@@ -47,7 +51,8 @@ export interface HoldInput {
 export function shouldPark(i: HoldInput): boolean {
   if (i.busy) return false;
   const second = i.secondMs ?? 1000;
-  const grace = (i.attended ? Math.max(i.keepOpenSeconds, ATTENDED_GRACE_SECONDS) : i.keepOpenSeconds) * second;
+  const least = i.approved ? APPROVED_GRACE_SECONDS : i.attended ? ATTENDED_GRACE_SECONDS : 0;
+  const grace = Math.max(i.keepOpenSeconds, least) * second;
   const idle = i.now - Math.max(i.waitStartedAt, i.activeAt);
   if (idle < grace) return false;
   const present = i.viewerSeenAt !== null && i.now - i.viewerSeenAt < VIEWER_FRESH_MS;

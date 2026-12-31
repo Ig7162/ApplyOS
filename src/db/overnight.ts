@@ -3,13 +3,18 @@
  * Every query is scoped by the user. Nothing here starts a browser or submits; it only decides when a queued run may
  * be claimed, and the run then meets capacity, the daily cap and the submit gate like any other.
  */
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, notInArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, like, lt, ne, or, sql, notInArray } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { retryApplication } from "@/db/applications";
 import { getOvernightSettings } from "@/db/overnight-settings";
+import { listPrepared, type PreparedItem } from "@/db/prepared";
+import { getReviewQueue, type ReviewItem } from "@/db/review-queue";
 import { withRunSlot } from "@/db/run-quota";
-import { applications, notifications, overnightRuns, preparedApplications, userSettings, users } from "@/db/schema";
-import { nightOf, summaryText, type NightCounts } from "@/domain/overnight";
+import { applicationEvents, applications, notifications, overnightRuns, preparedApplications, userSettings, users, type ApplicationStatus } from "@/db/schema";
+import { preparedEnding } from "@/domain/ending";
+import { nightOf, summaryText, type NightCounts, type NightReport } from "@/domain/overnight";
+import { RECOVERY_NOTE_START } from "@/domain/recovery";
+import { countTurn, waitingEnding } from "@/domain/turn";
 
 export { getOvernightSettings, saveOvernightSettings } from "@/db/overnight-settings";
 
@@ -179,11 +184,60 @@ export async function nightCounts(db: Db, userId: string, night: string): Promis
   return out;
 }
 
+/** The same night by what each application still needs, for the wording of the summary. `loaded`: the caller already read both lists. */
+export async function nightReport(db: Db, userId: string, night: string, loaded?: { awaiting: readonly ReviewItem[]; prepared: readonly PreparedItem[] }): Promise<NightReport & { running: number }> {
+  const counts = await nightCounts(db, userId, night);
+  const rows = await db
+    .select({ id: applications.id, failureCode: applications.failureCode })
+    .from(applications)
+    .where(and(eq(applications.userId, userId), eq(applications.overnightNight, night)));
+  const ofNight = new Set(rows.map((r) => r.id));
+  const awaiting = loaded?.awaiting ?? (await getReviewQueue(db, userId)).awaiting;
+  const prepared = loaded?.prepared ?? (await listPrepared(db, userId));
+  const parked = prepared.filter((p) => ofNight.has(p.id)).map((p) => preparedEnding(p).ending);
+  const waiting = awaiting.filter((a) => ofNight.has(a.id)).map(waitingEnding);
+  return {
+    ...counts,
+    turn: countTurn([...waiting, ...parked]),
+    unfinished: counts.failed + parked.filter((e) => e === "CANT").length,
+    unsure: rows.filter((r) => r.failureCode === "SUBMIT_UNKNOWN").length,
+  };
+}
+
+export interface NightJob {
+  id: string;
+  company: string;
+  role: string;
+}
+
+/** The night's jobs whose browser was lost and that started again by themselves, with where each stands now. */
+export async function listRestarted(db: Db, userId: string, night: string): Promise<(NightJob & { status: ApplicationStatus; failureCode: string | null; times: number })[]> {
+  return db
+    .select({
+      id: applications.id, company: applications.company, role: applications.role, status: applications.status, failureCode: applications.failureCode,
+      times: count(),
+    })
+    .from(applicationEvents)
+    .innerJoin(applications, eq(applicationEvents.applicationId, applications.id))
+    .where(and(
+      eq(applications.userId, userId), eq(applications.overnightNight, night), eq(applicationEvents.toStatus, "QUEUED"),
+      like(applicationEvents.message, `${RECOVERY_NOTE_START}%`),
+    ))
+    .groupBy(applications.id, applications.company, applications.role, applications.status, applications.failureCode)
+    .orderBy(asc(applications.company), asc(applications.id));
+}
+
+/** Which of the user's applications ran in this night. */
+export async function nightIds(db: Db, userId: string, night: string): Promise<Set<string>> {
+  const rows = await db.select({ id: applications.id }).from(applications).where(and(eq(applications.userId, userId), eq(applications.overnightNight, night)));
+  return new Set(rows.map((r) => r.id));
+}
+
 /**
  * Writes the night's counts and the one notification row. Atomic: only one caller gets true, and only that one may
  * push or email.
  */
-export async function writeSummary(db: Db, userId: string, night: string, counts: NightCounts, notify: boolean, now: Date): Promise<boolean> {
+export async function writeSummary(db: Db, userId: string, night: string, counts: NightReport, notify: boolean, now: Date): Promise<boolean> {
   const { filled, submitted, needsYou, prepared, failed } = counts;
   return db.transaction(async (tx) => {
     const rows = await tx

@@ -5,7 +5,7 @@ import { CopyButton } from "./copy-button";
 import { CheckChip } from "./check-chip";
 import { inlineFix } from "@/domain/inline-fix";
 import { needsCheck } from "@/domain/answer-source";
-import { SourceLine, WrongControl, type WrongOffer, onlySourceLine } from "@/components/corrections/receipt";
+import { BasedOn, OpenResume, SourceLine, WrongControl, type WrongOffer, onlySourceLine } from "@/components/corrections/receipt";
 import { CorrectionNotice } from "@/components/corrections/wrong-answer";
 import { BUSY_NOTE, FAILED_NOTE, InlineFixForm } from "./inline-fix";
 
@@ -90,6 +90,8 @@ export function ReviewPanel({
         </p>
       )}
       <SourceLine entry={e} />
+      <BasedOn entry={e} />
+      {wrong && e.from?.file ? <OpenResume applicationId={wrong.applicationId} /> : null}
       <div className="flex flex-wrap items-start gap-x-2">
         <ChangeControl entry={e} all={all} offer={offer} />
         <WrongControl entry={e} all={all} offer={wrong ?? null} />

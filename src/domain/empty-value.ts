@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isEeoLabel } from "./form-field-mapping";
 
 /**
  * Whether what a box shows is really nothing: widgets put prompts, masks, dial codes and "Select..." where a value
@@ -11,6 +12,8 @@ export interface ShownOption {
   emptyValue?: boolean | undefined;
   disabled?: boolean | undefined;
   first?: boolean | undefined;
+  /** Still the option the page was served with. */
+  initial?: boolean | undefined;
 }
 
 export interface Held {
@@ -39,10 +42,11 @@ const ZERO_PAY_RE = /^\$?\s*0+([.,]0+)?$/;
  */
 const PROMPT_PLACEHOLDER_RE = /\b(enter|type|select|choose|search|pick|add|write|your|here|answer|optional|required|name|number|address|e-?mail|phone|url|link|city|country|date|e\.g|example|start typing)\b|\.\.\.|…|\?|[_@]|^https?|^www/i;
 
-/** What a list shows when nothing was chosen, whatever its value says. A decline ("I don't wish to answer") is an answer. */
-const NO_ANSWER_RE = /^(no answer( selected| provided)?|not specified|unspecified|none selected|no selection( made)?|nothing selected|not selected|no option selected)$/i;
-export const isNoAnswer = (text: string): boolean => NO_ANSWER_RE.test(fold(text).replace(/^[^a-z]+|[^a-z]+$/g, ""));
-const LIST_KINDS: ReadonlySet<string> = new Set(["select", "combobox"]);
+/** A site's own "nothing chosen yet", shown as if it were an answer (Avature: "No answer"). "Prefer not to answer" and "N/A" are answers. */
+const NOTHING_CHOSEN_RE = /^[\s\-–—(]*(no answer( (given|provided|selected))?|not answered|unanswered|no response|no selection|no value|nothing selected|none selected|not selected|not specified|unspecified)[\s\-–—).]*$/i;
+
+/** The same words as an entry of a list being picked from. */
+export const isNoAnswer = (text: string): boolean => NOTHING_CHOSEN_RE.test(text.replace(/\s+/g, " ").trim());
 
 /** A phone box holding only a dial code, or too few digits to be a number. */
 const isBareDialCode = (v: string): boolean => /^[+\d\s()._-]+$/.test(v) && v.replace(/\D/g, "").length < 7;
@@ -51,14 +55,18 @@ const isBareDialCode = (v: string): boolean => /^[+\d\s()._-]+$/.test(v) && v.re
 export function isPlaceholderOption(text: string, o: ShownOption): boolean {
   const t = fold(text);
   if (o.emptyValue || o.disabled || t === "") return true;
-  if (PROMPT_RE.test(t) || isNoAnswer(t)) return true;
+  if (PROMPT_RE.test(t)) return true;
+  // Only where the site put it: the same words picked further down the list are the user's.
+  if (NOTHING_CHOSEN_RE.test(t) && (o.first === true || o.initial === true)) return true;
   return o.first === true && /^(-+.*-+|—.*—|—+)$/.test(t);
 }
 
 export function isEmptyValue(held: Held, field: { kind?: string | undefined; label?: string | undefined; required?: boolean | undefined } = {}): boolean {
   const v = held.value.replace(/\s+/g, " ").trim();
-  if (held.option) return isPlaceholderOption(v, held.option);
-  if (field.kind !== undefined && LIST_KINDS.has(field.kind) && isNoAnswer(v)) return true;
+  // On voluntary self-ID these words can be the answer the user chose.
+  const selfId = NOTHING_CHOSEN_RE.test(v) && isEeoLabel(field.label ?? "");
+  if (held.option) return !selfId && isPlaceholderOption(v, held.option);
+  if (field.kind === "combobox" && !selfId && NOTHING_CHOSEN_RE.test(v)) return true;
   if (v === "" || MASK_RE.test(v) || DATE_MASK_RE.test(v) || PROMPT_RE.test(v) || BARE_URL_RE.test(v)) return true;
   const echoes = (p: string): boolean => fold(p) === fold(v) && (PROMPT_PLACEHOLDER_RE.test(p) || fold(p) === fold((field.label ?? "").replace(/[*✱]/g, "")));
   if (held.placeholders?.some(echoes)) return true;
@@ -71,13 +79,11 @@ export const heldSchema = z.object({
   value: z.string().max(400),
   placeholders: z.array(z.string().max(200)).max(3).optional(),
   untouched: z.boolean().optional(),
-  option: z.object({ emptyValue: z.boolean().optional(), disabled: z.boolean().optional(), first: z.boolean().optional() }).optional(),
+  option: z.object({ emptyValue: z.boolean().optional(), disabled: z.boolean().optional(), first: z.boolean().optional(), initial: z.boolean().optional() }).optional(),
 });
 
 /** Applies the rule above to a field as read, and drops the value. */
-export function settleFilled<T extends { filled: boolean; kind?: string | undefined; label?: string | undefined; required?: boolean | undefined; held?: Held | undefined; options?: string[] | undefined }>(field: T): Omit<T, "held"> {
+export function settleFilled<T extends { filled: boolean; kind?: string | undefined; label?: string | undefined; required?: boolean | undefined; held?: Held | undefined }>(field: T): Omit<T, "held"> {
   const { held, ...rest } = field;
-  // Never an answer to choose ("No" must not land on "No answer").
-  if (rest.options && rest.kind !== undefined && LIST_KINDS.has(rest.kind)) rest.options = rest.options.filter((o) => !isNoAnswer(o));
   return held && rest.filled && isEmptyValue(held, rest) ? { ...rest, filled: false } : rest;
 }

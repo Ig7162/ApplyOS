@@ -17,7 +17,7 @@ export const ashbyFieldSchema = z.object({
   /** CSS selector of the question container ("untagged" for a container first seen by a read-only poll). */
   selector: z.string().min(1).max(300),
   label: z.string().max(MAPPING_LABEL_MAX),
-  kind: z.enum(["text", "textarea", "email", "tel", "url", "date", "combobox", "yesno", "radio", "checkboxes", "checkbox", "file", "unknown"]),
+  kind: z.enum(["text", "textarea", "email", "tel", "url", "date", "select", "combobox", "yesno", "radio", "checkboxes", "checkbox", "file", "unknown"]),
   required: z.boolean(),
   options: z.array(z.string().max(300)).max(10000).optional(),
   filled: z.boolean(),
@@ -49,18 +49,49 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
     return { value: box.value.slice(0, 400), placeholders, untouched: box.value === box.defaultValue };
   };
 
+  // One entry may hold several questions. Each becomes a unit of its own: where it sits, what it is called, whether it
+  // must be answered (undefined = read off the page as usual), and controls inside it that belong to another unit.
+  interface Unit { root: Element; label?: string; required?: boolean; not?: Element }
+  const unitsOf = (entry: Element): Unit[] => {
+    // The phone box, with a Yes or No about text messages under it.
+    const texting = entry.querySelector('[class*="texting-consent"]');
+    if (texting && entry.querySelector('input[type="tel"]') && !texting.querySelector('input[type="tel"]') && texting.querySelector('input[type="radio"]')) {
+      const asks = all(texting, "p").find((p) => p.closest("label") === null);
+      return [{ root: entry, not: texting }, { root: texting, label: textOf(asks ?? null) || "Consent to receive text messages about your application" }];
+    }
+    // School, degree, field and dates in one block, repeated per school. Only the first is the user's latest.
+    const school = entry.querySelector('[class*="input-education-entry"]');
+    if (school && school.querySelector('label[for$="-school"]')) {
+      const must = /required/i.test(entry.querySelector("label, legend")?.getAttribute("class") || "");
+      return all(school, "label[for]").flatMap((lab): Unit[] => {
+        const part = (lab.getAttribute("for") || "").split("-").pop() || "";
+        const name = textOf(lab);
+        const box = lab.parentElement;
+        if (!box) return [];
+        if (part === "startDate" || part === "endDate") {
+          return (all(box, "select") as HTMLSelectElement[]).flatMap((s): Unit[] => {
+            const first = s.options[0] ? textOf(s.options[0]) : "";
+            const which = /month/i.test(first) ? "Month" : /year/i.test(first) ? "Year" : "";
+            return which && s.parentElement ? [{ root: s.parentElement, label: name + " " + which, required: must }] : [];
+          });
+        }
+        if (part === "isCurrent") return [{ root: lab, label: name, required: false }];
+        return [{ root: box, label: name, required: must }];
+      });
+    }
+    return [{ root: entry }];
+  };
+
   const seen: Record<string, number> = {};
   const out: unknown[] = [];
-  for (const entry of entries) {
-    const inputs = all(entry, "input") as HTMLInputElement[];
+  for (const unit of entries.flatMap(unitsOf)) {
+    const entry = unit.root;
+    const inputs = (all(entry, "input") as HTMLInputElement[]).filter((i) => !unit.not || !unit.not.contains(i));
     const typeOf = (i: Element): string => (i.getAttribute("type") || "text").toLowerCase();
     const radios = inputs.filter((i) => typeOf(i) === "radio");
     const yesno = entry.querySelector('[class*="ashby-application-form-input-yesno"]');
     const boxes = yesno ? [] : inputs.filter((i) => typeOf(i) === "checkbox");
-    // A phone box with a texting consent under it: the question is the number, the consent is its own.
-    const telephone = inputs.find((i) => typeOf(i) === "tel");
-    const rider = telephone ? (radios.length > 0 ? radios : boxes) : [];
-    const choices = telephone ? [] : radios.length > 0 ? radios : boxes;
+    const choices = radios.length > 0 ? radios : boxes;
 
     // The question's own label: never an option's label (unless a lone checkbox has nothing else).
     const choiceIds = choices.map((c) => c.getAttribute("id")).filter(Boolean);
@@ -70,17 +101,18 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
       labels.find((l) => choiceIds.indexOf(l.getAttribute("for")) < 0) ??
       labels[0] ??
       null;
-    const label = textOf(heading).slice(0, 2000); // MAPPING_LABEL_MAX
+    const label = (unit.label ?? textOf(heading)).slice(0, 2000); // MAPPING_LABEL_MAX
 
-    const required =
-      /required/i.test(heading?.getAttribute("class") || "") ||
+    const required = unit.required ??
+      (/required/i.test(heading?.getAttribute("class") || "") ||
       entry.querySelector('[class*="required" i]') !== null ||
       /\*/.test(label) ||
-      inputs.concat(all(entry, "textarea") as HTMLInputElement[]).some((i) => i.required === true || i.getAttribute("aria-required") === "true");
+      inputs.concat(all(entry, "textarea") as HTMLInputElement[]).some((i) => i.required === true || i.getAttribute("aria-required") === "true"));
 
     const file = inputs.find((i) => typeOf(i) === "file");
     const textarea = entry.querySelector("textarea") as HTMLTextAreaElement | null;
-    const textInput = telephone ?? inputs.find((i) => ["text", "email", "tel", "url", "number", "search"].indexOf(typeOf(i)) >= 0);
+    const dropdown = entry.querySelector("select") as HTMLSelectElement | null;
+    const textInput = inputs.find((i) => ["text", "email", "tel", "url", "number", "search"].indexOf(typeOf(i)) >= 0);
     // An uploaded file is named in the entry ("resume.pdf"); a bare ".pdf" in help text does not count.
     const showsFileName = /[^\s.,/(]+\.(pdf|docx?)\b/i.test(textOf(entry));
 
@@ -94,7 +126,7 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
     if (yesno) {
       kind = "yesno";
       const buttons = all(yesno, "button[data-option]");
-      options = buttons.map((b) => textOf(b).slice(0, 300));
+      options = buttons.map((b) => textOf(b));
       filled = buttons.some((b) => b.getAttribute("aria-pressed") === "true");
     } else if (file) {
       kind = "file";
@@ -109,6 +141,12 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
         return (textOf(own ?? c.closest("label")) || c.getAttribute("value") || "").slice(0, 300);
       });
       filled = choices.some((c) => (c as HTMLInputElement).checked);
+    } else if (dropdown) {
+      kind = "select";
+      control = dropdown;
+      const opts = Array.from(dropdown.options);
+      options = opts.filter((o) => o.value !== "").map((o) => textOf(o).slice(0, 300));
+      filled = dropdown.value !== "";
     } else if (textarea) {
       kind = "textarea";
       control = textarea;
@@ -132,7 +170,7 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
       filled = true;
     }
 
-    // A label runs to MAPPING_LABEL_MAX: the id made from it stays within the schema, or the whole form is unreadable.
+    // Cut, so a question as long as a paragraph still gets an id; the number after it keeps two alike apart.
     const base = label.toLowerCase().slice(0, 400) || "unlabelled";
     seen[base] = (seen[base] ?? 0) + 1;
 
@@ -162,40 +200,6 @@ export function enumerateAshbyFields(arg: { tag: boolean }): unknown[] {
     const limit = Number(control?.getAttribute("maxlength"));
     if ((kind === "text" || kind === "textarea") && Number.isInteger(limit) && limit > 0) field.maxLength = limit;
     out.push(field);
-
-    if (rider.length > 0) {
-      const texts = rider.map((c) => {
-        const id = c.getAttribute("id");
-        const own = id ? labels.find((l) => l.getAttribute("for") === id) : undefined;
-        return (textOf(own ?? c.closest("label")) || c.getAttribute("value") || "").slice(0, 300);
-      });
-      // The words around the choices: the nearest block holding all of them and not the number box.
-      let block: Element | null = rider[0]!.parentElement;
-      let said = "";
-      while (block && block !== entry && !block.querySelector('input[type="tel"]')) {
-        let words = textOf(block);
-        for (const t of texts) words = words.split(t).join(" ");
-        words = words.replace(/\s+/g, " ").trim();
-        if (words.length > said.length) said = words;
-        block = block.parentElement;
-      }
-      if (arg.tag) rider.forEach((c, i) => c.setAttribute("data-applyos-choice", String(i)));
-      // Always named as a consent about texts, so no model is ever asked and only the saved texting answer can apply.
-      const question = (said || (rider.length === 1 ? texts[0]! : "") || "Consent to text messages").slice(0, 2000);
-      const name = /\b(consent|agree|sms|text messages?|texting)\b/i.test(question) ? question : "Consent to text messages: " + question;
-      const key2 = name.toLowerCase().slice(0, 400);
-      seen[key2] = (seen[key2] ?? 0) + 1;
-      out.push({
-        id: key2 + "#" + seen[key2],
-        selector: field.selector,
-        label: name,
-        kind: rider === radios ? "radio" : rider.length > 1 ? "checkboxes" : "checkbox",
-        required: rider.some((c) => (c as HTMLInputElement).required === true || c.getAttribute("aria-required") === "true"),
-        options: texts,
-        filled: rider.some((c) => (c as HTMLInputElement).checked),
-        eeoSection,
-      });
-    }
   }
   return out;
 }

@@ -2,6 +2,7 @@ import type { StepProof, UserEdits } from "./proof";
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import type { EeoAnswers } from "@/domain/eeo-mapping";
 import type { FieldFocusOutcome } from "@/domain/field-focus";
+import type { ListBehavior } from "@/domain/form-copy-lists";
 import type { CorrectionVerdict } from "@/domain/corrections";
 import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
@@ -10,12 +11,15 @@ import type { MailSecret, MailWant } from "@/domain/verification-mail";
 import type { WorkdayAccountStatus, WorkdayChoice } from "@/domain/workday-account";
 import type { AiSession } from "../ai/session";
 import type { Eyes } from "./eyes/eyes";
+import type { FailedForms } from "./form-copy-failed";
 
 /** A file held in memory, handed to the browser as a payload (no path needs to exist inside the runner). */
 export interface FileUpload {
   name: string;
   mimeType: string;
   buffer: Buffer;
+  /** Resumes only: which stored file this is, for the review ("Tailored for Acme"). The run takes it off before the file is handed to a page. */
+  resume?: { key: string; tailored: boolean } | undefined;
 }
 
 /** Minimal Page surface the automation uses (Playwright's Page satisfies it structurally; index.ts checks it with `satisfies`). */
@@ -166,6 +170,14 @@ export interface FailedField {
   kind: string;
   /** The filler's outcome code; only failures are kept. */
   outcome: string;
+  required?: boolean | undefined;
+  /** A saved job's or school's own field: its structure is never kept. */
+  entry?: boolean | undefined;
+  widget?: string | undefined;
+  /** Why the page refused it (action-cause.ts). */
+  cause?: string | undefined;
+  /** How its list behaved, already without the user's words. */
+  list?: ListBehavior | undefined;
 }
 
 export interface FillerContext {
@@ -228,6 +240,8 @@ export interface FillerContext {
   report?: (entry: FillReportEntry) => void;
   /** Keeps the page structure (no values) of a field that could not be filled (failure-snapshot.ts). Never throws. */
   snapshot?: (field: FailedField) => Promise<void>;
+  /** A form page as first read, before anything is written on it (form-copy-failed.ts). Never throws. */
+  formSeen?: FailedForms["seen"];
   /** Looks at the page as a picture (eyes/eyes.ts). Absent = the DOM is all there is. */
   eyes?: Eyes;
   /** The AI step for fields the rules cannot answer. Absent = no AI (no provider configured). */

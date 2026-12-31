@@ -1,7 +1,8 @@
-import { and, desc, eq, gte, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, lt, lte } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { applications, runReports } from "@/db/schema";
 import {
+  allEntries,
   buildReportView,
   fillReportEntriesSchema,
   REPORT_MAX_ENTRIES,
@@ -11,6 +12,7 @@ import {
   type ReportCounts,
   type ReportView,
 } from "@/domain/fill-report";
+import { asSeen, compareAnswers, type AnswerComparison } from "@/domain/answer-changes";
 import type { PastReport } from "@/domain/question-forecast";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { decryptReport, encryptReport, reportEnvelopeSchema } from "@/lib/report-crypto";
@@ -76,6 +78,51 @@ export async function getRunReport(db: Db, userId: string, applicationId: string
     if (plain.success) return { readable: true, view: buildReportView(plain.data), valuesStored: false, savedAt: row.savedAt };
   }
   return { readable: false, counts: reportCountsSchema.parse(row.counts), savedAt: row.savedAt };
+}
+
+/**
+ * Records that the user has the current attempt's answers in front of them. Only the report they were shown counts
+ * (`savedAt`): one written since is not marked. Nothing is kept without a key.
+ */
+export async function markReportSeen(db: Db, userId: string, applicationId: string, savedAt: Date, keyring: EeoKeyring | null, now = new Date()): Promise<boolean> {
+  const report = keyring ? await getRunReport(db, userId, applicationId, keyring) : null;
+  if (!keyring || !report?.readable || !report.valuesStored || report.savedAt.getTime() !== savedAt.getTime()) return false;
+  const [app] = await db.select({ attempt: applications.attemptCount }).from(applications).where(and(eq(applications.id, applicationId), eq(applications.userId, userId))).limit(1);
+  if (!app) return false;
+  const { attempt } = app;
+  const mine = and(eq(runReports.applicationId, applicationId), eq(runReports.userId, userId), eq(runReports.attempt, attempt));
+  const rows = await db.update(runReports).set({ seen: encryptReport(asSeen(allEntries(report.view)), { userId, applicationId, attempt }, keyring), seenAt: now }).where(mine).returning({ id: runReports.id });
+  return rows.length > 0;
+}
+
+export interface SeenComparison extends AnswerComparison {
+  /** When the user last looked. */
+  at: Date;
+}
+
+/**
+ * The current attempt's answers against the ones the user last looked at. A change inside this attempt comes first; once
+ * that was looked at too, the comparison is with the attempt before. Null = nothing to compare with.
+ */
+export async function compareWithSeen(db: Db, userId: string, applicationId: string, report: RunReport | null, keyring: EeoKeyring | null): Promise<SeenComparison | null> {
+  if (!report?.readable || !report.valuesStored) return null;
+  const rows = await db
+    .select({ attempt: runReports.attempt, current: applications.attemptCount, seen: runReports.seen, at: runReports.seenAt })
+    .from(runReports)
+    .innerJoin(applications, eq(applications.id, runReports.applicationId))
+    .where(and(eq(runReports.applicationId, applicationId), eq(runReports.userId, userId), eq(applications.userId, userId), isNotNull(runReports.seen), lte(runReports.attempt, applications.attemptCount)))
+    .orderBy(desc(runReports.attempt))
+    .limit(5);
+  const now = allEntries(report.view);
+  for (const row of rows) {
+    const envelope = reportEnvelopeSchema.safeParse(row.seen);
+    const seen = envelope.success ? decryptReport(envelope.data, { userId, applicationId, attempt: row.attempt }, keyring) : null;
+    if (!seen || !row.at) continue;
+    const result = compareAnswers(seen, now);
+    if (row.attempt === row.current && result.changes.length === 0) continue;
+    return { ...result, at: row.at };
+  }
+  return null;
 }
 
 /**

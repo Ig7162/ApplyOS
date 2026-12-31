@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { applications } from "@/db/schema";
+import { applications, formProofs } from "@/db/schema";
 import { isValidStorageKey, newProofKey } from "@/lib/storage";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { fakeProofResult } from "@/test/proof";
@@ -38,6 +38,13 @@ describe("form proofs", () => {
   it("an unproven result is never read as proven", async () => {
     const p = await seeded(false);
     expect((await getProof(db, p.userId, p.applicationId))?.proven).toBe(false);
+  });
+
+  it("never reads a stored check of a lone email box as proven", async () => {
+    const p = await seeded();
+    const result = { ...p.result, application: undefined };
+    await db.update(formProofs).set({ result: { ...result, pages: [{ ...result.pages[0]!, proven: ["email"] }] } }).where(eq(formProofs.applicationId, p.applicationId));
+    expect(await getProof(db, p.userId, p.applicationId)).toMatchObject({ proven: false, result: { problems: ["NOT_APPLICATION"] } });
   });
 
   it("belongs to one attempt: after a retry the old proof is not shown", async () => {

@@ -89,3 +89,12 @@ describe("the lead action at the final review while the user holds the browser",
     expect(handoffLine({ reason: "FINAL_REVIEW", detail, fallback: "x", requiredLeft: 1 })).toBe(detail);
   });
 });
+
+describe("the lead action while Submit is locked", () => {
+  it.each(["FINAL_REVIEW", "CAPTCHA", "LOGIN_REQUIRED", "UNKNOWN_FIELD"])("%s: no Submit and no control", (reason) => {
+    expect(leadAction({ reason, controlling: false, requiredLeft: 2, inline: true, canSubmit: true, locked: true })).toEqual({ action: "none", primary: false });
+  });
+  it("answers given here can still be handed back", () => {
+    expect(leadAction({ reason: "UNKNOWN_FIELD", controlling: false, requiredLeft: 0, inline: true, locked: true })).toEqual({ action: "resume", primary: true });
+  });
+});

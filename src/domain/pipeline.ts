@@ -6,7 +6,7 @@ export const PIPELINE_LABELS: Readonly<Record<PipelineStage, string>> = {
   queued: "Queued",
   running: "Running",
   "needs-you": "Needs you",
-  prepared: "Prepared",
+  prepared: "Waiting for you",
   submitted: "Submitted",
   failed: "Failed",
 };
@@ -44,4 +44,5 @@ export const GROUP_LABELS: Readonly<Record<PipelineGroup, string>> = {
 };
 
 export const groupOf = (stage: PipelineStage): PipelineGroup =>
-  stage === "needs-you" ? "needs-you" : stage === "submitted" || stage === "failed" ? "done" : "in-progress";
+  // A parked form is the user's turn as much as an open one.
+  stage === "needs-you" || stage === "prepared" ? "needs-you" : stage === "submitted" || stage === "failed" ? "done" : "in-progress";

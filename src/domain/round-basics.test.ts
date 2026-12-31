@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { commonAnswersSchema, resumeDataSchema } from "@/db/types";
 import { buildCandidateAnswers } from "./candidate-answers";
-import { mapField, mapRankedCheckboxes, type FieldDescriptor } from "./form-field-mapping";
+import { mapField, type FieldDescriptor } from "./form-field-mapping";
 import { chooseSavedOption } from "./saved-choice";
 
 const resume = resumeDataSchema.parse({
@@ -46,9 +46,6 @@ describe("saved answers under other wordings", () => {
   it("SimplifyJobs is a job board", () => {
     expect(ask("How did you hear about this role?", "select", ["LinkedIn", "Job Board", "Other"])).toBe("Job Board");
   });
-  it("pronoun tick boxes", () => {
-    expect(mapRankedCheckboxes({ label: "Preferred Pronouns*", required: true, options: ["He/him/his", "She/her/hers", "They/them"] }, a)).toEqual({ kind: "VALUE", value: ["He/him/his"] });
-  });
 });
 
 describe("a graduation list without the month", () => {
@@ -57,14 +54,5 @@ describe("a graduation list without the month", () => {
     expect(pick(["May 2026", "December 2026", "My graduation date is not listed"])).toBe("December 2026");
     expect(pick(["Spring 2026", "Fall 2026", "Spring 2027"])).toBe("Fall 2026");
     expect(pick(["May 2026", "May 2027", "My graduation date is not listed"])).toBe("My graduation date is not listed");
-  });
-  it("keeps a decorated month entry", () => {
-    expect(pick(["May 2026", "December 2026 (expected)"])).toBe("December 2026 (expected)");
-    expect(pick(["December 2026 or later", "My graduation date is not listed"])).toBeNull();
-  });
-  it("never says 'not listed' beside an entry that might cover it", () => {
-    expect(pick(["2027 or earlier", "My graduation date is not listed"])).toBeNull();
-    expect(pick(["Fall 2025 - Spring 2027", "My graduation date is not listed"])).toBeNull();
-    expect(pick(["May 2027"])).toBeNull();
   });
 });

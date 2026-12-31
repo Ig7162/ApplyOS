@@ -54,7 +54,7 @@ function RunningRow({ item }: { item: QueueItem }) {
   );
 }
 
-export function ReviewLists({ queue, details, now, prompts, formLines, notReady, children }: {
+export function ReviewLists({ queue, details, now, prompts, formLines, notReady, saved, children }: {
   queue: ReviewQueue;
   details: ReadonlyMap<string, ReviewCardDetail>;
   now: Date;
@@ -64,6 +64,8 @@ export function ReviewLists({ queue, details, now, prompts, formLines, notReady,
   formLines?: ReadonlyMap<string, ReactNode>;
   /** Why a queued job is being held as not ready. */
   notReady?: ReadonlyMap<string, string>;
+  /** How many closed forms wait for the user, listed under this. */
+  saved: number;
   /** The first of the summary boxes under the list (prepared). */
   children?: ReactNode;
 }) {
@@ -72,7 +74,7 @@ export function ReviewLists({ queue, details, now, prompts, formLines, notReady,
     <>
       <section aria-labelledby="needs-title">
         <h2 id="needs-title" className="sr-only">Needs you</h2>
-        {awaiting.length === 0 ? (
+        {awaiting.length === 0 ? saved > 0 ? null : (
           <EmptyState title="Nothing is waiting for you.">
             Pick roles on the <Link href="/jobs" className="underline">Jobs</Link> page to queue more.
           </EmptyState>
@@ -96,7 +98,7 @@ export function ReviewLists({ queue, details, now, prompts, formLines, notReady,
         {children}
 
         {running.length > 0 ? (
-          <SummaryBox title="Running" hint="Watch live" count={running.length} dot="bg-success-solid">
+          <SummaryBox title="Filling now" hint="Watch live" count={running.length} dot="bg-success-solid">
             <MoreList className="flex flex-col divide-y divide-line" items={running.map((r) => <RunningRow key={r.id} item={r} />)} />
           </SummaryBox>
         ) : null}

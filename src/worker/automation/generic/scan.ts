@@ -29,7 +29,7 @@ const fieldSchema = z.object({
   filled: z.boolean(),
   /** Required only by a mark beside the question, not by the control itself. */
   starOnly: z.boolean().optional(),
-  options: z.array(z.string().max(400)).max(1000).optional(),
+  options: z.array(z.string().max(400)).max(10000).optional(),
   optionSelectors: z.array(z.string().max(100)).max(500).optional(),
   multi: z.boolean().optional(),
   maxLength: z.number().int().positive().optional(),
@@ -627,7 +627,7 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
     // A matching tool's upload that is too many wrappers away from its own words for `matchTool` to see them.
     if (kind === "file" && noContactBoxes && MATCH_TOOL.test(label)) return;
     // One very long option (a consent written as an answer) must not fail the whole page's schema.
-    const options = Array.isArray(field.options) ? { options: field.options.slice(0, 1000).map((o) => String(o).slice(0, 400)) } : {};
+    const options = Array.isArray(field.options) ? { options: field.options.slice(0, 10000).map((o) => String(o).slice(0, 400)) } : {};
     fields.push({ ...field, ...options, ...(starOnly ? { starOnly: true } : {}), ...(panel ? { panel } : {}), ...((kind === "select" || kind === "combobox" || kind === "unknown") && current.length > 0 ? { current } : {}), ...(placeholder ? { placeholder } : {}), ...(error ? { error } : {}), ...(entry ? { entry } : {}), label, aid, selector: selectorOf(aid), section: sectionOf(el), ...(attr(el, "aria-invalid") === "true" ? { invalid: true } : {}), ...(inEeoSection(el) ? { eeoSection: true } : {}), ...signs(el, kind) });
   };
 
@@ -879,11 +879,14 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
       } else {
         const found = [groupQuestion(group), readable(byIds(attr(el, "aria-describedby"), el)), wrapperQuestion(group)].find((t) => t !== "" && !optionWord(t));
         const label = found || placeholderName(el);
+        const on = type === "radio" ? (group.find((r) => (r as HTMLInputElement).checked) as HTMLInputElement | undefined) : undefined;
         push(el, {
           kind: type === "radio" ? "radio" : "checkboxes",
           label,
           required: group.some((r) => isRequired(label, r)),
-          filled: group.some((r) => (r as HTMLInputElement).checked && !/^\W*(no answer( selected)?|not specified|none selected|no selection|not selected)\W*$/i.test(textOf0((r as HTMLInputElement).labels?.[0]))),
+          filled: group.some((r) => (r as HTMLInputElement).checked),
+          // "No answer", chosen by the site itself, is no answer (domain/empty-value.ts).
+          ...(on ? { held: { value: (optionLabel(on) || "chosen").slice(0, 400), option: { first: group[0] === on, initial: on.defaultChecked } } } : {}),
           // "4 stars" reads as 4, so a saved number finds it.
           options: group.every((r) => starOf(r) !== "") ? group.map(starOf) : group.map(optionLabel),
           optionSelectors: group.map((r) => selectorOf(aidOf(r))),
@@ -950,8 +953,8 @@ export function scanPage(arg: { tag: boolean; max: number; maxControls: number; 
           ...base,
           kind: select.multiple ? "unknown" : "select",
           filled: chosen !== undefined && !placeholder(chosen),
-          ...(chosen ? { held: { value: clean(chosen.textContent).slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled, first: select.selectedIndex === 0 } } } : {}),
-          options: Array.from(select.options).filter((o) => !placeholder(o) && !o.disabled).map((o) => clean(o.textContent)).slice(0, 1000),
+          ...(chosen ? { held: { value: clean(chosen.textContent).slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled, first: select.selectedIndex === 0, initial: chosen.defaultSelected } } } : {}),
+          options: Array.from(select.options).filter((o) => !placeholder(o) && !o.disabled).map((o) => clean(o.textContent)).slice(0, 10000),
         });
       } else if (type === "file") {
         // Workday clears its input after an upload and lists the file beside it.

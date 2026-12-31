@@ -56,6 +56,75 @@ describe("merging", () => {
   });
 });
 
+describe("one interview", () => {
+  const YN = ["Yes", "No"];
+
+  it("asks a rating, an industry and a start month once, whatever the wording", () => {
+    const deck = buildDeck([
+      app("a", 1, [open("How would you rate your Python skills on a scale of 1 to 5?", "select", ["1", "2", "3", "4", "5"])]),
+      app("b", 2, [open("Rate your proficiency in Python (1 = beginner, 5 = expert)", "select", ["1 - Beginner", "2", "3", "4", "5 - Expert"])]),
+      app("c", 3, [open("Will you be available to begin full-time employment in September 2027?*", "radio", YN)]),
+      app("d", 4, [open("Can you start full time in September 2027?", "select", YN)]),
+    ]);
+    expect(deck.cards).toMatchObject([
+      { type: "fact", title: "How do you rate your Python, from 1 to 5?", options: ["1", "2", "3", "4", "5"], jobs: 2, finishes: 2, scope: "later" },
+      { type: "fact", title: "Can you start full time in September 2027?", options: YN, jobs: 2, finishes: 2, scope: "later" },
+    ]);
+    expect(factPost(deck.cards[0]!.fact!, "5")).toBe("5");
+    expect(factPost(deck.cards[0]!.fact!, "6")).toBeNull();
+    expect(factPost(deck.cards[1]!.fact!, "Yes")).toBe("yes");
+  });
+
+  it("never merges a question that one of the answers would not settle", () => {
+    const deck = buildDeck([
+      app("a", 1, [open("Have you led a project?", "radio", YN)]),
+      app("b", 2, [open("Have you led a software project?", "radio", YN)]),
+      app("c", 3, [open("Do you have pharma experience?", "radio", YN)]),
+      app("d", 4, [open("Have you worked in the pharmaceutical industry?", "radio", YN)]),
+      app("e", 5, [open("On a scale of 1-10, how would you rate your Python skills?")]),
+      app("f", 6, [open("On a scale of 1-5, how would you rate your Python skills?")]),
+    ]);
+    expect(deck.cards).toHaveLength(6);
+    expect(deck.cards.every((c) => c.jobs === 1)).toBe(true);
+    // A form whose own list cannot say the answer is asked with that list.
+    const odd = buildDeck([app("a", 1, [open("Have you led a project?", "select", ["Several", "One", "None"])])]);
+    expect(odd.cards).toMatchObject([{ type: "answer", options: ["Several", "One", "None"] }]);
+  });
+
+  it("lets the user rate themselves on any other scale, for the forms that ask just that", () => {
+    const deck = buildDeck([app("a", 1, [open("On a scale of 1-10, how would you rate your Python skills?")])]);
+    expect(deck.cards).toMatchObject([{ type: "answer", input: "text", scope: "later" }]);
+  });
+
+  it("merges wordings that differ only in the words around the question, with the same choices", () => {
+    const team = (label: string, options: string[]) => open(label, "select", options);
+    const deck = buildDeck([
+      app("a", 1, [team("Please select your preferred team", ["Web", "Infra"])]),
+      app("b", 2, [team("Preferred team (select one)", ["Infra", "Web"])]),
+      app("c", 3, [team("What is your preferred team?", ["Web", "Data"])]),
+      app("d", 4, [team("Preferred team lead", ["Web", "Infra"])]),
+    ]);
+    expect(deck.cards.map((c) => c.members.map((m) => m.applicationId))).toEqual([["a", "b"], ["c"], ["d"]]);
+  });
+
+  it("keeps what belongs to one job apart, after what is reused", () => {
+    const deck = buildDeck([
+      app("a", 1, [open("Have you applied to Initech before?", "radio", YN)]),
+      app("b", 2, [open("Do you meet the minimum qualifications?", "radio", YN)]),
+      app("c", 3, [open("Do you meet the minimum qualifications?", "radio", YN), open("Preferred team"), open("Signature")]),
+      app("d", 4, [open("Can you commute to Golden, CO?", "radio", YN)]),
+    ]);
+    expect(deck.cards.map((c) => [c.title, c.scope, c.jobs])).toEqual([
+      ["Preferred team", "later", 1],
+      ["Have you applied to Initech before?", "job", 1],
+      ["Do you meet the minimum qualifications?", "job", 1],
+      ["Can you commute to Golden, CO?", "job", 1],
+      ["Do you meet the minimum qualifications?", "job", 1],
+      ["Signature", "job", 1],
+    ]);
+  });
+});
+
 describe("options that differ", () => {
   const team = (options: string[]) => open("Team", "select", options);
 

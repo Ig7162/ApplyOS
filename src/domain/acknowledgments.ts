@@ -47,7 +47,7 @@ const MARKETING_RE =
   /\b(newsletters?|job alerts?|marketing|promotional|talent (community|network|pool)|keep (me|you) (informed|updated|posted)|subscribe)\b|\b(receiv\w*|send\w*|opt\w*|consent\w*|agree\w*)\b.*\b(sms|text messages?)\b|\b(sms|text messages?)\b.*\b(updates|alerts|opt)\b|\b(future|other) (job )?(opportunit\w*|openings?|roles?|positions?)\b.*\b(contact|email|notify|consider)\b|\b(contact|email|notify|consider)\w*\b.*\b(future|other) (job )?(opportunit\w*|openings?|roles?|positions?)\b/;
 const BACKGROUND_RE = /\b(background (check|screen\w*|investigation|verification)s?|drug (test|screen)\w*|consumer report)\b/;
 const ARBITRATION_RE = /\barbitrat\w*\b/;
-const PRIVACY_RE = /\bprivacy (notice|policy|statement)\b|\b(applicant|candidate) privacy\b|\b(important )?privacy information\b/;
+const PRIVACY_RE = /\bpersonal (information|data) (protection )?(policy|notice|statement)\b|\bprivacy (notice|policy|statement)\b|\b(applicant|candidate) privacy\b|\b(important )?privacy information\b/;
 /** "Allow us to process your personal information" and nothing more: no sharing, marketing or other roles. */
 const LIMITED_PROCESSING_RE =
   /^(required )?(i )?(allow|permit) (us|\w+) to (process|use) (my|your) (personal )?(data|information)( (to|for) (process(ing)?|review(ing)?|evaluat\w+|consider\w*) (this|my|your) (job )?application)?( required)?$/;

@@ -1,3 +1,4 @@
+import { ListTrace, ListTraces } from "@/domain/form-copy-lists";
 import { z } from "zod";
 import { chooseComboboxOption, type ComboboxMatch, isOtherSchoolOption, mayBeSchool, normalizeOptionText, searchQueries } from "@/domain/form-field-mapping";
 import { locationQueries, matchLocations, parsePlace } from "@/domain/location-suggestions";
@@ -23,6 +24,8 @@ const optionTextsSchema = z.array(z.string().max(500)).max(200);
 
 export class AshbyActor {
   private readonly queue: ActionQueue;
+  /** How the lists that gave no answer behaved, by entry; never the words typed. */
+  readonly lists = new ListTraces();
 
   constructor(
     private readonly page: PageLike,
@@ -51,6 +54,15 @@ export class AshbyActor {
       const got = (await l.inputValue()).trim();
       const isTel = (await l.getAttribute("type")) === "tel"; // phone inputs may reformat
       if (isTel ? got === "" : got.toLowerCase() !== value.trim().toLowerCase()) throw new ActionError("NOT_STUCK");
+    });
+  }
+
+  /** Picks one option of a plain dropdown, by its text. */
+  selectOption(entry: string, option: string): Promise<void> {
+    return this.timed(async (page) => {
+      const l = await this.control(page, `${entry} select[data-applyos-control]`, [null]);
+      await l.selectOption(option);
+      if ((await l.inputValue()).trim() === "") throw new ActionError("NOT_STUCK");
     });
   }
 
@@ -120,7 +132,8 @@ export class AshbyActor {
     const selector = `${entry} [data-applyos-control]`;
     const place = parsePlace(query);
     const queries = place.region && usStateCode(place.region) ? locationQueries(place) : [query];
-    return this.timed(
+    const trace = new ListTrace("combobox", queries);
+    return this.lists.run(entry, trace, () => this.timed(
       async (page) => {
         const input = await this.control(page, selector, TEXT_TYPES);
         await input.click();
@@ -129,6 +142,7 @@ export class AshbyActor {
           await this.clearSearch(input);
           await input.pressSequentially(typed, { delay: TYPE_DELAY_MS });
           const { texts, stable } = await this.stableOptions(page, selector);
+          trace.saw(typed, texts);
           if (texts.length > 0) seen = texts;
           const hits = stable ? matchLocations(texts, place) : [];
           const [hit] = hits;
@@ -142,7 +156,7 @@ export class AshbyActor {
         throw new ActionError("NO_OPTION", { optionsSeen: seen.length, optionsSample: seen.slice(0, 4).map((t) => t.slice(0, 40)) });
       },
       queries.reduce((ms, q) => ms + this.cfg.optionWaitMs + TYPE_DELAY_MS * q.length, this.cfg.fieldTimeoutMs + POLL_MS * 15),
-    );
+    ));
   }
 
   /** Clicks the tagged role=option at `index` and waits until the box holds it (`wanted`, normalized). */
@@ -168,7 +182,8 @@ export class AshbyActor {
     const selector = `${entry} [data-applyos-control]`;
     const wanted = [value, ...alt];
     let picked = "";
-    await this.timed(
+    const trace = new ListTrace("combobox", wanted);
+    await this.lists.run(entry, trace, () => this.timed(
       async (page) => {
         const input = await this.control(page, selector, TEXT_TYPES);
         await input.click();
@@ -177,6 +192,7 @@ export class AshbyActor {
           await this.clearSearch(input);
           await input.pressSequentially(name, { delay: TYPE_DELAY_MS });
           const { texts, stable } = await this.stableOptions(page, selector);
+          trace.saw(name, texts);
           if (texts.length > 0) seen = texts;
           const index = stable ? chooseComboboxOption(texts, name, [], match) : null;
           if (index === null) continue;
@@ -188,7 +204,7 @@ export class AshbyActor {
         throw new ActionError("NO_OPTION", { optionsSeen: seen.length, optionsSample: seen.slice(0, 4).map((t) => t.slice(0, 40)) });
       },
       this.cfg.fieldTimeoutMs + wanted.reduce((ms, name) => ms + this.cfg.optionWaitMs + TYPE_DELAY_MS * name.length, 0) + POLL_MS * 15,
-    );
+    ));
     return picked;
   }
 
@@ -202,7 +218,8 @@ export class AshbyActor {
     const names = [school, ...alt.filter((a) => !isOtherSchoolOption(a))];
     const queries = searchQueries(school, alt);
     let picked = "";
-    await this.timed(
+    const trace = new ListTrace("combobox", [school, ...alt]);
+    await this.lists.run(entry, trace, () => this.timed(
       async (page) => {
         const input = await this.control(page, selector, TEXT_TYPES);
         await input.click();
@@ -213,6 +230,7 @@ export class AshbyActor {
           await input.pressSequentially(query, { delay: TYPE_DELAY_MS });
           const { texts, stable } = await this.stableOptions(page, selector);
           seen = texts;
+          trace.saw(query, texts);
           // A list still changing, or one holding a near miss, means the school may well be there.
           if ((!stable && texts.length > 0) || texts.some((t) => mayBeSchool(t, school))) otherAllowed = false;
           if (!stable) continue;
@@ -231,7 +249,7 @@ export class AshbyActor {
         throw new ActionError("NO_OPTION", { optionsSeen: seen.length, optionsSample: seen.slice(0, 4).map((t) => t.slice(0, 40)) });
       },
       this.cfg.fieldTimeoutMs + queries.reduce((ms, q) => ms + this.cfg.optionWaitMs + TYPE_DELAY_MS * q.length, 0) + POLL_MS * 15,
-    );
+    ));
     return picked;
   }
 }

@@ -41,13 +41,15 @@ export function enumerateLeverFields(arg: { tag: boolean }): unknown[] {
   const selectorFor = (el: Element): string | null => {
     const tag = el.tagName.toLowerCase();
     const name = el.getAttribute("name") || "";
+    // An answer written out in full can make a name and value too long to be used: the mark is used instead.
+    const LONGEST = 300;
     if (name && safe(name)) {
       const byName = tag + '[name="' + name + '"]';
-      if (unique(byName)) return byName;
+      if (byName.length <= LONGEST && unique(byName)) return byName;
       const value = el.getAttribute("value") || "";
       if (value && safe(value)) {
         const byValue = byName + '[value="' + value + '"]';
-        if (unique(byValue)) return byValue;
+        if (byValue.length <= LONGEST && unique(byValue)) return byValue;
       }
     }
     const existing = el.getAttribute("data-applyos-field");
@@ -129,7 +131,7 @@ export function enumerateLeverFields(arg: { tag: boolean }): unknown[] {
       options = opts.filter((o) => o.value !== "" && !PLACEHOLDER.test(textOf(o))).map((o) => textOf(o).slice(0, 300));
       const chosen = opts[sel.selectedIndex];
       filled = sel.value !== "" && chosen !== undefined && !PLACEHOLDER.test(textOf(chosen));
-      if (chosen) held = { value: textOf(chosen).slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled === true, first: sel.selectedIndex === 0 } };
+      if (chosen) held = { value: textOf(chosen).slice(0, 400), option: { emptyValue: chosen.value === "", disabled: chosen.disabled === true, first: sel.selectedIndex === 0, initial: chosen.defaultSelected } };
     } else {
       selector = selectorFor(el);
       if (tag === "textarea") kind = "textarea";

@@ -1,11 +1,14 @@
+import { mapCheckboxGroup } from "@/domain/checkbox-groups";
 import { isFollowUpLabel } from "@/domain/follow-up";
 import { withFieldHelp } from "./field-help";
+import { shapeError } from "./shape-error";
 import { disabilityBox, disabilitySignatureValue, isDisabilityQuestion, maySignDisability, type DisabilityBox } from "@/domain/disability-signature";
+import { AI_LIMIT_WORDS } from "./ai-step";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
 import { asksToAgree, blocksThePage, coversTheForm, dialogMessage, offersToSendCode, isResumeGate, RESUME_GATE_STUCK, SEND_CODE_MESSAGE } from "@/domain/ready-check";
 import { findDisabilityBoxes } from "./disability-form";
 import { isOneTimeCodeLabel } from "@/domain/label-safety";
-import { holdsCandidate } from "@/domain/application-like";
+import { addSigns, isApplication, NO_SIGNS } from "@/domain/application-like";
 import { isIdentifierSignIn, isSignInHost, signInMessage } from "@/domain/sign-in-page";
 import { HandoffCapError } from "./form-not-found";
 import { isSiteBlocked, siteBlockedStep } from "./site-blocked";
@@ -13,10 +16,10 @@ import { intentLabels } from "../ai/intent";
 import { isSetupFactQuestion } from "@/domain/setup-questions";
 import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
-import { aiBlockReason, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind, withCorrection, type DraftRefusal } from "@/domain/ai-answer";
+import { aiBlockReason, isHindsightQuestion, isTextKind, MAX_AI_OPTIONS, withPosting, type AiQuestion, type AiQuestionKind, type DraftProblem, withCorrection } from "@/domain/ai-answer";
 import { isWorkdayFinishDetail, isWorkdayHomePath, isWorkdayJobPath, MAX_RETURN_ATTEMPTS, MAX_SIGN_IN_ATTEMPTS, workdayReturnUrl, workdayTenantHost, WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource } from "@/domain/fill-report";
-import { chooseComboboxOption, isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mootFollowUp, mapGraduationConfirmation, mapRankedCheckboxes, isDeadlineQuestion, isShortFactLabel, matchLanguageOptions, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
+import { chooseComboboxOption, isEeoLabel, mapAcknowledgment, mapField, mootFollowUp, isDeadlineQuestion, isShortFactLabel, normalizeLabel, ruleChoice, type FieldDescriptor, type FieldKind, type MappingResult } from "@/domain/form-field-mapping";
 import { exactOptionIndex, findLearned } from "@/domain/learned-answers";
 import { pickSavedAnswer } from "@/domain/saved-answers";
 import { chooseEeoOption } from "@/domain/eeo-mapping";
@@ -39,11 +42,11 @@ import { emailedCodePage, CODE_MESSAGE, MAIL_WORDS, type MailSecret } from "@/do
 import { codeBoxes, codeEntry, enterCode, isCodeField, openVerificationLink, visibleText, type CodeOutcome } from "./mail-code";
 import { CAPTCHA_NEXT_MESSAGE, greyedButtonMessage, noticeGateMessage, PRIVACY_GATE_MESSAGE } from "@/domain/block-page";
 import { classifyClick, isSubmitControl, addSection, privacyGate, type ClickKind, TYPE_MYSELF_TEXT } from "./generic/clicks";
-import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
+import { acceptValue, AGENT_MAX_TOKENS, buildAgentMessages, buildSnapshot, draftRefusal, draftRest, needsCheck, parseAgentReply, type AgentAction, type AskableField, type PageState } from "./generic/model";
 import { captureWindowOpen, MAX_CONTROLS, MAX_FIELDS, pageScanSchema, readWindowOpen, scanPage, type GenericField, type PageControl, type PageScan } from "./generic/scan";
 import { accountSite, isAtsUrl, isForbidden, sameOrigin } from "./generic/urls";
 import { tabDecision, type TabPage } from "./tabs";
-import { ActionError, offeredOptions } from "./greenhouse/actions";
+import { ActionError, offeredOptions, type OptionsInfo } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
 import { installNameShim } from "./greenhouse-filler";
 import { readJobDescription } from "./job-description";
@@ -127,7 +130,7 @@ export async function scan(page: PageLike, tag: boolean): Promise<PageScan> {
     await page.evaluate(installDom, undefined);
     const workday = workdayTenantHost(page.url()) !== null;
     const parsed = pageScanSchema.safeParse(await page.evaluate(scanPage, { tag, max: MAX_FIELDS, maxControls: MAX_CONTROLS, ...(workday ? { workday } : {}) }));
-    if (!parsed.success) throw new Error("Page scan returned an unexpected shape");
+    if (!parsed.success) throw shapeError("Page scan", parsed.error);
     const found = refineScan(parsed.data);
     return { ...found, fields: await withFieldHelp(page, found.fields) };
   });
@@ -249,14 +252,9 @@ function mapGeneric(f: GenericField, ctx: FillerContext, besideSignature: boolea
   const consent = ctx.profile.answers.autoDemographicConsent === true && isDemographicConsentLabel(f.label);
   if (eeo && !ctx.eeo && !consent) return unanswered;
   if (f.kind === "checkboxes") {
-    const graduation = eeo ? null : mapGraduationConfirmation({ ...f, kind: "checkboxes" }, ctx.profile.answers.educationEnd);
-    if (graduation) return graduation;
-    const acknowledgment = mapAcknowledgment({ ...f, kind: "checkboxes" }, ctx.profile.answers);
-    if (acknowledgment) return acknowledgment;
-    const ranked = eeo ? null : mapRankedCheckboxes(f, ctx.profile.answers);
-    if (ranked) return ranked;
-    const hits = !eeo && isSpokenLanguageLabel(f.label) ? matchLanguageOptions(f.options ?? [], ctx.profile.answers.languages ?? []) : [];
-    return hits.length > 0 ? { kind: "VALUE", value: hits } : unanswered;
+    // Consent to a self-ID survey is an agreement; the survey's own questions are never an ordinary group.
+    if (eeo) return mapAcknowledgment({ ...f, kind: "checkboxes" }, ctx.profile.answers) ?? unanswered;
+    return mapCheckboxGroup(f, ctx.profile.answers);
   }
   // Essays belong to the AI step or the human, never to a keyword rule ("Why this university?" is not the school name).
   if (!eeo && !isDeadlineQuestion(f.label) && ((f.kind === "textarea" && !isShortFactLabel(f.label)) || (f.kind === "text" && OPEN_QUESTION.test(n)) || THIRD_PARTY.test(n))) return unanswered;
@@ -268,6 +266,7 @@ function mapGeneric(f: GenericField, ctx: FillerContext, besideSignature: boolea
     ...(f.options ? { options: f.options } : {}),
     ...(f.multi ? { multi: true } : {}),
     ...(f.help ? { help: f.help } : {}),
+    ...(f.widget === "datepicker" || f.widget === "date" ? { dateBox: true } : {}),
     ...(f.eeoSection ? { eeoSection: true } : {}),
     // A history section's contact boxes are about that entry, also when no repeated panel was made out.
     ...(f.section ? { section: f.section } : {}),
@@ -286,8 +285,10 @@ const mayShowOptions = (f: GenericField): boolean =>
  * What the NO_OPTION log line says the list offered. Address, city, ZIP and county lists can spell out where the user
  * lives, so only their shape goes in ("99999, Aaaaaa, AA"); EEO and other private questions say nothing.
  */
-function offeredForLog(f: GenericField, seen: { optionsSeen: number; optionsSample: string[] } | undefined) {
+function offeredForLog(f: GenericField, seen: OptionsInfo | undefined) {
   if (!seen || mayShowOptions(f)) return seen;
+  // A school or an employer that was searched for: only how many options each search listed.
+  if (f.entry && f.eeoSection !== true && !isEeoLabel(f.label)) return { optionsSeen: seen.optionsSeen, ...(seen.trail ? { trail: seen.trail } : {}) };
   const label = normalizeLabel(f.label);
   if (f.eeoSection === true || isEeoLabel(f.label) || f.entry || !(isPostalCodeLabel(f.label) || isHomeAddressLabel(f.label) || /\b(city|location|address|county)\b/.test(label))) return {};
   return { optionsSeen: seen.optionsSeen, optionsSample: seen.optionsSample.map((t) => t.replace(/\p{Lu}/gu, "A").replace(/\p{Ll}/gu, "a").replace(/\p{N}/gu, "9")) };
@@ -563,7 +564,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let passwordAsks = 0;
       let filledAny = false;
       /** The candidate's name, email, phone or resume has been on a form of this run (domain/application-like.ts). */
-      let candidateSeen = false;
+      /** What shows that this is an application, over every page so far. */
+      let signs = NO_SIGNS;
       /** A resume pop-up was given the file: the fields that already held something before it (the rest is the site's guess). */
       let resumeGate: { held: ReadonlySet<string>; page: number | null } | null = null;
       let resumeGateUsed = false;
@@ -785,7 +787,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       };
 
       /** One model call about this page. Null when there is no model, the page's calls are spent, or the reply is unusable. */
-      const askModel = async (s: PageScan, fields: readonly AskableField[], errors: readonly string[], rejected: ReadonlyArray<{ id: string; code: DraftRefusal }> = []) => {
+      const askModel = async (s: PageScan, fields: readonly AskableField[], errors: readonly string[], rejected: ReadonlyArray<{ id: string; code: DraftProblem }> = []) => {
         if (!ai || memory.modelCalls >= maxModelCalls) return null;
         memory.modelCalls += 1;
         const first = buildAgentMessages(withPosting(ai.context, posting), buildSnapshot(fields, rejected.length > 0 ? [] : s.controls, errors), true);
@@ -959,7 +961,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           missing: [...formPages].some((number) => number !== memory.number && !committed.has(number)),
         }),
         page: () => memory.number || 1,
-        identity: () => candidateSeen,
+        identity: () => isApplication(signs),
       };
       const proofDeps = { signal, log, sleep, edits: ctx.userEdits };
 
@@ -994,7 +996,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           if (x.jobCountries?.length && x.jobCountries.every((c) => !/^(us|usa|u\.s\.a?\.?|united states( of america)?)$/i.test(c.trim()))) profile.answers.jobOutsideUS = true;
         };
         noteCountries(s);
-        candidateSeen ||= holdsCandidate(s.fields);
+        signs = addSigns(signs, s.fields);
         const embeds = (x: PageScan) => x.iframes.some((src) => adapterFor(src) !== undefined || sameOrigin(src, here));
         const ready = (x: PageScan) => !x.busy && (hasForm(x) || embeds(x) || walled(x) || x.controls.some((c) => classify(x, c) !== null && c.region !== "cookie") || x.controls.some(isSubmitControl));
         for (let i = 0; i < Math.ceil(formWaitMs / pollMs) && !ready(s); i++) {
@@ -1050,7 +1052,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             log("agent.resume_gate", { outcome: closed ? "CLOSED" : "OPEN" });
             if (closed) {
               filledAny = true;
-              candidateSeen = true;
+              signs = { ...signs, named: true };
               resumeGate = { held, page: null };
               report?.(reportEntry({ label: "Resume", kind: "file", required: false, outcome: "FILLED", source: "profile", value: profile.resume.name }));
               // The site reads the file and writes its guesses into the form.
@@ -1385,17 +1387,20 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         // ---------- fill this page ----------
         const keys = s.fields.map(keyOf);
         const shape = shapeOf(here, s.fields);
+        let fresh = false;
         const served = memory.number !== 0 && s.fields.length > 0 && shape === memory.shape;
         if (!served && (memory.url !== here || memory.number === 0 || (memory.keys.size > 0 && !keys.some((k) => memory.keys.has(k))))) {
           memory = newPage(memory.id + 1);
           memory.number = pageNumber(here, s.fields.map((f) => f.label));
+          fresh = true;
         }
         memory.url = here;
         const onPage = memory;
+        if (fresh) await ctx.formSeen?.(s.fields);
         if (resumeGate) resumeGate.page ??= onPage.number;
         const done = new Map<string, Done>();
         /** What a dropdown offered when nothing in it fitted: page text, for the log only. */
-        const offered = new Map<string, { optionsSeen: number; optionsSample: string[] }>();
+        const offered = new Map<string, OptionsInfo>();
         /** Why a field action failed, for the log only (codes). */
         const causes = new Map<string, string>();
         const needHuman = new Map<string, GenericField>();
@@ -1918,7 +1923,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   }
                   inARow = 0;
                 }
-                if (e.optionsSeen !== undefined) offered.set(keyOf(f), { optionsSeen: e.optionsSeen, optionsSample: (e.optionsSample ?? []).slice(0, 6).map((t) => t.slice(0, 60)) });
+                if (e.optionsSeen !== undefined) offered.set(keyOf(f), { optionsSeen: e.optionsSeen, optionsSample: (e.optionsSample ?? []).slice(0, 6).map((t) => t.slice(0, 60)), ...(e.trail ? { trail: e.trail } : {}) });
                 // Nothing to point at in a free street box: no picture is spent on it.
                 if (homeAddressPart(f.label) !== "addressLine1") stuck.set(keyOf(f), result);
                 if (e.code === "NO_OPTION" && !eeo && !f.entry && !child && !found) unanswered.set(keyOf(f), f);
@@ -2040,7 +2045,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             // Prose never goes into a date box or an unlabelled scale.
             if (!kind || f.widget === "datepicker" || (f.widget === "range" && !f.options)) continue;
             const blocked = (q: AiQuestion) =>
-              aiBlockReason(q, ai.facts) !== null || isSetupFactQuestion(q.label) || isOpenDegreeChoice(q.label, q.options) ||
+              aiBlockReason(q, ai.facts) !== null || isHindsightQuestion(q.label) || isSetupFactQuestion(q.label) || isOpenDegreeChoice(q.label, q.options) ||
               // Any one option that reads like a consent makes the whole group the human's.
               (q.options ?? []).some((o) => aiBlockReason({ label: o, kind: "select" }, ai.facts) === "ATTESTATION");
             const refuse = (outcome: "AI_BLOCKED" | "AI_DECLINED") => {
@@ -2090,10 +2095,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
             if (reply) {
               pageState = reply.pageState;
               const applied = new Map<string, { field: GenericField; question: AiQuestion; answer: string[]; result: MappingResult; provider: ProviderName | "none"; confidence?: AgentAction["confidence"] }>();
-              const refused = new Map<string, DraftRefusal>();
+              const refused = new Map<string, DraftProblem>();
+              /** What is left of a refused draft without what it could not back up. */
+              const rests = new Map<string, { text: string; provider: ProviderName | "none" }>();
               /** Answers that failed for another reason: the page, or a reply that could not be used. */
               const unwritten = new Set<string>();
-              const take = async (answered: typeof reply, only?: ReadonlyMap<string, DraftRefusal>) => {
+              const take = async (answered: typeof reply, only?: ReadonlyMap<string, DraftProblem>) => {
                 for (const action of answered.actions) {
                   signal.throwIfAborted();
                   if (action.type === "click") {
@@ -2115,21 +2122,26 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   const answer = acceptValue(action, question, ai.context);
                   if (!answer) {
                     const claim = draftRefusal(action, question, ai.context);
+                    const rest = draftRest(action, question, ai.context);
+                    if (rest) rests.set(action.aid, { text: rest, provider });
                     if (!claim) unwritten.add(action.aid);
                     if (claim && !only) refused.set(action.aid, claim);
                     else log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: claim ? "AI_BLOCKED" : "AI_ERROR", provider, code: claim ?? "INVALID_REPLY" });
                     continue;
                   }
-                  const result: MappingResult = { kind: "VALUE", value: question.kind === "checkboxes" || answer.length > 1 ? answer : (answer[0] ?? "") };
-                  try {
-                    await apply(target.field, result);
-                    applied.set(action.aid, { field: target.field, question, answer, result, provider, ...(action.confidence ? { confidence: action.confidence } : {}) });
-                  } catch (e) {
-                    signal.throwIfAborted();
-                    if (!(e instanceof ActionError)) throw e;
-                    unwritten.add(action.aid);
-                    log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_ERROR", provider, code: e.code });
-                  }
+                  await put(action.aid, target.field, question, answer, provider, action.confidence);
+                }
+              };
+              const put = async (aid: string, field: GenericField, question: AiQuestion, answer: string[], provider: ProviderName | "none", confidence?: AgentAction["confidence"]) => {
+                const result: MappingResult = { kind: "VALUE", value: question.kind === "checkboxes" || answer.length > 1 ? answer : (answer[0] ?? "") };
+                try {
+                  await apply(field, result);
+                  applied.set(aid, { field, question, answer, result, provider, ...(confidence ? { confidence } : {}) });
+                } catch (e) {
+                  signal.throwIfAborted();
+                  if (!(e instanceof ActionError)) throw e;
+                  unwritten.add(aid);
+                  log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_ERROR", provider, code: e.code });
                 }
               };
               await take(reply);
@@ -2141,6 +2153,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                 if (again) await take(again, refused);
                 for (const [aid, code] of refused) {
                   const question = askable.get(aid)?.ask.question;
+                  const rest = rests.get(aid);
+                  const field = askable.get(aid)?.field;
+                  if (rest && question && field && !applied.has(aid) && !unwritten.has(aid)) {
+                    await put(aid, field, question, [rest.text], rest.provider, "medium");
+                    continue;
+                  }
                   // What the second reply answered or was refused for is logged already.
                   if (question && !again?.actions.some((a) => a.aid === aid)) log("ai.field", { label: labelForLog(question.label), kind: question.kind, outcome: "AI_BLOCKED", provider: again?.provider ?? reply.provider ?? "none", code });
                 }
@@ -2173,7 +2191,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
                   aiLabels.push(labelForLog(question.label));
                   record(field, "AI_ANSWERED", "ai");
                   // Anything the model did not call certain is marked for the user to check.
-                  const entry = reportEntry({ label: question.label, kind: question.kind, required: question.required, outcome, source: "ai", value: answer, ...(confidence !== "high" ? { flag: "check" as const } : {}) });
+                  const entry = reportEntry({ label: question.label, kind: question.kind, required: question.required, outcome, source: "ai", value: answer, ...(confidence !== "high" || needsCheck(question, answer, ai.context) ? { flag: "check" as const } : {}) });
                   report?.(confidence ? { ...entry, confidence } : entry);
                 }
               }
@@ -2368,8 +2386,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
               ...(d.outcome === "FILLED" ? receiptFrom(readAs.get(key), closestTo.get(key)) : {}),
             }));
           }
-          if (!d.field.eeoSection && !isEeoLabel(d.field.label) && !d.field.entry) {
-            await ctx.snapshot?.({ selector: d.field.selector, label: d.field.label, kind: d.field.kind, outcome: d.outcome });
+          if (!d.field.eeoSection && !isEeoLabel(d.field.label)) {
+            await ctx.snapshot?.({
+              selector: d.field.selector, label: d.field.label, kind: d.field.kind, outcome: d.outcome, required: d.field.required,
+              entry: d.field.entry !== undefined, widget: d.field.widget, cause: causes.get(key), list: actor.lists.of(d.field.selector),
+            });
           }
         }
 
@@ -2382,7 +2403,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           step(pageState, actions, "none", "moved");
           continue;
         }
-        candidateSeen ||= holdsCandidate(s.fields) || [...done.values()].some((d) => d.outcome === "RESUME_UPLOADED");
+        signs = addSigns(signs, s.fields);
+        if ([...done.values()].some((d) => d.outcome === "RESUME_UPLOADED")) signs = { ...signs, named: true };
         onPage.keys = new Set(s.fields.map(keyOf));
         if (needHuman.size > 0) log("generic.needs_human_fields", { count: needHuman.size });
 
@@ -2682,9 +2704,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       log("agent.summary", { steps: n, ai_answers: aiLabels.length, capped: cappedOut });
       if (sawCaptcha) log("generic.captcha", { present: true });
       const stillEmpty = pageList([...deferred].sort(([x], [y]) => x - y));
+      const limit = ai?.usage().capped;
       const detail = [
         cappedOut ? MSG.stepCap : unfinished ? MSG.partly : MSG.done,
         unfinished && stillEmpty ? `Left empty: ${stillEmpty}` : "",
+        limit ? AI_LIMIT_WORDS[limit] : "",
         aiLabels.length > 0 ? `AI drafted ${aiLabels.length} answer(s): ${aiLabels.join("; ")}.` : "",
         sawCaptcha ? MSG.captcha.trim() : "",
       ]
@@ -2698,8 +2722,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const notReady = (end: PageScan, userHadIt: boolean): boolean => {
         if (blocksThePage(end.dialog) || offersToSendCode(end.dialog)) return true;
         if (!filledAny && !(userHadIt && (userFilled || end.reviewPage || end.fields.some((f) => f.filled)))) return true;
-        // No name, email, phone or resume anywhere: a search box or a sign-up, not an application.
-        if (!candidateSeen && !holdsCandidate(end.fields) && !end.reviewPage) return true;
+        // No name or resume anywhere, or just an email box: a search, a sign-up or a sign-in step, not an application.
+        if (!isApplication(addSigns(signs, end.fields)) && !end.reviewPage) return true;
         if (end.reviewPage || end.controls.some(isSubmitControl)) return false;
         return find(end, "next") !== undefined || (nextFailed && !userHadIt) || !end.controls.some((c) => canSend(c, end));
       };

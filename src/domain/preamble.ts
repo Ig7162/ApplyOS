@@ -60,17 +60,41 @@ export function screenedQuestion(label: string): string | null {
   return question;
 }
 
-/** The final question of a label with a harmless preamble, else null. */
-export function finalQuestion(label: string): string | null {
+/**
+ * The final question of a label with a harmless preamble, else null. `aboutClearance`: a clearance may be the reason
+ * given for asking (used for citizenship, which has its own saved answer).
+ */
+export function finalQuestion(label: string, aboutClearance = false): string | null {
   const text = unstar(label);
   if (!text.endsWith("?") || text.split("?").length !== 2) return null;
   const all = sentences(text);
   const question = all.at(-1);
   if (!question || all.length < 2 || !QUESTION_START_RE.test(question)) return null;
   for (const s of all.slice(0, -1)) {
-    if (ALTERS_RE.test(s) || ACCEPTS_RE.test(s) || PRIVATE_SUBJECT_RE.test(s)) return null;
+    if (ALTERS_RE.test(s) || ACCEPTS_RE.test(s) || PRIVATE_SUBJECT_RE.test(aboutClearance ? s.replace(/\bclearances?\b/gi, " ") : s)) return null;
     if (CONSEQUENCE_RE.test(s)) continue;
     if (INSTRUCTION_RE.test(s) || YES_NO_WORD_RE.test(s)) return null;
+    if (countriesNamed(s).some((c) => c !== "United States")) return null;
+  }
+  return question;
+}
+
+/** A note under a question about what the answer is for, or what comes after hiring. It asks and grants nothing. */
+const HARMLESS_NOTE_RE =
+  /^\(?(?:please )?note:? if (?:hired|an offer is made)[^.]{0,20} (?:a )?form i-9\b[^.]{0,160}\.?\)?$|^\(?this information will (?:not|only) be used\b[^.]{0,160}\.?\)?$/i;
+
+/**
+ * The one question a label OPENS with, when all that follows is a harmless statement ("Are you based in the U.S.? We are
+ * only able to hire within the U.S. at this time."): the same guards as before a final question. Else null.
+ */
+export function leadingQuestion(label: string): string | null {
+  const text = unstar(label);
+  if (text.split("?").length !== 2 || text.endsWith("?")) return null;
+  const [question, ...after] = sentences(text);
+  if (!question?.endsWith("?") || after.length === 0 || !QUESTION_START_RE.test(question)) return null;
+  for (const s of after) {
+    if (HARMLESS_NOTE_RE.test(s.trim())) continue;
+    if (ALTERS_RE.test(s) || /\bif\b/i.test(s) || ACCEPTS_RE.test(s) || PRIVATE_SUBJECT_RE.test(s) || INSTRUCTION_RE.test(s) || YES_NO_WORD_RE.test(s)) return null;
     if (countriesNamed(s).some((c) => c !== "United States")) return null;
   }
   return question;

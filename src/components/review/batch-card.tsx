@@ -1,3 +1,9 @@
+import { OpenResume } from "@/components/corrections/receipt";
+import { allEntries } from "@/domain/fill-report";
+import { attachedResume, resumeLine } from "@/domain/answer-source";
+import { ChangesNote, type ChangesView } from "./changes-note";
+import { MarkSeen } from "./seen";
+import { ENDING_TITLES, preparedEnding } from "@/domain/ending";
 import { emptyParkReason } from "@/domain/stop-reason";
 import { ReviewPanel } from "@/components/live/review-panel";
 import { ProofLine } from "@/components/proof/proof-line";
@@ -9,10 +15,24 @@ import { PreparedDetails } from "./prepared-list";
 
 const muted = "text-sm text-muted";
 const ATS: Readonly<Record<string, string>> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", workday: "Workday" };
-const RESUME = { DRAFT: "Tailored resume: ready to review", APPROVED: "Tailored resume: approved", REJECTED: "Tailored resume: using your original" };
+
+/** Which resume is on the form, going by the file that went up: an approved one that never got there is said to be missing. */
+function ResumeOnForm({ card, demo }: { card: BatchCard; demo: boolean }) {
+  const { report, tailored } = card;
+  if (!report?.readable) return null;
+  const on = attachedResume(allEntries(report.view));
+  const other =
+    on?.file?.tailored ? "" : tailored === "APPROVED" ? " You approved a tailored one, but it isn't on this form." : tailored === "DRAFT" ? " A tailored draft is waiting for you to read." : "";
+  return (
+    <p className="flex flex-wrap items-center gap-x-2 text-sm">
+      <span><span className="text-muted">Resume:</span> {!on ? "none on this form." : on.file ? resumeLine(on.file) : "ApplyOS didn't record which version went up."}{other}</span>
+      {on?.file && !demo ? <OpenResume applicationId={card.id} /> : null}
+    </p>
+  );
+}
 
 /** The body of one batch review card. Server component. */
-export function BatchCardBody({ card, now, proof, demo = false }: { card: BatchCard; now: Date; proof?: ProofView | null | undefined; demo?: boolean }) {
+export function BatchCardBody({ card, now, proof, demo = false }: { card: BatchCard & { changes?: ChangesView | null }; now: Date; proof?: ProofView | null | undefined; demo?: boolean }) {
   return (
     <div className="flex flex-col gap-4">
       <header className="flex flex-col gap-1">
@@ -20,13 +40,15 @@ export function BatchCardBody({ card, now, proof, demo = false }: { card: BatchC
         <p className={muted}>
           {card.ats ? (ATS[card.ats] ?? card.ats) : "Other site"}
           {card.fit !== null ? ` · fit ${card.fit}` : ""}
-          {card.kind === "waiting" ? ` · ${proof?.proven ? "ready for your review" : "filled, not checked yet"}, waiting ${formatWait(card.since, now)}` : " · prepared"}
+          {card.kind === "waiting" ? ` · ${proof?.notApplication ? "not the application yet" : proof?.proven ? "ready to submit" : "filled, not checked yet"}, waiting ${formatWait(card.since, now)}` : card.prepared ? ` · ${ENDING_TITLES[preparedEnding(card.prepared).ending].toLowerCase()}` : ""}
         </p>
         <p className="text-sm font-medium">Left to do: {(card.prepared ? emptyParkReason({ reason: card.prepared.reason, filled: card.prepared.filled, needs: card.prepared.needs.length, notes: card.prepared.notes }) : null) ?? whatsLeft(card.prepared ? card.prepared.reason : "FINAL_REVIEW", card.prepared?.needs ?? [])}</p>
         {/* The prepared details below say it for parked cards. */}
         {card.postingClosed && !card.prepared?.postingClosed ? <p className="text-sm font-medium text-danger-ink">Posting closed</p> : null}
-        <p className={muted}>{card.tailored ? RESUME[card.tailored] : "No tailored resume"}</p>
+        <ResumeOnForm card={card} demo={demo} />
       </header>
+      <ChangesNote view={card.changes ?? null} />
+      {!demo && card.report?.readable && card.report.valuesStored ? <MarkSeen applicationId={card.id} savedAt={card.report.savedAt.toISOString()} /> : null}
       {card.prepared ? <PreparedDetails item={card.prepared} now={now} /> : null}
       {!card.prepared || card.prepared.reason === "FINAL_REVIEW" ? <ProofLine view={proof ?? null} /> : null}
       {card.detail ? <p className="whitespace-pre-wrap break-words rounded-lg border border-line p-3 text-sm">{card.detail}</p> : null}

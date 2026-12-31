@@ -1,3 +1,4 @@
+import { dropSentences } from "./draft-repair";
 import { describe, expect, it } from "vitest";
 import { resumeDataSchema } from "@/db/types";
 import { buildAiContext, buildWriteMessages, parseDraftBatch, parseWriteReply, type AiQuestion } from "./ai-answer";
@@ -80,6 +81,11 @@ describe("a technology tied to a project", () => {
   );
   const claim = (text: string) => unsupportedClaim(text, evidence, { company: "Block", title: "Engineer" });
 
+  it("drops the sentences that go on about a refused project sentence", () => {
+    const tail = "I enjoy working with a team, asking questions early, writing things down clearly, and finishing what I start, and I would like to keep doing that in this role.";
+    const rest = dropSentences(`Smart Warehouse was containerized with Docker. The project also used Datadog. ${tail} ${tail}`, (x) => x.includes("Docker"));
+    expect(rest).not.toContain("Datadog");
+  });
   it("is refused when that project's own data does not show it", () => {
     expect(claim("My Smart Warehouse project was containerized with Docker and monitored with Datadog.")).toBe("UNSUPPORTED_ATTRIBUTION");
     expect(claim("I built the Smart Warehouse project in Python, and monitored it with Datadog.")).toBe("UNSUPPORTED_ATTRIBUTION");

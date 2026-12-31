@@ -1,4 +1,6 @@
+import { mapCheckboxGroup } from "@/domain/checkbox-groups";
 import { withFieldHelp } from "./field-help";
+import { shapeError } from "./shape-error";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
 import { revealer } from "./reveal";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
@@ -6,7 +8,7 @@ import { findDisabilityBoxes } from "./disability-form";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
 import { gotoWithRetry } from "./navigation";
 import { isBesideSignature, isDemographicConsentLabel } from "@/domain/acknowledgments";
-import { isEeoLabel, isSpokenLanguageLabel, mapAcknowledgment, mapField, mapGraduationConfirmation, mapRankedCheckboxes, matchLanguageOptions, ruleChoice, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
+import { isEeoLabel, mapField, ruleChoice, type FieldDescriptor, type MappingResult } from "@/domain/form-field-mapping";
 import { chooseSelectOption } from "@/domain/select-choice";
 import type { EeoPick } from "@/domain/eeo-mapping";
 import { UNKNOWN_ABOUT_YOU, reportEntry, ruleSource, unfilledOutcome, type FillOutcome, type FillSource, REPORT_MAX_OPTIONS, REPORT_OPTION_MAX } from "@/domain/fill-report";
@@ -112,7 +114,7 @@ export async function readFormFields(page: PageLike, tag: boolean): Promise<RawF
     await page.evaluate(installNameShim, undefined);
     const raw = await page.evaluate(enumerateFormFields, { tag });
     const parsed = rawFieldsSchema.safeParse(raw);
-    if (!parsed.success) throw new Error("Greenhouse form enumeration returned an unexpected shape");
+    if (!parsed.success) throw shapeError("Greenhouse form enumeration", parsed.error);
     return withFieldHelp(page, parsed.data);
   });
 }
@@ -162,18 +164,9 @@ function toDescriptor(f: RawField & { kind: FieldDescriptor["kind"] }): FieldDes
 }
 
 /** A checkbox group is answered from the saved languages or graduation date; any other group is the human's. */
-function mapCheckboxGroup(f: RawField, answers: FillerContext["profile"]["answers"]): MappingResult {
-  const languages = answers.languages ?? [];
-  const graduation = f.eeoSection ? null : mapGraduationConfirmation({ ...f, kind: "checkboxes" }, answers.educationEnd);
-  if (graduation) return graduation;
-  const acknowledgment = mapAcknowledgment({ ...f, kind: "checkboxes" }, answers);
-  if (acknowledgment) return acknowledgment;
-  const ranked = f.eeoSection ? null : mapRankedCheckboxes(f, answers);
-  if (ranked) return ranked;
-  const hits = !f.eeoSection && isSpokenLanguageLabel(f.label) && !isEeoLabel(f.label) ? matchLanguageOptions(f.options ?? [], languages) : [];
-  if (hits.length > 0) return { kind: "VALUE", value: hits };
-  return f.required ? { kind: "NEEDS_HUMAN", reason: "UNSUPPORTED_FIELD" } : { kind: "SKIP" };
-}
+/** The page's self-ID section is never answered as an ordinary group. */
+const mapBoxes = (f: RawField, answers: FillerContext["profile"]["answers"]): MappingResult =>
+  f.eeoSection && !isDemographicConsentLabel(f.label) ? (f.required ? { kind: "NEEDS_HUMAN", reason: "UNSUPPORTED_FIELD" } : { kind: "SKIP" }) : mapCheckboxGroup(f, answers);
 
 const hasKind = (f: RawField): f is RawField & { kind: FieldDescriptor["kind"] } => f.kind !== "checkboxes";
 
@@ -293,7 +286,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
     },
   };
 
-  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, corrected, snapshot, boardHint, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
+  async function* steps({ page, jobUrl, signal, profile, eeo, log: logIn, ai, report, onDescription, learned, prepared, corrected, snapshot, formSeen, boardHint, eyes, timeZone, userEdits }: FillerContext, slot: ResumeSlot, cover: CoverSlot): AsyncGenerator<StepResult> {
     bindReadSignal(page, signal);
       const log: AutomationLog = logIn ?? (() => undefined);
       const actorConfig: ActorConfig = { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs, onStuck: () => log("greenhouse.actor_stuck") };
@@ -382,6 +375,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       const mayTouch = (f: RawField) => !f.eeoSection || (eeo !== undefined && eeo !== null) || consent(f);
       const fields = (await readFormFields(page, true)).filter(mayTouch);
       log("greenhouse.fields_found", { count: fields.length });
+      await formSeen?.(fields);
       if (fields.length === 0) throw new FormNotFoundError("Greenhouse form has no recognizable fields");
       yield { kind: "CONTINUE" };
 
@@ -585,7 +579,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         if (f.filled) {
           outcomes.set(f.selector, { outcome: "ALREADY_FILLED" });
           if (!f.eeoSection && !isEeoLabel(f.label) && f.kind !== "file") {
-            alreadyFilled.push({ field: f, ruled: hasKind(f) ? mapField(toDescriptor(f), profile.answers, null) : mapCheckboxGroup(f, profile.answers) });
+            alreadyFilled.push({ field: f, ruled: hasKind(f) ? mapField(toDescriptor(f), profile.answers, null) : mapBoxes(f, profile.answers) });
           }
           continue; // never overwrite something already there
         }
@@ -601,7 +595,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         const byRules = (g: RawField): MappingResult =>
           hasKind(g)
             ? mapField({ ...toDescriptor(g), besideSignature: isBesideSignature(labels, index) }, profile.answers, eeo ?? null)
-            : mapCheckboxGroup(g, profile.answers);
+            : mapBoxes(g, profile.answers);
         const child = await followUpState(page, fields, index);
         if (child) children.set(f.selector, child);
         let result = byRules(f);
@@ -877,7 +871,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             outcomes.set(id, { outcome: "AI_ANSWERED" });
           }
           for (const [id, w] of result.written) aiRedo.set(id, w);
-          aiDetail = aiReviewDetail(result.labels);
+          aiDetail = aiReviewDetail(result.labels, ai.usage());
         }
         yield { kind: "CONTINUE" };
       }
@@ -996,7 +990,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             ...(o.outcome === "FILLED" ? receiptFrom(viaIntent.has(f.selector) || matched.has(f.selector) ? via.get(f.selector) : undefined, matched.has(f.selector) ? closest.get(f.selector) : undefined) : {}),
           }));
         }
-        if (!eeoFields.has(f.selector) && !f.eeoSection) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome });
+        if (!eeoFields.has(f.selector) && !f.eeoSection) await snapshot?.({ selector: f.selector, label: f.label, kind: f.kind, outcome: o.outcome, required: f.required, list: actor.lists.of(f.selector) });
         if (o.via !== undefined && o.diag !== undefined) log("greenhouse.menu_probe", { label: labelForLog(f.label), via: o.via, ...o.diag, expanded: o.diag.expanded ?? "absent" });
       }
       log("greenhouse.summary", counts);

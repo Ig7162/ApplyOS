@@ -45,7 +45,8 @@ describe("authorized without sponsorship", () => {
     expect(value(ask(without))).toBe("Yes");
     expect(value(ask(ever))).toBe("Yes");
     expect(value(ask(without, answers({ authorizedToWorkUS: true, needsSponsorshipNow: true })))).toBe("No");
-    expect(value(ask(ever, answers({ authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: true })))).toBe("No");
+    // A need only later: not answered "Yes"; left to the user.
+    expect(value(ask(ever, answers({ authorizedToWorkUS: true, needsSponsorshipNow: false, needsSponsorshipFuture: true })))).toBeNull();
   });
   it("is the user's when anything it needs is unset", () => {
     expect(value(ask(without, answers()))).toBeNull();
