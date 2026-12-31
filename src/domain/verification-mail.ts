@@ -368,9 +368,16 @@ const SENT_TO_ADDRESS = /\bsent (?:[^.!?@\n]{0,40}? )?to:? {0,3}[^\s@]{1,64}@[^\
 
 export type PageRefusal = "human_check" | "phone" | "no_email_wording";
 
+/**
+ * reCAPTCHA's standard footer notice, which says nothing about this code. Only the whole sentence: it must start a line
+ * or follow a sentence, and end at "apply." or the end of its line.
+ */
+const RECAPTCHA_NOTICE_RE =
+  /(?<=(?:^|[.!?\n])\s*)This\s+(?:site|page|form)\s+is\s+protected\s+by\s+reCAPTCHA(?:\s+Enterprise)?\s+and\s+(?:the\s+Google|Google['’]s)\s+Privacy\s+Policy\s+and\s+Terms\s+of\s+Service\s+apply(?:\.|(?=[^\S\n]*(?:\n|$)))/gi;
+
 /** Why a code page is not one whose code the inbox may be asked for. Null: it is. */
 export function codePageRefusal(text: string): PageRefusal | null {
-  if (HUMAN_CHECK_RE.test(text)) return "human_check";
+  if (HUMAN_CHECK_RE.test(text.replace(RECAPTCHA_NOTICE_RE, ""))) return "human_check";
   if (BY_PHONE.test(text)) return "phone";
   return /\b(e-?mail(ed)?|inbox)\b/i.test(text) || SENT_TO_ADDRESS.test(text) ? null : "no_email_wording";
 }

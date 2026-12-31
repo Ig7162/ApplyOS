@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  authPassed, CODE_BUTTON_RE, emailedCodePage, extractCode, extractLink, gmailQuery, htmlToText, judgeMail, mailSite, readMail, siteRefusal, registrableDomain, senderAllowed,
+  authPassed, CODE_BUTTON_RE, codePageRefusal, emailedCodePage, extractCode, extractLink, gmailQuery, htmlToText, judgeMail, mailSite, readMail, siteRefusal, registrableDomain, senderAllowed,
   type MailBody, type MailHead,
 } from "./verification-mail";
 
@@ -123,6 +123,46 @@ describe("the page", () => {
     expect(emailedCodePage("We emailed a security code to confirm you are a human.")).toBe(false);
     expect(emailedCodePage("Enter your code")).toBe(false);
   });
+  const NOTICE = "This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.";
+  const EMAILED = "We sent a code to your email.";
+
+  it.each([
+    ["on its own line", `${EMAILED}\n${NOTICE}`],
+    ["after a sentence", `${EMAILED} ${NOTICE}`],
+    ["wrapped by its links", `${EMAILED}\nThis site is protected by reCAPTCHA and the Google\nPrivacy Policy\n and \nTerms of Service\n apply.`],
+    ["without the period", `${EMAILED}\n${NOTICE.slice(0, -1)}\nHelp`],
+    ["for a page, Enterprise", `${EMAILED}\nThis page is protected by reCAPTCHA Enterprise and the Google Privacy Policy and Terms of Service apply.`],
+    ["for a form, Google's", `${EMAILED}\nThis form is protected by reCAPTCHA and Google\u2019s Privacy Policy and Terms of Service apply.`],
+  ])("ignores the standard reCAPTCHA notice %s", (_name, page) => {
+    expect(codePageRefusal(page)).toBeNull();
+  });
+
+  it.each([
+    "Complete the CAPTCHA to continue.",
+    "I'm not a robot",
+    "Verify you are human.",
+    "This code helps us prove you're a real person.",
+    "reCAPTCHA",
+  ])("keeps a real check beside the notice the user's: %s", (check) => {
+    expect(codePageRefusal(`${EMAILED}\n${check}\n${NOTICE}`)).toBe("human_check");
+    expect(codePageRefusal(`${EMAILED} ${NOTICE} ${check}`)).toBe("human_check");
+  });
+
+  it.each([
+    "This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply to all robots.",
+    "This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply, so solve it first.",
+    "Because this site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.",
+    "Solve this: this site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.",
+    "This site is protected by reCAPTCHA. Enter the code to continue.",
+    "This site is protected by a CAPTCHA and the Google Privacy Policy and Terms of Service apply.",
+  ])("counts a lookalike of the notice: %s", (line) => {
+    expect(codePageRefusal(`${EMAILED}\n${line}`)).toBe("human_check");
+  });
+
+  it("still needs the code to be emailed when only the notice is there", () => {
+    expect(codePageRefusal(`Enter your code\n${NOTICE}`)).toBe("no_email_wording");
+  });
+
   it("presses no submit wording after a code", () => {
     for (const t of ["Submit", "Submit application", "Apply", "Finish", "Confirm and submit", "Verify and submit"]) expect(CODE_BUTTON_RE.test(t)).toBe(false);
     for (const t of ["Verify", "Next", "Continue", "Confirm code"]) expect(CODE_BUTTON_RE.test(t)).toBe(true);
