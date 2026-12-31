@@ -8,6 +8,7 @@ import { createGenericFiller } from "../generic-filler";
 import { denyPermissionPrompts } from "../permissions";
 import { createGreenhouseFiller, installNameShim } from "../greenhouse-filler";
 import type { FillerContext, PageLike, StepResult } from "../types";
+import { CODE_MESSAGE } from "@/domain/verification-mail";
 import { GenericActor } from "./actions";
 import { installDom } from "./dom";
 import { refineScan } from "./refine";
@@ -136,6 +137,18 @@ describe.skipIf(!executablePath)("second round of real forms", () => {
     expect(await page.locator('input[name="code"]').inputValue()).toBe("");
   }, 120_000);
 
+  const codePage = (label: string, said: string) => `<main id="m"><h1>Confirm your identity</h1><p>${said}</p>
+<label>${label} <input name="c"></label><button type="button" id="verify">Verify</button></main>
+<script>document.querySelector('#verify').addEventListener('click', () => { document.querySelector('#m').innerHTML = '<h1>Thanks</h1><form><label>Favourite colour <input name="colour" required></label></form>'; });</script>`;
+  const signInThenCode = `<main id="m"><h1>Sign in</h1><p>Sign in to continue your application.</p><label>Email address <input type="email" name="username" autocomplete="username"></label>
+<label><input type="checkbox"> Remember me</label><button type="button" id="next">Next</button></main>
+<script>document.querySelector('#next').addEventListener('click', () => { document.querySelector('#m').innerHTML = '<h1>Check your email</h1><p>We sent a code to your email.</p><label>Verification code <input name="c"></label><button type="button">Verify</button>'; });</script>`;
+  const mailContext = (page: PageLike, url: string): FillerContext => ({
+    page, jobUrl: url, signal: new AbortController().signal, mailbox: true,
+    profile: { fullName: "Zelda Quimby", email: "zelda@example.test", answers: buildCandidateAnswers(resume, {}, settings), resume: { name: "zelda.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4") } },
+    log: () => {},
+  });
+
   /** A run with the verification inbox on: each code ask is answered with the next of `codes`. */
   async function runWithCode(url: string, body: string, codes: string[]) {
     const page = await serve(url, body);
@@ -182,6 +195,45 @@ describe.skipIf(!executablePath)("second round of real forms", () => {
     const { page, asked } = await runWithCode(PIN_URL, pinModal, ["482913"]);
     expect(asked[0]).toMatchObject({ reason: "LOGIN_REQUIRED", mail: { want: "CODE" } });
     expect(await page.locator("h1").textContent()).toBe("Thanks");
+  }, 120_000);
+
+  it.each([
+    ["a box labelled Passcode", "Passcode", "We emailed you a code."],
+    ["a box labelled Code", "Code", "We sent a code to your email."],
+    ["a box labelled Email code", "Email code", "We sent a code to your email."],
+    ["only an address to say it was emailed", "Verification code", "We sent a code to z***@example.test"],
+  ])("looks in the inbox for %s", async (_name, label, said) => {
+    const { page, asked } = await runWithCode(ORACLE, codePage(label, said), ["482913"]);
+    expect(asked[0]).toMatchObject({ reason: "LOGIN_REQUIRED", mail: { want: "CODE" } });
+    expect(await page.locator("h1").textContent()).toBe("Thanks");
+  }, 120_000);
+
+  it("moves a sign-in wait on to the inbox once the emailed code page shows", async () => {
+    const page = await serve(ORACLE, signInThenCode);
+    const ctx = mailContext(page, ORACLE);
+    const steps = createGenericFiller(fast).run(ctx);
+    const next = async () => {
+      for (let r = await steps.next(); !r.done; r = await steps.next()) if (r.value.kind === "NEEDS_HUMAN") return r.value;
+      throw new Error("no handoff");
+    };
+    const signIn = await next();
+    expect(signIn.mail).toBeUndefined();
+    expect(await signIn.isResolved(page)).toBe(false);
+    // The user types the account name and presses Next themselves.
+    await page.locator("#next").click();
+    expect(await signIn.isResolved(page)).toBe(true);
+    expect((await next()).mail).toMatchObject({ want: "CODE" });
+    await steps.return(undefined);
+  }, 120_000);
+
+  it.each([
+    ["texted", "We texted a code to your phone.", "not_emailed_phone"],
+    ["a check for a person", "We emailed a code. To prove you own this address, enter it.", "not_emailed_human_check"],
+  ])("says why it never looks when the code is %s", async (_name, said, why) => {
+    const { asked, log } = await runWithCode(ORACLE, codePage("Verification code", said), []);
+    expect(asked[0]?.mail).toBeUndefined();
+    expect(asked[0]?.detail).not.toBe(CODE_MESSAGE);
+    expect(log).toContain(why);
   }, 120_000);
 
   it("says a code was emailed when no inbox is connected", async () => {

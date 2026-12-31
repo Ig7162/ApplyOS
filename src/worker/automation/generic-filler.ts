@@ -38,7 +38,7 @@ import { withCoverLetter, type CoverOutcome, type CoverSlot } from "./cover-lett
 import { blockFileChooser, installDom, readShadowText } from "./generic/dom";
 import { refineScan } from "./generic/refine";
 import { findRegion } from "@/domain/regions";
-import { emailedCodePage, CODE_MESSAGE, MAIL_WORDS, type MailSecret } from "@/domain/verification-mail";
+import { CODE_SENT_RE, codePageRefusal, emailedCodePage, CODE_MESSAGE, MAIL_WORDS, type MailSecret } from "@/domain/verification-mail";
 import { codeBoxes, codeEntry, enterCode, isCodeField, openVerificationLink, visibleText, type CodeOutcome } from "./mail-code";
 import { CAPTCHA_NEXT_MESSAGE, greyedButtonMessage, noticeGateMessage, PRIVACY_GATE_MESSAGE } from "@/domain/block-page";
 import { classifyClick, isSubmitControl, addSection, privacyGate, type ClickKind, TYPE_MYSELF_TEXT } from "./generic/clicks";
@@ -196,6 +196,19 @@ function landingUploads(s: PageScan): boolean {
 const asksForCode = (s: PageScan): boolean =>
   s.fields.length > 0 && s.fields.length <= 8 &&
   s.fields.some((f) => !f.filled && f.kind !== "file" && (isOneTimeCodeLabel(f.label) || /^enter (the |your )?code\b/i.test(f.label)) && !/captcha|robot|human/i.test(f.label));
+
+const isGreenhouseHost = (url: string): boolean => /(^|\.)greenhouse\.io$/.test(new URL(url).hostname);
+
+/**
+ * A page that asks only for a code and says it was emailed, however the box is named: single-character boxes, or one
+ * box that says no more than "Code".
+ */
+async function emailedCodeAsked(page: PageLike, s: PageScan): Promise<boolean> {
+  const boxes = codeBoxes(s) !== null;
+  if (!boxes && codeEntry(s) === null) return false;
+  const text = await visibleText(page);
+  return emailedCodePage(text) && (boxes || CODE_SENT_RE.test(text));
+}
 
 /** The account name alone, the password on the next screen: the user's, like any sign-in. */
 export const identifierSignIn = (s: PageScan, url: string): boolean => !s.password && isIdentifierSignIn({ url, title: s.title, headings: s.headings, fields: s.fields, controls: s.controls });
@@ -1067,8 +1080,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           continue;
         }
         // A dialog over the form: nothing under it is filled, and nothing in it is pressed.
-        // Single-character boxes on a page that says a code was emailed: a code page, inbox or not.
-        const boxed = codeBoxes(s) !== null && emailedCodePage(await visibleText(page));
+        // Code boxes on a page that says a code was emailed: a code page, inbox or not.
+        const boxed = await emailedCodeAsked(page, s);
         if (s.dialog && coversTheForm(s.dialog) && !asksForCode(s) && !boxed && !s.password && !offersToSendCode(s.dialog) && !s.controls.some((c) => c.overlay && classify(s, c) !== null)) {
           reachHandoff();
           const agree = asksToAgree(s.dialog);
@@ -1115,15 +1128,27 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           step("login_required", 0, "none", "handoff");
           const found: { secret?: MailSecret } = {};
           // Never on Greenhouse, whose emailed code is its check that a person is applying.
-          const mayLook = !/(^|\.)greenhouse\.io$/.test(new URL(here).hostname) && emailedCodePage(await visibleText(page));
-          const look = mayLook && ctx.mailbox === true && codeFailed === null && codeEntry(s) !== null;
+          const refusal = isGreenhouseHost(here) ? "greenhouse" : codePageRefusal(await visibleText(page));
+          const look = refusal === null && ctx.mailbox === true && codeFailed === null && codeEntry(s) !== null;
           // Why the inbox is not asked, so a code wall with no lookup can be told apart afterwards. No values.
-          if (!look) log("mail.skip", { why: !mayLook ? "not_emailed" : ctx.mailbox !== true ? "no_inbox" : codeFailed !== null ? "already_tried" : "page_asks_more" });
-          const words = codeFailed === "REJECTED" ? MAIL_WORDS.rejected : mayLook && ctx.mailbox !== true ? MAIL_WORDS.noInbox : MSG.code;
+          const why =
+            refusal !== null ? (refusal === "greenhouse" ? refusal : `not_emailed_${refusal}`)
+            : ctx.mailbox !== true ? "no_inbox"
+            : codeFailed !== null ? "already_tried"
+            : "page_asks_more";
+          if (!look) log("mail.skip", { why });
+          const words =
+            codeFailed === "REJECTED" ? MAIL_WORDS.rejected
+            : refusal === "phone" ? MAIL_WORDS.byPhone
+            : refusal === "human_check" ? MAIL_WORDS.humanCheck
+            : refusal !== null ? MSG.code
+            : why === "no_inbox" ? MAIL_WORDS.noInbox
+            : why === "page_asks_more" && !look ? MAIL_WORDS.asksMore
+            : MSG.code;
           yield {
             ...human("LOGIN_REQUIRED", words, async (p) => {
               const now = await scan(p, false);
-              return !asksForCode(now) && !(boxed && codeBoxes(now) !== null);
+              return !asksForCode(now) && !(boxed && (codeBoxes(now) !== null || now.fields.some(isCodeField)));
             }),
             ...(look ? { mail: { want: "CODE" as const, pageUrl: here, requestedAt: lastPressAt, give: (secret: MailSecret) => { found.secret = secret; } } } : {}),
           };
@@ -1181,6 +1206,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           step("login_required", 0, "none", "handoff");
           yield human("LOGIN_REQUIRED", signInMessage(page.url()), async (p) => {
             const now = await scan(p, false);
+            // Past the account name to an emailed code: the inbox can be asked for it (the code page's own handoff).
+            if (ctx.mailbox && codeFailed === null && !isGreenhouseHost(p.url()) && codeEntry(now) !== null && (await emailedCodeAsked(p, now))) return true;
             // A blank page between redirects, the password screen and a second factor are all still the sign-in.
             return (now.fields.length > 0 || now.controls.length > 0) && !now.password && !asksForCode(now) && !isSignInHost(p.url()) && !identifierSignIn(now, p.url());
           });

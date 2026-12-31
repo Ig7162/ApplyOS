@@ -13,7 +13,7 @@ import type { Tabs } from "./tabs";
 import type { PageLike } from "./types";
 import { steadyRead } from "./steady-read";
 
-const CODE_LABEL = /^(enter (the |your )?code\b|(enter )?(verification |security )?(code|passcode)\s*\*?$)/i;
+const CODE_LABEL = /^(enter (the |your )?code\b|(enter )?(verification |security |validation |e-?mail )?(code|passcode)\s*\*?$)/i;
 const NOT_A_CODE = /captcha|robot|human|zip|postal|country|area|promo|referr|discount|source|phone/i;
 const TYPED_KINDS: ReadonlySet<string> = new Set(["text", "tel", "number", "unknown"]);
 
