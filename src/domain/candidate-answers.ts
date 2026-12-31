@@ -2,6 +2,7 @@ import type { ApplicationPreferences, CommonAnswers, EmployerDetails, Permission
 import { employerKey } from "./employer-details";
 import type { EducationLevel } from "./posting-requirements";
 import type { JobOrigin } from "./referral-source";
+import { buildSourceResume, EMPTY_RESUME_FACTS, sourceText } from "./resume-facts";
 import { normalizeGpa } from "./saved-choice";
 
 /**
@@ -116,6 +117,8 @@ export interface CandidateAnswers {
   unlinked?: ReadonlySet<string>;
   /** Every saved job and school, most recent first, for forms that ask for each (Workday). Absent when none. */
   history?: { work: Array<ResumeData["work"][number] & { details?: EmployerDetails }>; education: ResumeData["education"] };
+  /** The candidate's own words about their work, for lists of technologies. Rules only: never in the AI context or a log. */
+  resumeText?: string;
   /** The education level the captured posting requires; set by the worker. */
   requiredEducation?: EducationLevel;
 }
@@ -213,6 +216,7 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     firstName: clean(firstName),
     lastName: clean(lastName),
     fullName: basics.fullName.trim(),
+    resumeText: clean(sourceText(buildSourceResume(resume, EMPTY_RESUME_FACTS))),
     email: basics.email.trim(),
     phone: clean(basics.phone),
     city: clean(basics.location.city),

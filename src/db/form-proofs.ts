@@ -5,7 +5,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { applications, formProofs } from "@/db/schema";
-import { isProven, proofResultSchema, type ProofResult } from "@/domain/proof";
+import { isProven, proofResultSchema, rejudged, type ProofResult } from "@/domain/proof";
 
 export interface StoredProof {
   result: ProofResult;
@@ -42,7 +42,9 @@ export async function listProofs(db: Db, userId: string, applicationIds: readonl
   return new Map(
     rows.flatMap((r) => {
       const result = proofResultSchema.safeParse(r.result);
-      return result.success ? [[r.id, { result: result.data, proven: r.proven && isProven(result.data), attempt: r.attempt, pictures: r.pictures }] as const] : [];
+      if (!result.success) return [];
+      const judged = rejudged(result.data);
+      return [[r.id, { result: judged, proven: r.proven && isProven(judged), attempt: r.attempt, pictures: r.pictures }] as const];
     }),
   );
 }

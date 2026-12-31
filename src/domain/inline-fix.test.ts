@@ -17,6 +17,12 @@ describe("inlineFix", () => {
     expect(inlineFix(entry("Preferred team", "radio"))).toEqual({ input: "text", options: [] });
   });
 
+  it("lets the user say how good they are, for how long, and whether they fit", () => {
+    for (const label of ["On a scale of 1-10, how would you rate your Python skills?", "How many years of professional experience do you have?", "Do you meet the minimum qualifications?"]) {
+      expect(inlineFix(entry(label, "text"))?.input, label).toBe("text");
+    }
+  });
+
   it.each([
     ["Gender", "select"],
     ["Are you a protected veteran?", "radio"],

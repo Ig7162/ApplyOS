@@ -1,6 +1,7 @@
 /**
- * The floor under "filled" and "Ready": a form is an application only if the candidate is on it, by name, email, phone
- * or resume. A chat box, a job alert or a search bar never qualifies. Pure.
+ * The floor under "filled" and "Ready": a form is an application only if the candidate is on it, by name or resume. An
+ * email or phone alone is a sign-in step, a job alert or a newsletter, so it needs two more answers beside it. A chat
+ * box or a search bar never qualifies. Pure.
  */
 import { normalizeLabel } from "./form-field-mapping";
 
@@ -23,4 +24,36 @@ export function isCandidateField(f: HeldField): boolean {
   return IDENTITY_RE.test(n) || /\b(first|last|family|given|full) name$/.test(n);
 }
 
-export const holdsCandidate = (fields: readonly HeldField[]): boolean => fields.some(isCandidateField);
+const CONTACT_RE = /\b(e ?mail|phone|telephone|mobile)\b/;
+/** Boxes that sign-in steps, job alerts and newsletters also have. */
+const NOT_AN_ANSWER_RE = /\b(passwords?|passcode|user ?name|search|keywords?|alerts?|how often|frequency|subscribe|newsletters?|remember me|stay signed in|verification|code|country|language|location|category)\b/;
+
+const isContact = (f: HeldField): boolean => f.kind === "email" || f.kind === "tel" || CONTACT_RE.test(normalizeLabel(f.label));
+
+/** What the pages of one run have shown so far. Holds labels only, never a value. */
+export interface ApplicationSigns {
+  /** By name or resume. */
+  named: boolean;
+  /** By email or phone. */
+  contact: boolean;
+  /** Other questions that hold an answer. */
+  answers: ReadonlySet<string>;
+}
+export const NO_SIGNS: ApplicationSigns = { named: false, contact: false, answers: new Set() };
+
+export function addSigns(before: ApplicationSigns, fields: readonly HeldField[]): ApplicationSigns {
+  const mine = fields.filter(isCandidateField);
+  const others = fields.filter((f) => f.filled && f.kind !== "password" && f.kind !== "checkbox" && !isCandidateField(f) && !isContact(f) && !NOT_AN_ANSWER_RE.test(normalizeLabel(f.label)));
+  return {
+    named: before.named || mine.some((f) => !isContact(f)),
+    contact: before.contact || mine.some(isContact),
+    answers: new Set([...before.answers, ...others.map((f) => normalizeLabel(f.label))]),
+  };
+}
+
+export const isApplication = (s: ApplicationSigns): boolean => s.named || (s.contact && s.answers.size >= 2);
+
+export const holdsCandidate = (fields: readonly HeldField[]): boolean => isApplication(addSigns(NO_SIGNS, fields));
+
+/** Is this all the form asked for: an email or a phone number? Judged from labels, for checks stored before the rule above. */
+export const onlyContactLabels = (labels: readonly string[]): boolean => labels.length > 0 && labels.every((l) => CONTACT_RE.test(normalizeLabel(l)));

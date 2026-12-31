@@ -1,5 +1,5 @@
 import { SECURITY_CODE_MESSAGE } from "./security-code";
-import { summaryText, type NightCounts } from "./overnight";
+import { hasTurn, morningText, summaryText, type NightReport } from "./overnight";
 
 /**
  * Everything a push notification may say. It is shown on a locked phone and passes through Apple's or Google's
@@ -90,6 +90,12 @@ export function readyMessage(app: ApplicationRef, urgent: boolean): PushMessage 
   return { title: `${clip(app.company)} is ready — tap to review`, body: clip(app.role), url: readyPath(app.applicationId), ...(urgent ? { urgent: true } : {}) };
 }
 
+/** A form the user said looks good is filled again. `changed`: how many answers differ from what they read. */
+export function refilledMessage(app: ApplicationRef, changed: number): PushMessage {
+  const what = changed === 0 ? "ready to submit" : changed === 1 ? "1 answer changed, look again" : `${changed} answers changed, look again`;
+  return { title: `${clip(app.company)}: ${what}`, body: clip(app.role), url: readyPath(app.applicationId) };
+}
+
 /** First-hour mode queued a strong new job. `urgent` is off during the overnight window (quiet hours then hold it back). */
 export function firstHourMessage(app: ApplicationRef, urgent: boolean): PushMessage {
   return {
@@ -118,10 +124,8 @@ export function testMessage(): PushMessage {
 }
 
 /** The morning summary. Counts only (domain/overnight.ts). */
-export function overnightMessage(counts: NightCounts): PushMessage {
-  const ready = counts.prepared;
-  if (ready > 0) {
-    return { title: "ApplyOS", body: `${ready} application${ready === 1 ? "" : "s"} to review`, url: "/review/batch" };
-  }
-  return { title: "ApplyOS", body: summaryText(counts), url: "/review" };
+export function overnightMessage(report: NightReport): PushMessage {
+  return hasTurn(report)
+    ? { title: "ApplyOS", body: morningText(report), url: report.prepared > 0 ? "/review/batch" : "/review" }
+    : { title: "ApplyOS", body: summaryText(report), url: "/review" };
 }

@@ -4,7 +4,7 @@ import { isAgreementLabel, isBinding } from "./field-help";
 import { isHomeAddressLabel } from "./home-address";
 import { isEmployerDetailLabel } from "./employer-details";
 import { isCodingLanguagePreference, isGraduationDateLabel } from "./form-field-mapping";
-import { isExperienceYearsLabel, isHighestEducationLabel } from "./experience-answers";
+import { isExperienceYearsLabel, isHighestEducationLabel, monthsWorked } from "./experience-answers";
 import { isEmployeeReferralQuestion } from "./form-field-mapping";
 import { ackCategories } from "./acknowledgments";
 import { z } from "zod";
@@ -15,6 +15,11 @@ import { DECLINE_RE } from "./eeo-mapping";
 import { isScreenOut, screenedQuestion } from "./preamble";
 import { isTextingQuestion } from "./texting";
 import { offerDeadlineText } from "./saved-answers";
+import { judgeChoice, judgeTypedYesNo, type ChoiceVerdict } from "./choice-claims";
+import { dropSentences, trimDraft } from "./draft-repair";
+import { draftBasis } from "./draft-basis";
+import type { AnswerFrom } from "./fill-report";
+import { vagueInAnswer } from "./vague-claims";
 import { draftEvidence, unsupportedClaim, type DraftClaim, type DraftEvidence } from "./draft-claims";
 import { workKey, type ResumeFacts } from "./resume-facts";
 import {
@@ -109,7 +114,29 @@ const HOME_PLACE_RE = /^(town|city|town city|city town|town or city|city or town
 const SCHEDULE_RE = /\b(overtime|weekends?|holidays?|night ?shifts?|on call)\b/;
 const ASKED_OF_YOU_RE = /\b(are you|can you|will you|would you|able|willing|available)\b/;
 const MINIMUM_RE = /\b(meet|satisfy|possess|have)\b.*\b(minimum|basic|required)\b.*\b(qualifications?|requirements?)\b/;
+/** "Do you meet all of the requirements for this position?": the candidate's own judgement of themselves. */
+const MEETS_RE = /\b(meet|satisfy|fulfil+) (all |each |any )?(of )?(the |these |our |those )?(\w+ ){0,3}(requirements?|qualifications?|criteria)\b/;
+/** When they could start and what else is pending: a saved date or the candidate's. */
+const TIMING_RE = /\bhow (soon|quickly|early)\b.{0,60}\b(start|begin|join|available)\b|\b(earliest|soonest)\b.{0,60}\b(start|begin|join|available)\b|\b(deadlines?|time ?lines?|timing)\b.{0,60}\b(aware of|know about|consider\w*|offers?)\b|\b(aware of|know about|have any)\b.{0,60}\b(deadlines?|time ?lines?)\b/;
+/** A line that sums the candidate up. A model asked for one writes the job's own title. */
+const HEADLINE_RE = /^(your |professional |profile |resume |linkedin )*headline$/;
+/** A list of legal standings, whatever the question above it says. */
+const LEGAL_OPTION_RE = /\b(u ?s|united states) (citizen|person)\b|\bcitizen of\b|\bpermanent resident\b|\bgreen ?card\b/;
 const SELF_RATING_RE = /\brate (your|yourself)\b|\bself rat\w+|\bon a scale (of|from) \d/;
+/** How good they say they are: only theirs to say, and the same on the next form. */
+export const isSelfRatingLabel = (label: string): boolean => SELF_RATING_RE.test(normalizeLabel(label));
+/** Their own judgement against this job's list, which is another list on the next form. */
+export const isRequirementsLabel = (normalized: string): boolean => MINIMUM_RE.test(normalized) || MEETS_RE.test(normalized);
+/** Never the model's, and nobody's but the candidate's to state: ratings, language levels, years, the job's minimum. */
+export function isOwnStatement(label: string): boolean {
+  const n = normalizeLabel(label);
+  return isSelfRatingLabel(label) || isRequirementsLabel(n) || PROFICIENCY_RE.test(n) || CURRENT_JOB_RE.test(n) || isExperienceYearsLabel(label) || isHighestEducationLabel(label);
+}
+/** What the candidate thinks of their own work now: nothing on file says it, and a model asked for it makes one up. */
+const HINDSIGHT_RE =
+  /\b(?:what|how|anything|something)\b.{0,20}\b(?:would|could|d) you (?:have )?(?:chang\w*|do(?:ne)? (?:it |this |that |things? )?differently|redo)\b|\b(?:would|could) you (?:have )?(?:do|done|approach\w*|buil[dt]) (?:it |this |that |things? )?differently\b|\b(?:biggest|worst|greatest) (?:mistake|failure|regret)\b/;
+/** Never put to the model; the user may type and reuse the answer like any other, so this is no aiBlockReason. */
+export const isHindsightQuestion = (label: string): boolean => HINDSIGHT_RE.test(normalizeLabel(label));
 const HOUSEHOLD_RE = /\b(immediate family|household)\b/;
 
 /**
@@ -171,7 +198,7 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (isGraduationDateLabel(q.label)) return "DATE";
   // Promises about the candidate's time, their standing against the job's minimum, and how good they say they are.
   if (SCHEDULE_RE.test(n) && ASKED_OF_YOU_RE.test(n)) return "COMMITMENT";
-  if (MINIMUM_RE.test(n) || SELF_RATING_RE.test(n) || (!isTextKind(q.kind) && isCodingLanguagePreference(q.label))) return "NOT_ESTABLISHED";
+  if (MINIMUM_RE.test(n) || MEETS_RE.test(n) || HEADLINE_RE.test(n) || SELF_RATING_RE.test(n) || (!isTextKind(q.kind) && isCodingLanguagePreference(q.label))) return "NOT_ESTABLISHED";
   if (HOUSEHOLD_RE.test(n)) return "EMPLOYER";
   // Worked out from the dated history (experience-answers.ts) or left to the user.
   if (isExperienceYearsLabel(q.label) || isHighestEducationLabel(q.label)) return "NOT_ESTABLISHED";
@@ -188,7 +215,8 @@ export function aiBlockReason(q: Pick<AiQuestion, "label" | "kind" | "options" |
   if (CLEARANCE_RE.test(n)) return "CLEARANCE";
   if (COMPENSATION_RE.test(n) || /[$£€]\s?\d/.test(q.label)) return "COMPENSATION";
   if (PERSONAL_RE.test(n) || isHomeAddressLabel(q.label) || (LINK_RE.test(n) && n.split(" ").length <= 8)) return "PERSONAL";
-  if (isStartDateLabel(n)) return "DATE";
+  if (isStartDateLabel(n) || TIMING_RE.test(n)) return "DATE";
+  if (options.some((o) => LEGAL_OPTION_RE.test(normalizeLabel(o)))) return "LEGAL_STATUS";
   if (ALWAYS_LEGAL_RE.test(n) || SAVED_ONLY_RE.test(n) || isWorkStatusQuestion(n, options.map(normalizeLabel))) return "LEGAL_STATUS";
   if (SPONSORSHIP_RE.test(n) && !facts.sponsorship) return "LEGAL_STATUS";
   if (AUTHORIZATION_RE.test(n) && !facts.workAuthorization) return "LEGAL_STATUS";
@@ -241,6 +269,10 @@ const EVIDENCE = new WeakMap<AiContext["candidate"], DraftEvidence>();
 /** The honesty checks a new draft passes, for one written earlier: the first claim the candidate's data does not back. */
 export const unsupportedDraft = (text: string, context: AiContext): DraftClaim | null => unsupportedClaim(text, evidenceOf(context), context.job);
 
+/** Options a model chose, held against the candidate's data the way a draft is (choice-claims.ts). */
+export const judgedChoice = (q: Pick<AiQuestion, "label" | "options" | "multi">, chosen: readonly string[], context: AiContext): ChoiceVerdict =>
+  judgeChoice(q, chosen, evidenceOf(context), context.job);
+
 /** A context made by hand (tests) is checked against what it holds. */
 function evidenceOf(context: AiContext): DraftEvidence {
   const known = EVIDENCE.get(context.candidate);
@@ -250,6 +282,7 @@ function evidenceOf(context: AiContext): DraftEvidence {
   const month = new Date().toISOString().slice(0, 7);
   return {
     own: [c.summary ?? "", ...roles.map((r) => r.backing), ...c.projects.flatMap((p) => [p.description ?? "", ...p.highlights])].join("\n"),
+    months: monthsWorked(c.experience.map((e) => ({ company: e.company, title: e.title, startDate: e.start, endDate: /^\d{4}-\d{2}/.test(e.end) ? e.end : null, highlights: [] })), new Date()),
     studies: c.education.map((e) => ({ level: degreeLevel(e.degree ?? ""), done: Boolean(e.end) && e.end!.slice(0, 7) < month })),
     all: [
       c.summary ?? "",
@@ -401,7 +434,7 @@ export function buildChoiceMessages(context: AiContext, questions: AiQuestion[])
 
 /** The drafting rules, shared by the one-question and the batch prompt. */
 export const CIRCUMSTANCE_RULE =
-  "Never say the candidate worked in remote, distributed or async teams or across time zones, on safety- or mission-critical systems, led or mentored people, was on call, worked at large scale, with startup or enterprise customers, in agile teams or with stakeholders, won awards, contributed to open source or wrote hand-off documentation unless DATA.candidate shows it. Never say what the candidate has not done or lacks, and never say they worked on-site, in person or alone, unless DATA.candidate says so. If a question asks about an experience DATA.candidate does not show, answer null: it is the candidate's to answer. A degree whose end date is still ahead is expected, never held.";
+  "Never say the candidate worked in remote, distributed or async teams or across time zones, on safety- or mission-critical systems, led or mentored people, was on call, worked at large scale, with startup or enterprise customers, in agile teams or with stakeholders, won awards, contributed to open source or wrote hand-off documentation unless DATA.candidate shows it. Never call their work production-grade, and never say it runs on, is hosted on or was deployed to a platform (AWS, Azure and so on), unless DATA.candidate says that of that same work: a tool in their skills list shows neither. Never say what the candidate has not done or lacks, and never say they worked on-site, in person or alone, unless DATA.candidate says so. If a question asks about an experience DATA.candidate does not show, answer null: it is the candidate's to answer. A degree whose end date is still ahead is expected, never held.";
 
 function writeRules(context: AiContext, shape: string, length: string): string {
   return [
@@ -451,16 +484,21 @@ export function buildDraftBatchMessages(context: AiContext, questions: AiQuestio
   ];
 }
 
-const CORRECTIONS: Record<DraftClaim, string> = {
+/** A draft that broke a rule of form: too long, a link, a contact detail or a placeholder. */
+export type DraftProblem = DraftClaim | "UNUSABLE_DRAFT";
+
+const CORRECTIONS: Record<DraftProblem, string> = {
+  UNUSABLE_DRAFT: `it was too long, or held a link, a contact detail, a placeholder or a character that cannot be typed. Write it again as plain sentences, at most ${MAX_DRAFT_WORDS - 50} words and well within the question's maxLength, with none of those.`,
   UNSUPPORTED_NUMBER: "it stated a number that DATA.candidate does not contain. Write it again with no numbers at all, as digits or words.",
   UNSUPPORTED_TECH: "it named a technology that DATA.candidate does not list. Write it again naming only technologies DATA.candidate lists.",
   UNSUPPORTED_ATTRIBUTION: "it tied a technology to a job or internship whose highlights do not show it. Write it again naming a technology for a role only when that role's own highlights name it.",
-  UNSUPPORTED_CIRCUMSTANCE: "it claimed a way of working (such as a distributed team, time zones, leading people, scale, on-call, agile, stakeholders, documentation or critical systems) that DATA.candidate does not show. Write it again without that claim, and without saying what they have not done or that they worked on-site, in person or alone. If the question asks about that experience itself, answer null.",
+  UNSUPPORTED_CIRCUMSTANCE: "it claimed a way of working (such as a distributed team, time zones, leading people, scale, on-call, agile, stakeholders, documentation, critical systems, production use or a cloud something runs on) that DATA.candidate does not show. Write it again without that claim, and without saying what they have not done or that they worked on-site, in person or alone. If the question asks about that experience itself, answer null.",
+  UNSUPPORTED_ANSWER: "it answered yes or no to something DATA.candidate does not show. If DATA.candidate does not settle the question, answer null.",
   UNFINISHED_DEGREE: "it stated a degree as finished that is not finished yet. Write it again calling it expected, with its end date.",
 };
 
 /** The same request again, saying which check the earlier drafts failed. The same checks apply to the reply. */
-export function withCorrection(messages: ChatMessage[], rejected: ReadonlyArray<{ id: string; code: DraftClaim }>): ChatMessage[] {
+export function withCorrection(messages: ChatMessage[], rejected: ReadonlyArray<{ id: string; code: DraftProblem }>): ChatMessage[] {
   const note = rejected.map((r) => `Your earlier draft for question ${r.id} was rejected: ${CORRECTIONS[r.code]}`).join("\n");
   return messages.map((m) => (m.role === "system" ? { ...m, content: `${m.content}\n${note}` } : m));
 }
@@ -558,7 +596,18 @@ export function parseChoiceReply(
 const PLACEHOLDER_RE = /\[[^\]]*\]|\{\{|\}\}|<[^>]+>|\blorem ipsum\b|\bTODO\b/;
 const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
 
-export type WriteReply = { kind: "DRAFT"; text: string; confidence: "high" | "medium" } | { kind: "UNSUPPORTED"; code: DraftClaim } | { kind: "DECLINED" } | { kind: "INVALID" };
+/** What the review shows about a draft: what it is based on, and phrases the candidate's own words do not show. */
+export type DraftNotes = Pick<AnswerFrom, "basis" | "vague">;
+
+export type WriteReply = { kind: "DRAFT"; text: string; confidence: "high" | "medium"; notes: DraftNotes } | {
+      kind: "UNSUPPORTED";
+      code: DraftClaim;
+      /** The draft without the sentences that claimed too much, when that is still an answer and passes every check. */
+      rest?: string;
+      restNotes?: DraftNotes;
+    }
+  | { kind: "DECLINED" }
+  | { kind: "INVALID" };
 
 export function parseWriteReply(raw: string, q: AiQuestion, context: AiContext): WriteReply {
   return checkDraft(parseModelJson(raw), q, context);
@@ -582,10 +631,13 @@ export function parseDraftBatch(raw: string, questions: AiQuestion[], context: A
 function checkDraft(value: unknown, q: AiQuestion, context: AiContext): WriteReply {
   const parsed = writeReplySchema.safeParse(value);
   if (!parsed.success) return { kind: "INVALID" };
-  const { answer, confidence: c } = parsed.data;
+  const { answer, confidence: c, usedFacts } = parsed.data;
   if (answer === null || answer.trim() === "" || c === "low") return { kind: "DECLINED" };
   const lines = answer.replace(/\r\n?/g, "\n").trim();
-  const text = q.kind === "text" ? lines.replace(/\s+/g, " ") : lines;
+  const whole = q.kind === "text" ? lines.replace(/\s+/g, " ") : lines;
+  // A draft a little too long keeps the sentences that fit; the user is asked to look at it.
+  const text = trimDraft(whole, { words: MAX_DRAFT_WORDS, chars: q.maxLength });
+  if (text === null) return { kind: "INVALID" };
   const controlChar = [...text].some((ch) => ch !== "\n" && ch.charCodeAt(0) < 32);
   const urls = text.match(URL_RE) ?? [];
   const foreignUrl = urls.some((u) => !context.candidate.links.some((l) => l.includes(u.replace(/^https?:\/\//i, "").replace(/[).,;/]+$/, ""))));
@@ -593,12 +645,23 @@ function checkDraft(value: unknown, q: AiQuestion, context: AiContext): WriteRep
     controlChar ||
     PLACEHOLDER_RE.test(text) ||
     foreignUrl ||
-    scrubContact(text, Number.MAX_SAFE_INTEGER) !== text ||
-    text.split(/\s+/).length > MAX_DRAFT_WORDS ||
-    (q.maxLength !== undefined && text.length > q.maxLength)
+    scrubContact(text, Number.MAX_SAFE_INTEGER) !== text
   ) {
     return { kind: "INVALID" };
   }
-  const claim = unsupportedClaim(text, evidenceOf(context), context.job);
-  return claim ? { kind: "UNSUPPORTED", code: claim } : { kind: "DRAFT", text, confidence: c };
+  const evidence = evidenceOf(context);
+  const claimIn = (t: string) => unsupportedClaim(t, evidence, context.job);
+  const notesOn = (t: string): DraftNotes => {
+    const vague = vagueInAnswer(t, evidence.own);
+    return { basis: draftBasis(usedFacts, t, evidence.all, context.job.posting), ...(vague.length > 0 ? { vague } : {}) };
+  };
+  const claim = claimIn(text);
+  if (claim) {
+    const rest = dropSentences(text, (sentence) => claimIn(sentence) !== null);
+    return { kind: "UNSUPPORTED", code: claim, ...(rest !== null && claimIn(rest) === null && judgeTypedYesNo(q.label, rest, evidence, context.job) !== "REFUSE" ? { rest, restNotes: notesOn(rest) } : {}) };
+  }
+  // "Yes, ..." typed into a box says as much as picking "Yes".
+  const said = judgeTypedYesNo(q.label, text, evidence, context.job);
+  if (said === "REFUSE") return { kind: "UNSUPPORTED", code: "UNSUPPORTED_ANSWER" };
+  return { kind: "DRAFT", text, confidence: said === "CHECK" || text !== whole ? "medium" : c, notes: notesOn(text) };
 }

@@ -4,7 +4,7 @@
  * stored result holds counts and scrubbed labels, never a value. The values judged here are never logged.
  */
 import { z } from "zod";
-import { holdsCandidate } from "./application-like";
+import { holdsCandidate, onlyContactLabels } from "./application-like";
 import { reportLabelKey } from "./fill-recheck";
 import { normalizeOptionText } from "./form-field-mapping";
 import { holds } from "./held-answer";
@@ -29,7 +29,7 @@ export const pageProofSchema = z.object({
   proven: z.array(label).max(MAX_FIELDS),
   unproven: z.array(unprovenSchema).max(MAX_FIELDS),
   optionalBlank: count,
-  /** The candidate's name, email, phone or resume is on this page. */
+  /** This page alone shows an application (domain/application-like.ts). */
   identity: z.boolean().optional(),
 });
 export type PageProof = z.infer<typeof pageProofSchema>;
@@ -41,6 +41,8 @@ export const proofResultSchema = z.object({
   optionalBlank: count,
   problems: z.array(z.enum(PAGE_PROBLEMS)).max(PAGE_PROBLEMS.length),
   pages: z.array(pageProofSchema).max(MAX_PAGES),
+  /** Judged by the rule that an email box alone is no application. Absent on older checks (`rejudged`). */
+  application: z.boolean().optional(),
   at: z.string().datetime(),
 });
 export type ProofResult = z.infer<typeof proofResultSchema>;
@@ -147,11 +149,19 @@ export function assembleProof(pages: readonly PageProof[], problems: readonly Pa
     optionalBlank: sum((p) => p.optionalBlank),
     problems: PAGE_PROBLEMS.filter((p) => all.has(p)),
     pages: sorted,
+    application: !empty && !stranger,
     at: at.toISOString(),
   };
 }
 
 export const uncheckedProof = (at: Date, earlier: readonly PageProof[] = []): ProofResult => assembleProof(earlier, ["UNCHECKED"], at);
+
+/** A check stored before `application` was: one whose only question is an email or a phone number was never an application. */
+export function rejudged(p: ProofResult): ProofResult {
+  if (p.application !== undefined || p.optionalBlank > 0 || p.problems.includes("NOT_APPLICATION")) return p;
+  const labels = p.pages.flatMap((page) => [...page.proven, ...page.unproven.map((u) => u.label)]);
+  return onlyContactLabels(labels) ? { ...p, application: false, problems: PAGE_PROBLEMS.filter((x) => x === "NOT_APPLICATION" || p.problems.includes(x)) } : p;
+}
 
 /** Everything proven. The only thing "Ready to submit" may rest on. */
 export function isProven(p: ProofResult | null | undefined): boolean {
@@ -177,7 +187,7 @@ export const PROBLEM_TEXT: Record<PageProblem, string> = {
   ERRORS: "The page shows an error.",
   CHANGING: "The form was still changing.",
   EARLIER_PAGE: "An earlier page was not checked.",
-  NOT_APPLICATION: "This doesn't look like the application form: your name, email or resume isn't on it.",
+  NOT_APPLICATION: "This doesn't look like the application form: your name and resume aren't on it.",
   UNCHECKED: "Couldn't double-check this form.",
 };
 

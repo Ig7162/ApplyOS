@@ -22,7 +22,10 @@ describe("createSessionAuthenticator (real Better Auth on PGlite)", () => {
     const cookie = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
 
     const authenticate = createSessionAuthenticator(auth);
-    expect(await authenticate({ cookie })).toEqual({ userId: up.user.id });
+    expect(await authenticate({ cookie, "user-agent": "Mozilla/5.0 (Macintosh) Chrome/143.0.0.0 Safari/537.36" })).toEqual({
+      userId: up.user.id,
+      device: { sessionId: expect.stringMatching(/^[0-9a-f-]{36}$/), signedInAt: expect.any(Date), device: "Chrome on a Mac" },
+    });
     expect(await authenticate({})).toBeNull();
     expect(await authenticate({ cookie: "x=y" })).toBeNull();
     // Always change the first token character (a fixed replacement is a no-op when the token starts with it).

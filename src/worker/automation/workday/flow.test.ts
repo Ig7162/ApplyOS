@@ -113,6 +113,44 @@ describe.skipIf(!executablePath)("Workday on a real browser DOM", () => {
     }, 90_000);
   }
 
+  it("waits for a slow school search, and fills the degree under it", async () => {
+    const page = await open({ start: "experience", slowLists: true });
+    const { wd, events } = await run(page, person);
+    const log = events.filter((e) => e.event === "generic.field").map((e) => `${String(e.label)} | ${String(e.outcome)}`).join("\n");
+    expect(wd.saved.experience, log).toMatchObject({ school1: "University of North Carolina Wilmington", degree1: "Bachelor's Degree", field1: "Computer Science" });
+    expect(wd.submitted).toBe(0);
+    await page.close();
+  }, 90_000);
+
+  it("takes Other for a school that is not listed, and fills the degree under it", async () => {
+    const page = await open({ start: "experience", unlistedSchool: true });
+    const { wd, events } = await run(page, person);
+    const log = events.filter((e) => e.event === "generic.field").map((e) => `${String(e.label)} | ${String(e.outcome)}`).join("\n");
+    expect(wd.saved.experience, log).toMatchObject({ school1: "Other", degree1: "Bachelor's Degree", field1: "Computer Science" });
+    expect(wd.submitted).toBe(0);
+    await page.close();
+  }, 90_000);
+
+  it("closes a list that only a click beside it closes", async () => {
+    const page = await open({ start: "info", unlistedSchool: true });
+    await page.goto(JOB_URL);
+    const actor = new WorkdayActor(page, { fieldTimeoutMs: 4000, optionWaitMs: 1200, sleep: (ms) => page.waitForTimeout(ms) });
+    await expect(actor.pickComboboxOption("#source", "Billboard", [])).rejects.toMatchObject({ code: "NO_OPTION" });
+    expect(await page.locator("[data-popup]").count()).toBe(0);
+    await page.close();
+  }, 30_000);
+
+  it("leaves no list open over the next field when nothing in it fits", async () => {
+    const page = await open({ start: "info", slowLists: true });
+    await page.goto(JOB_URL);
+    const actor = new WorkdayActor(page, { fieldTimeoutMs: 4000, optionWaitMs: 1200, sleep: (ms) => page.waitForTimeout(ms) });
+    await expect(actor.pickComboboxOption("#source", "Billboard", [])).rejects.toMatchObject({ code: "NO_OPTION" });
+    expect(await page.locator("[data-popup]").count()).toBe(0);
+    await actor.pickComboboxOption("#state", "North Carolina", []);
+    expect(await page.textContent("#state")).toBe("North Carolina");
+    await page.close();
+  }, 90_000);
+
   it("goes from the posting to the review page without pressing Submit", async () => {
     const page = await open({});
     const { wd, handoffs, final, events } = await run(page, person);

@@ -27,6 +27,22 @@ export function sourceGroup(source: string): SourceGroup | null {
   return null;
 }
 
+const NAMES_SCHOOL_RE = /\b(university|college|campus|school|alumni|career fair)\b/;
+const NAMES_PERSON_RE = /\b(referr\w*|friend|employee)\b/;
+const OWN_BOARD_RE = /\b(company|corporate|employer|careers?|our)( \w+)? (job|jobs) (board|site|page)\b/;
+
+/**
+ * Whether an option names another kind of source than the one wanted, though it holds its words: a "University Job Board"
+ * is not the saved "Job board". Always false for a wanted text that is no source.
+ */
+export function otherSource(option: string, wanted: string): boolean {
+  const group = sourceGroup(wanted);
+  if (group === null) return false;
+  const [o, w] = [norm(option), norm(wanted)];
+  if ([NAMES_SCHOOL_RE, NAMES_PERSON_RE].some((re) => re.test(o) && !re.test(w))) return true;
+  return group === "job_board" && OWN_BOARD_RE.test(o) && !OWN_BOARD_RE.test(w);
+}
+
 /** A saved source's other spellings. */
 function spellings(source: string): string[] {
   const group = sourceGroup(source);

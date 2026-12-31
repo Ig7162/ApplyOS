@@ -1,4 +1,5 @@
 import type { IncomingHttpHeaders } from "node:http";
+import { pressDeviceName } from "@/domain/submit-press";
 import type { Auth } from "@/lib/auth-factory";
 import type { Authenticate } from "./server";
 
@@ -9,7 +10,11 @@ export function createSessionAuthenticator(auth: Auth): Authenticate {
     if (!cookie) return null;
     try {
       const session = await auth.api.getSession({ headers: new Headers({ cookie }) });
-      return session ? { userId: session.user.id } : null;
+      if (!session) return null;
+      return {
+        userId: session.user.id,
+        device: { sessionId: session.session.id, signedInAt: session.session.createdAt, device: pressDeviceName(headers["user-agent"]) },
+      };
     } catch {
       return null; // fail closed
     }

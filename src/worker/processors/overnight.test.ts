@@ -4,7 +4,9 @@ import { DelayedError } from "bullmq";
 import pino from "pino";
 import { applications, notifications, overnightRuns, preparedApplications, pushSubscriptions, userSettings, users } from "@/db/schema";
 import { transitionApplication } from "@/db/application-transitions";
-import { countHeld, getLastSummary, getOvernightSettings, queueForTonight, releaseAllHeld, saveOvernightSettings } from "@/db/overnight";
+import { listUnfinished } from "@/db/review-queue";
+import { recoveryNote } from "@/domain/recovery";
+import { countHeld, getLastSummary, getOvernightSettings, listRestarted, queueForTonight, releaseAllHeld, saveOvernightSettings } from "@/db/overnight";
 import { getRunsUsedToday, setDailyRunCap } from "@/db/run-quota";
 import { needsYouMessage, submittedMessage } from "@/domain/push-messages";
 import { createPushSender } from "@/lib/push";
@@ -173,7 +175,9 @@ describe("morning summary", () => {
     const d = deps(MORNING, { push, mailer: { send } as never });
     expect((await runOvernight(d)).summaries).toBe(1);
     expect((await runOvernight(d)).summaries).toBe(0);
-    const text = "Overnight: 2 filled, 1 submitted, 2 need you (1 prepared)";
+    const text = "Overnight: 1 submitted, 1 to check, 1 needs a sign-in or check, 1 didn't finish";
+    // Named on Review, never in the notification.
+    expect((await listUnfinished(db, a.user.id, MORNING)).map((u) => u.id)).toEqual([broken]);
     expect(await getLastSummary(db, a.user.id)).toMatchObject({ night: "2026-12-23", filled: 2, submitted: 1, needsYou: 2, prepared: 1, failed: 1 });
     const notes = await db.select().from(notifications).where(and(eq(notifications.userId, a.user.id), eq(notifications.kind, "overnight")));
     expect(notes.map((n) => n.title)).toEqual([text]);
@@ -181,6 +185,18 @@ describe("morning summary", () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ to: a.user.email, subject: text }));
     const b = await user();
     expect(await getLastSummary(db, b.user.id)).toBeNull();
+  });
+
+  it("names a run that crashed and started again", async () => {
+    const a = await user();
+    const b = await user();
+    await queueForTonight(db, a.user.id, a.app.id);
+    await runOvernight(deps(NIGHT));
+    await run(a.app.id);
+    await transitionApplication(db, { id: a.app.id, from: "RUNNING", to: "FAILED", actor: "SYSTEM", failureCode: "RUNNER_LOST", failureReason: "x" });
+    await transitionApplication(db, { id: a.app.id, from: "FAILED", to: "QUEUED", actor: "SYSTEM", message: recoveryNote(1) });
+    expect(await listRestarted(db, a.user.id, "2026-12-23")).toMatchObject([{ id: a.app.id, status: "QUEUED", times: 1 }]);
+    expect(await listRestarted(db, b.user.id, "2026-12-23")).toEqual([]);
   });
 
   it("waits a while for runs still going, and says nothing about an empty night", async () => {

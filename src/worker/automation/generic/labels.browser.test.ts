@@ -37,6 +37,24 @@ describe.skipIf(!executablePath)("generic labels and masked phones on a real bro
     await page.close();
   }, 60_000);
 
+  it("reads a site's own \"No answer\" as empty, and the user's pick as filled", async () => {
+    const page = await browser.newPage();
+    const radios = (name: string, checked: string) => `<fieldset><legend>${name}</legend>${["No answer", "Yes", "No"].map((o, i) => `<label><input type="radio" name="${name}" value="${i}"${o === checked ? " checked" : ""}>${o}</label>`).join("")}</fieldset>`;
+    await page.setContent(`<main>
+      <label for="a">Are you willing to relocate? *</label><select id="a" required><option value="0">No answer</option><option value="1">Yes</option><option value="2">No</option></select>
+      <label for="b">Are you willing to travel? *</label><select id="b" required><option value="1">Yes</option><option value="0" selected>No answer</option></select>
+      <label for="c">Can you lift 20 pounds? *</label><select id="c" required><option value="0">No answer</option><option value="1" selected>Yes</option></select>
+      ${radios("Can you start in June?", "No answer")}${radios("Can you start in July?", "Yes")}
+    </main>`);
+    await page.evaluate(installNameShim);
+    await page.evaluate(installDom);
+    const read = async () => pageScanSchema.parse(await page.evaluate(scanPage, { tag: true, max: 250, maxControls: 120, workday: false })).fields.map((f) => [f.label.replace(/\s*\*$/, ""), f.filled]);
+    expect(await read()).toEqual([["Are you willing to relocate?", false], ["Are you willing to travel?", false], ["Can you lift 20 pounds?", true], ["Can you start in June?", false], ["Can you start in July?", true]]);
+    await page.selectOption("#a", { label: "Yes" });
+    expect((await read())[0]).toEqual(["Are you willing to relocate?", true]);
+    await page.close();
+  }, 60_000);
+
   it("types only the national digits when a masked input rejects the saved form", async () => {
     const page = await browser.newPage();
     await page.setContent(`<input id="p" type="tel"><script>

@@ -39,7 +39,7 @@ describe("confirmed claims", () => {
     const v = verifyClaims(after, source, report.issues);
     expect(v.bullets["w0:0"]!.status).toBe("claimed");
     expect(v).toMatchObject({ allVerified: false, needsLook: 0, ownClaims: 2 });
-    expect(verificationLabel(v)).toBe("Verified, with 2 of your own claims");
+    expect(verificationLabel(v)).toBe("Numbers and tools match your profile, with 2 of your own claims");
   });
 
   it("confirms one finding at a time", () => {
@@ -69,9 +69,10 @@ describe("confirmed claims", () => {
     expect(applyEdits(confirmed, {}).confirmations).toHaveLength(2);
   });
 
-  it("says every claim is verified only without any", () => {
-    expect(verificationLabel({ needsLook: 0, ownClaims: 0 })).toBe("✓ Every claim verified");
-    expect(verificationLabel({ needsLook: 0, ownClaims: 1 })).toBe("Verified, with 1 of your own claims");
-    expect(verificationLabel({ needsLook: 2, ownClaims: 1 })).toBe("2 claims need a look");
+  it("names what was checked, and never more", () => {
+    expect(verificationLabel({ needsLook: 0, ownClaims: 0, saysMore: 0 })).toBe("✓ Numbers and tools match your profile");
+    expect(verificationLabel({ needsLook: 0, ownClaims: 1, saysMore: 0 })).toBe("Numbers and tools match your profile, with 1 of your own claims");
+    expect(verificationLabel({ needsLook: 2, ownClaims: 1, saysMore: 1 })).toBe("2 claims need a look");
+    expect(verificationLabel({ needsLook: 0, ownClaims: 0, saysMore: 1 })).toBe("1 line says more than yours: check it");
   });
 });

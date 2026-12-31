@@ -55,6 +55,8 @@ export interface RankInput extends BatchEntry {
   /** Null when the job feed does not know the posting. */
   fit: number | null;
   posting: { postedAt: Date | null; lastSeenAt: Date; closed: boolean } | null;
+  /** 2 = only Submit is left, 1 = filled but not checked, 0 = something is still to do on it. */
+  done?: 0 | 1 | 2;
   /** How soon the posting is likely to close, 0-100 (domain/closing-soon.ts). Breaks ties only. */
   urgency?: number | null;
 }
@@ -69,12 +71,13 @@ export function closingSoonBoost(posting: RankInput["posting"], now: Date): numb
 /** An unknown fit counts as middling. */
 const UNKNOWN_FIT = 50;
 
-/** Closed postings last; then fit plus the closing-soon points; then likely to close sooner; then oldest. */
+/** Closed postings last; then what is nearest to done, so the first card is one to send; then fit plus the closing-soon points; then likely to close sooner; then oldest. */
 export function morningStack<T extends RankInput>(cards: readonly T[], now: Date): T[] {
   const rank = (c: T) => (c.fit ?? UNKNOWN_FIT) + closingSoonBoost(c.posting, now);
   return [...cards].sort(
     (a, b) =>
       Number(a.posting?.closed ?? false) - Number(b.posting?.closed ?? false) ||
+      (b.done ?? 0) - (a.done ?? 0) ||
       rank(b) - rank(a) ||
       (b.urgency ?? 0) - (a.urgency ?? 0) ||
       a.since.getTime() - b.since.getTime() ||
@@ -104,7 +107,7 @@ export function stepIndex(index: number, delta: 1 | -1, length: number): number 
   return length === 0 ? -1 : (index + delta + length) % length;
 }
 
-export type BatchCommand = "next" | "prev" | "open" | "discard";
+export type BatchCommand = "next" | "prev" | "open" | "approve" | "discard";
 
 export interface KeyInput {
   key: string;
@@ -116,13 +119,13 @@ export interface KeyInput {
   typing: boolean;
 }
 
-const KEYS: Readonly<Record<string, BatchCommand>> = { j: "next", k: "prev", o: "open", d: "discard" };
+const KEYS: Readonly<Record<string, BatchCommand>> = { j: "next", k: "prev", o: "open", g: "approve", d: "discard" };
 
 export function keyCommand(e: KeyInput): BatchCommand | null {
   if (e.ctrlKey || e.metaKey || e.altKey || e.typing) return null;
   const command = KEYS[e.key.toLowerCase()] ?? null;
-  // Holding a key may move through cards, never open or discard again and again.
-  if (e.repeat && (command === "open" || command === "discard")) return null;
+  // Holding a key may move through cards, never act on one after the other.
+  if (e.repeat && command !== "next" && command !== "prev") return null;
   return command;
 }
 

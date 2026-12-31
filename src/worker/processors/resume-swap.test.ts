@@ -42,7 +42,7 @@ function run(s: Awaited<ReturnType<typeof seed>>, result: ResumeSwap | "NO_HOOK"
   const loadResume = vi.fn(async () => file);
   const replace = vi.fn(async () => result as ResumeSwap);
   const done = swapResume({
-    db: t.db, userId: s.userId, applicationId: s.applicationId, tailoredResumeId: s.tailoredResumeId, report: s.report,
+    db: t.db, userId: s.userId, applicationId: s.applicationId, tailoredResumeId: s.tailoredResumeId, company: "Acme", report: s.report,
     loadResume, ...(result === "NO_HOOK" ? {} : { replace }), signal: new AbortController().signal, log, ...over,
   });
   return { done, loadResume, replace };
@@ -67,6 +67,7 @@ describe("swapResume", () => {
     expect(await used(s)).toBe("SWAPPED");
     expect(await notes(s.applicationId)).toEqual([SWAPPED_MESSAGE]);
     expect((await entries(s)).map((e) => [e.label, e.outcome])).toEqual([["Resume/CV", "FILLED"]]);
+    expect(s.report.entries()[0]?.from?.file).toEqual({ tailored: true, key: s.fileKey, company: "Acme" });
     expect((await getOwnedLiveSummary(t.db, s.userId, s.applicationId))?.humanActionDetail).toBe("Review it");
   });
 

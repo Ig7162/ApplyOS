@@ -5,6 +5,7 @@ import { headers } from "next/headers";
 import { APIError } from "better-auth/api";
 import { z } from "zod";
 import { getAuth } from "@/lib/auth";
+import { loadResetMail } from "@/lib/reset-mail";
 import { safeNextPath } from "@/lib/safe-redirect";
 
 export interface AuthFormState {
@@ -48,6 +49,42 @@ export async function signInAction(_prev: AuthFormState, formData: FormData): Pr
     return { error: message(err, "Invalid email or password.") };
   }
   redirect(safeNextPath(formData.get("next")));
+}
+
+export interface ForgotState {
+  sent?: boolean;
+  error?: string;
+}
+
+/** The answer is the same whether or not the email has an account here, and whether or not a mail went out. */
+export async function requestResetAction(_prev: ForgotState, formData: FormData): Promise<ForgotState> {
+  const parsed = email.safeParse(formData.get("email"));
+  if (!parsed.success) return { error: "Enter a valid email." };
+  if (!loadResetMail()) return { error: "Password reset isn't set up here. Ask the person who runs this server." };
+  try {
+    await getAuth().api.requestPasswordReset({ body: { email: parsed.data }, headers: await headers() });
+  } catch (err) {
+    if (!(err instanceof APIError)) return { error: "Something went wrong. Please try again." };
+  }
+  return { sent: true };
+}
+
+const resetSchema = z.object({ token: z.string().min(10).max(200), password });
+
+/** The link's token is checked and used up by Better Auth; every session of the account ends. */
+export async function resetPasswordAction(_prev: AuthFormState, formData: FormData): Promise<AuthFormState> {
+  const parsed = resetSchema.safeParse({ token: formData.get("token"), password: formData.get("password") });
+  const badLink = "This link has expired or was already used. Ask for a new one.";
+  if (!parsed.success) {
+    const { fieldErrors } = z.flattenError(parsed.error);
+    return fieldErrors.token ? { error: badLink } : { fieldErrors };
+  }
+  try {
+    await getAuth().api.resetPassword({ body: { token: parsed.data.token, newPassword: parsed.data.password }, headers: await headers() });
+  } catch (err) {
+    return { error: message(err, badLink) };
+  }
+  redirect("/login?reset=1");
 }
 
 export async function signOutAction(): Promise<void> {

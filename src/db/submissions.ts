@@ -74,25 +74,27 @@ export interface SubmitClaim {
   source?: "USER";
 }
 
-export type ClaimResult = { ok: true; id: string } | { ok: false; why: "off" | "gone" | "cap" | "already" };
+export type ClaimResult = { ok: true; id: string } | { ok: false; why: "locked" | "off" | "gone" | "cap" | "already" };
 
 /**
  * The durable "Submit is about to be pressed" marker, committed BEFORE the click. In one transaction: the run is still
  * RUNNING for this attempt, the setting is still on, the daily cap has room, and there was no earlier press. For the
- * user's own tap: the run is at the page to review for this attempt, and there was no earlier press.
+ * user's own tap: the run is at the page to review for this attempt, and there was no earlier press. Never while the
+ * submit lock is on: turning it on waits for a claim in progress, so nothing claims after the switch is saved.
  */
 export async function claimSubmit(db: Db, claim: SubmitClaim, now = new Date()): Promise<ClaimResult> {
   const { userId, applicationId, attempt } = claim;
   const byUser = claim.source === "USER";
   return db.transaction(async (tx): Promise<ClaimResult> => {
     let cap = 0;
+    // Locking the settings row serializes one user's claims, so parallel runs cannot pass the cap.
+    const [settings] = await tx
+      .select({ enabled: userSettings.autoSubmitEnabled, cap: userSettings.autoSubmitDailyCap, locked: userSettings.submitLock })
+      .from(userSettings)
+      .where(eq(userSettings.userId, userId))
+      .for("update");
+    if (settings?.locked) return { ok: false, why: "locked" };
     if (!byUser) {
-      // Locking the settings row serializes one user's claims, so parallel runs cannot pass the cap.
-      const [settings] = await tx
-        .select({ enabled: userSettings.autoSubmitEnabled, cap: userSettings.autoSubmitDailyCap })
-        .from(userSettings)
-        .where(eq(userSettings.userId, userId))
-        .for("update");
       if (!settings?.enabled) return { ok: false, why: "off" };
       cap = settings.cap;
     }

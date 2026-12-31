@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useActionState, useId } from "react";
+import { useActionState, useId, type ReactNode } from "react";
 import type { AuthFormState } from "@/app/actions-auth";
 import { buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
@@ -19,7 +19,7 @@ interface FieldProps {
   error?: string;
 }
 
-function Field({ label, error, ...input }: FieldProps) {
+export function Field({ label, error, ...input }: FieldProps) {
   const id = useId();
   const errorId = `${id}-error`;
   return (
@@ -31,16 +31,32 @@ function Field({ label, error, ...input }: FieldProps) {
   );
 }
 
-export function AuthForm({ mode, action, next }: { mode: "login" | "signup"; action: Action; next?: string }) {
-  const [state, formAction, pending] = useActionState(action, {});
-  const isSignup = mode === "signup";
+/** The card every signed-out page is made of. */
+export function AuthCard({ title, line, children }: { title: string; line?: string; children: ReactNode }) {
   return (
     <div className={`${cardClass} flex w-full max-w-sm flex-col gap-6 sm:p-8`}>
       <div className="flex flex-col items-center gap-3 text-center">
         <Image src="/icons/mark.svg" alt="ApplyOS" width={56} height={56} unoptimized className="rounded-2xl" />
-        <h1 className="text-2xl font-semibold tracking-tight">{isSignup ? "Create your account" : "Sign in"}</h1>
-        <p className="text-sm text-muted">Your job applications, on autopilot — you stay in control.</p>
+        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+        {line ? <p className="text-sm text-muted">{line}</p> : null}
       </div>
+      {children}
+    </div>
+  );
+}
+
+export function AuthForm({ mode, action, next, notice }: {
+  mode: "login" | "signup";
+  action: Action;
+  next?: string;
+  /** One line above the form, e.g. after an account was deleted. */
+  notice?: string;
+}) {
+  const [state, formAction, pending] = useActionState(action, {});
+  const isSignup = mode === "signup";
+  return (
+    <AuthCard title={isSignup ? "Create your account" : "Sign in"} line="Your job applications, on autopilot — you stay in control.">
+      {notice ? <p role="status" className="rounded-lg bg-inset px-3 py-2 text-center text-sm">{notice}</p> : null}
       <form action={formAction} className="flex flex-col gap-4">
         {next ? <input type="hidden" name="next" value={next} /> : null}
         {isSignup ? <Field label="Name" name="name" autoComplete="name" error={state.fieldErrors?.name?.[0]} /> : null}
@@ -53,7 +69,15 @@ export function AuthForm({ mode, action, next }: { mode: "login" | "signup"; act
           minLength={isSignup ? 12 : undefined}
           error={state.fieldErrors?.password?.[0]}
         />
+        {isSignup ? null : (
+          <Link href="/forgot-password" className="inline-flex min-h-11 items-center self-start text-sm text-link underline">Forgot password?</Link>
+        )}
         {state.error ? <p role="alert" className="rounded-[10px] bg-danger px-3 py-2 text-sm text-danger-ink">{state.error}</p> : null}
+        {isSignup ? (
+          <p className="text-sm text-muted">
+            The person who runs this server can read what you save here, and AI services help write your answers. You can delete your account at any time.
+          </p>
+        ) : null}
         <button type="submit" disabled={pending} className={buttonClass("primary", "w-full")}>
           {pending ? "Please wait…" : isSignup ? "Sign up" : "Sign in"}
         </button>
@@ -64,6 +88,6 @@ export function AuthForm({ mode, action, next }: { mode: "login" | "signup"; act
           {isSignup ? "Sign in" : "Create an account"}
         </Link>
       </p>
-    </div>
+    </AuthCard>
   );
 }

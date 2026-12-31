@@ -4,7 +4,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { NotificationBell } from "@/components/notifications/notification-bell";
 import { RegisterServiceWorker } from "@/components/pwa/register-sw";
 import { AppNav } from "@/components/shell/app-nav";
-import { DemoMenuToggle, DemoPill, NeedsYouBadge, StatusChip, SystemLink } from "@/components/shell/shell-slots";
+import { DemoMenuToggle, DemoPill, NeedsYouBadge, StatusChip, SubmitLockPill, SystemLink } from "@/components/shell/shell-slots";
 import { THEME_SCRIPT } from "@/domain/theme";
 import "./globals.css";
 
@@ -56,7 +56,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             badge={<Suspense fallback={null}><NeedsYouBadge /></Suspense>}
             admin={<Suspense fallback={null}><SystemLink /></Suspense>}
             status={<Suspense fallback={null}><StatusChip /></Suspense>}
-            demoPill={<Suspense fallback={null}><DemoPill /></Suspense>}
+            demoPill={<Suspense fallback={null}><DemoPill /><SubmitLockPill /></Suspense>}
             demoToggle={<Suspense fallback={null}><DemoMenuToggle /></Suspense>}
           />
         </Suspense>

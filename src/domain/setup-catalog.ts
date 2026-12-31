@@ -16,13 +16,15 @@ import {
 import { classifyComplianceQuestion, AI_USAGE_LEVELS } from "./compliance-answers";
 import { COUNTRIES } from "./countries";
 import { ruleNameFor } from "./form-field-mapping";
+import { industryName, monthName, monthOf } from "./named-questions";
 import { findRegion } from "./regions";
+import { findTerm } from "./resume-terms";
 import { classifyRanked } from "./saved-answers";
 import { classifyScreeningQuestion } from "./saved-screening";
 import { isTextingQuestion } from "./texting";
 import { asksNamedYears, classifySetupQuestion, setupText } from "./setup-questions";
 
-export type SetupInputType = "yesno" | "onlyYes" | "choice" | "multi" | "list" | "text" | "url" | "date" | "number" | "deadline" | "technologies";
+export type SetupInputType = "yesno" | "onlyYes" | "choice" | "multi" | "list" | "text" | "url" | "date" | "number" | "deadline" | "technologies" | "ratings" | "industries" | "startMonths";
 export type SetupStore = "common" | "preferences" | "facts" | "private";
 
 export interface CatalogEntry {
@@ -73,7 +75,7 @@ export const SETUP_GROUPS: readonly SetupGroup[] = [
         options: [{ value: "remote_only", label: "Remote only" }, { value: "hybrid_ok", label: "Hybrid is fine" }, { value: "onsite_ok", label: "Fully on-site is fine" }],
         example: { label: "Are you able to work from our office in a hybrid arrangement?", kind: "radio", options: YN },
       },
-      { id: "earliestStartDate", store: "preferences", question: "What is the earliest date you can start?", input: "date", example: { label: "What is your earliest start date?", kind: "text" } },
+      { id: "earliestStartDate", store: "preferences", question: "What is the earliest date you can start?", help: "Once it has passed, forms get the next work day.", input: "date", example: { label: "What is your earliest start date?", kind: "text" } },
       { id: "residenceState", store: "common", question: "Which state or province do you live in?", input: "text", example: { label: "What state do you reside in?", kind: "text" } },
     ],
   },
@@ -110,6 +112,14 @@ export const SETUP_GROUPS: readonly SetupGroup[] = [
       yesno("currentlyEnrolled", "facts", "Are you a student right now?", "Are you currently enrolled in a degree program?"),
       { id: "preferredCodingLanguage", store: "common", question: "Which programming language do you prefer?", input: "text", example: { label: "Preferred programming language", kind: "text" } },
       { id: "technologies", store: "facts", question: "How many years have you used each technology at work or in an internship?", help: "One per line, like \"React: 2\". Use 0 for none and 0.5 for under a year.", input: "technologies", example: { label: "How many years of experience do you have with React?", kind: "text" } },
+    ],
+  },
+  {
+    id: "experience", title: "Your experience", more: false, entries: [
+      yesno("ledProject", "facts", "Have you ever led a project?", "Have you led a project?", "At work, at school or on your own."),
+      { id: "ratings", store: "facts", question: "How do you rate your own skills, from 1 to 5?", help: "One per line, like \"Python: 4\". 5 is the highest. Only used where a form asks on a scale of 1 to 5.", input: "ratings", example: { label: "How would you rate your Python skills on a scale of 1 to 5?", kind: "select", options: ["1", "2", "3", "4", "5"] } },
+      { id: "industries", store: "facts", question: "Which industries do you have experience in?", help: "One per line, yes or no, like \"Healthcare: no\".", input: "industries", example: { label: "Do you have experience in the healthcare industry?", kind: "radio", options: YN } },
+      { id: "startMonths", store: "facts", question: "Could you start in these months?", help: "One per line, like \"September 2027 full time: yes\". Your questions add the months that forms ask about.", input: "startMonths", example: { label: "Will you be available to begin full-time employment in September 2027?", kind: "radio", options: YN } },
     ],
   },
   {
@@ -235,6 +245,27 @@ function profileLink(id: string, resume: ResumeData | null): string | undefined 
   return links.find((l) => !/linkedin\.com|github\.com/i.test(l.url))?.url;
 }
 
+/** One saved row as /setup shows it and reads it back. */
+function lineOf(entry: CatalogEntry, row: unknown): string {
+  if (entry.input === "ratings") {
+    const r = row as SetupFacts["ratings"][number];
+    return `${r.name}: ${r.level}`;
+  }
+  if (entry.input === "industries") {
+    const r = row as SetupFacts["industries"][number];
+    return `${r.name.charAt(0).toUpperCase()}${r.name.slice(1)}: ${r.yes ? "yes" : "no"}`;
+  }
+  if (entry.input === "startMonths") {
+    const r = row as SetupFacts["startMonths"][number];
+    return `${monthName(r.month)}${r.fullTime ? " full time" : ""}: ${r.yes ? "yes" : "no"}`;
+  }
+  const r = row as SetupFacts["technologies"][number];
+  return `${r.name}: ${r.years}`;
+}
+
+/** Answers typed one per line. */
+export const isLineInput = (input: SetupInputType): boolean => input === "technologies" || input === "ratings" || input === "industries" || input === "startMonths";
+
 /** Null = not set, which is never the same as "No". */
 export function savedValue(entry: CatalogEntry, s: SetupSources): SavedValue | null {
   if (entry.input === "url") {
@@ -248,7 +279,7 @@ export function savedValue(entry: CatalogEntry, s: SetupSources): SavedValue | n
   if (typeof raw === "boolean") return { values: [raw ? "yes" : "no"] };
   if (Array.isArray(raw)) {
     if (raw.length === 0) return null;
-    return { values: raw.map((v) => (typeof v === "string" ? v : `${(v as { name: string }).name}: ${(v as { years: number }).years}`)) };
+    return { values: raw.map((v) => (typeof v === "string" ? v : lineOf(entry, v))) };
   }
   if (entry.input === "deadline") {
     const d = raw as { hasDeadline: boolean; date?: string };
@@ -264,7 +295,7 @@ export function answerText(entry: CatalogEntry, saved: SavedValue | null): strin
   if (entry.input === "yesno" || entry.input === "onlyYes") return values[0] === "yes" ? "Yes" : "No";
   if (entry.input === "deadline") return values[0] === "yes" ? `Yes${values[1] ? `, ${values[1]}` : ""}` : "No";
   if (entry.input === "choice") return entry.options?.find((o) => o.value === values[0])?.label ?? values[0] ?? null;
-  return values.join(entry.input === "technologies" ? "; " : ", ");
+  return values.join(isLineInput(entry.input) ? "; " : ", ");
 }
 
 // ---------- posted input ----------
@@ -274,6 +305,21 @@ export type ParsedAnswer = { ok: true; value: unknown } | { ok: false; error: st
 const bad = (error: string): ParsedAnswer => ({ ok: false, error });
 const good = (value: unknown): ParsedAnswer => ({ ok: true, value });
 const split = (text: string): string[] => [...new Set(text.split(/[,\n;]/).map((x) => x.trim()).filter(Boolean))];
+
+const YES_NO_RE = /^(yes|no)$/i;
+
+/** "Name: value" lines, the last one of each name winning; null when a line cannot be read. */
+function lines<T>(text: string, read: (name: string, value: string) => T | null, key: (row: T) => string): T[] | null {
+  const rows = new Map<string, T>();
+  for (const line of text.split(/[\n;]/).map((l) => l.trim()).filter(Boolean)) {
+    const m = /^(.+?)\s*[:=]\s*(\S+)$/.exec(line);
+    const row = m ? read(m[1]!.trim(), m[2]!) : null;
+    if (row === null) return null;
+    rows.delete(key(row));
+    rows.set(key(row), row);
+  }
+  return [...rows.values()];
+}
 
 /** What to store for what was posted. `value: undefined` clears it (unset). Lengths and shapes are checked again by zod. */
 export function parseSetupAnswer(entry: CatalogEntry, posted: readonly string[]): ParsedAnswer {
@@ -331,6 +377,21 @@ export function parseSetupAnswer(entry: CatalogEntry, posted: readonly string[])
         rows.push({ name, years: Number(m[2]) });
       }
       return rows.length > 30 ? bad("Enter at most 30.") : good(rows);
+    }
+    case "ratings": {
+      const rows = lines(first, (name, value) => (/^[1-5]$/.test(value) && name.length <= 40 ? { name: findTerm(name)?.name ?? name, level: Number(value) } : null), (r) => r.name.toLowerCase());
+      return rows === null ? bad("Write each line like \"Python: 4\", from 1 to 5.") : rows.length > 30 ? bad("Enter at most 30.") : good(rows);
+    }
+    case "industries": {
+      const rows = lines(first, (name, value) => (YES_NO_RE.test(value) && name.length <= 40 ? { name: industryName(name), yes: /^y/i.test(value) } : null), (r) => r.name);
+      return rows === null ? bad("Write each line like \"Healthcare: no\".") : rows.length > 30 ? bad("Enter at most 30.") : good(rows);
+    }
+    case "startMonths": {
+      const rows = lines(first, (name, value) => {
+        const month = monthOf(name.replace(/\bfull[- ]time\b/i, "").trim());
+        return month && YES_NO_RE.test(value) ? { month, fullTime: /\bfull[- ]time\b/i.test(name), yes: /^y/i.test(value) } : null;
+      }, (r) => `${r.month}${r.fullTime}`);
+      return rows === null ? bad("Write each line like \"September 2027 full time: yes\".") : rows.length > 24 ? bad("Enter at most 24.") : good(rows);
     }
   }
 }

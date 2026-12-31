@@ -67,6 +67,7 @@ describe("tailored resume flow", () => {
     const file = await tailoring.approvedResume(ids.userId, ids.applicationId);
     const key = await getApprovedFileKey(t.db, ids.userId, ids.applicationId);
     expect(file?.name).toBe("resume.pdf");
+    expect(file?.resume).toEqual({ key, tailored: true });
     expect(file?.buffer.equals(Buffer.from((await storage.get(key ?? "")) ?? []))).toBe(true);
     expect((await getTailoringState(t.db, ids.userId, ids.applicationId))?.resumeUsed).toBe("TAILORED");
   });

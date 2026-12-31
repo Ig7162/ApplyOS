@@ -12,6 +12,14 @@ export interface ObjectStorage {
   delete(key: string): Promise<void>;
 }
 
+/** Deleting an account removes every file of that user, whatever it is. */
+export interface UserFiles {
+  deleteUser(userId: string): Promise<void>;
+}
+
+const USER_FOLDERS = ["resumes", "submissions", "runs", "crops", "proofs"] as const;
+const USER_ID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
 const KEY_RE = /^resumes\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(pdf|docx)$/;
 
 export function isValidResumeKey(key: string): boolean {
@@ -59,7 +67,7 @@ export function newResumeKey(userId: string, ext: "pdf" | "docx"): string {
 }
 
 /** Local-disk storage for development. Swap for S3/GCS (same interface) before real users. */
-export class LocalDiskStorage implements ObjectStorage {
+export class LocalDiskStorage implements ObjectStorage, UserFiles {
   constructor(private readonly root: string) {}
 
   private resolve(key: string): string {
@@ -86,6 +94,12 @@ export class LocalDiskStorage implements ObjectStorage {
 
   async delete(key: string): Promise<void> {
     await rm(this.resolve(key), { force: true });
+  }
+
+  /** Only ever `<folder>/<user id>`: anything that is not a whole user id is refused, so no other user's file can go. */
+  async deleteUser(userId: string): Promise<void> {
+    if (!USER_ID_RE.test(userId)) throw new Error("Invalid user id");
+    for (const folder of USER_FOLDERS) await rm(path.resolve(this.root, folder, userId), { recursive: true, force: true });
   }
 
   /** Every stored field or whole-form picture with when it was written: the retention sweep has no table to go by. */

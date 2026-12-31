@@ -46,6 +46,21 @@ describe("isEmptyValue", () => {
     expect(isPlaceholderOption("United States", { disabled: true })).toBe(true);
   });
 
+  it("a site's own \"No answer\" is empty, and an answer that only sounds like it is not", () => {
+    const relocate = { kind: "select", label: "Are you willing to relocate?*", required: true };
+    for (const v of ["No answer", "- No Answer -", "Not specified", "No selection"]) {
+      expect(empty(v, relocate, { option: { first: true } }), v).toBe(true);
+      expect(empty(v, relocate, { option: { initial: true } }), v).toBe(true);
+      expect(empty(v, { ...relocate, kind: "combobox" }), v).toBe(true);
+      // Picked further down the list: the user's.
+      expect(empty(v, relocate, { option: { first: false, initial: false } }), v).toBe(false);
+    }
+    for (const v of ["No", "Yes", "None", "N/A", "Prefer not to answer", "I do not wish to answer", "No answer key experience"]) expect(empty(v, relocate, { option: { first: true, initial: true } }), v).toBe(false);
+    expect(empty("No answer", { kind: "text", label: "Comments" })).toBe(false);
+    expect(empty("No answer", { kind: "select", label: "Gender" }, { option: { first: true } })).toBe(false);
+    expect(settleFilled({ filled: true, ...relocate, held: { value: "No answer", option: { first: true } } })).toMatchObject({ filled: false });
+  });
+
   it("settles a read field and drops the value", () => {
     expect(settleFilled({ filled: true, kind: "text", held: { value: "MM/DD/YYYY" } })).toEqual({ filled: false, kind: "text" });
     expect(settleFilled({ filled: true, held: { value: "Jane" } })).toEqual({ filled: true });

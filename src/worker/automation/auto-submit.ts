@@ -3,6 +3,8 @@ import { securityCodeShowing } from "./security-code";
 import { SECURITY_CODE_MESSAGE } from "@/domain/security-code";
 import type { Db } from "@/db/application-transitions";
 import { claimSubmit, countAutoSubmitsToday, getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome, releaseSubmitClaim } from "@/db/submissions";
+import { isSubmitLocked } from "@/db/submit-lock";
+import { SUBMIT_LOCKED } from "@/domain/submit-lock";
 import { evaluateAutoSubmit, formReasons, gateReasons, isForbiddenSubmitSite, onlyTheUserCanFix, type GateInput, type GatePage, type Verification } from "@/domain/auto-submit-gate";
 import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
@@ -222,6 +224,8 @@ async function awaitConfirmation(d: Pick<AutoSubmitDeps, "page" | "target" | "is
 async function attempt(d: AutoSubmitDeps): Promise<AutoSubmitResult> {
   const settings = await getAutoSubmitSettings(d.db, d.userId);
   if (!settings.enabled) return { kind: "OFF" };
+  // Locked for a test round: the ordinary handoff, before a model call is spent.
+  if (await isSubmitLocked(d.db, d.userId)) return { kind: "OFF" };
 
   const { gate: pageState, fields } = await readPage(d);
   const input: GateInput = {
@@ -257,7 +261,7 @@ async function attempt(d: AutoSubmitDeps): Promise<AutoSubmitResult> {
     case "BLOCKED":
       return notSubmitted([press.reason]);
     case "REFUSED":
-      return press.why === "off"
+      return press.why === "off" || press.why === "locked"
         ? { kind: "OFF" }
         : notSubmitted([press.why === "cap" ? "Today's limit of automatic submissions is reached" : "This run can no longer submit"]);
   }
@@ -275,7 +279,7 @@ type Press =
   | { kind: "UNCONFIRMED"; reason: string; claimId: string }
   /** Stopped before anything was claimed or clicked. */
   | { kind: "BLOCKED"; reason: string }
-  | { kind: "REFUSED"; why: "off" | "gone" | "cap" | "already" };
+  | { kind: "REFUSED"; why: "locked" | "off" | "gone" | "cap" | "already" };
 
 /** The one click: find the button, photograph the form, claim, press once, wait for the site to confirm. */
 async function pressSubmitOnce(d: PressDeps, labels: string[], source?: "USER"): Promise<Press> {
@@ -375,6 +379,7 @@ export async function userSubmit(d: UserSubmitDeps): Promise<UserSubmitResult> {
   let claimId = "";
   const blocked = (reasons: string[]): UserSubmitResult => ({ kind: "BLOCKED", reasons });
   try {
+    if (await isSubmitLocked(d.db, d.userId)) return blocked([SUBMIT_LOCKED]);
     // The site wants its emailed code: the user's to type and to press, whatever else is true.
     if (await securityCodeShowing(d.page, d.target.ats)) return blocked([SECURITY_CODE_MESSAGE]);
     if ((await getAutoSubmitAttempt(d.db, d.applicationId)) !== null) return blocked([ALREADY_PRESSED_REASON]);
@@ -395,7 +400,7 @@ export async function userSubmit(d: UserSubmitDeps): Promise<UserSubmitResult> {
       case "BLOCKED":
         return blocked([press.reason]);
       case "REFUSED":
-        return blocked([press.why === "already" ? ALREADY_PRESSED_REASON : "This run can no longer submit"]);
+        return blocked([press.why === "locked" ? SUBMIT_LOCKED : press.why === "already" ? ALREADY_PRESSED_REASON : "This run can no longer submit"]);
     }
   } catch (e) {
     d.signal.throwIfAborted();

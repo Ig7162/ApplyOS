@@ -232,6 +232,14 @@ export const setupFactsSchema = z.object({
   certifications: z.array(z.string().trim().min(1).max(80)).max(20).default([]),
   /** Years of work or internship experience with a technology the user typed; 0 = none, 0.5 = under a year. */
   technologies: z.array(z.object({ name: z.string().trim().min(1).max(40), years: z.number().min(0).max(40) })).max(30).default([]),
+  /** Ever led a project, at work, at school or alone. */
+  ledProject: flag,
+  /** How the user rates themselves in something, 1 to 5 (domain/named-questions.ts). */
+  ratings: z.array(z.object({ name: z.string().trim().min(1).max(40), level: z.number().int().min(1).max(5) })).max(30).default([]),
+  /** Any experience in an industry, by its name in domain/named-questions.ts. */
+  industries: z.array(z.object({ name: z.string().trim().min(1).max(40), yes: z.boolean() })).max(30).default([]),
+  /** Whether the user could start in a named month (YYYY-MM). */
+  startMonths: z.array(z.object({ month: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/), fullTime: z.boolean(), yes: z.boolean() })).max(24).default([]),
   linkedinUrl: link,
   githubUrl: link,
   portfolioUrl: link,

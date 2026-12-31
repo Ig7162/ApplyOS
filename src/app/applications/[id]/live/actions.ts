@@ -4,6 +4,8 @@ import { z } from "zod";
 import { db } from "@/db";
 import { getOwnedLiveSummary, type LiveSummary } from "@/db/application-queries";
 import { loadDemo } from "@/db/demo-mode";
+import { isSubmitLocked } from "@/db/submit-lock";
+import { CONTROL_LOCKED } from "@/domain/submit-lock";
 import { getSubmitState, noButtonMessage, submitOffer } from "@/db/ready";
 import { getRunReport } from "@/db/run-reports";
 import { requiredLeft, reviewSections } from "@/domain/fill-report";
@@ -28,6 +30,8 @@ export type LiveStatus = Pick<LiveSummary, "status" | "failureCode" | "humanActi
   proven?: boolean;
   /** At the final review: ApplyOS can press Submit for the user right now. */
   canSubmit?: boolean;
+  /** The submit lock is on: watching only, nothing is sent (domain/submit-lock.ts). */
+  submitLocked?: boolean;
   /** Labels of the fields waiting for the user, for Previous / Next in the live view. */
   needs?: string[];
 };
@@ -47,7 +51,7 @@ export async function getLiveStatusAction(applicationId: string): Promise<LiveSt
   const why = submitState?.noButton;
   const proven = submitState?.proof?.proven === true;
   const canSubmit = submitState ? submitOffer(submitState, report).offer : false;
-  return s && demo ? { needs: report?.readable ? reviewSections(report.view).needsYou.map((e) => demo.mask(e.label)) : [], canSubmit, proven, submitBlocked: why ? noButtonMessage(why) : null, requiredLeft: report?.readable ? requiredLeft(report.view) : null, status: s.status, failureCode: s.failureCode, humanActionReason: s.humanActionReason, humanActionDetail: demo.mask(s.humanActionDetail), cancelRequested } : null;
+  return s && demo ? { needs: report?.readable ? reviewSections(report.view).needsYou.map((e) => demo.mask(e.label)) : [], canSubmit, proven, submitLocked: s.status === "AWAITING_HUMAN" && (await isSubmitLocked(db, userId)), submitBlocked: why ? noButtonMessage(why) : null, requiredLeft: report?.readable ? requiredLeft(report.view) : null, status: s.status, failureCode: s.failureCode, humanActionReason: s.humanActionReason, humanActionDetail: demo.mask(s.humanActionDetail), cancelRequested } : null;
 }
 
 export type ViewerTokenResult = { ok: true; url: string; token: string; scope: "VIEW" | "CONTROL" } | { ok: false; error: string };
@@ -58,6 +62,8 @@ export async function issueViewerTokenAction(applicationId: string, scope: "VIEW
   const parsedId = id.safeParse(applicationId);
   const parsedScope = z.enum(["VIEW", "CONTROL"]).safeParse(scope);
   if (!parsedId.success || !parsedScope.success) return { ok: false, error: "Invalid request." };
+  // The gateway enforces it for every session, whenever the lock is turned on; this only says why.
+  if (parsedScope.data === "CONTROL" && (await isSubmitLocked(db, userId))) return { ok: false, error: CONTROL_LOCKED };
   try {
     const { token } = await issueLiveViewToken(db, parsedId.data, parsedScope.data, new Date(), userId);
     return { ok: true, url: `${GATEWAY_URL}/live/${parsedId.data}`, token, scope: parsedScope.data };

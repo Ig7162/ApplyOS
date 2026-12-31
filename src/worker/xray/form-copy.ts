@@ -37,7 +37,7 @@ export type KeepForm = (page: PageLike, app: KeptApp, result: LookResult) => Pro
 export const worthKeeping = (result: LookResult): boolean =>
   result.code === null && (result.coverage === "complete" || result.coverage === "first_page") && result.questions.length > 0;
 
-const signatureOf = (fields: readonly FormCopyField[]): string =>
+export const signatureOf = (fields: readonly FormCopyField[]): string =>
   createHash("sha256").update(JSON.stringify(fields.map((f) => [f.label.toLowerCase(), f.kind, f.required]))).digest("hex");
 
 /** The sanitized page, or null when it may not be copied. Also used by the seed script. */

@@ -14,10 +14,13 @@ import { isEeoLabel, normalizeLabel } from "./form-field-mapping";
 import { dependsOnForm, kindFamily, sharedInput } from "./handoff-groups";
 import { answerFix, checkFixValues, type InlineFix } from "./inline-fix";
 import { hasPersonalData, isOneTimeCodeLabel } from "./label-safety";
+import { askKey, isLearnableQuestion } from "./learned-answers";
+import { namedKey, namedTitle, RATING_MAX, type NamedQuestion } from "./named-questions";
 import { matchEquivalent, polarity } from "./option-equivalence";
-import { COMBINED_RE, currentValue, saveTargetFor, type SaveSources } from "./profile-save";
-import { catalogEntry, catalogIdFor } from "./setup-catalog";
-import type { QuestionStatus, XrayQuestion } from "./xray";
+import { answerIfSaved, COMBINED_RE, currentValue, saveTargetFor, type SaveSources } from "./profile-save";
+import { catalogEntry, catalogIdFor, parseSetupAnswer, type CatalogEntry } from "./setup-catalog";
+import { classifySetupQuestion, namedValue, withNamed } from "./setup-questions";
+import { namesCompany, type QuestionStatus, type XrayQuestion } from "./xray";
 
 export const REJECTED_NOTE = "The site didn't accept your earlier answer.";
 export const DECK_COMPANIES = 3;
@@ -30,8 +33,11 @@ export interface DeckFact {
   title: string;
   input: InlineFix["input"];
   options: string[];
+  help?: string | undefined;
   target:
     | { store: "setup"; id: string; posted: Record<string, string> }
+    /** One row of the lists on /setup (named-questions.ts). */
+    | { store: "named"; question: NamedQuestion }
     | { store: "gpa"; education: number }
     | { store: "eduDate"; education: number; which: "startDate" | "endDate" }
     | { store: "postalCode" };
@@ -94,13 +100,15 @@ export interface DeckCard {
   /** The forms' choices differ and share none: each takes the answer only if it has a matching one. */
   mixed: boolean;
   wordings: string[];
-  /** The first form's description under the question. */
+  /** The first form's description under the question; a fact's own. */
   help?: string | undefined;
   fact?: DeckFact | undefined;
   note?: string | undefined;
   why?: string | undefined;
   link?: AskLink | undefined;
   members: DeckMember[];
+  /** `job`: the answer belongs to one application. `later`: kept for the next forms too. `these`: these forms only. */
+  scope: "job" | "later" | "these";
   /** Jobs for which this is the last open question. */
   finishes: number;
   /** Jobs it appears in, finishing ones first. */
@@ -128,8 +136,31 @@ export interface Deck {
 
 const FACT_TITLES: Record<string, string> = { gpa: "Your GPA", postalCode: "Your ZIP code" };
 
+const YES_NO: ReadonlyArray<{ value: string; label: string }> = [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }];
+
+const choiceValue = (item: CatalogEntry, posted: string): unknown => {
+  const parsed = parseSetupAnswer(item, [posted]);
+  return parsed.ok ? parsed.value : undefined;
+};
+
+/** A question that names a skill, an industry or a month: one fact per name, only where any answer to it answers this form. */
+function namedFact(entry: FillReportEntry, s: SaveSources): DeckFact | null {
+  const question = classifySetupQuestion(entry.label);
+  if (question?.id !== "ratings" && question?.id !== "industries" && question?.id !== "startMonths") return null;
+  if (namedValue(question, s.facts) !== null) return null;
+  const values = question.id === "ratings" ? Array.from({ length: RATING_MAX }, (_, i) => String(i + 1)) : ["yes", "no"];
+  if (!values.every((v) => answerIfSaved(entry, { ...s, facts: withNamed(question, v, s.facts)! }) !== null)) return null;
+  return {
+    id: `named:${namedKey(question)}`, title: namedTitle(question), input: "select",
+    options: question.id === "ratings" ? values : YES_NO.map((o) => o.label), target: { store: "named", question },
+    ...(question.id === "ratings" ? { help: `1 is the lowest, ${RATING_MAX} the highest.` } : {}),
+  };
+}
+
 /** The fact that would answer this, only while the profile holds nothing there (nothing saved is ever replaced). */
 export function factFor(entry: FillReportEntry, all: readonly FillReportEntry[], s: SaveSources): DeckFact | null {
+  const named = namedFact(entry, s);
+  if (named) return named;
   const target = saveTargetFor(entry, all, s);
   if (!target) return null;
   if (target.store === "gpa" || target.store === "postalCode") {
@@ -148,17 +179,27 @@ export function factFor(entry: FillReportEntry, all: readonly FillReportEntry[],
   if (target.ids.length > 1 && COMBINED_RE.test(normalizeLabel(entry.label))) return null;
   const id = target.ids.length > 1 ? (catalogIdFor(entry) ?? target.ids[0]!) : target.ids[0]!;
   const item = catalogEntry(id);
+  // Getting to one named place is about that job, not about offices in general.
+  if (id === "inOfficeOk" && /\bcommut/i.test(entry.label)) return null;
   if (!item || currentValue({ store: "setup", ids: [id] }, s) !== null) return null;
   const base = (input: InlineFix["input"], options: ReadonlyArray<{ value: string; label: string }> = []): DeckFact => ({
-    id: `setup:${id}`, title: item.question, input, options: options.map((o) => o.label),
+    id: `setup:${id}`, title: item.question, ...(item.help ? { help: item.help } : {}), input, options: options.map((o) => o.label),
     target: { store: "setup", id, posted: Object.fromEntries(options.map((o) => [o.label, o.value])) },
   });
   switch (item.input) {
     case "yesno":
-    case "onlyYes":
-      return base("select", [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }]);
-    case "choice":
-      return base("select", item.options ?? []);
+    case "onlyYes": {
+      // Asked under this fact only where both a yes and a no would answer the form: else it is another question.
+      const store = item.store;
+      const both = store === "private" || [true, false].every((v) => answerIfSaved(entry, { ...s, [store]: { ...s[store], [id]: v } }) !== null);
+      return both ? base("select", YES_NO) : null;
+    }
+    case "choice": {
+      // At least one of them has to answer this form: "Can you commute to Golden?" is no question about work setups.
+      const { store } = item;
+      const any = store === "private" || (item.options ?? []).some((o) => answerIfSaved(entry, { ...s, [store]: { ...s[store], [id]: choiceValue(item, o.value) } }) !== null);
+      return any ? base("select", item.options ?? []) : null;
+    }
     case "url":
     case "date":
       return base(item.input);
@@ -174,6 +215,7 @@ export function factFor(entry: FillReportEntry, all: readonly FillReportEntry[],
 /** The text to save for this fact, or null when the answer does not fit it. */
 export function factPost(fact: DeckFact, value: string): string | null {
   const t = value.trim();
+  if (fact.target.store === "named") return fact.options.includes(t) ? t.toLowerCase() : null;
   if (fact.target.store === "setup") {
     if (fact.input === "select") return Object.prototype.hasOwnProperty.call(fact.target.posted, t) ? fact.target.posted[t]! : null;
     return t || null;
@@ -226,7 +268,7 @@ export function reportItems(
     const blocked = type === "form" ? blockedHere(e) : null;
     out.items.push({
       label: e.label, text: e.wording ?? e.label, kind: e.kind, type, fix, fact, entry: e,
-      perJob: consent || refused || corrected || type === "form" || dependsOnForm(normalizeLabel(e.label), e.kind) || hasPersonalData(e.label) || (e.help !== undefined && isTitleLabel(e.label)),
+      perJob: consent || refused || corrected || type === "form" || dependsOnForm(e.label, e.kind, fix?.options) || hasPersonalData(e.label) || (e.help !== undefined && isTitleLabel(e.label)),
       ...(refused ? { again: true, note: e.note ?? REJECTED_NOTE } : corrected ? { note: ASK_NOTE } : e.note ? { note: e.note } : {}),
       ...(blocked ? { why: blocked.why, ...(blocked.link ? { link: blocked.link } : {}) } : {}),
     });
@@ -261,11 +303,10 @@ export function xrayItems(
     const base = { label: q.label, text: q.label, kind: q.kind, entry };
     const fact = sources ? (factFor(entry, [entry], sources) ?? undefined) : undefined;
     if (status.status === "ask") {
-      const labelKey = normalizeLabel(q.label);
       out.push({
         ...base, type: "answer", fix: xrayFix(q), fact,
         ofCompany: status.scope === "company",
-        perJob: own || (dependsOnForm(labelKey, q.kind) && status.scope !== "company"),
+        perJob: own || (dependsOnForm(q.label, q.kind, q.options) && status.scope !== "company"),
       });
     } else if (fact) {
       out.push({ ...base, type: "answer", fix: null, fact, perJob: false });
@@ -286,6 +327,27 @@ function keyOf(app: DeckApp, item: DeckItem): string {
   // A refused or corrected question is its own card, so it shows up as a new one.
   if (item.perJob) return `job|${app.applicationId}|${family}|${item.again ? "again" : ""}`;
   return item.ofCompany ? `q|${family}|${companyKey(app.company)}` : `q|${family}`;
+}
+
+/** The choices a question offers, whatever their order. */
+const choicesOf = (item: DeckItem): string => [...(item.fix?.options ?? [])].map(normalizeLabel).sort().join("|");
+
+/**
+ * Wordings that differ only in the words around the question ("Please select your preferred team", "Preferred team")
+ * and offer the very same choices go on one card: from each such key to the key of the first wording met.
+ */
+function sameQuestions(apps: readonly DeckApp[]): (app: DeckApp, item: DeckItem) => string {
+  const first = new Map<string, string>();
+  const keyFor = (app: DeckApp, item: DeckItem): string => {
+    const own = keyOf(app, item);
+    if (!own.startsWith("q|")) return own;
+    const alike = `${askKey(normalizeLabel(item.label))}|${kindFamily(item.kind)}|${item.ofCompany ? companyKey(app.company) : ""}|${choicesOf(item)}`;
+    const known = first.get(alike);
+    if (known === undefined) first.set(alike, own);
+    return known ?? own;
+  };
+  for (const app of apps) for (const item of app.items) keyFor(app, item);
+  return keyFor;
 }
 
 /** The values this form would be given for the card's answer, or null when it cannot take it. */
@@ -328,11 +390,12 @@ export function buildDeck(apps: readonly DeckApp[]): Deck {
   const ordered = [...apps].sort((a, b) => a.since.getTime() - b.since.getTime() || a.applicationId.localeCompare(b.applicationId));
   const found = new Map<string, DeckMember[]>();
   const open = new Map<string, Set<string>>();
+  const keyFor = sameQuestions(ordered);
   for (const app of ordered) {
     const keys = new Set<string>();
     open.set(app.applicationId, keys);
     for (const item of app.items) {
-      const key = keyOf(app, item);
+      const key = keyFor(app, item);
       keys.add(key);
       const members = found.get(key) ?? [];
       found.set(key, members);
@@ -350,7 +413,8 @@ export function buildDeck(apps: readonly DeckApp[]): Deck {
     const ids = [...new Set(members.map((m) => m.applicationId))];
     const card: DeckCard = {
       key, type, title: fact?.title ?? first.text, ...input, wordings, fact, members,
-      note: first.note, why: first.why, link: first.link, help: first.entry?.help, finishes: 0, jobs: ids.length, companies: [],
+      note: first.note, why: first.why, link: first.link, help: fact ? fact.help : first.entry?.help, finishes: 0,
+      scope: fact ? "later" : type !== "answer" || first.perJob ? "job" : members.some((m) => isLearnableQuestion({ label: m.item.label, kind: m.item.kind, options: m.item.fix?.options }) && !namesCompany(m.item.label, m.company)) ? "later" : "these", jobs: ids.length, companies: [],
     };
     const finishing = ids.filter((id) => {
       const app = byId.get(id)!;
@@ -369,6 +433,8 @@ export function buildDeck(apps: readonly DeckApp[]): Deck {
     (a, b) =>
       // What can be answered here comes first.
       Number(a.type === "form") - Number(b.type === "form") ||
+      // Then what serves many forms, apart from what belongs to one job.
+      Number(a.scope === "job") - Number(b.scope === "job") ||
       b.finishes - a.finishes || b.jobs - a.jobs || most(b, (x) => x.urgency) - most(a, (x) => x.urgency) ||
       most(b, (x) => x.fit) - most(a, (x) => x.fit) || oldest(a) - oldest(b) || a.key.localeCompare(b.key),
   );
@@ -394,6 +460,13 @@ export function buildDeck(apps: readonly DeckApp[]): Deck {
     waitingJobs: new Set(cards.filter((c) => c.type !== "form").flatMap((c) => c.members.map((m) => m.applicationId))).size,
   };
 }
+
+/** Where the answer goes, in the user's words. */
+export const SCOPE_TEXT: Readonly<Record<DeckCard["scope"], string>> = {
+  later: "Asked once. Kept for later forms too.",
+  these: "Asked once, for these forms only.",
+  job: "For this job only.",
+};
 
 /** "Finishes 3 jobs" or "In 5 jobs". */
 export const cardReach = (c: Pick<DeckCard, "finishes" | "jobs">): string => {

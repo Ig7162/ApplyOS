@@ -19,6 +19,7 @@ export const MORE_LINKS: readonly { label: string; href: string }[] = [
   { label: "Skills", href: "/skills" },
   { label: "ATS mirror", href: "/ats-mirror" },
   { label: "Portfolio", href: "/portfolio" },
+  { label: "Your data", href: "/your-data" },
   { label: "Phone app", href: "/profile?tab=automation#phone" },
 ];
 
@@ -26,7 +27,7 @@ export const activeSection = (pathname: string): SectionId | null =>
   SECTIONS.find((s) => pathname === s.href || pathname.startsWith(`${s.href}/`))?.id ?? null;
 
 /** Signed-out pages and the redirect at "/" have no shell. */
-export const hasShell = (pathname: string): boolean => !["/", "/login", "/signup"].includes(pathname);
+export const hasShell = (pathname: string): boolean => !["/", "/login", "/signup", "/forgot-password", "/reset-password"].includes(pathname);
 
 /** Pages with their own bottom action bar on a phone: the tab bar is not stacked under it. */
 export const hasOwnBottomBar = (pathname: string): boolean => pathname === "/review/batch" || /^\/applications\/[^/]+\/(live|ready)$/.test(pathname);

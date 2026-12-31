@@ -4,8 +4,9 @@
  * Never put to the model, never guessed.
  */
 
-import { isWorkStatusLabel } from "./work-status";
+import { isExportStatusLabel, isWorkStatusLabel } from "./work-status";
 import { countriesNamed } from "./countries";
+import { finalQuestion } from "./preamble";
 
 export type ScreeningQuestion =
   /** `combined`: also accepts permanent residents and the like, so only a "yes" can be given. */
@@ -89,7 +90,16 @@ function isUsPersonWithCitizens(label: string): boolean {
   return tail !== undefined && DEFINITION_RE.test(tail) && /\bcitizens?\b/.test(tail) && !US_PERSON_UNCLEAR_RE.test(text) && countriesNamed(label).every((c) => c === "United States");
 }
 
+/** "This role may need a clearance, which only citizens can hold. Are you a U.S. citizen?": only the plain question counts; a "U.S. person" one stays the user's. */
+function citizenAfterReason(label: string): ScreeningQuestion | null {
+  const question = finalQuestion(label, true);
+  const asked = question ? classifyCitizenship(question) : null;
+  return asked?.topic === "usCitizen" && !asked.combined ? asked : null;
+}
+
 function classifyCitizenship(label: string): ScreeningQuestion | null {
+  const reasoned = citizenAfterReason(label);
+  if (reasoned) return reasoned;
   if (isUsPersonWithCitizens(label)) return { topic: "usCitizen", combined: true };
   if (LATER_RESIDENCY_RE.test(norm(label))) return { topic: "laterResidency" };
   if (LATEST_STATUS_COUNTRY_RE.test(norm(label))) return { topic: "latestStatusCountry" };
@@ -120,7 +130,11 @@ function classifyCitizenship(label: string): ScreeningQuestion | null {
   return LEGAL_STATUS_RE.test(full) ? { topic: "legalStatus" } : null;
 }
 
-export function classifyScreeningQuestion(label: string): ScreeningQuestion | null {
+/** "HISTORY WITH ACME - Have you ...": a heading in capitals run into the question under it. */
+const HEADING_RE = /^[A-Z][A-Z0-9 .&/'-]{4,50}[A-Z.]\s*(?:[-:\u2013\u2014]\s*)(?=[A-Z][a-z])/;
+
+export function classifyScreeningQuestion(asked: string): ScreeningQuestion | null {
+  const label = asked.replace(HEADING_RE, "");
   const n = norm(label);
   if (H1B_RE.test(n)) return H1B_HELD_RE.test(n) && !H1B_FUTURE_RE.test(n) ? { topic: "heldH1B", current: /\b(currently|now)\b/.test(n) } : null;
   if (NON_COMPETE_RE.test(n)) return NON_COMPETE_ASK_RE.test(n) && !REVERSED_RE.test(n) ? { topic: "nonCompete" } : null;
@@ -133,7 +147,7 @@ export function classifyScreeningQuestion(label: string): ScreeningQuestion | nu
 /** Answers that may not appear in a run report or be sent to a model: citizenship, export control, visa history, non-competes. */
 export function isPrivateScreeningLabel(label: string): boolean {
   const n = norm(label);
-  if (H1B_RE.test(n) || NON_COMPETE_RE.test(n) || LEGAL_STATUS_RE.test(n) || /\bclearance\b/.test(n) || isWorkStatusLabel(n)) return true;
+  if (H1B_RE.test(n) || NON_COMPETE_RE.test(n) || LEGAL_STATUS_RE.test(n) || /\bclearance\b/.test(n) || isWorkStatusLabel(n) || isExportStatusLabel(n) || /\b(visa|immigration) status\b/.test(n)) return true;
   const q = classifyScreeningQuestion(label);
   return q?.topic === "restrictedCountries" || q?.topic === "citizenshipCountry";
 }

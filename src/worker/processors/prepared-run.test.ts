@@ -8,12 +8,14 @@ import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { approvePrepared } from "@/db/approve";
 import { listNotifications } from "@/db/feed";
 import { listPrepared, loadPrepared, resumePrepared } from "@/db/prepared";
 import { getRunReport } from "@/db/run-reports";
-import { applications, preparedApplications, submissions } from "@/db/schema";
+import { applications, candidateProfiles, preparedApplications, submissions } from "@/db/schema";
 import { saveAutoSubmitSettings } from "@/db/submissions";
-import { reportEntry } from "@/domain/fill-report";
+import { attachedResume } from "@/domain/answer-source";
+import { allEntries, reportEntry } from "@/domain/fill-report";
 import type { RecheckField } from "@/domain/fill-recheck";
 import { MAIL_WORDS } from "@/domain/verification-mail";
 import { parseEeoKey } from "@/lib/eeo-crypto";
@@ -132,6 +134,37 @@ describe("parking and reopening", () => {
     expect(push.mock.calls).toEqual([
       [user.id, { title: "Acme is ready — tap to review", body: "Engineer", url: `/applications/${a.id}/ready` }],
     ]);
+  });
+
+  it("fills an approved form again, says it is ready, and saves it again when nobody comes", async () => {
+    const { app: a, user } = await seedApplication(db);
+    const push = vi.fn<NonNullable<RunDeps["push"]>>(async () => ({ sent: 1, removed: 0, failed: 0 }));
+    await run(a.id, deps(form({ Team: "Growth" }).filler));
+    expect((await app(a.id)).failureCode).toBe("PREPARED");
+    const shown = await getRunReport(db, user.id, a.id, keyring);
+    expect(await approvePrepared(db, user.id, a.id, shown!.savedAt, keyring)).toMatchObject({ ok: true });
+
+    await run(a.id, deps(form().filler, {}, { push }), 1);
+    expect(await app(a.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED", submittedAt: null });
+    expect(await db.select().from(submissions).where(eq(submissions.applicationId, a.id))).toEqual([]);
+    expect(push.mock.calls.map(([, m]) => m.title)).toEqual(["Acme: ready to submit"]);
+  });
+
+  it("records which resume file went up, for the link on the review page", async () => {
+    const { app: a, user } = await seedApplication(db);
+    const key = `resumes/${user.id}/11111111-1111-4111-8111-111111111111.pdf`;
+    await db.update(candidateProfiles).set({ baseResumeKey: key }).where(eq(candidateProfiles.userId, user.id));
+    const filler: FormFiller = {
+      matches: () => true,
+      async *run(c: FillerContext): AsyncGenerator<StepResult> {
+        // As every adapter reports an upload.
+        c.report?.(reportEntry({ label: "Resume/CV", kind: "file", required: true, outcome: "FILLED", source: "profile", value: c.profile.resume?.name }));
+        yield { kind: "NEEDS_HUMAN", reason: "FINAL_REVIEW", proof: fakeProof(), isResolved: async () => false };
+      },
+    };
+    await run(a.id, deps(filler, {}, { loadResume: async () => ({ name: "resume.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4") }) }));
+    const report = await getRunReport(db, user.id, a.id, keyring);
+    expect(report?.readable && attachedResume(allEntries(report.view))?.file).toEqual({ key, tailored: false, company: "Acme" });
   });
 
   it("keeps the furthest attempt's answers when a later one stops at a code", async () => {

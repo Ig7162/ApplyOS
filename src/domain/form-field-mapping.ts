@@ -1,4 +1,4 @@
-import { citizenOption, isWorkStatusLabel, isWorkStatusQuestion } from "./work-status";
+import { anyEmployerOption, citizenOption, isExportStatusLabel, isWorkStatusLabel, isWorkStatusQuestion, usPersonOption } from "./work-status";
 import { hasHardTerms, helpQuestion, isAgreementLabel, isBinding, isTitleLabel, HELP_MAX } from "./field-help";
 import {
   ackAllowed,
@@ -12,30 +12,38 @@ import {
   isBareAcknowledgment,
   isPureCertification,
 } from "./acknowledgments";
+import type { ResumeData } from "@/db/types";
 import type { CandidateAnswers } from "./candidate-answers";
 import { homeAddressPart } from "./home-address";
-import { finalQuestion, isScreenOut, screenedQuestion } from "./preamble";
+import { finalQuestion, isScreenOut, leadingQuestion, screenedQuestion } from "./preamble";
+import { plainWording } from "./plain-wordings";
 import { isAboutAnotherParty, isHistorySection } from "./other-party";
 import { companyKey } from "./company-match";
 import { isOneTimeCodeLabel } from "./label-safety";
 import { classifyComplianceQuestion, type ComplianceTopic } from "./compliance-answers";
-import { findRegion } from "./regions";
+import { areNeighbours, findRegion, usStateCode } from "./regions";
 import { countriesNamed, countrySpellings, findCountry } from "./countries";
-import { asksCompleted, excludesInternships, expectedText, isCompleted, monthsOutsideInternships, isExperienceYearsLabel, isHighestEducationLabel, monthsWorked, yearsOption, yearsText, yearsValue } from "./experience-answers";
-import { fitsOrigin, originCandidates, referralCandidates } from "./referral-source";
+import {
+  asksCompleted, countsAfterDegree, excludesInternships, expectedText, isCompleted, isExperienceYearsLabel, isHighestEducationLabel, isSoftwareYearsLabel, monthsInSoftware, monthsOutsideInternships, monthsWorked, yearsOption,
+  yearsText, yearsThreshold, yearsValue,
+} from "./experience-answers";
+import { fitsOrigin, originCandidates, otherSource, referralCandidates } from "./referral-source";
 import { classifyScreeningQuestion, type ScreeningQuestion } from "./saved-screening";
 import {
   allInterestOptions,
+  choiceLimit,
   classifyRanked,
   formatLongDate,
   isOfferDeadlineLabel,
   offerDeadlineText,
   pickSavedAnswer,
+  rankInterestOptions,
   rankLocationOptions,
   type PickSpec,
 } from "./saved-answers";
 import { chooseSavedOption, coversAbroad, type SavedChoiceKind, searchTextFor, normalizeGpa } from "./saved-choice";
 import { isTextingQuestion, textingAnswer } from "./texting";
+import { startDay, usDay } from "./work-days";
 import { classifySetupQuestion, isSetupFactQuestion, setupAnswer, type SetupAnswer } from "./setup-questions";
 import { mapEeoOptions, planEeo, type EeoAnswers, type EeoPick } from "./eeo-mapping";
 
@@ -73,6 +81,8 @@ export interface FieldDescriptor {
   section?: string;
   /** The description under the question (field-help.ts). */
   help?: string;
+  /** A box that takes only a date. */
+  dateBox?: boolean;
 }
 
 export type NeedsHumanReason =
@@ -148,7 +158,7 @@ export function matchOption(options: string[], candidates: string[]): string | n
   if (exact.length >= 1) return exact[0];
   const contains = options.filter((o) => {
     const padded = ` ${normalizeLabel(o)} `;
-    return wanted.some((w) => padded.includes(` ${w} `));
+    return wanted.some((w) => padded.includes(` ${w} `) && !otherSource(o, w));
   });
   return uniqueOrNull(contains);
 }
@@ -275,10 +285,12 @@ function chooseByTokenOverlap(optionTexts: string[], wanted: string): number | n
 export function chooseComboboxOption(optionTexts: string[], wanted: string, hints: string[] = [], match: ComboboxMatch = "exact"): number | null {
   const w = normalizeOptionText(wanted);
   if (!w) return null;
-  const norm = optionTexts.map(normalizeOptionText);
-  const exact = norm.flatMap((n, i) => (n === w ? [i] : []));
+  const all = optionTexts.map(normalizeOptionText);
+  const exact = all.flatMap((n, i) => (n === w ? [i] : []));
   if (exact.length === 1) return exact[0];
   if (exact.length > 1) return null;
+  // Another kind of source that shares the wanted one's words is no match by any looser step.
+  const norm = all.map((n) => (otherSource(n, w) ? "" : n));
   const hs = hints.map(normalizeOptionText).filter(Boolean);
   if (hs.length > 0) {
     const starts = norm.flatMap((n, i) => (n.startsWith(`${w} `) && hs.every((h) => ` ${n} `.includes(` ${h} `)) ? [i] : []));
@@ -304,7 +316,7 @@ export function chooseComboboxOption(optionTexts: string[], wanted: string, hint
     if (contains.length === 1) return contains[0];
     if (contains.length > 1) return null;
   }
-  return chooseByTokenOverlap(optionTexts, wanted);
+  return chooseByTokenOverlap(norm, wanted);
 }
 
 // ---------- spoken languages ----------
@@ -360,8 +372,8 @@ function mapLanguages(f: FieldDescriptor, languages: string[] | undefined): Mapp
 // ---------- office attendance ----------
 
 const OFFICE_PLACE_RE =
-  /\b(in|from|into|to) (the |our |an |a )?([\p{L}\p{N}]+ ){0,3}offices?\b|\bin office\b|\bwork(ing)? (in |on )?(a )?hybrid\b|\bhybrid (arrangement|policy|basis|office)\b|\boffice (days|attendance)\b|\banchor days\b|\bon ?site\b|\bin person\b|\bhybrid (work\w*|role|schedule|model|position|in)\b|\bopen to hybrid\b|\bcommut\w*\b/u;
-const OFFICE_ASK_RE = /\b(able|willing|open to|comfortable|can you|will you|commit|okay with|ok with)\b|\bwe work (from|in) (our |the )?offices? on\b/;
+  /\b(in|from|into|to|at) (the |our |an |a )?([\p{L}\p{N}]+ ){0,3}(offices?|headquarters|hq)\b|\bin office\b|\bwork(ing)? (in |on )?(a )?hybrid\b|\bhybrid (arrangement|policy|basis|office)\b|\boffice (days|attendance)\b|\banchor days\b|\bon ?site\b|\bin person\b|\bhybrid (work\w*|role|schedule|model|position|in)\b|\bopen to hybrid\b|\bcommut\w*\b/u;
+const OFFICE_ASK_RE = /\b(able|willing|excited to work|open to|comfortable|can you|will you|commit|okay with|ok with)\b|\bwe work (from|in) (our |the )?offices? on\b/;
 /** Not a yes/no attendance question, or one that also asks about something this answer does not cover. */
 const NOT_OFFICE_RE =
   /^(what|which|where|how|why|when|please (describe|explain|list|select))\b|\b(relocat\w*|sponsor\w*|visa|authori[sz]ed|interview\w*|travel\w*|unable|not able|not willing|or remote\w*|remote or|microsoft|ms office)\b/;
@@ -469,7 +481,7 @@ const WORKED_BEFORE_RE = new RegExp(
   "u",
 );
 
-const plainQuestion = (label: string): string => label.replace(/\(\s*(required|optional)\s*\)/gi, " ").replace(/\s+/g, " ").trim();
+const plainQuestion = (label: string): string => label.replace(/\(\s*(required|optional)\s*\)/gi, " ").replace(/\u2731/g, " ").replace(/\s+/g, " ").trim();
 
 /** "Are you a current or previous X employee?": X, or null when the wording is not clearly that. */
 export function currentOrFormerCompany(label: string): string | null {
@@ -488,6 +500,14 @@ function workedBeforeCompany(label: string): string | null {
   if (m[1]) return "us";
   const name = m[2]?.replace(/[.'’]+$/, "");
   return name && !NOT_A_COMPANY_RE.test(name) ? name : null;
+}
+
+/** "Have you worked with X before?" where X is not the company applied to: a tool, a field or another firm. */
+function workedWithSomethingElse(label: string, a: CandidateAnswers): boolean {
+  const named = workedBeforeCompany(label);
+  if (named === null || named === "us" || !/\bworked with\b/i.test(plainQuestion(label))) return false;
+  const [asked, employer] = [companyKey(named), companyKey(a.employerName ?? "")];
+  return asked === "" || employer === "" || !(asked.startsWith(employer) || employer.startsWith(asked));
 }
 
 /** Whether any saved job could be at `named`; undefined when that cannot be told. */
@@ -579,6 +599,7 @@ const GRADUATION_ASK_RE: readonly RegExp[] = [
   /^when (do|will|did) you (expect to |plan to )?graduat(e|ed)( or when did you graduate)?( (please )?(provide |include |enter )?(the )?month and year)?$/,
   /^(please (provide|indicate|enter|list|select) )?(your |the )?(most recent |latest )?(or )?((expected|anticipated) )?graduation (date|month and year|month year)( (month and year|mm yyyy))?$/,
   /^(what is )?(your )?(expected |anticipated )?(month and year of graduation|graduation date month and year)$/,
+  /^((please )?confirm |when is |what is )?(your |the )?((expected|anticipated|estimated) )?graduation date( from (your|the) (major|program|university|college|school|degree))?( (month and year|mm yyyy))?$/,
 ];
 
 /** "When do you graduate? Month and year": the whole question, not a confirmation or a range. */
@@ -616,7 +637,10 @@ function graduationAnswer(f: FieldDescriptor, a: CandidateAnswers): RuleAnswer {
     const day = rule === -1 ? new Date(Date.UTC(Number(year), number, 0)).getUTCDate() : rule;
     return { text: String(day), alt: [String(day).padStart(2, "0")] };
   }
-  return { text: `${month} ${year}`, alt: [`${month.slice(0, 3)} ${year}`] };
+  // The box says how to write it.
+  if (TEXT_KINDS.has(f.kind) && /\bmm\s*\/\s*yyyy\b/i.test(`${f.label} ${f.placeholder ?? ""}`)) return { text: `${String(number).padStart(2, "0")}/${year}` };
+  const choice = f.kind === "select" || f.kind === "radio" || f.kind === "combobox";
+  return { text: `${month} ${year}`, ...(choice ? { choose: "graduation" as const } : { alt: [`${month.slice(0, 3)} ${year}`] }) };
 }
 
 // ---------- city and country, education requirement ----------
@@ -715,12 +739,14 @@ function isCodingLanguageChoice(n: string, f: { label: string; kind: FieldKind }
 /** Any "which programming language do you prefer?" wording: the saved answer or the user, never the model. */
 export const isCodingLanguagePreference = (label: string): boolean => CODING_LANGUAGE_RE.test(normalizeLabel(label));
 
+/** "Have you ever worked with React / in a lab / on a team?": what they have done, never where they were employed. */
+const WORKED_ON_RE = /\bworked (?:\w+ly )?(?:with|in|on|using|remotely|across|alongside|under)\b(?! (?:us|our|this|any|the (?:company|organi[sz]ation|firm))\b)/;
 const PREVIOUSLY_EMPLOYED_RE = /(previously|ever|formerly) (been )?(employed|worked)|worked (here|for|at) (.* )?before|former employee/;
 const US_RE = /\b(united states|u s a|u s|usa|us)\b/;
 
 /** "When can you start?" in its usual wordings; takes a normalized label. */
 export function isStartDateLabel(normalized: string): boolean {
-  return /\bearliest start\b|\bstart date\b|\bavailab\w* to (start|begin)\b|\bwhen can you start\b|\bavailability\b|\bwhen (can|are|would|could|will) you (be )?((able|available) to )?(start|begin)\b|\bwhen (can|are) you (be )?available\b|\bdate (you are )?available\b/.test(normalized)
+  return /\bearliest start\b|\bstart date\b|\bavailab\w* to (start|begin)\b|\bwhen can you start\b|\bavailability\b|\bwhen (can|are|would|could|will) you (be )?((able|available) to )?(start|begin)\b|\bwhen (can|are) you (be )?available\b|\bdate (you are )?available\b|\bhow (soon|quickly) (can|could|would|will) you (be (able|available) to )?(start|begin|join)\b|\b(earliest|soonest) (date )?(that )?you (can|could|would be able to|are able to) (start|begin|join)\b|\bwhen (would|do|are|will) you (be )?(hoping|hope|plan|planning|like|looking|expecting|expect|want|prefer) to (start|begin)\b/.test(normalized)
     && !/^(education )?start date (month|year)$/.test(normalized);
 }
 
@@ -764,10 +790,15 @@ export function mapRankedCheckboxes(f: { label: string; required: boolean; optio
   const q = classifyRanked(normalizeLabel(f.label));
   if (!q) return null;
   const options = f.options ?? [];
-  const hits =
+  // "Every place you would accept" takes all of them from someone open to any, but never one abroad.
+  const everywhere = q.open === true && a.openToAnyLocation === true && a.willingToRelocate !== false;
+  const all =
     q.topic === "engineering"
       ? allInterestOptions(options, a.engineeringInterests ?? [])
-      : rankLocationOptions(options, a.locationPreferences ?? [], false).flatMap((i) => options[i] ?? []);
+      : rankLocationOptions(options, a.locationPreferences ?? [], everywhere).flatMap((i) => options[i] ?? []).filter((o) => !everywhere || (!coversAbroad(o) && !namesAbroad(o)));
+  const limit = choiceLimit(f.label);
+  // Over the limit, the best-liked first.
+  const hits = all.length <= limit ? all : q.topic === "engineering" ? rankInterestOptions(options, a.engineeringInterests ?? []).flatMap((i) => options[i] ?? []).slice(0, limit) : all.slice(0, limit);
   if (hits.length > 0) return { kind: "VALUE", value: hits };
   return f.required ? { kind: "NEEDS_HUMAN", reason: "NO_MATCHING_OPTION" } : { kind: "SKIP" };
 }
@@ -787,6 +818,9 @@ export function isOfficeChoiceLabel(label: string): boolean {
 export function isDeadlineQuestion(label: string): boolean {
   return isOfferDeadlineLabel(normalizeLabel(label));
 }
+
+/** Names another country. "Georgia" is the state unless something else says so. */
+const namesAbroad = (label: string): boolean => countriesNamed(label).some((c) => c !== "United States" && !findRegion(c));
 
 const text = (v: string | undefined): RuleAnswer => (v ? { text: v } : undefined);
 const yesNo = (v: boolean | undefined): RuleAnswer => (v === undefined ? undefined : { yesNo: v });
@@ -956,11 +990,15 @@ function gpaFor(n: string, a: CandidateAnswers): string | undefined {
 /** A link or a GPA asked for in a big box is still one short fact, not an essay. */
 export function isShortFactLabel(label: string): boolean {
   const n = normalizeLabel(label);
+  if (REFERRER_NAME_RE.test(n)) return true;
   if (PROSE_RE.test(n)) return false;
   return isGpaQuestion(n) || (LINK_WORDS_RE.test(n) && LINK_ASK_RE.test(n) && n.split(" ").length <= 20);
 }
 
-const EMPLOYEE_REFERRAL_RE = /\bemployee\b.*\b(tell|told|refer(red)?)\b.*\b(you|this (position|role|job|opening|opportunity))\b|\b(were you|have you been) referred\b.*\bemployee\b/;
+const EMPLOYEE_REFERRAL_RE = /\bemployee\b.*\b(tell|told|refer(red)?)\b.*\b(you|this (position|role|job|opening|opportunity))\b|\b(were you|have you been) referred\b.*\bemployee\b|^(were you|have you been) referred( (to|for) (this|the|our|us) ?(position|role|job|opening|opportunity|company|vacancy)?)?( by (anyone|someone|a friend( or .*)?))?$/;
+/** "If referred by a current employee, who referred you?": a name, wanted only of those who were. */
+const REFERRER_NAME_RE = /^if (you (were|have been|are) |you were )?referred\b.*\b(who (referred|recommended)|names?)\b/;
+const notReferred = (a: CandidateAnswers): boolean => a.referralSource !== undefined && !/refer|employee|friend/i.test(a.referralSource);
 export const isEmployeeReferralQuestion = (label: string): boolean => EMPLOYEE_REFERRAL_RE.test(normalizeLabel(label));
 
 /** A finished level in the words a list may use. */
@@ -988,6 +1026,11 @@ function resolveSetup(f: FieldDescriptor, ans: SetupAnswer): MappingResult {
     // A text box takes the figure when asked for it, else a plain yes or no that is honest.
     return ans.exact || yes !== undefined ? resolveAnswer(f, { text }) : unanswered(f, "NO_ANSWER");
   }
+  if ("rating" in ans) {
+    // A box says nothing about its scale: only a wording that does is answered there.
+    if (TEXT_KINDS.has(f.kind) && !ans.scale) return unanswered(f, "NO_ANSWER");
+    return resolveAnswer(f, { text: String(ans.rating), pick: { kind: "rating", level: ans.rating } });
+  }
   if ("years" in ans) {
     if (f.kind === "select" || f.kind === "radio") {
       const hit = ans.option(options);
@@ -1012,9 +1055,26 @@ function mapWorkStatus(f: FieldDescriptor, n: string, a: CandidateAnswers): Mapp
     return f.kind === "combobox" && a.usCitizen === true ? { kind: "VALUE", value: "U.S. Citizen", choose: "citizenStatus" } : unanswered(f, "NO_ANSWER");
   }
   const options = f.options.map(normalizeLabel);
+  const any = anyEmployerOption(options);
+  if (any !== null && a.authorizedToWorkInUS === true && a.requiresSponsorship === false && a.requiresSponsorshipFuture === false && countriesNamed(f.label).every((c) => c === "United States")) {
+    return { kind: "VALUE", value: f.options[any]! };
+  }
   if (!isWorkStatusQuestion(n, options)) return null;
   const at = a.usCitizen === true && !countriesNamed(f.label).some((c) => c !== "United States") ? citizenOption(options) : null;
   return at === null ? unanswered(f, "NO_ANSWER") : { kind: "VALUE", value: f.options[at]! };
+}
+
+const LIVES_NEAR_RE = /^(do|are) you (currently )?(live|reside|living|residing|based|located) within (a )?(reasonable )?(commuting|commutable|driving) distance\b/i;
+const CITY_STATE_RE = /\b[A-Z][\p{L}.'-]+(?: [A-Z][\p{L}.'-]+){0,2}, ?([A-Z]{2}|[A-Z][a-z]+(?: [A-Z][a-z]+)?)\b/gu;
+
+/**
+ * "Do you live within commuting distance of Chicago, IL?", for someone whose home is known. Only "No", and only when
+ * the place is in a state that is neither theirs nor next to it: anything nearer is theirs to judge.
+ */
+function livesTooFar(label: string, a: CandidateAnswers): boolean {
+  const home = usStateCode(a.residenceState ?? a.region ?? "");
+  const places = [...plainQuestion(label).matchAll(CITY_STATE_RE)].map((m) => usStateCode(m[1] ?? ""));
+  return home !== null && places.length > 0 && places.every((p) => p !== null && p !== home && !areNeighbours(p, home));
 }
 
 /** "Can you currently commute to our office in <somewhere else>?": about where the candidate is now, so theirs. */
@@ -1173,6 +1233,8 @@ export function isContactQuestion(rule: string, f: { label: string; kind: string
   if (COMPANY_ADDRESS_RE.test(f.label)) return true;
   if (f.kind !== "text" && f.kind !== "textarea" && !picker) return false;
   const n = normalizeLabel(f.label);
+  // "Where are you located?" holds "are you" without being a yes/no.
+  if (/^where (are|do) you\b/.test(n)) return false;
   return ASKING_RE.test(n) && !REQUESTING_RE.test(n);
 }
 
@@ -1180,6 +1242,155 @@ const ruleFor = (n: string, f: FieldDescriptor): Rule | undefined => RULES.find(
 
 const notTheirs = (rule: string, f: { label: string; section?: string }): boolean =>
   (OWN_DETAIL_RULES.has(rule) && isAboutAnotherParty(f.label)) || (HOME_RULES.has(rule) && isHistorySection(f.section));
+
+const SPONSORSHIP_ASK_RE = /\bsponsor(s|ship|ing|ed)?\b|\bvisa\b|\bimmigration (petition|sponsorship|support|case|filing)s?\b/;
+
+/** Whether a work authorization question is about the United States, which is all the saved answer describes. */
+function asksAboutUsWork(n: string, a: CandidateAnswers): boolean {
+  // "The country of the job" is not the United States when the posting says it is elsewhere.
+  if (a.jobOutsideUS && !US_RE.test(n)) return false;
+  const namesCountry = /\bwork in\b|\bto work (in|within)\b/.test(n);
+  // "the country where the job is located" / "the country for which you are applying" / "this country" name no
+  // specific country: the user applies to US roles (job criteria), so the US answer applies.
+  const genericCountry = /\b(the|this|that) country\b/.test(n) && !/\b(canada|uk|united kingdom|india|germany|ireland|france|japan|australia|mexico|brazil|singapore)\b/.test(n);
+  return !namesCountry || US_RE.test(n) || genericCountry;
+}
+
+/** The saved sponsorship answers are about working in the United States: a job elsewhere is another question. */
+const asksAboutUsJob = (n: string, a: CandidateAnswers): boolean => !a.jobOutsideUS || US_RE.test(n);
+
+/** "I do not and will not require sponsorship ...", from a list worded as sentences: only for someone who never will. */
+function neverSponsored(options: readonly string[] | undefined, a: CandidateAnswers): string | null {
+  if (!options || a.requiresSponsorship !== false || a.requiresSponsorshipFuture !== false || matchYesNoOption([...options], false)) return null;
+  return uniqueOrNull(options.filter((o) => {
+    const t = normalizeLabel(o);
+    return /\bsponsor/.test(t) && /\b(not|never|no)\b/.test(t) && /\b(will not|won t|never|future|ever|any point)\b/.test(t) && !/\b(but|however|right now|currently|at this time)\b/.test(t);
+  }));
+}
+
+/** Months worked outside internships since finishing school; 0 while the degree is still running. Null = cannot tell. */
+function monthsAfterDegree(a: CandidateAnswers, now: Date): number | null {
+  const ends = (a.history?.education ?? []).map((e) => e.endDate);
+  if (ends.length === 0) return null;
+  const last = ends.reduce<string>((max, e) => ((e ?? "9999-12") > max ? (e ?? "9999-12") : max), "");
+  if (!isCompleted(last, now)) return 0;
+  const jobs = a.history?.work ?? [];
+  const after = jobs.filter((j) => j.startDate.slice(0, 7) >= last.slice(0, 7));
+  // A job from before that ran on is counted by nobody but the user.
+  if (monthsOutsideInternships(jobs, now) !== monthsOutsideInternships(after, now)) return null;
+  return monthsOutsideInternships(after, now);
+}
+
+/** "Yes, I live locally" / "Yes, but I will need to relocate": which yes is true, from the saved home and willingness to move. */
+function localOrMoving(n: string, options: readonly string[] | undefined, a: CandidateAnswers): RuleAnswer {
+  const yeses = (options ?? []).filter((o) => /^yes\b/i.test(o.trim()));
+  const moving = yeses.filter((o) => /\brelocat|\bmov(e|ing)\b/i.test(o));
+  const local = yeses.filter((o) => !moving.includes(o) && /\b(local(ly)?|live|based|located|already)\b/i.test(o));
+  if (moving.length !== 1 || local.length !== 1) return undefined;
+  const home = a.city ? normalizeLabel(a.city) : "";
+  if (home && ` ${n} `.includes(` ${home} `)) return { text: local[0]! };
+  return a.willingToRelocate === true && !a.jobOutsideUS ? { text: moving[0]! } : { none: true };
+}
+
+const SITUATION_RE = /\bwhere are you (currently )?(based|located|living)\b|\bdescribes? your (current )?(situation|location|relocation \w+)\b/;
+const CITY_NICKNAMES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(NYC|New York City|Manhattan|Brooklyn)\b/, "NY"],
+  [/\b(San Francisco|Bay Area|Silicon Valley|Los Angeles|San Diego)\b/, "CA"],
+];
+
+/**
+ * "Which option best describes your situation?", from sentences about living near an office: the one that says they
+ * would move, for someone who saved that and whose home is in another state. In the same state it is theirs to judge.
+ */
+function movingSentence(label: string, options: readonly string[] | undefined, a: CandidateAnswers): RuleAnswer {
+  if (!options || a.willingToRelocate !== true || a.jobOutsideUS) return undefined;
+  const home = usStateCode(a.residenceState ?? a.region ?? "");
+  const said = [plainQuestion(label), ...options].join(" \n ");
+  const places = [...[...said.matchAll(CITY_STATE_RE)].map((m) => usStateCode(m[1] ?? "")), ...CITY_NICKNAMES.flatMap(([re, state]) => (re.test(said) ? [state] : []))];
+  if (home === null || places.length === 0 || !places.every((p) => p !== null && p !== home)) return undefined;
+  const moving = options.filter((o) => o.split(/,|;|\bbut\b|\band\b/i).some((part) => /\brelocat|\bmov(e|ing)\b/i.test(part)) && !o.split(/,|;|\bbut\b|\band\b/i).some((part) => /\brelocat|\bmov(e|ing)\b/i.test(part) && /\b(not|no|never|cannot|unable|unwilling)\b|n['\u2019]t\b/i.test(part)));
+  return moving.length === 1 ? { text: moving[0]!, flag: "check" } : undefined;
+}
+
+const LIVES_IN_RE = /^(do|are) you (currently )?(live|reside|living|residing|based|located) in (the )?(.{2,40}?)\s*\??\s*\*?$/i;
+
+/** A town and at most its state ("Ottawa", "Austin, TX"); areas, regions and time zones are not one. */
+const TOWN_RE = /^[A-Z][\p{L}.'\u2019-]+(?: [A-Z][\p{L}.'\u2019-]+){0,2}(?:, ?[A-Z][\p{L}. ]+)?$/u;
+const NOT_A_TOWN_RE = /\b(area|bay|valley|region|county|metro\w*|time ?zone|time|coast|midwest|triangle|state|north|south|east|west\w*|us|uk|eu|europe|america)\b/i;
+
+const BOROUGH_RE = /^(manhattan|brooklyn|queens|bronx|staten island|philly|vegas)$/;
+
+/** "Do you live in <country, state or town>?", from the saved home. Undefined = another question, or not told. */
+function livesThere(label: string, a: CandidateAnswers): boolean | undefined {
+  const place = LIVES_IN_RE.exec(plainQuestion(label))?.[5]?.trim();
+  if (!place) return undefined;
+  const region = findRegion(place);
+  const homeRegion = a.residenceState ?? a.region;
+  if (region) return homeRegion ? findRegion(homeRegion)?.name === region.name : undefined;
+  const country = findCountry(place);
+  if (country) {
+    const home = a.country ? (countriesNamed(a.country)[0] ?? findCountry(a.country)) : undefined;
+    return home ? home === country : undefined;
+  }
+  if (!a.city || !TOWN_RE.test(place) || NOT_A_TOWN_RE.test(place)) return undefined;
+  const [town, state] = place.split(",").map((p) => p.trim());
+  const [asked, mine] = [normalizeLabel(town ?? ""), normalizeLabel(a.city)];
+  // "New York City", "NYC" or "Brooklyn" may be home to someone who saved "New York": theirs to say.
+  if (asked !== mine) return asked.startsWith(`${mine} `) || mine.startsWith(`${asked} `) || /^[A-Z]{2,4}$/.test(town ?? "") || BOROUGH_RE.test(asked) ? undefined : false;
+  // The same name in a state not told apart is the user's.
+  return !state ? true : homeRegion ? findRegion(state)?.name === findRegion(homeRegion)?.name : undefined;
+}
+
+/** Several options that are all the saved source ("LinkedIn Post", "LinkedIn Sponsored Job/Ad"): the one about jobs. */
+function sameSourceOption(options: readonly string[], source: string): string | null {
+  const saved = normalizeLabel(source);
+  if (options.some((o) => normalizeLabel(o) === saved)) return null;
+  const own = options.filter((o) => normalizeLabel(o).startsWith(`${saved} `));
+  return own.length > 1 ? uniqueOrNull(own.filter((o) => /\bjobs?\b/i.test(o))) : null;
+}
+
+const GRADUATE_BY_RE = /^are you a recent graduate\b.*\bor (will|do) you (expect to |plan to )?graduate (by|before|on or before)\b|^will you (have )?graduated? (by|before|on or before)\b/;
+const BY_DATE_RE = /\b(by|before)\s+(january|february|march|april|may|june|july|august|september|october|november|december)\s+(?:(\d{1,2})(?:st|nd|rd|th)?,?\s+)?(20\d{2})\s*\??\s*\*?$/i;
+const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/**
+ * "Are you a recent graduate in Computer Science, ... or will you graduate by December 31, 2026?", from the saved
+ * graduation month. Named fields must hold the candidate's own; "No" is only for a question about the date alone.
+ */
+function graduatesBy(label: string, a: CandidateAnswers): boolean | undefined {
+  const asked = plainQuestion(label);
+  const end = /^(\d{4})-(\d{2})/.exec(a.educationEnd ?? "");
+  const by = BY_DATE_RE.exec(asked);
+  if (!end || !by) return undefined;
+  const late = Number(end[1]) * 12 + Number(end[2]) - (Number(by[4]) * 12 + MONTH_NAMES.indexOf(by[2]!.toLowerCase()) + 1);
+  // Only the month is saved: within the month named, a day in it (or a "before") cannot be told.
+  if (late === 0 && (by[3] ? Number(by[3]) < 30 : by[1]!.toLowerCase() === "before")) return undefined;
+  if (!/^are you a recent graduate\b/i.test(asked)) return late <= 0;
+  if (late > 0 || late < -12) return undefined;
+  const field = normalizeLabel((a.educationField ?? "").replace(/\([^)]*\)/g, " "));
+  return !/\brecent graduate (in|of|with)\b/i.test(asked) || (field !== "" && ` ${normalizeLabel(asked)} `.includes(` ${field} `)) ? true : undefined;
+}
+
+const HAVE_OR_EXPECT_DEGREE_RE = /^do you (?:currently )?have,? or (?:do you |will you )?(?:expect|plan) to (?:complete|have|receive|earn|obtain|finish)\b(.{0,40}?)\b(?:a |an )?(associate|bachelor|master|doctora)[\w'\u2019]*(?: degree)?\b(.*)$/i;
+
+/**
+ * "Do you have, or expect to complete before your start date, a bachelor's degree in Computer Science or a related
+ * field ...?": only ever "Yes", from a dated degree of that level or higher whose field the question names.
+ */
+function haveOrExpectDegree(label: string, a: CandidateAnswers): RuleAnswer {
+  const m = HAVE_OR_EXPECT_DEGREE_RE.exec(plainQuestion(label));
+  const [, when = "", level = "", rest = ""] = m ?? [];
+  const field = normalizeLabel((a.educationField ?? "").replace(/\([^)]*\)/g, " "));
+  const end = a.educationEnd?.slice(0, 7);
+  if (!m || !end || /\b(not|20\d{2})\b/i.test(`${when} ${rest}`)) return undefined;
+  // "Before your start date" needs a start date that is not before the degree ends.
+  if (/\bstart/i.test(when) && !(a.earliestStartDate && a.earliestStartDate.slice(0, 7) >= end)) return undefined;
+  const wanted = ({ associate: "associate", bachelor: "bachelor", master: "master", doctora: "doctorate" } as const)[level.toLowerCase() as "associate"];
+  const mine = a.degree ? entryLevel(a.degree) : -1;
+  if (mine < LEVEL_ORDER.indexOf(wanted)) return undefined;
+  const named = /^\s*(?:in|of)\b/i.test(rest);
+  return !named || (field !== "" && ` ${normalizeLabel(rest)} `.includes(` ${field} `)) ? { yesNo: true } : undefined;
+}
 
 const RULES: Rule[] = [
   {
@@ -1193,6 +1404,27 @@ const RULES: Rule[] = [
     test: (n, f) => f.kind !== "textarea" && isHighSchoolMinimum(n),
     answer: (_n, _f, a) =>
       (a.history?.education ?? []).some((e) => /\b(university|college|high school)\b/i.test(`${e.institution} ${e.degree ?? ""}`) || (e.degree && degreeHints(e.degree))) ? yesNo(true) : undefined,
+  },
+  {
+    // "Have you graduated yet?": from the saved graduation month. During that month only the user knows.
+    name: "graduatedYet",
+    test: (n, f) => f.kind !== "textarea" && /^have you (already )?graduated( (yet|already))?( from (college|university))?$/.test(n),
+    answer: (_n, _f, a, now) => {
+      const end = a.educationEnd?.slice(0, 7);
+      const month = now.toISOString().slice(0, 7);
+      return end && /^\d{4}-\d{2}$/.test(end) && end !== month ? yesNo(end < month) : undefined;
+    },
+  },
+  {
+    name: "haveOrExpectDegree",
+    test: (_n, f) => f.kind !== "textarea" && HAVE_OR_EXPECT_DEGREE_RE.test(plainQuestion(f.label)),
+    answer: (_n, f, a) => haveOrExpectDegree(f.label, a),
+  },
+  {
+    // "In which of these countries are you seeking to work?": the country they may work in, for a job there.
+    name: "countryToWorkIn",
+    test: (n, f) => !TEXT_KINDS.has(f.kind) && /\b(which|what)\b.*\bcountr(y|ies)\b.*\b(seeking|planning|intending|applying|hoping|wanting) to work\b/.test(n) && !/\b(citizen\w*|national\w*|not)\b/.test(n),
+    answer: (_n, _f, a) => (a.authorizedToWorkInUS === true && !a.jobOutsideUS && a.country && countryCandidates(a.country)[0] === "United States" ? { text: "United States", alt: ["United States of America", "USA", "US"] } : undefined),
   },
   {
     // Only ever "Yes", and only when the captured posting states a level the candidate has finished.
@@ -1212,16 +1444,26 @@ const RULES: Rule[] = [
   },
   {
     name: "experienceYears",
-    test: (_n, f) => isExperienceYearsLabel(f.label),
+    test: (_n, f) => isExperienceYearsLabel(f.label) || isSoftwareYearsLabel(f.label),
     answer: (_n, f, a, now) => {
-      const count = excludesInternships(f.label) ? monthsOutsideInternships : monthsWorked;
-      const months = a.history ? count(a.history.work, now) : null;
+      const count = isSoftwareYearsLabel(f.label) ? (work: ResumeData["work"], at: Date) => monthsInSoftware(work, at, !excludesInternships(f.label)) : excludesInternships(f.label) ? monthsOutsideInternships : monthsWorked;
+      const months = !a.history ? null : countsAfterDegree(f.label) ? monthsAfterDegree(a, now) : count(a.history.work, now);
       if (months === null) return undefined;
       if (f.kind === "text" || f.kind === "textarea") return { text: yearsText(months) };
       // A menu not opened yet: its whole list is read on the page and the range picked there.
       if (!f.options?.length) return f.kind === "combobox" ? { text: yearsValue(months), choose: "years" } : undefined;
       const option = yearsOption(months, f.options);
       return option ? { text: option } : undefined;
+    },
+  },
+  {
+    // Counted from the dated jobs, so only where internships are ruled out by the question itself.
+    name: "experienceAtLeast",
+    test: (_n, f) => f.kind !== "textarea" && yearsThreshold(f.label) !== null,
+    answer: (_n, f, a, now) => {
+      const asked = yearsThreshold(f.label);
+      const months = a.history ? monthsOutsideInternships(a.history.work, now) : null;
+      return !asked || months === null ? undefined : yesNo(asked.over ? months > asked.years * 12 : months >= asked.years * 12);
     },
   },
   {
@@ -1232,8 +1474,11 @@ const RULES: Rule[] = [
   {
     // Employer-specific: never a name. "No" only for a required one, when the saved source is plainly not a referral.
     name: "employeeReferral",
-    test: (n) => EMPLOYEE_REFERRAL_RE.test(n),
-    answer: (_n, f, a) => (f.required && a.referralSource && !/refer|employee|friend/i.test(a.referralSource) ? yesNo(false) : undefined),
+    test: (n) => EMPLOYEE_REFERRAL_RE.test(n) || REFERRER_NAME_RE.test(n),
+    answer: (n, f, a) => {
+      if (!f.required || !notReferred(a)) return undefined;
+      return REFERRER_NAME_RE.test(n) ? (TEXT_KINDS.has(f.kind) ? { text: "N/A", flag: "check" } : undefined) : yesNo(false);
+    },
   },
   {
     // First: these long labels can contain words other rules look for. Only choice and one-line fields.
@@ -1333,11 +1578,13 @@ const RULES: Rule[] = [
   },
   {
     name: "previouslyEmployed",
-    test: (n, f) => !GOVERNMENT_EMPLOYER_RE.test(n) && (PREVIOUSLY_EMPLOYED_RE.test(n) || workedBeforeCompany(f.label) !== null),
+    test: (n, f) => !GOVERNMENT_EMPLOYER_RE.test(n) && ((PREVIOUSLY_EMPLOYED_RE.test(n) && !WORKED_ON_RE.test(n)) || workedBeforeCompany(f.label) !== null),
     // Options are often sentences, not Yes/No (Affirm: "I have not previously been employed at Affirm", "I have been
     // employed at Affirm as a full-time employee", ...). "No" also tries the negative sentence; "Yes" stays Yes/No only,
     // because which kind of past employment applies is the human's call.
     answer: (_n, f, a) => {
+      // "Have you worked with APIs before?" reads like a company's name: "with" is about the employer only by its name.
+      if (workedWithSomethingElse(f.label, a)) return undefined;
       const saved = a.previouslyEmployedAtEmployer;
       const history = workedThere(workedBeforeCompany(f.label), f.label, a);
       // The dated history can say "No" by itself; a saved "No" it contradicts is the user's to sort out.
@@ -1353,7 +1600,10 @@ const RULES: Rule[] = [
     // Office attendance only; relocation questions are left to the relocation rule.
     name: "inOffice",
     test: (n, f) => f.kind !== "textarea" && isOfficeAttendanceLabel(n),
-    answer: (n, _f, a) => yesNo(officeAnswer(n, a.inOfficeOk)),
+    answer: (n, f, a) => {
+      const able = officeAnswer(n, a.inOfficeOk);
+      return able === true ? (localOrMoving(n, f.options, a) ?? yesNo(true)) : yesNo(able);
+    },
   },
   // Before firstName/lastName, which would each take half of it. No preferred first name is stored.
   {
@@ -1459,10 +1709,29 @@ const RULES: Rule[] = [
     },
   },
   {
+    // Asks for a status in words, never a yes or a no.
+    name: "visaStatus",
+    test: (n) => /^(what is )?(your )?(current )?(visa|immigration) status$/.test(n),
+    answer: (_n, f, a) => (a.usCitizen === true && TEXT_KINDS.has(f.kind) ? { text: "U.S. Citizen" } : undefined),
+  },
+  {
+    // "Authorized to work for any employer, without sponsorship": yes only when both halves are saved that way.
+    name: "authorizedWithoutSponsorship",
+    test: (n) => /\bauthori[sz]ed to work\b.*\bwithout\b.*\b(sponsor\w*|visa)\b/.test(n) && !/\b(not|unable|or (will|do|would) you)\b/.test(n),
+    answer: (n, _f, a) => {
+      if (!asksAboutUsWork(n, a)) return undefined;
+      if (a.authorizedToWorkInUS === false || a.requiresSponsorship === true) return yesNo(false);
+      return a.authorizedToWorkInUS === true && a.requiresSponsorship === false && a.requiresSponsorshipFuture === false ? yesNo(true) : undefined;
+    },
+  },
+  {
     // Must come before "sponsorship": "in the future" / "at any point" / "maintain authorization" questions.
     name: "sponsorshipFuture",
-    test: (n) => /\bsponsor(s|ship|ing)?\b|\bvisa\b/.test(n) && /\b(future|at any point|maintain)\b/.test(n),
-    answer: (n, _f, a) => {
+    test: (n) => SPONSORSHIP_ASK_RE.test(n) && /\b(future|at any point|maintain|ever require|ever need)\b/.test(n),
+    answer: (n, f, a) => {
+      if (!asksAboutUsJob(n, a)) return undefined;
+      const never = neverSponsored(f.options, a);
+      if (never) return { text: never };
       if (/\b(without|not|unable|no need)\b|\bauthori[sz]ed\b/.test(n)) return undefined;
       if (/\bnow\b/.test(n)) return yesNo(combinedSponsorship(a.requiresSponsorship, a.requiresSponsorshipFuture));
       return yesNo(a.requiresSponsorshipFuture);
@@ -1470,40 +1739,53 @@ const RULES: Rule[] = [
   },
   {
     name: "sponsorship",
-    test: (n) => /\bsponsor(ship)?\b|\bvisa\b/.test(n),
+    test: (n) => SPONSORSHIP_ASK_RE.test(n),
     // Negated or combined questions ("able to work without sponsorship", "authorized ... and require sponsorship") are ambiguous.
-    answer: (n, _f, a) => (/\b(without|not|unable|no need)\b|\bauthori[sz]ed\b/.test(n) ? undefined : yesNo(a.requiresSponsorship)),
+    answer: (n, f, a) => {
+      if (!asksAboutUsJob(n, a) || /\b(without|not|unable|no need)\b|\bauthori[sz]ed\b/.test(n)) return undefined;
+      const never = neverSponsored(f.options, a);
+      return never ? { text: never } : yesNo(a.requiresSponsorship);
+    },
   },
   {
     name: "workAuthorization",
     test: (n) => /\bauthori[sz]ed to work\b|\blegally (eligible|entitled|authori[sz]ed)\b|\beligible to work\b|\bright to work\b/.test(n),
     // Only answer for the United States: that is what the stored authorization describes.
-    answer: (n, _f, a) => {
+    answer: (n, f, a) => {
       if (/\bnot\b/.test(n)) return undefined;
-      // "The country of the job" is not the United States when the posting says it is elsewhere.
-      if (a.jobOutsideUS && !US_RE.test(n)) return undefined;
-      const namesCountry = /\bwork in\b|\bto work (in|within)\b/.test(n);
-      // "the country where the job is located" / "the country for which you are applying" / "this country" name no
-      // specific country: the user applies to US roles (job criteria), so the US answer applies.
-      const genericCountry = /\b(the|this) country\b/.test(n) && !/\b(canada|uk|united kingdom|india|germany|ireland|france|japan|australia|mexico|brazil|singapore)\b/.test(n);
-      if (namesCountry && !US_RE.test(n) && !genericCountry) return undefined;
+      if (!asksAboutUsWork(n, a)) return undefined;
       // "Eligible to begin immediately": someone who needs sponsorship, or has not said, answers it themselves.
       if (/\bimmediately\b/.test(n) && a.authorizedToWorkInUS === true && a.requiresSponsorship !== false) return undefined;
+      const anyEmployer = a.authorizedToWorkInUS === true && a.requiresSponsorship === false && a.requiresSponsorshipFuture === false;
+      if (anyEmployer && f.kind === "combobox" && !f.options) return { text: "Yes", alt: ["I am authorized to work in the United States for any employer", "I am authorized to work in this country for any employer"] };
+      const at = anyEmployer && f.options && !matchYesNoOption(f.options, true) ? anyEmployerOption(f.options.map(normalizeLabel)) : null;
+      if (at !== null) return { text: f.options![at]! };
       return yesNo(a.authorizedToWorkInUS);
     },
+  },
+  {
+    // "Do you currently live in India?", from the saved home country.
+    name: "livesThere",
+    test: (_n, f) => f.kind !== "textarea" && LIVES_IN_RE.test(plainQuestion(f.label)),
+    answer: (_n, f, a) => yesNo(livesThere(f.label, a)),
   },
   {
     name: "relocation",
     // Needing help with the move is another question.
     test: (n) => /\brelocat/.test(n) && !/\b(require|need)\w* .*relocation (assistance|support|package|reimbursement)\b/.test(n),
     // A question about moving abroad is not the one the user answered.
-    answer: (n, _f, a) => (a.willingToRelocate === undefined || (a.willingToRelocate && coversAbroad(n)) ? undefined : { text: a.willingToRelocate ? "Yes" : "No", choose: "relocation" }),
+    answer: (n, f, a) => (a.willingToRelocate === undefined || (a.willingToRelocate && (coversAbroad(n) || a.jobOutsideUS === true || namesAbroad(f.label))) ? undefined : { text: a.willingToRelocate ? "Yes" : "No", choose: "relocation" }),
   },
   {
     // The model is not named, so only "any of them is fine" answers it.
     name: "workModel",
     test: (n, f) => f.kind !== "textarea" && isWorkModelQuestion(n),
     answer: (_n, _f, a) => yesNo(a.inOfficeOk === "onsite_ok" ? true : undefined),
+  },
+  {
+    name: "movingSentence",
+    test: (n, f) => !TEXT_KINDS.has(f.kind) && SITUATION_RE.test(n) && (f.options ?? []).some((o) => /\brelocat/i.test(o)),
+    answer: (_n, f, a) => movingSentence(f.label, f.options, a),
   },
   {
     name: "educationDate",
@@ -1525,8 +1807,12 @@ const RULES: Rule[] = [
     answer: (_n, f, a, now) => {
       const start = a.earliestStartDate;
       if (!start) return undefined;
-      if (TEXT_KINDS.has(f.kind)) return { text: formatLongDate(start) };
-      return { text: formatLongDate(start), pick: { kind: "startDate", start, today: isoDay(now), ...(a.educationEnd ? { graduation: a.educationEnd } : {}) } };
+      // "Can you start in September 2027?" is a yes or a no.
+      if (classifySetupQuestion(f.label)?.id === "startMonths") return undefined;
+      // The user's own rule: a day gone by is never typed, the next work day is.
+      const day = startDay(start, now);
+      if (TEXT_KINDS.has(f.kind)) return { text: formatLongDate(day) };
+      return { text: formatLongDate(day), pick: { kind: "startDate", start: day, today: usDay(now), ...(a.educationEnd ? { graduation: a.educationEnd } : {}) } };
     },
   },
   {
@@ -1560,6 +1846,8 @@ const RULES: Rule[] = [
       // A saved answer wins; with comboboxes the actor tries each candidate in order.
       // The second choice is for menus that do not offer the first; a text box takes the source itself.
       if (a.referralSource) {
+        const several = sameSourceOption(f.options ?? [], a.referralSource);
+        if (several) return { text: several, flag: "check" };
         const all = referralCandidates(a.referralSource, a.setup?.referralSecondChoice ?? undefined);
         const saved = withAlt(all, "contains");
         const found = a.jobOrigin;
@@ -1600,6 +1888,16 @@ const RULES: Rule[] = [
         if (other) return { text: other };
       }
       return { text: first, alt: rest };
+    },
+  },
+  {
+    // One box for both: "Bachelor of Science in Computer Science".
+    name: "degreeAndMajor",
+    test: (n, f) => TEXT_KINDS.has(f.kind) && /\bdegree (and|or|and or|&) (major|field of study|discipline|concentration)\b|\b(major|field of study) and degree\b/.test(n),
+    answer: (_n, _f, a) => {
+      const field = a.educationField?.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+      const degree = a.degree ? (degreeName(a.degree) ?? degreeHints(a.degree)?.[0]?.replace("Degree", "degree")) : undefined;
+      return degree && field ? { text: `${degree} in ${field}` } : undefined;
     },
   },
   {
@@ -1646,6 +1944,11 @@ function unanswered(f: FieldDescriptor, reason: NeedsHumanReason): MappingResult
   return f.required ? needsHuman(reason) : { kind: "SKIP" };
 }
 
+/** Asks for something in words: a yes or a no is never the answer. */
+const OPEN_ASK_RE = /(?:^|[,.:;!?\u2014-]\s+)(?:what|which|who|where|when|how|please (?:describe|explain|list|specify))\b/i;
+const CLOSED_ASK_RE = /^(are|is|do|does|did|will|would|can|could|have|has|had|should|may)\b/i;
+const asksOpenly = (label: string): boolean => OPEN_ASK_RE.test(label.trim()) && !CLOSED_ASK_RE.test(label.trim());
+
 function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): MappingResult {
   const hasOptions = f.options !== undefined && f.options.length > 0;
   const choiceKind = f.kind === "select" || f.kind === "radio";
@@ -1656,6 +1959,8 @@ function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): Mappin
       const o = hasOptions ? matchYesNoOption(f.options ?? [], ans.yesNo) : null;
       return o ? { kind: "VALUE", value: o } : unanswered(f, "NO_MATCHING_OPTION");
     }
+    // "What is your visa status?" is not answered by "No".
+    if (TEXT_KINDS.has(f.kind) && asksOpenly(f.label)) return unanswered(f, "NO_ANSWER");
     if (TEXT_KINDS.has(f.kind) || f.kind === "combobox") return { kind: "VALUE", value: ans.yesNo ? "Yes" : "No" };
     return unanswered(f, "UNSUPPORTED_FIELD");
   }
@@ -1688,6 +1993,7 @@ function resolveAnswer(f: FieldDescriptor, ans: NonNullable<RuleAnswer>): Mappin
       ...(f.kind === "combobox" && ans.school ? { school: true } : {}),
       ...(f.kind === "combobox" && ans.checkIf && ans.checkIf.length > 0 ? { checkIf: ans.checkIf } : {}),
       ...(ans.suggest && ans.suggest.length > 0 && f.kind !== "combobox" ? { suggest: ans.suggest } : {}),
+      ...(ans.flag && f.kind !== "combobox" ? { flag: ans.flag } : {}),
     };
   }
   return unanswered(f, "UNSUPPORTED_FIELD");
@@ -1740,6 +2046,17 @@ function mapSavedScreening(
   f: { label: string; kind: FieldKind | "checkboxes"; required: boolean; options?: string[] | undefined; multi?: boolean | undefined },
   a: CandidateAnswers,
 ): MappingResult | null {
+  // A list of statuses under an export-control notice: a saved citizen takes the citizen one, else the user's.
+  if (a.usCitizen === true && isExportStatusLabel(normalizeLabel(f.label))) {
+    if (f.kind === "combobox" && !f.options) return { kind: "VALUE", value: "U.S. Citizen", choose: "citizenStatus" };
+    const at = citizenOption((f.options ?? []).map(normalizeLabel));
+    if (at !== null && f.kind !== "checkbox") return { kind: "VALUE", value: f.kind === "checkboxes" ? [f.options![at]!] : f.options![at]! };
+  }
+  // Two sentences to choose from, whatever heads them: every citizen is a "U.S. Person".
+  if (a.usCitizen === true && (f.kind === "radio" || f.kind === "select" || f.kind === "combobox")) {
+    const at = usPersonOption((f.options ?? []).map(normalizeLabel));
+    if (at !== null) return { kind: "VALUE", value: f.options![at]! };
+  }
   const q = classifyScreeningQuestion(f.label);
   if (!q) return null;
   const left: MappingResult = f.required ? { kind: "NEEDS_HUMAN", reason: "NO_ANSWER" } : { kind: "SKIP" };
@@ -1783,19 +2100,50 @@ export function isEeoLabel(label: string): boolean {
   return EEO_RE.test(normalizeLabel(label));
 }
 
+const ATTENDANCE_NOTICE_RE =
+  /^(please )?(i )?(understand|acknowledge|confirm)( that)? this (is|role is|position is|job is|role requires|position requires)\b.*\b(in person|in (the )?office|on ?site)\b/;
+const NOTICE_WITH_MORE_RE = /\b(at will|agree|waive\w*|sponsor\w*|visa|authori[sz]ed|relocation (assistance|package)|salary|compensation|clearance|travel)\b/;
+
+/**
+ * "I understand this is an in-person role in <city>": confirmed only for someone who lets ApplyOS acknowledge notices,
+ * saved that they work on site, and lives there or is willing to move. Null = not such a notice, or not all saved.
+ */
+function mapAttendanceNotice(f: { label: string; kind: FieldKind | "checkboxes"; options?: string[] | undefined }, a: CandidateAnswers): MappingResult | null {
+  const n = normalizeLabel(f.label);
+  if (!ATTENDANCE_NOTICE_RE.test(n) || NOTICE_WITH_MORE_RE.test(n) || a.autoAcknowledge !== true || a.inOfficeOk !== "onsite_ok") return null;
+  const here = a.city !== undefined && ` ${n} `.includes(` ${normalizeLabel(a.city)} `);
+  if (!here && (a.willingToRelocate !== true || a.jobOutsideUS || coversAbroad(n) || namesAbroad(f.label))) return null;
+  if (f.kind === "checkbox") return { kind: "VALUE", value: true };
+  if (f.kind === "combobox" && !f.options) return { kind: "VALUE", value: "Yes", choose: "acknowledge" };
+  const at = chooseAffirmativeOption(f.options ?? []);
+  if (at === null) return null;
+  return { kind: "VALUE", value: f.kind === "checkboxes" ? [f.options![at]!] : f.options![at]! };
+}
+
 /**
  * Acknowledgments and typed signatures, from the user's own opt-ins only. Null when the field is neither (the normal
  * rules apply). With a toggle off the field stays with the human, even if a later rule would have typed into it.
  */
 export function mapAcknowledgment(
-  f: Omit<FieldDescriptor, "key" | "kind"> & { kind: FieldKind | "checkboxes" },
+  asked: Omit<FieldDescriptor, "key" | "kind"> & { kind: FieldKind | "checkboxes" },
   answers: CandidateAnswers,
   now: Date = new Date(),
 ): MappingResult | null {
+  const f = inPlainWords(asked, answers);
   // Consent to process survey answers reads as EEO and may sit in that section. It is an agreement, never an answer.
   const demographicConsent = isDemographicConsentLabel(f.label);
   if (demographicConsent ? !answers.autoDemographicConsent : f.eeoSection || isEeoLabel(f.label)) return null;
   // Every filler asks here first, so the saved screening answers beat any opt-in agreement toggle.
+  // A list of statuses that names citizens, before the rules that leave any "citizenship status" wording to the user.
+  if (isWorkStatusLabel(normalizeLabel(f.label)) && f.options && f.kind !== "checkbox" && f.kind !== "checkboxes" && !f.eeoSection) {
+    const status = mapWorkStatus({ ...f, key: "", kind: f.kind }, normalizeLabel(f.label), answers);
+    if (status?.kind === "VALUE") return status;
+  }
+  // The saved answer about texting, before the wording ("your agreement to receive ...") reads as an agreement.
+  if (!demographicConsent && !f.eeoSection && f.kind !== "checkboxes") {
+    const texting = mapTexting({ ...f, key: "", kind: f.kind }, answers);
+    if (texting?.kind === "VALUE") return texting;
+  }
   const screening = demographicConsent ? null : mapSavedScreening(f, answers);
   if (screening) return screening;
   const human: MappingResult = f.required ? { kind: "NEEDS_HUMAN", reason: "UNSUPPORTED_FIELD" } : { kind: "SKIP" };
@@ -1810,7 +2158,7 @@ export function mapAcknowledgment(
   // The one time a description grants anything: a bare "I Acknowledge" box, its whole text read, certifying and no more.
   const box = f.kind === "checkbox" || (f.kind === "checkboxes" && f.options?.length === 1);
   if (categories.length === 0 && box && f.help && f.help.length < HELP_MAX - 10 && isBareAcknowledgment(f.label) && isPureCertification(f.help)) categories = ["ACCURACY_CERTIFICATION"];
-  if (categories.length === 0) return null;
+  if (categories.length === 0) return typed ? null : mapAttendanceNotice(f, answers);
   if (!ackAllowed(f.label, categories, answers)) return human;
   // What the description bundles in must be allowed on its own, and some terms never are.
   if (f.help && isBinding(f.help) && (hasHardTerms(f.help) || !ackAllowed(f.help, ackCategories({ label: f.help }), answers))) return human;
@@ -1836,11 +2184,25 @@ export function mapAcknowledgment(
 }
 
 /**
+ * The field under the words the rules know, when its label is an everyday wording of a question they answer
+ * (plain-wordings.ts). Never an EEO question, a box to tick, or a wording the user said is another question.
+ */
+function inPlainWords<T extends { label: string; kind: string; options?: string[] | undefined; eeoSection?: boolean | undefined }>(f: T, answers: Pick<CandidateAnswers, "unlinked">): T {
+  if (f.eeoSection || f.kind === "file" || f.kind === "checkbox" || f.kind === "unknown" || answers.unlinked?.has(normalizeLabel(f.label))) return f;
+  const label = plainWording(f.label, f.options);
+  return label === null ? f : { ...f, label };
+}
+
+/** "Authorization" alone reads as an agreement, but is one only when its description is (helpQuestion says which). */
+const WORK_HEADING_RE = /^\s*(?:work )?authori[sz]ation\s*[*\u2731]?\s*$/i;
+
+/**
  * `eeo` is only passed once the user has consented and the answers could be read; null/undefined leaves EEO fields blank.
  * A label with a legal preamble that no rule answers is tried once more on its final question (preamble.ts).
  */
-export function mapField(field: FieldDescriptor, saved: CandidateAnswers, eeo?: EeoAnswers | null, now?: Date): MappingResult {
+export function mapField(asked: FieldDescriptor, saved: CandidateAnswers, eeo?: EeoAnswers | null, now?: Date): MappingResult {
   const answers = withoutUnfinished(saved, now ?? new Date());
+  const field = inPlainWords(asked, answers);
   // Where an answer screens the application out, only the question sentence itself may be answered by rule: words in
   // the notice around it never are, and a notice without its question is the user's.
   if (!field.eeoSection && field.kind !== "file" && isScreenOut(field.label)) {
@@ -1852,10 +2214,10 @@ export function mapField(field: FieldDescriptor, saved: CandidateAnswers, eeo?: 
   if (whole.kind !== "NEEDS_HUMAN" && whole.kind !== "SKIP") return whole;
   if (field.eeoSection || field.kind === "file" || field.kind === "checkbox" || answers.unlinked?.has(normalizeLabel(field.label))) return whole;
   // A heading with the question in its description: the same guards as a preamble, and only when it is only a heading.
-  const described = field.help && isTitleLabel(field.label) && !isAgreementLabel(field.label) ? helpQuestion(field.help) : null;
-  const question = finalQuestion(field.label) ?? described;
+  const described = field.help && isTitleLabel(field.label) && (!isAgreementLabel(field.label) || WORK_HEADING_RE.test(field.label)) ? helpQuestion(field.help) : null;
+  const question = finalQuestion(field.label) ?? leadingQuestion(field.label) ?? described;
   if (!question) return whole;
-  const bare: FieldDescriptor = { ...field, label: question };
+  const bare: FieldDescriptor = inPlainWords({ ...field, label: question }, answers);
   delete bare.help;
   const alone = mapWholeLabel(bare, answers, undefined, now);
   // Only a plain answer: nothing is agreed to on the strength of part of a label.
@@ -1872,6 +2234,10 @@ function mapWholeLabel(field: FieldDescriptor, answers: CandidateAnswers, eeo?: 
   }
   // The user said this wording is not the question it was taken for: theirs from now on.
   if (answers.unlinked?.has(n)) return unanswered(field, "NO_ANSWER");
+  if (GRADUATE_BY_RE.test(n) && field.kind !== "checkbox" && !TEXT_KINDS.has(field.kind)) {
+    const done = graduatesBy(field.label, answers);
+    if (done !== undefined) return resolveAnswer(field, { yesNo: done });
+  }
   const graduation = mapGraduationConfirmation(field, answers.educationEnd);
   if (graduation) return graduation;
   const texting = mapTexting(field, answers);
@@ -1895,6 +2261,7 @@ function mapWholeLabel(field: FieldDescriptor, answers: CandidateAnswers, eeo?: 
     const status = mapWorkStatus(field, n, answers);
     if (status) return status;
   }
+  if (LIVES_NEAR_RE.test(plainQuestion(field.label))) return livesTooFar(field.label, answers) ? resolveAnswer(field, { yesNo: false }) : unanswered(field, "NO_ANSWER");
   if (isCommuteElsewhere(field.label, answers.city)) return unanswered(field, "NO_ANSWER");
   const saved = mapSetupQuestion(field, answers);
   if (saved) return saved;
@@ -1919,6 +2286,7 @@ export function mootFollowUp(label: string, a: CandidateAnswers): boolean {
 
 /** Would any rule speak about this question, even to leave it to the user? Such a question is never reclassified. */
 export function rulesRecognize(f: { label: string; kind: string; required: boolean; options?: string[] | undefined }): boolean {
+  if (plainWording(f.label, f.options) !== null) return true;
   const n = normalizeLabel(f.label);
   const field: FieldDescriptor = { key: "", label: f.label, kind: f.kind as FieldKind, required: f.required, ...(f.options ? { options: f.options } : {}) };
   return (
@@ -1941,7 +2309,8 @@ export function isReferralSourceLabel(label: string): boolean {
   return /\bhow did you (first )?(hear|find|learn)\b|\bwhere did you (first )?(hear|find|learn)\b|\bhow you heard\b/.test(normalizeLabel(label));
 }
 
-export function ruleNameFor(f: { label: string; kind: string; required: boolean }): string | null {
+export function ruleNameFor(asked: { label: string; kind: string; required: boolean }): string | null {
+  const f = { ...asked, label: plainWording(asked.label) ?? asked.label };
   const field: FieldDescriptor = { key: "", label: f.label, kind: f.kind as FieldKind, required: f.required };
   if (isSpokenLanguageLabel(f.label)) return "spokenLanguages";
   return ruleFor(normalizeLabel(f.label), field)?.name ?? null;
@@ -1960,10 +2329,13 @@ export interface RuleChoice {
  * The saved answer a rule holds for a choice field whose options it could not match (option-equivalence.ts). Null for
  * anything a rule does not answer, and for ranked picks, dates, GPA ranges, EEO and agreements.
  */
-export function ruleChoice(field: FieldDescriptor, answers: CandidateAnswers, now: Date = new Date()): RuleChoice | null {
+export function ruleChoice(asked: FieldDescriptor, answers: CandidateAnswers, now: Date = new Date()): RuleChoice | null {
+  const field = inPlainWords(asked, answers);
   if (field.kind !== "select" && field.kind !== "radio" && field.kind !== "combobox") return null;
   const n = normalizeLabel(field.label);
   if (field.eeoSection || EEO_RE.test(n) || isOneTimeCodeLabel(field.label) || isScreenOut(field.label)) return null;
+  // Left to the user on purpose: matching the wording of the options must not answer it after all.
+  if (answers.unlinked?.has(n) || LIVES_NEAR_RE.test(plainQuestion(field.label)) || isCommuteElsewhere(field.label, answers.city)) return null;
   if (isTextingQuestion(field.label)) {
     const texts = textingAnswer(field.label, answers.setup?.textsOk, field.options);
     return texts === undefined ? null : { rule: "setup", values: [texts ? "Yes" : "No"], yesNo: texts };
@@ -2016,21 +2388,52 @@ export function schoolCandidates(school: string): string[] {
 }
 
 /** What a school list offers when the school is not on it. */
-const OTHER_SCHOOL_OPTIONS = ["Other", "Other school", "Other university", "Not listed", "My school is not listed"];
+export const OTHER_SCHOOL_OPTIONS: readonly string[] = ["Other", "Other school", "Other university", "Not listed", "My school is not listed"];
+/** "Other (School Not Listed)", "School not listed". */
+const OTHER_SCHOOL_RE = /^(?:other )?(?:my )?(?:school|university|college|institution)(?: is)? not listed$/;
 
 export function isOtherSchoolOption(text: string): boolean {
   const n = normalizeOptionText(text);
-  return OTHER_SCHOOL_OPTIONS.some((o) => normalizeOptionText(o) === n);
+  return OTHER_SCHOOL_OPTIONS.some((o) => normalizeOptionText(o) === n) || OTHER_SCHOOL_RE.test(normalizeLabel(text));
 }
 
 const SCHOOL_GENERIC: ReadonlySet<string> = new Set(["university", "college", "school", "institute", "state", "of", "the", "at", "and"]);
 
 /** The last word of a school name that is not generic: "wilmington", "duke". */
-function tellingWord(name: string): string | undefined {
+export function tellingWord(name: string): string | undefined {
   return normalizeOptionText(name)
     .split(" ")
     .filter((t) => !SCHOOL_GENERIC.has(t))
     .at(-1);
+}
+
+/** The short names of a campus whose list may not spell it out: "University of North Carolina Wilmington" -> "UNC Wilmington", "UNCW". */
+export function schoolShortNames(school: string): string[] {
+  const names = schoolCandidates(school);
+  const spelled = names.map(normalizeOptionText);
+  const campus = names.flatMap((n) => /^(?:the )?university of north carolina(?:\s*[-,\u2013]\s*|\s+at\s+|\s+)(.+)$/i.exec(n)?.[1]?.trim() ?? [])[0];
+  const short = SCHOOL_ABBREV.flatMap(([re, full]) => {
+    const plain = re.source.split("|")[0]!.replace(/[\^$\\()]/g, "");
+    return /^[a-z]+$/.test(plain) && spelled.includes(normalizeOptionText(full)) ? [plain.toUpperCase()] : [];
+  });
+  return [...new Set([...(campus ? [`UNC ${campus}`] : []), ...short])].filter((n) => !spelled.includes(normalizeOptionText(n)));
+}
+
+/** Words that name the same school again, not another one: "UNC Wilmington (Main Campus)". */
+const SCHOOL_EXTRA: ReadonlySet<string> = new Set(["unc", "nc", "univ", "main", "campus", "usa", "us"]);
+
+/**
+ * Is this option another school that only shares the telling word ("Wilmington University" for UNC Wilmington)? Judged
+ * after mayBeSchool: it holds a name of its own, or nothing but the shared word before "University".
+ */
+export function isAnotherSchool(option: string, school: string): boolean {
+  if (isOtherSchoolOption(option)) return false;
+  const mine = new Set([...schoolCandidates(school), ...schoolShortNames(school)].flatMap((n) => normalizeOptionText(n).split(" ")));
+  const words = normalizeOptionText(option).split(" ").filter(Boolean);
+  const own = words.filter((w) => !SCHOOL_GENERIC.has(w) && !SCHOOL_EXTRA.has(w));
+  if (own.some((w) => !mine.has(w))) return true;
+  const named = [...mine].filter((w) => !SCHOOL_GENERIC.has(w) && !SCHOOL_EXTRA.has(w));
+  return own.length === 1 && named.length > 1 && /^(university|college)$/.test(words.at(-1) ?? "") && !words.some((w) => SCHOOL_EXTRA.has(w));
 }
 
 /**
@@ -2084,7 +2487,7 @@ export function visaTypeNoneOption(label: string, options: readonly string[], a:
   const n = normalizeLabel(label);
   if (!/\b(sponsor\w*|visa)\b/.test(n)) return undefined;
   const none = options.find((o) => normalizeLabel(o) === "none");
-  if (none === undefined || !options.some((o) => /^(opt|cpt|h ?1 ?b|tn)\b/.test(normalizeOptionText(o)))) return undefined;
+  if (none === undefined || !options.some((o) => /^(opt|cpt|h ?1 ?b|tn|[fj] ?1)\b/.test(normalizeOptionText(o)))) return undefined;
   if (/\b(without|not|unable|no need)\b/.test(n)) return null;
   return a.requiresSponsorship === false && a.requiresSponsorshipFuture === false ? none : null;
 }
@@ -2095,5 +2498,8 @@ export function chooseSchoolOption(options: string[], school: string): string | 
     const i = chooseComboboxOption(options, candidate);
     if (i !== null) return options[i] ?? null;
   }
-  return null;
+  // The list may be the one that abbreviates ("UNC Wilmington").
+  const words = (name: string) => [...significantTokens(name)].sort().join(" ");
+  const wanted = schoolCandidates(school).map(words);
+  return uniqueOrNull(options.filter((o) => schoolCandidates(o).slice(1).some((c) => wanted.includes(words(c)))));
 }

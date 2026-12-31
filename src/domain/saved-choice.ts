@@ -4,12 +4,13 @@
  */
 
 import { yearsChoice } from "./experience-answers";
-import { citizenOption } from "./work-status";
+import { graduationIndex } from "./saved-answers";
+import { anyEmployerOption, citizenOption } from "./work-status";
 import { normalizeLabel } from "./form-field-mapping";
 import { chooseAffirmativeOption } from "./acknowledgments";
 import { chooseAiUsage, chooseAttestation } from "./compliance-answers";
 
-export type SavedChoiceKind = "gpa" | "gpaNone" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation" | "citizenStatus" | "years" | "noClearance";
+export type SavedChoiceKind = "gpa" | "gpaNone" | "codingLanguage" | "attestation" | "aiUsage" | "acknowledge" | "relocation" | "citizenStatus" | "years" | "noClearance" | "graduation";
 
 export const MAX_GPA = 5;
 const GPA_RE = /^\d(\.\d{1,2})?$/;
@@ -27,8 +28,8 @@ export function normalizeGpa(value: string): string | null {
 
 const NUM = String.raw`(\d(?:\.\d{1,2})?)`;
 const RANGE_RE = new RegExp(`^${NUM}\\s*(?:-|\u2013|\u2014|to)\\s*${NUM}$`);
-const AT_LEAST_RE = new RegExp(`^(?:${NUM}\\s*(?:\\+|(?:or|and) (?:higher|above|over|greater|more))|(?:above|over|at least|greater than)\\s*${NUM})$`);
-const BELOW_RE = new RegExp(`^(?:(?:below|under|less than)\\s*${NUM}|${NUM}\\s*(?:or|and) (?:below|under|lower|less))$`);
+const AT_LEAST_RE = new RegExp(`^(?:${NUM}\\s*(?:\\+|(?:or|and) (?:higher|above|over|greater|more))|(?:above|over|at least|greater than|>=?|\u2265)\\s*${NUM})$`);
+const BELOW_RE = new RegExp(`^(?:(?:below|under|less than|<=?|\u2264)\\s*${NUM}|${NUM}\\s*(?:or|and) (?:below|under|lower|less))$`);
 /** "3.9 out of 4.0", "Below 3.0 / 4.0": the scale is not part of the value or range. */
 const SCALE_TAIL_RE = /\s*(?:\bout of\b|\bon a\b|\/)\s*[45](?:\.0{1,2})?(?: scale)?$/;
 const NONE_OPTION_RE = /^(?:other\s*\/\s*)?(?:not applicable|n\s*\/\s*a)\b/i;
@@ -65,13 +66,13 @@ function gpaFloor(option: string, gpa: number): number | null {
   if (atLeast) {
     const low = Number(atLeast[1] ?? atLeast[2]);
     // "above 3.5" excludes 3.5 itself.
-    const strict = /^(above|over|greater than)\b/.test(o);
+    const strict = /^(?:(?:above|over|greater than)\b|>(?!=))/.test(o);
     return (strict ? gpa > low : gpa >= low) ? low : null;
   }
   const below = BELOW_RE.exec(o);
   if (below) {
     const high = Number(below[1] ?? below[2]);
-    return (below[1] !== undefined ? gpa < high : gpa <= high) ? 0 : null;
+    return (below[1] !== undefined && !/^(?:<=|\u2264)/.test(o) ? gpa < high : gpa <= high) ? 0 : null;
   }
   return null;
 }
@@ -138,10 +139,10 @@ function chooseFromLanguages(options: readonly string[], value: string): number 
 }
 
 /** Kinds whose saved value is not the option's wording: the review shows the option that was picked. */
-export const SHOWS_PICKED: ReadonlySet<SavedChoiceKind> = new Set(["codingLanguage", "years", "noClearance", "gpaNone", "citizenStatus"]);
+export const SHOWS_PICKED: ReadonlySet<SavedChoiceKind> = new Set(["codingLanguage", "years", "noClearance", "gpaNone", "citizenStatus", "graduation"]);
 
 /** What to type into a searching dropdown: one language, never the whole list. */
-export const searchTextFor = (kind: SavedChoiceKind, value: string): string => (kind === "codingLanguage" ? (codingLanguages(value)[0] ?? value) : value);
+export const searchTextFor = (kind: SavedChoiceKind, value: string): string => (kind === "codingLanguage" ? (codingLanguages(value)[0] ?? value) : kind === "years" ? value.replace(/ \(\d+ months\)$/, "") : value);
 
 /** Exact name first; else the only option holding the name as whole words ("Python" and "Python 3", either way). */
 function chooseCodingLanguage(options: readonly string[], value: string): number | null {
@@ -214,8 +215,13 @@ export function chooseSavedOption(kind: SavedChoiceKind, options: readonly strin
       return chooseAiUsage(options, value);
     case "acknowledge":
       return chooseAffirmativeOption(options);
-    case "citizenStatus":
-      return citizenOption(options.map(normalizeLabel));
+    case "citizenStatus": {
+      const words = options.map(normalizeLabel);
+      // A citizen can work for any employer, where the list says it that way.
+      return citizenOption(words) ?? anyEmployerOption(words);
+    }
+    case "graduation":
+      return graduationIndex(options, value);
     case "years":
       return yearsChoice(value, options);
     case "noClearance":

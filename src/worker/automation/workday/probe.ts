@@ -84,14 +84,44 @@ export function listWidgetOptions(arg: { selector: string; widget: "dropdown" | 
     if (options.length === 0) options = pick('[data-automation-id="activeListContainer"] [role="option"]');
   }
   const texts: string[] = [];
+  const nothing = /^no (items|results|matches)( found)?\.?$/i;
   for (const el of options) {
     const text = clean(el.textContent).slice(0, 400);
+    if (nothing.test(text)) continue;
     if (!text || /^(select|choose)( one)?$/i.test(text) || el.closest('a, [type="submit"]')) continue;
     el.setAttribute("data-applyos-opt", String(texts.length));
     texts.push(text);
   }
   const noItems = texts.length === 0 && pick('[data-automation-id="activeListContainer"], [role="listbox"]').some((el) => /^no (items|results|matches)/i.test(clean(el.textContent)));
   return { texts, noItems };
+}
+
+/**
+ * Does an option list float over the page? Lists drawn inside a question are the question's own. `selector`: the box
+ * about to be used, whose list is wanted while it has the focus.
+ */
+export function popupOpen(arg: { selector: string | null }): boolean {
+  if (arg.selector && document.activeElement && document.activeElement === document.querySelector(arg.selector)) return false;
+  return Array.from(document.querySelectorAll('[data-automation-id="activeListContainer"], [role="listbox"]')).some((el) => {
+    if (el.closest('[data-automation-id^="formField"], [data-automation-id="selectedItemList"]')) return false;
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && window.getComputedStyle(el).visibility !== "hidden";
+  });
+}
+
+/** Tags a heading that does nothing when clicked and has nothing over it, to take a floating list away; null without one. */
+export function tagNeutralSpot(): string | null {
+  for (const old of Array.from(document.querySelectorAll("[data-applyos-neutral]"))) old.removeAttribute("data-applyos-neutral");
+  for (const el of Array.from(document.querySelectorAll("h1, h2, h3, h4"))) {
+    if (el.closest('a, button, label, summary, [role="button"], [role="link"], [role="listbox"], [role="dialog"], [onclick], [tabindex]:not([tabindex="-1"])') || el.querySelector("a, button, input")) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4 || r.top < 0 || r.left < 0 || r.bottom > window.innerHeight || r.right > window.innerWidth) continue;
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    if (!hit || !(hit === el || el.contains(hit))) continue;
+    el.setAttribute("data-applyos-neutral", "1");
+    return '[data-applyos-neutral="1"]';
+  }
+  return null;
 }
 
 /** What the widget holds: the dropdown's button text, the prompt's pills and search box. */

@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 
 /** A count with its list folded away. Opening it takes the full row. */
-export function SummaryBox({ title, hint, count, dot, defaultOpen, children }: {
+export function SummaryBox({ id, title, hint, count, dot, defaultOpen, children }: {
+  /** Anchor. */
+  id?: string;
   title: string;
   hint: string;
   count: number;
@@ -11,7 +13,7 @@ export function SummaryBox({ title, hint, count, dot, defaultOpen, children }: {
   children: ReactNode;
 }) {
   return (
-    <details open={defaultOpen} className="rounded-xl border border-line bg-card open:col-span-full">
+    <details id={id} open={defaultOpen} className="rounded-xl border border-line bg-card open:col-span-full">
       <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
         <span>
           <h2 className="flex items-center gap-2 text-sm font-medium">

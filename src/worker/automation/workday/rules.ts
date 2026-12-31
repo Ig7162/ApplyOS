@@ -1,7 +1,7 @@
 import type { CandidateAnswers } from "@/domain/candidate-answers";
 import { employerDetailAnswer } from "@/domain/employer-details";
 import { mapEeoOptions, type EeoAnswers } from "@/domain/eeo-mapping";
-import { chooseSchoolOption, degreeCandidates, degreeHints, isEeoLabel, normalizeLabel, normalizeOptionText, schoolCandidates, type MappingResult, disciplineAlternates } from "@/domain/form-field-mapping";
+import { chooseSchoolOption, degreeCandidates, degreeHints, isEeoLabel, normalizeLabel, normalizeOptionText, OTHER_SCHOOL_OPTIONS, schoolCandidates, schoolShortNames, type MappingResult, disciplineAlternates } from "@/domain/form-field-mapping";
 import { chooseSelectOption } from "@/domain/select-choice";
 import { findRegion } from "@/domain/regions";
 import type { GenericField, PageScan } from "../generic/scan";
@@ -116,6 +116,8 @@ function entryField(f: GenericField, saved: number | undefined, history: History
   }
   if (/^(school|university|institution|name$)/.test(n)) {
     const [first, ...rest] = schoolCandidates(school.institution);
+    // A search list shows only what was asked for: short names too, and "Other" once no search found the school (actor.ts).
+    if (f.widget === "prompt") return value(first, f, { alt: [...rest, ...schoolShortNames(school.institution), ...OTHER_SCHOOL_OPTIONS], checkIf: [...OTHER_SCHOOL_OPTIONS] });
     return value(first, f, { alt: rest });
   }
   if (/^degree/.test(n)) {

@@ -3,8 +3,10 @@
  * bundled or conditional question matches nothing and is left to the user. Answers come only from what the user saved:
  * no saved fact = no answer (the ordinary rules then apply).
  */
+import type { SetupFacts } from "@/db/types";
 import type { CandidateAnswers } from "./candidate-answers";
 import { yearsOption, yearsText } from "./experience-answers";
+import { namedQuestion, type NamedQuestion } from "./named-questions";
 
 type ScheduleFact = "overtime" | "weekends" | "holidays" | "nightShifts";
 
@@ -24,7 +26,10 @@ export type SetupQuestion =
   | { id: "technologies"; name: string; ask: "years" | "experience" | "professional" | "atLeast"; min?: number }
   | { id: "noticePeriod" }
   | { id: "workArrangement" }
-  | { id: "clearance"; ask: "held" | "level" | "current" };
+  | { id: "clearance"; ask: "held" | "level" | "current" }
+  /** `narrow`: one kind of project, or led in one way, which having led some project does not show. */
+  | { id: "ledProject"; narrow: boolean }
+  | NamedQuestion;
 
 /** Lowercase, apostrophes dropped, trailing marks removed. "+", "#" and "." stay: "C++", "C#" and ".NET" are not "C". */
 export function setupText(label: string): string {
@@ -51,7 +56,7 @@ const work = (what: string) => new RegExp(`^${YOU}(?:${WILLING}) (?:to )?work(?:
 
 const US_GOVERNMENT = "(?:the )?(?:us|united states)(?: federal)? government(?: as a civilian(?: employee)?)?";
 
-const SIMPLE: ReadonlyArray<readonly [Exclude<SetupQuestion["id"], "technologies" | "certifications" | "completedDegree" | "travelPercent" | "clearance" | "schedule" | "relativeAtFinancialFirm">, RegExp]> = [
+const SIMPLE: ReadonlyArray<readonly [Exclude<SetupQuestion["id"], "technologies" | "certifications" | "completedDegree" | "travelPercent" | "clearance" | "schedule" | "relativeAtFinancialFirm" | "ledProject" | NamedQuestion["id"]>, RegExp]> = [
   ["workedForGovernment", new RegExp(`^have you (?:ever )?(?:been employed|worked) (?:by|for) ${US_GOVERNMENT}(?: before| previously)?$`)],
   ["debarred", /^(?:are you (?:now|currently) or have you ever been|are you currently|have you (?:ever )?been) (?:debarred|suspended or debarred|debarred or suspended) from (?:participat(?:ion|ing) in )?(?:us )?(?:federal |government )contract(?:s|ing)(?: or subcontract(?:s|ing))?$/],
   // These numbers only: "5 of the past 7" is another question.
@@ -107,7 +112,7 @@ const RELATIVES_RE =
 const NOT_AN_EMPLOYER_RE = /\b(hedge funds?|brokerage|broker[- ]?dealers?|trading firms?|financial institutions?|or|and|government\w*|federal|public|agency|competitor\w*|customer\w*|vendor\w*|supplier\w*|official\w*)\b/;
 
 const TRAVEL_YESNO_RE = new RegExp(`^${YOU}(?:${WILLING}) to travel(?: (?:for (?:work|this (?:role|position|job))))?(?: (?:up to |approximately |about |around )?(\\d{1,3}) ?(?:%|percent)(?: of (?:the )?time)?)?${AS_NEEDED}$`);
-const TRAVEL_PERCENT_RE = /^(?:what (?:percentage|percent|%) of (?:the )?time are you (?:willing|able) to travel|how much (?:are you willing to travel|travel are you willing to do)|maximum travel(?: percentage| availability)?)$/;
+const TRAVEL_PERCENT_RE = /^(?:what (?:percentage|percent|%) of (?:the )?time are you (?:willing|able) to travel|how much (?:are you willing to travel|travel are you willing to do)|what (?:level|amount) of travel are you (?:willing|able|willing and able|able and willing) to do(?: for (?:work|this (?:role|position|job)))?|maximum travel(?: percentage| availability)?)$/;
 
 const DEGREE_RE = /^(?:do you (?:currently )?(?:have|hold|possess)|have you (?:completed|earned|obtained|received)) (?:a |an )?(associates?|bachelors?|masters?|doctorate|phd|doctoral)(?: degree)?(?: or (?:higher|above))?(?: in any (?:field|discipline))?$/;
 
@@ -140,6 +145,12 @@ const CLEARANCE_CURRENT_RE = new RegExp(
 );
 const IF_SO_RE = /[?.!]? if (?:yes|so)\b.*$/;
 
+const PROJECT_KIND = "(?:(?:software|technical|engineering|development|coding|programming|team|group|cross-functional|professional|major|large|complex) )";
+const LED_RES: readonly RegExp[] = [
+  new RegExp(`^have you (?:ever |previously )?led (?:a |an |any |your own )?(${PROJECT_KIND}*)projects?( from start to finish| from beginning to end| end[- ]to[- ]end| professionally| at work)?(?: before| in the past)?$`),
+  new RegExp(`^do you have (?:any )?(?:prior |previous |past )?experience (?:in |with )?leading (?:a |an |any )?(${PROJECT_KIND}*)projects?( from start to finish| from beginning to end| end[- ]to[- ]end)?$`),
+];
+
 const techKey = (name: string): string => setupText(name).replace(/\s+/g, " ");
 
 /** Which question this is. `answers` is only read for the user's own typed technology and certification names. */
@@ -167,6 +178,10 @@ export function classifySetupQuestion(label: string, answers?: Pick<CandidateAns
     const list = re.exec(t)?.[1];
     if (list) return { id: "schedule", needs: scheduleNeeds(list) };
   }
+  const led = LED_RES.map((re) => re.exec(t)).find((m) => m !== null);
+  if (led) return { id: "ledProject", narrow: Boolean(led[1] || led[2]) };
+  const named = namedQuestion(label, t);
+  if (named) return named;
   const financial = FINANCIAL_RELATIVE_RE.exec(t)?.[1];
   // "Yes" to the saved three is only certain when all three are asked about; "no" answers any of them.
   if (financial) return { id: "relativeAtFinancialFirm", every: /trading/.test(financial) && /hedge/.test(financial) && /broker/.test(financial) };
@@ -204,6 +219,26 @@ export function classifySetupQuestion(label: string, answers?: Pick<CandidateAns
   return held ? { id: "certifications", name: held } : null;
 }
 
+const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/** What is saved for exactly this name, as posted ("4", "yes"); null = nothing. */
+export function namedValue(q: NamedQuestion, facts: SetupFacts): string | null {
+  if (q.id === "ratings") return facts.ratings.find((x) => sameName(x.name, q.name))?.level.toString() ?? null;
+  const yes = q.id === "industries" ? facts.industries.find((x) => x.name === q.name)?.yes : facts.startMonths.find((x) => x.month === q.month && x.fullTime === q.fullTime)?.yes;
+  return yes === undefined ? null : yes ? "yes" : "no";
+}
+
+/** The facts with this one answered; null when the answer is not one it takes. The other rows stay. */
+export function withNamed(q: NamedQuestion, posted: string, facts: SetupFacts): SetupFacts | null {
+  if (q.id === "ratings") {
+    return /^[1-5]$/.test(posted) ? { ...facts, ratings: [...facts.ratings.filter((x) => !sameName(x.name, q.name)), { name: q.name, level: Number(posted) }] } : null;
+  }
+  if (posted !== "yes" && posted !== "no") return null;
+  const yes = posted === "yes";
+  if (q.id === "industries") return { ...facts, industries: [...facts.industries.filter((x) => x.name !== q.name), { name: q.name, yes }] };
+  return { ...facts, startMonths: [...facts.startMonths.filter((x) => x.month !== q.month || x.fullTime !== q.fullTime), { month: q.month, fullTime: q.fullTime, yes }] };
+}
+
 /** "How many years of experience with X", whatever X is. */
 const NAMED_YEARS_RE = /\byears of (?:\S+ )*?experience (?:do you have )?(?:with|in|using) |\bhow many years of .+ experience do you have\b/;
 export const asksNamedYears = (label: string): boolean => NAMED_YEARS_RE.test(setupText(label));
@@ -224,6 +259,8 @@ export type SetupAnswer =
   | { yesNo: boolean }
   | { exact: string[] }
   | { travel: { percent: number; yes?: boolean }; exact?: string[] }
+  /** 1 to 5; `scale`: the wording itself says so. */
+  | { rating: number; scale: boolean }
   | { years: number; text: string; option: (options: readonly string[]) => string | null };
 
 const yesNo = (v: boolean | null | undefined): SetupAnswer | undefined => (v === null || v === undefined ? undefined : { yesNo: v });
@@ -290,6 +327,19 @@ export function setupAnswer(q: SetupQuestion, a: CandidateAnswers): SetupAnswer 
       const has = s?.relativeAtFinancialFirm;
       return has === false ? { yesNo: false } : has === true && q.every ? { yesNo: true } : undefined;
     }
+    case "ledProject":
+      return s?.ledProject === false ? { yesNo: false } : s?.ledProject === true && !q.narrow ? { yesNo: true } : undefined;
+    case "ratings": {
+      const level = s?.ratings.find((x) => x.name.toLowerCase() === q.name.toLowerCase())?.level;
+      return level === undefined ? undefined : { rating: level, scale: q.scale };
+    }
+    case "industries": {
+      const has = s?.industries.find((x) => x.name === q.name)?.yes;
+      // Some experience need not be work: only "no" answers both questions.
+      return has === false ? { yesNo: false } : has === true && !q.worked ? { yesNo: true } : undefined;
+    }
+    case "startMonths":
+      return yesNo(s?.startMonths.find((x) => x.month === q.month && x.fullTime === q.fullTime)?.yes);
     case "relativesAtEmployers":
       // "Yes" could be any employer, so only "no" answers it.
       return s?.relativesAtEmployers === false ? { yesNo: false } : undefined;

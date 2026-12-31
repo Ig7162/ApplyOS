@@ -375,7 +375,7 @@ describe("filler context wiring", () => {
     expect(loadResume).toHaveBeenCalledWith(KEY);
     expect(seen).toHaveLength(1);
     expect(seen[0].profile).toMatchObject({
-      fullName: "Grace Hopper", email: "grace@example.com", resume: upload,
+      fullName: "Grace Hopper", email: "grace@example.com", resume: { ...upload, name: "Grace_Hopper_Resume.pdf" },
       answers: { firstName: "Grace", lastName: "Hopper", phone: "555-0100", city: "Wilmington", linkedinUrl: "https://linkedin.com/in/gh", currentCompany: "Navy", authorizedToWorkInUS: true, requiresSponsorship: false },
     });
     expect((await finalState(app.id)).status).toBe("SUBMITTED");

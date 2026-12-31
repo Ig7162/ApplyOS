@@ -31,6 +31,17 @@ describe("answer receipt", () => {
     expect(out).not.toContain("This is wrong");
   });
 
+  it("says what an AI essay is based on, and which words nothing backs", () => {
+    const essay = (from: object) => ({ ...report, view: buildReportView([reportEntry({ label: "Why us?", kind: "textarea", required: true, outcome: "AI_DRAFT", source: "ai", value: "I led the migration.", from })]) });
+    const show = (from: object) => renderToStaticMarkup(createElement(ReviewPanel, { report: essay(from), awaiting: false }));
+    const out = show({ basis: { profile: ["Built CI at Ohanafy"], posting: ["Runs on Kubernetes"] }, vague: ["led the migration"] });
+    expect(out).toContain("Based on your profile: Built CI at Ohanafy");
+    expect(out).toContain("From the job post: Runs on Kubernetes");
+    expect(out).toContain("Check that this is true: “led the migration”");
+    expect(show({ basis: { profile: [], posting: [] } })).toMatch(/name anything in your profile/);
+    expect(show({})).not.toContain("Based on");
+  });
+
   it("offers 'This is wrong' only where the page asks for it (never in demo mode)", () => {
     expect(html(true)).toContain("This is wrong");
   });

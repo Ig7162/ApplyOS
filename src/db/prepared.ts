@@ -12,6 +12,7 @@ import {
   replayMayAutoSubmit,
   type PreparedAnswer,
 } from "@/domain/prepared";
+import { preparedEnding } from "@/domain/ending";
 import { keepOpenSchema, keepOpenSeconds } from "@/domain/hold-policy";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { decryptPrepared, encryptPrepared } from "@/lib/prepared-crypto";
@@ -127,11 +128,15 @@ const isPrepared = (userId: string) =>
 
 const filledCount = (c: { filled: number; ai: number } | undefined): { filled?: number } => (c ? { filled: c.filled + c.ai } : {});
 
-/** Oldest first. `applicationId` narrows it to one. */
-export async function listPrepared(db: Db, userId: string, applicationId?: string): Promise<PreparedItem[]> {
-  // Closed = the job feed knows the posting and no copy of it is still open.
+/** Closed = the job feed knows the posting and no copy of it is still open. */
+function postingClosedSql() {
   const posting = (closed: boolean) =>
     sql`exists (select 1 from ${jobPostings} where ${jobPostings.urlNormalized} = ${applications.jobUrlNormalized} and ${closed ? isNotNull(jobPostings.closedAt) : isNull(jobPostings.closedAt)})`;
+  return sql<boolean>`${posting(true)} and not ${posting(false)}`;
+}
+
+/** Oldest first. `applicationId` narrows it to one. */
+export async function listPrepared(db: Db, userId: string, applicationId?: string): Promise<PreparedItem[]> {
   const rows = await db
     .select({
       id: applications.id,
@@ -145,7 +150,7 @@ export async function listPrepared(db: Db, userId: string, applicationId?: strin
       humanTouched: preparedApplications.humanTouched,
       tailoredResumeId: preparedApplications.tailoredResumeId,
       saved: sql<boolean>`${preparedApplications.answers} is not null`,
-      postingClosed: sql<boolean>`${posting(true)} and not ${posting(false)}`,
+      postingClosed: postingClosedSql(),
     })
     .from(applications)
     .leftJoin(preparedApplications, and(eq(preparedApplications.applicationId, applications.id), eq(preparedApplications.userId, userId)))
@@ -171,6 +176,16 @@ export async function countPrepared(db: Db, userId: string): Promise<number> {
   return row?.n ?? 0;
 }
 
+/** Parked ones that wait for the user: not those where nothing more can be done (domain/ending.ts "CANT"). For the badge. */
+export async function countPreparedForUser(db: Db, userId: string): Promise<number> {
+  const rows = await db
+    .select({ notes: preparedApplications.notes, reason: preparedApplications.reason, postingClosed: postingClosedSql() })
+    .from(applications)
+    .leftJoin(preparedApplications, and(eq(preparedApplications.applicationId, applications.id), eq(preparedApplications.userId, userId)))
+    .where(isPrepared(userId));
+  return rows.filter((r) => preparedEnding({ reason: r.reason, needs: [], notes: r.notes ?? [], postingClosed: r.postingClosed }).ending !== "CANT").length;
+}
+
 /** Locks the row if it is this user's and still prepared, so "open" and "discard" cannot both win. */
 async function lockPrepared(tx: Db, userId: string, id: string): Promise<boolean> {
   const [row] = await tx
@@ -183,14 +198,16 @@ async function lockPrepared(tx: Db, userId: string, id: string): Promise<boolean
 
 /**
  * "Open & finish": FAILED(PREPARED) -> QUEUED. The daily run cap is not charged again. Null when it is not this user's
- * or no longer prepared. The caller enqueues the job.
+ * or no longer prepared. The caller enqueues the job. `approved`: "Looks good" pressed on what the form held.
  */
-export async function resumePrepared(db: Db, userId: string, id: string) {
-  const app = await db.transaction(async (tx) =>
-    (await lockPrepared(tx, userId, id))
-      ? transitionApplication(tx, { id, from: "FAILED", to: "QUEUED", actor: "USER", message: "Opening the prepared application" })
-      : null,
-  );
+export async function resumePrepared(db: Db, userId: string, id: string, options: { approved?: boolean } = {}) {
+  const app = await db.transaction(async (tx) => {
+    if (!(await lockPrepared(tx, userId, id))) return null;
+    await tx.update(applications).set({ approvedAt: options.approved ? new Date() : null }).where(and(eq(applications.id, id), eq(applications.userId, userId)));
+    return transitionApplication(tx, {
+      id, from: "FAILED", to: "QUEUED", actor: "USER", message: options.approved ? "You said it looks good; filling it again" : "Opening the prepared application",
+    });
+  });
   if (app) await refreshPreparedNotification(db, userId);
   return app;
 }

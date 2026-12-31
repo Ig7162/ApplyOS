@@ -56,10 +56,15 @@ describe("overnight settings", () => {
 
   it("words the summary with counts only", () => {
     const counts = { filled: 5, submitted: 2, needsYou: 3, prepared: 1, failed: 4 };
-    expect(summaryText(counts)).toBe("Overnight: 5 filled, 2 submitted, 3 need you (1 prepared)");
-    expect(overnightMessage({ ...counts, prepared: 0 })).toEqual({ title: "ApplyOS", body: summaryText({ ...counts, prepared: 0 }), url: "/review" });
-    expect(overnightMessage({ ...counts, prepared: 3 })).toEqual({ title: "ApplyOS", body: "3 applications to review", url: "/review/batch" });
-    expect(overnightMessage({ ...counts, prepared: 1 }).body).toBe("1 application to review");
+    expect(summaryText(counts)).toBe("Overnight: 2 submitted, 3 waiting for you, 4 didn't finish");
+    expect(summaryText({ filled: 0, submitted: 0, needsYou: 0, prepared: 0, failed: 0 })).toBe("Overnight: nothing was filled");
+    const none = { ready: 0, check: 0, answer: 0, signIn: 0 };
+    const report = { ...counts, turn: { ...none, ready: 7, answer: 3 }, unfinished: 1, unsure: 0 };
+    expect(summaryText(report)).toBe("Overnight: 2 submitted, 7 ready, 3 need an answer, 1 didn't finish");
+    // The notification leads with what waits, and opens where it can be done.
+    expect(overnightMessage(report)).toEqual({ title: "ApplyOS", body: "7 ready, 3 need an answer, 1 didn't finish, 2 submitted", url: "/review/batch" });
+    expect(overnightMessage({ ...report, prepared: 0 }).url).toBe("/review");
+    expect(overnightMessage({ ...report, turn: none, prepared: 0, unsure: 1 })).toEqual({ title: "ApplyOS", body: "Overnight: 2 submitted, 1 may have been sent, 1 didn't finish", url: "/review" });
   });
 });
 

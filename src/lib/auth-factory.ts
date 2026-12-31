@@ -1,7 +1,9 @@
 import { betterAuth, type BetterAuthPlugin } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { eq } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { accounts, sessions, users, verifications } from "@/db/schema";
+import { RESET_LINK_MINUTES } from "@/domain/reset-link";
 
 export interface AuthConfig {
   db: Db;
@@ -11,6 +13,8 @@ export interface AuthConfig {
   baseURL: string;
   trustedOrigins?: string[];
   plugins?: BetterAuthPlugin[];
+  /** Left out = password reset is off. Must return at once and never throw, or its timing would show which emails exist. */
+  sendResetPassword?: (request: { userId: string; email: string; token: string }) => void;
 }
 
 /**
@@ -36,15 +40,28 @@ export function createAuth(cfg: AuthConfig) {
       updateAge: 60 * 60 * 24,
     },
     account: { modelName: "accounts" },
-    verification: { modelName: "verifications" },
+    // Hashed: a copy of the database holds no working reset link.
+    verification: { modelName: "verifications", storeIdentifier: "hashed" },
     advanced: { database: { generateId: "uuid" } },
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 12,
       maxPasswordLength: 128,
       autoSignIn: true,
-      // No email infrastructure yet; flip this on together with an email sender.
+      // Reset mail exists only where the server's owner set it up, so signing in cannot depend on a mail arriving.
       requireEmailVerification: false,
+      resetPasswordTokenExpiresIn: RESET_LINK_MINUTES * 60,
+      // Whoever knew the old password is signed out everywhere.
+      revokeSessionsOnPasswordReset: true,
+      ...(cfg.sendResetPassword
+        ? {
+            sendResetPassword: async ({ user, token }: { user: { id: string; email: string }; token: string }) => cfg.sendResetPassword?.({ userId: user.id, email: user.email, token }),
+            // Earlier links for the same account stop working too. The new password is already saved, so this must not throw.
+            onPasswordReset: async ({ user }: { user: { id: string } }) => {
+              await cfg.db.delete(verifications).where(eq(verifications.value, user.id)).catch(() => undefined);
+            },
+          }
+        : {}),
     },
     plugins: cfg.plugins ?? [],
   });

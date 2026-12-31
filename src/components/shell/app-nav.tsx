@@ -15,7 +15,7 @@ interface Slots {
   admin: ReactNode;
   /** Server and auto-submit status chip. */
   status: ReactNode;
-  /** The "Demo mode" pill while it is on. Rendered twice (sidebar and top bar). */
+  /** The "Demo mode" and "Submit locked" pills while they are on. Rendered twice (sidebar and top bar). */
   demoPill: ReactNode;
   /** One-click demo mode switch, in the user menu. */
   demoToggle: ReactNode;

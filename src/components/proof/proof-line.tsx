@@ -5,6 +5,7 @@ const summary = "flex min-h-11 cursor-pointer items-center text-sm text-link";
 /** "42 of 42 required answers checked", what was checked per page, and the picture of the form. */
 export function ProofLine({ view }: { view: ProofView | null }) {
   if (!view) return <p className="text-sm text-warn-ink">Filled, not checked yet.</p>;
+  if (view.notApplication) return <p className="text-sm text-warn-ink"><span className="font-medium">Not the application yet.</span> {view.problems.join(" ")} Open it to go on.</p>;
   return (
     <section aria-label="Form check" className="flex flex-col gap-1">
       {view.proven ? (

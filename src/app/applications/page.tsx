@@ -77,7 +77,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
         row={r}
         report={reports.get(r.id)}
         parked={parked.get(r.id)}
-        proven={proofs.get(r.id)?.proven}
+        proof={proofs.get(r.id)}
         submission={submitted.get(r.id)}
         resumeId={autoTailored.get(r.id)}
         known={known.get(r.company)}

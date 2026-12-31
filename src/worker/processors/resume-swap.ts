@@ -16,6 +16,7 @@ export async function swapResume(d: {
   userId: string;
   applicationId: string;
   tailoredResumeId: string;
+  company: string;
   loadResume(key: string): Promise<FileUpload | null>;
   replace?: (file: FileUpload) => Promise<ResumeSwap>;
   report: ReturnType<typeof createReportBuffer>;
@@ -47,7 +48,7 @@ export async function swapResume(d: {
     const isNote = (e: FillReportEntry) => e.kind === "file" && e.label.startsWith(MANUAL_PREFIX);
     if (swapped) {
       const label = result.label || "Resume";
-      const entry = reportEntry({ label, kind: "file", required: true, outcome: "FILLED", source: "profile", value: fileName });
+      const entry = reportEntry({ label, kind: "file", required: true, outcome: "FILLED", source: "profile", value: fileName, from: { file: { tailored: true, key: row.fileKey, company: d.company } } });
       d.report.replace((e) => isNote(e) || (e.kind === "file" && e.label === entry.label), entry);
     } else {
       d.report.replace(isNote, reportEntry({ label: message, kind: "file", required: !kept, outcome: kept ? "SKIPPED" : "NEEDS_YOU", source: "none" }));
