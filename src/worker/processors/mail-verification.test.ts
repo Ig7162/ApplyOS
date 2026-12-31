@@ -2,13 +2,13 @@ import { Writable } from "node:stream";
 import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getMailConnection, saveMailConnection, setMailEnabled } from "@/db/mail-connections";
-import type { MailHead } from "@/domain/verification-mail";
+import { MAIL_WORDS, type MailHead } from "@/domain/verification-mail";
 import { loadVaultKeyring } from "@/lib/workday-crypto";
 import { createTestDb, seedApplication } from "@/test/pglite";
 import { imapOptions, readHeaderLines } from "../mail/imap";
 import { MailError, type MailConnect } from "../mail/lookup";
 import { processMailTest } from "./mail-test";
-import { createRunMail, watchInbox, type Inbox } from "./mail-verification";
+import { createRunMail, gaveUpWords, watchInbox, type Inbox } from "./mail-verification";
 
 const keyring = loadVaultKeyring({ VAULT_ENCRYPTION_KEY: "a".repeat(64) })!;
 const PAGE = "https://acme.wd5.myworkdayjobs.com/en-US/careers/login";
@@ -76,6 +76,16 @@ describe("the run's inbox", () => {
     expect((await inbox.search(request, signal())).outcome).toBe("NOT_FOUND");
   });
 
+  it("says that a mail from the site was refused, and logs why by code only", async () => {
+    const m = fake([{ head: head(1), text: "Acme verification code 123456. Reset your password here." }]);
+    const { lines, log } = logger();
+    const looked = await (await open(await connected(), m.connect, log))!.search(request, signal());
+    expect(looked).toEqual({ outcome: "NOT_FOUND", refused: true });
+    expect(gaveUpWords(looked)).toBe(MAIL_WORDS.refused);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ msg: "mail.lookup", refused: { never_rule: 1 } });
+    expect(lines.join("")).not.toContain("123456");
+  });
+
   it("hands out two codes at most", async () => {
     const mail = [{ head: head(1), text: "Acme verification code 111111" }];
     const m = fake(mail);
@@ -83,7 +93,7 @@ describe("the run's inbox", () => {
     await inbox.search(request, signal());
     mail.push({ head: head(2), text: "Acme verification code 222222" });
     expect((await inbox.search(request, signal())).outcome).toBe("FOUND");
-    expect(inbox.covers(request)).toBe(false);
+    expect(inbox.skips(request)).toBe("limit");
   });
 
   it("is nothing when off or not connected, and stops after a refused password", async () => {
@@ -112,7 +122,7 @@ describe("the run's inbox", () => {
 
 describe("the watch beside the wait", () => {
   const code = { kind: "CODE" as const, value: "123456" };
-  const found: Inbox = { covers: () => true, search: async () => ({ outcome: "FOUND", secret: code }) };
+  const found: Inbox = { skips: () => null, search: async () => ({ outcome: "FOUND", secret: code }) };
   const tick = () => new Promise((r) => setTimeout(r, 5));
 
   it("gives the secret once, and nothing when the user is typing", async () => {
@@ -129,7 +139,7 @@ describe("the watch beside the wait", () => {
 
   it("says once that nothing was found", async () => {
     const gaveUp = vi.fn(async () => {});
-    const none: Inbox = { covers: () => true, search: async () => ({ outcome: "NOT_FOUND" }) };
+    const none: Inbox = { skips: () => null, search: async () => ({ outcome: "NOT_FOUND" }) };
     const watch = watchInbox({ inbox: none, request: { ...request, give: () => {} }, signal: signal(), userBusy: async () => false, gaveUp });
     await tick();
     await watch.found();

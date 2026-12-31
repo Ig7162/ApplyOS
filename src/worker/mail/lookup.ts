@@ -2,7 +2,7 @@
  * One bounded look through the inbox while a run waits for an emailed code or link. Nothing here logs, stores or throws
  * anything taken from a message: the caller gets an outcome code and, in memory, the secret.
  */
-import { gmailQuery, readMail, senderAllowed, type MailBody, type MailHead, type MailRead, type MailSecret, type MailSite, type MailWant } from "@/domain/verification-mail";
+import { gmailQuery, judgeMail, senderAllowed, type MailBody, type MailHead, type MailRead, type MailRefusal, type MailSecret, type MailSite, type MailWant } from "@/domain/verification-mail";
 
 export interface MailCredentials {
   address: string;
@@ -35,6 +35,8 @@ export interface LookupResult {
   secret?: MailSecret;
   /** Messages whose envelope was looked at. */
   checked: number;
+  /** How many of them gave nothing, by reason. Never anything from a message. */
+  refused?: Partial<Record<MailRefusal | "too_old", number>>;
 }
 
 /** How far before the wait began a message may have arrived. */
@@ -80,7 +82,11 @@ export async function lookInInbox(i: LookupInput): Promise<LookupResult> {
   const seen = new Set<number>();
   /** Messages from the right sender, with what each holds. Bodies are not kept. */
   const read: Array<{ date: number; uid: number; result: MailRead }> = [];
-  const done = (outcome: LookupOutcome, secret?: MailSecret): LookupResult => ({ outcome, checked: seen.size, ...(secret ? { secret } : {}) });
+  const refused: NonNullable<LookupResult["refused"]> = {};
+  const refuse = (why: MailRefusal | "too_old") => void (refused[why] = (refused[why] ?? 0) + 1);
+  const done = (outcome: LookupOutcome, secret?: MailSecret): LookupResult => ({
+    outcome, checked: seen.size, ...(secret ? { secret } : {}), ...(Object.keys(refused).length > 0 ? { refused } : {}),
+  });
 
   let session: MailSession | undefined;
   // A stopped look must not sit in a network call.
@@ -94,9 +100,17 @@ export async function lookInInbox(i: LookupInput): Promise<LookupResult> {
       if (fresh.length > 0) {
         for (const head of await session.heads(fresh)) {
           seen.add(head.uid);
-          if (head.date.getTime() < notBefore || !senderAllowed(head, i.site)) continue;
-          const result = readMail(head, await session.body(head.uid), i.site, i.want);
-          if (result.kind !== "NONE") read.push({ date: head.date.getTime(), uid: head.uid, result });
+          if (head.date.getTime() < notBefore) {
+            refuse("too_old");
+            continue;
+          }
+          if (!senderAllowed(head, i.site)) {
+            refuse("sender");
+            continue;
+          }
+          const result = judgeMail(head, await session.body(head.uid), i.site, i.want);
+          if (typeof result === "string") refuse(result);
+          else read.push({ date: head.date.getTime(), uid: head.uid, result });
         }
       }
       if (i.signal.aborted) return done("STOPPED");

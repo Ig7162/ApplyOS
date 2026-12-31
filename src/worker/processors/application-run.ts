@@ -88,7 +88,7 @@ import { focusFieldForUser } from "./field-focus";
 import { setCoverLetterForUser } from "./cover-letter-set";
 import type { RunCoverLetters } from "./cover-letter";
 import { createWorkdayVault } from "./workday-vault";
-import { watchInbox, type InboxWatch, type RunMail } from "./mail-verification";
+import { watchInbox, type InboxWatch, type RunMail, gaveUpWords, SKIP_WORDS } from "./mail-verification";
 import { compareWithSeen, furthestEarlierEntries, getRunReport } from "@/db/run-reports";
 import type { FillReportEntry } from "@/domain/fill-report";
 import { CODE_WALL_NOTE, isCodeWall, MAIL_WORDS } from "@/domain/verification-mail";
@@ -99,7 +99,7 @@ import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { sendRunSignal } from "@/queue/enqueue";
 import { applicationRunPayload } from "@/queue/payloads";
 import { classifyRunFailure, networkFailureMessage } from "@/domain/run-failure";
-import { APP_STATUS_CHANNEL, cancelRequestKey, controlInputKey, controlInputRecent, heartbeatKey, signalsStreamKey, viewerKey } from "@/lib/redis";
+import { APP_STATUS_CHANNEL, cancelRequestKey, controlInputKey, heartbeatKey, signalsStreamKey, viewerKey } from "@/lib/redis";
 import { untilAborted, withTimeout } from "../abort";
 import { deriveRunnerSecret, runnerHostName, RUNNER_WEBSOCKIFY_PORT } from "@/lib/runner-secret";
 import type { WorkerEnv } from "../env";
@@ -1366,9 +1366,12 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
 
       // An emailed code or link the inbox may find: looked for while we wait.
-      const mailAsk = inbox && step.mail && !d.drain?.draining() && inbox.covers(step.mail) ? step.mail : null;
-      // A site the inbox never looks for (for one, a shared job system with no company name on the application).
-      if (inbox && step.mail && !inbox.covers(step.mail)) log.info({ why: "site_or_limit", company: app.company !== null }, "mail.skip");
+      const skip = inbox && step.mail ? inbox.skips(step.mail) : null;
+      const mailAsk = inbox && step.mail && !d.drain?.draining() && skip === null ? step.mail : null;
+      if (skip) {
+        log.info({ why: skip }, "mail.skip");
+        detail = [SKIP_WORDS[skip], detail].filter(Boolean).join(" ");
+      }
       const ownDetail = detail;
       if (mailAsk) detail = [mailAsk.want === "CODE" ? MAIL_WORDS.checkingCode : MAIL_WORDS.checkingLink, ownDetail].filter(Boolean).join(" ");
 
@@ -1385,6 +1388,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       }
 
       const startId = await streamTip();
+      // Live-view input is forwarded only while a run waits: anything earlier than this belongs to an earlier wait.
+      const waitFrom = Date.now();
       // The choices of what is left to the user or may be changed, so the review panel can offer them (inline fixes).
       if (d.filler.recheck && report.entries().some((e) => !e.options && e.source !== "eeo" && ((e.required && e.outcome === "NEEDS_YOU") || isAnswered(e)) && ["select", "radio", "checkboxes"].includes(e.kind))) {
         await untilAborted(withTimeout(d.filler.recheck(page, app.jobUrl), RECHECK_TIMEOUT_MS, "form recheck"), ac.signal)
@@ -1632,22 +1637,30 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       activeAt = Date.now();
       formSeen = undefined;
       const rechecks = startRechecks(page);
-      const controlUsed = () => controlInputRecent(d.redis, id).catch(() => true);
+      const droveSince = (from: number) =>
+        d.redis.get(controlInputKey(id)).then((at) => Number(at) > from, () => true);
+      // AWAITING_HUMAN -> AWAITING_HUMAN: the same handoff, with new words.
+      const mailNote = async (mailLookup: string, words: string) => {
+        await d.db
+          .insert(applicationEvents)
+          .values({
+            applicationId: id, fromStatus: "AWAITING_HUMAN", toStatus: "AWAITING_HUMAN", actor: "WORKER",
+            message: [words, ownDetail].filter(Boolean).join(" "),
+            metadata: { mailLookup, ...(step.workday ? { workdayTenant: step.workday.tenantHost } : {}) },
+          })
+          .catch(() => log.warn("could not record what the inbox did"));
+      };
       let parkAfterLook = false;
       inboxWatch = mailAsk && inbox
         ? watchInbox({
             inbox, request: mailAsk, signal: ac.signal,
-            userBusy: async () => formChanged || (await controlUsed()),
-            gaveUp: async () => {
-              // AWAITING_HUMAN -> AWAITING_HUMAN: the same handoff, with new words.
-              await d.db
-                .insert(applicationEvents)
-                .values({
-                  applicationId: id, fromStatus: "AWAITING_HUMAN", toStatus: "AWAITING_HUMAN", actor: "WORKER",
-                  message: [MAIL_WORDS.notFound, ownDetail].filter(Boolean).join(" "),
-                  metadata: { mailLookup: "NOT_FOUND", ...(step.workday ? { workdayTenant: step.workday.tenantHost } : {}) },
-                })
-                .catch(() => log.warn("could not record that the inbox found nothing"));
+            userBusy: async () => formChanged || (await droveSince(waitFrom)),
+            yielded: async () => {
+              await mailNote("STOPPED", MAIL_WORDS.yours);
+              await tellUser();
+            },
+            gaveUp: async (looked) => {
+              await mailNote(looked.outcome, gaveUpWords(looked));
               activeAt = Date.now();
               parkAfterLook = await parksNow();
               if (!parkAfterLook) await tellUser();

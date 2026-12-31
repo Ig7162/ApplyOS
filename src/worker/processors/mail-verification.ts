@@ -4,8 +4,8 @@
  */
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
-import { readMailCredentials, setMailStatus } from "@/db/mail-connections";
-import { mailSite, type MailSecret, type MailWant } from "@/domain/verification-mail";
+import { getMailConnection, readMailCredentials, setMailStatus } from "@/db/mail-connections";
+import { MAIL_WORDS, mailSite, siteRefusal, type MailSecret, type MailWant, type SiteRefusal } from "@/domain/verification-mail";
 import { usableVaultKeyring, type VaultKeyring } from "@/lib/workday-crypto";
 import { lookInInbox, type LookupOutcome, type MailConnect } from "../mail/lookup";
 
@@ -19,10 +19,31 @@ export interface MailRequest {
   requestedAt?: number | undefined;
 }
 
+export type MailSkip = SiteRefusal | "limit";
+
+/** What the handoff says when the inbox is not asked, or its look found nothing to use. */
+export const SKIP_WORDS: Record<MailSkip, string> = {
+  bad_address: MAIL_WORDS.neverSite, never_site: MAIL_WORDS.neverSite, no_employer_name: MAIL_WORDS.noEmployer, limit: MAIL_WORDS.limit,
+};
+
+export interface Looked {
+  outcome: LookupOutcome;
+  secret?: MailSecret;
+  /** A new message from the site's own sender was there and was not used. */
+  refused?: boolean;
+}
+
+export const gaveUpWords = (r: Looked): string =>
+  r.outcome === "AMBIGUOUS" ? MAIL_WORDS.ambiguous
+  : r.outcome === "AUTH_FAILED" ? MAIL_WORDS.authFailed
+  : r.outcome === "ERROR" ? MAIL_WORDS.unreachable
+  : r.refused ? MAIL_WORDS.refused
+  : MAIL_WORDS.notFound;
+
 export interface Inbox {
-  /** Whether this request could be looked for at all (the site, the limits). */
-  covers(request: MailRequest): boolean;
-  search(request: MailRequest, signal: AbortSignal): Promise<{ outcome: LookupOutcome; secret?: MailSecret }>;
+  /** Why this request is not looked for at all (the site, the limits). Null: it is. */
+  skips(request: MailRequest): MailSkip | null;
+  search(request: MailRequest, signal: AbortSignal): Promise<Looked>;
 }
 
 export interface RunMail {
@@ -45,19 +66,23 @@ export function createRunMail(d: {
   };
   return {
     async open(userId, company) {
-      if (!(await usable(userId))) return null;
+      if (!(await usable(userId))) {
+        // Said for a connected inbox only: why this run behaves as if there were none.
+        const row = await getMailConnection(d.db, userId);
+        if (row) d.log.info({ why: !row.enabled ? "switched_off" : row.status === "AUTH_FAILED" ? "password_refused" : "password_unreadable" }, "mail.off");
+        return null;
+      }
       const used = new Set<string>();
       const given = { CODE: 0, LINK: 0 };
-      const covers = (request: MailRequest) =>
-        mailSite(request.pageUrl, company) !== null &&
-        given.CODE < MAX_SECRETS_PER_RUN &&
-        (request.want === "CODE" || given.LINK < MAX_SECRETS_PER_RUN);
+      const skips = (request: MailRequest): MailSkip | null =>
+        siteRefusal(request.pageUrl, company) ??
+        (given.CODE >= MAX_SECRETS_PER_RUN || (request.want !== "CODE" && given.LINK >= MAX_SECRETS_PER_RUN) ? "limit" : null);
       return {
-        covers,
+        skips,
         async search(request, signal) {
           const site = mailSite(request.pageUrl, company);
           // Read again: the user may have switched it off since the run started.
-          const credentials = covers(request) ? await usable(userId) : null;
+          const credentials = skips(request) === null ? await usable(userId) : null;
           if (!site || !credentials) return { outcome: "NOT_FOUND" };
           const started = Date.now();
           const result = await lookInInbox({
@@ -65,7 +90,7 @@ export function createRunMail(d: {
             ...(d.timeoutMs !== undefined ? { timeoutMs: d.timeoutMs } : {}),
             ...(d.pollMs !== undefined ? { pollMs: d.pollMs } : {}),
           });
-          d.log.info({ outcome: result.outcome, ms: Date.now() - started, checked: result.checked }, "mail.lookup");
+          d.log.info({ outcome: result.outcome, ms: Date.now() - started, checked: result.checked, ...(result.refused ? { refused: result.refused } : {}) }, "mail.lookup");
           const status = result.outcome === "AUTH_FAILED" || result.outcome === "ERROR" ? result.outcome : result.outcome === "STOPPED" ? null : "OK";
           if (status) {
             await setMailStatus(d.db, userId, status, { used: result.outcome === "FOUND" }).catch(() => d.log.warn("could not record the inbox status"));
@@ -74,7 +99,8 @@ export function createRunMail(d: {
             used.add(result.secret.value);
             given[result.secret.kind] += 1;
           }
-          return { outcome: result.outcome, ...(result.secret ? { secret: result.secret } : {}) };
+          const refused = Object.keys(result.refused ?? {}).some((why) => why !== "too_old" && why !== "sender");
+          return { outcome: result.outcome, ...(result.secret ? { secret: result.secret } : {}), ...(refused ? { refused } : {}) };
         },
       };
     },
@@ -95,14 +121,16 @@ export function watchInbox(d: {
   request: MailRequest & { give(secret: MailSecret): void };
   signal: AbortSignal;
   userBusy: () => Promise<boolean>;
-  /** Looked and found nothing: tell the user. Not called when the user stopped it. */
-  gaveUp: () => Promise<void>;
+  /** Looked and has nothing to give: tell the user why. Not called when the user stopped it. */
+  gaveUp: (result: Looked) => Promise<void>;
+  /** The user took the page: said once, so "Checking your email" does not stand. */
+  yielded?: () => Promise<void>;
 }): InboxWatch {
   const controller = new AbortController();
   const { give, ...request } = d.request;
   let searching = true;
   let settled = false;
-  let result: { outcome: LookupOutcome; secret?: MailSecret } | undefined;
+  let result: Looked | undefined;
   void d.inbox
     .search(request, AbortSignal.any([d.signal, controller.signal]))
     .catch(() => ({ outcome: "ERROR" as const }))
@@ -121,10 +149,12 @@ export function watchInbox(d: {
       if (settled) return false;
       if (await d.userBusy()) {
         stop();
+        await d.yielded?.();
         return false;
       }
       if (!result) return false;
-      const { secret } = result;
+      const looked = result;
+      const { secret } = looked;
       searching = false;
       settled = true;
       result = undefined;
@@ -132,7 +162,7 @@ export function watchInbox(d: {
         give(secret);
         return true;
       }
-      await d.gaveUp();
+      await d.gaveUp(looked);
       return false;
     },
     stop,

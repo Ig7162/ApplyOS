@@ -113,21 +113,34 @@ function tenantName(u: URL, ats: Ats): string {
   return clean.length >= 3 && !GENERIC_NAMES.has(clean) ? clean : "";
 }
 
+/** Why mail is never looked at for a page. Codes only: safe to log. */
+export type SiteRefusal = "bad_address" | "never_site" | "no_employer_name";
+
 /** Null when mail is never looked at for this page. */
 export function mailSite(pageUrl: string, company: string | null): MailSite | null {
-  if (!URL.canParse(pageUrl)) return null;
+  const site = siteOf(pageUrl, company);
+  return typeof site === "string" ? null : site;
+}
+
+export function siteRefusal(pageUrl: string, company: string | null): SiteRefusal | null {
+  const site = siteOf(pageUrl, company);
+  return typeof site === "string" ? site : null;
+}
+
+function siteOf(pageUrl: string, company: string | null): MailSite | SiteRefusal {
+  if (!URL.canParse(pageUrl)) return "bad_address";
   const u = new URL(pageUrl);
   const host = u.hostname.toLowerCase();
-  if (u.protocol !== "https:" || u.username !== "" || u.password !== "" || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) || /^[\d.]+$/.test(host)) return null;
+  if (u.protocol !== "https:" || u.username !== "" || u.password !== "" || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) || /^[\d.]+$/.test(host)) return "bad_address";
   const ats = ATS.find((a) => a.pages.some((d) => under(host, d)));
   const named = words(company ?? "").replace(SUFFIX_WORDS, "");
   if (ats) {
     const names = { company: named.length >= 3 ? named : "", tenant: tenantName(u, ats) };
-    if (!names.company && !names.tenant) return null;
+    if (!names.company && !names.tenant) return "no_employer_name";
     return { host, ats: ats.name, senders: ats.senders, linkHosts: [host, ...ats.linkHosts], linkDomain: null, names };
   }
   const domain = registrableDomain(host);
-  if (NEVER_DOMAINS.some((d) => under(domain, d))) return null;
+  if (NEVER_DOMAINS.some((d) => under(domain, d))) return "never_site";
   const shared = SHARED_SUFFIXES.some((s) => under(host, s));
   return { host, ats: null, senders: [domain], linkHosts: [host], linkDomain: shared ? null : domain, names: { company: "", tenant: "" } };
 }
@@ -318,24 +331,32 @@ function namesEmployer(text: string, site: MailSite): boolean {
   );
 }
 
+/** Why a message gave nothing. Codes only: safe to log. */
+export type MailRefusal = "sender" | "never_rule" | "employer_not_named" | "no_hiring_words" | "no_secret";
+
 /** What one message from an allowed sender holds. NONE: not ours, or nothing in it. */
 export function readMail(head: MailHead, body: MailBody, site: MailSite, want: MailWant): MailRead {
-  if (!senderAllowed(head, site)) return { kind: "NONE" };
+  const read = judgeMail(head, body, site, want);
+  return typeof read === "string" ? { kind: "NONE" } : read;
+}
+
+export function judgeMail(head: MailHead, body: MailBody, site: MailSite, want: MailWant): Exclude<MailRead, { kind: "NONE" }> | MailRefusal {
+  if (!senderAllowed(head, site)) return "sender";
   const fromHtml = htmlToText(body.html);
   const all = `${head.subject}\n${body.text}\n${fromHtml}`;
-  if (NEVER_SUBJECT.test(head.subject) || NEVER_ANYWHERE.some((re) => re.test(all))) return { kind: "NONE" };
-  if (!namesEmployer(`${head.fromName}\n${all}`, site)) return { kind: "NONE" };
-  if (site.ats === null && !HIRING_RE.test(`${head.fromName}\n${all}`)) return { kind: "NONE" };
+  if (NEVER_SUBJECT.test(head.subject) || NEVER_ANYWHERE.some((re) => re.test(all))) return "never_rule";
+  if (!namesEmployer(`${head.fromName}\n${all}`, site)) return "employer_not_named";
+  if (site.ats === null && !HIRING_RE.test(`${head.fromName}\n${all}`)) return "no_hiring_words";
   if (want === "LINK_OR_CODE") {
     const link = extractLink({ text: body.text, html: body.html }, site);
     if (link.kind === "AMBIGUOUS") return link;
     if (link.kind === "LINK") return { kind: "FOUND", secret: { kind: "LINK", value: link.url } };
   }
   // Greenhouse's security code is its check that a person is applying.
-  if (site.ats === "Greenhouse") return { kind: "NONE" };
+  if (site.ats === "Greenhouse") return "no_secret";
   const code = extractCode(head.subject, body.text || fromHtml, fromHtml);
   if (code.kind === "CODE") return { kind: "FOUND", secret: { kind: "CODE", value: code.code } };
-  return code;
+  return code.kind === "NONE" ? "no_secret" : code;
 }
 
 // ---------- the page ----------
@@ -343,12 +364,22 @@ export function readMail(head: MailHead, body: MailBody, site: MailSite, want: M
 const BY_PHONE = /\b(sms|text message|texted|authenticator|authentication app|your (mobile|phone|cell)( number| phone)?)\b/i;
 
 /** "sent to j***@gmail.com": an address says emailed as well as the word does. */
-const SENT_TO_ADDRESS = /\bsent (it )?to:? {0,3}[^\s@]{1,64}@[^\s@]{1,80}\.[a-z]{2,}/i;
+const SENT_TO_ADDRESS = /\bsent (?:[^.!?@\n]{0,40}? )?to:? {0,3}[^\s@]{1,64}@[^\s@]{1,80}\.[a-z]{2,}/i;
+
+export type PageRefusal = "human_check" | "phone" | "no_email_wording";
+
+/** Why a code page is not one whose code the inbox may be asked for. Null: it is. */
+export function codePageRefusal(text: string): PageRefusal | null {
+  if (HUMAN_CHECK_RE.test(text)) return "human_check";
+  if (BY_PHONE.test(text)) return "phone";
+  return /\b(e-?mail(ed)?|inbox)\b/i.test(text) || SENT_TO_ADDRESS.test(text) ? null : "no_email_wording";
+}
 
 /** The visible text of a code page says the code was EMAILED, and that it is not a check for a person. */
-export function emailedCodePage(text: string): boolean {
-  return (/\b(e-?mail(ed)?|inbox)\b/i.test(text) || SENT_TO_ADDRESS.test(text)) && !BY_PHONE.test(text) && !HUMAN_CHECK_RE.test(text);
-}
+export const emailedCodePage = (text: string): boolean => codePageRefusal(text) === null;
+
+/** Said as well when a box is named too loosely ("Code") to be taken for an emailed one on its own. */
+export const CODE_SENT_RE = /\b(sent|emailed|check your (e-?mail|inbox))\b/i;
 
 /** The only wordings pressed after a code is typed. */
 export const CODE_BUTTON_RE = /^(next|verify|continue|confirm|(verify|confirm)( the| my)? (code|e-?mail)|(verify|confirm) (and|&) continue|next step)$/i;
@@ -362,13 +393,25 @@ export const MAIL_WORDS = {
   pressIt: "Entered the emailed code. Press the button to continue yourself, then I'm done, resume.",
   confirmed: "Confirmed your email automatically",
   noInbox: "The site emailed you a code. Connect your verification inbox or open it.",
+  byPhone: "The site sent you a code by text or to an app. ApplyOS only reads emailed codes. Enter it yourself, then press I'm done, resume.",
+  humanCheck: "The site words this code as a check that you're a person, so it's yours. Enter it, then press I'm done, resume.",
+  asksMore: "ApplyOS only types a code on a page that asks for nothing else, so this one is yours. Enter it, then press I'm done, resume.",
+  yours: "You were using the page, so ApplyOS stopped looking in your email.",
+  refused: "An email from the site arrived but didn't pass ApplyOS's safety checks, so it's yours to open.",
+  ambiguous: "Your email held more than one possible code or link, so it's yours to pick.",
+  authFailed: "Gmail refused the app password. Test the verification inbox on your profile.",
+  unreachable: "Couldn't reach Gmail to look for it.",
+  noEmployer: "ApplyOS can't tell which emails are from this employer, so this one is yours to open.",
+  neverSite: "ApplyOS never reads mail for this site, so this one is yours to open.",
+  limit: "ApplyOS has used its two emailed codes for this run, so this one is yours.",
 } as const;
 
 export const CODE_MESSAGE = "The site sent you a one-time code. Enter it yourself, then press I'm done, resume.";
 
 /** Whether a sign-in handoff's words are a code box's. */
 export const isCodeWall = (message: string | undefined): boolean =>
-  message === CODE_MESSAGE || message === MAIL_WORDS.noInbox || message === MAIL_WORDS.rejected || message === MAIL_WORDS.pressIt;
+  [CODE_MESSAGE, MAIL_WORDS.noInbox, MAIL_WORDS.rejected, MAIL_WORDS.pressIt, MAIL_WORDS.byPhone, MAIL_WORDS.humanCheck, MAIL_WORDS.asksMore]
+    .some((m) => m === message);
 
 /** What a parked application says when it last stopped at a code box. */
 export const CODE_WALL_NOTE = "The site now asks for a code it emailed or sent you.";

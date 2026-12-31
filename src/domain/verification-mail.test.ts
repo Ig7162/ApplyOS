@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  authPassed, CODE_BUTTON_RE, emailedCodePage, extractCode, extractLink, gmailQuery, htmlToText, mailSite, readMail, registrableDomain, senderAllowed,
+  authPassed, CODE_BUTTON_RE, emailedCodePage, extractCode, extractLink, gmailQuery, htmlToText, judgeMail, mailSite, readMail, siteRefusal, registrableDomain, senderAllowed,
   type MailBody, type MailHead,
 } from "./verification-mail";
 
@@ -126,5 +126,20 @@ describe("the page", () => {
   it("presses no submit wording after a code", () => {
     for (const t of ["Submit", "Submit application", "Apply", "Finish", "Confirm and submit", "Verify and submit"]) expect(CODE_BUTTON_RE.test(t)).toBe(false);
     for (const t of ["Verify", "Next", "Continue", "Confirm code"]) expect(CODE_BUTTON_RE.test(t)).toBe(true);
+  });
+});
+
+describe("why the inbox is not used", () => {
+  it("names the reason for a page never looked at", () => {
+    expect(siteRefusal("https://eeho.fa.us2.oraclecloud.com/x", "GE")).toBe("no_employer_name");
+    expect(siteRefusal("https://careers.google.com/x", "X Corp")).toBe("never_site");
+    expect(siteRefusal("http://careers.initech.com/x", "Initech")).toBe("bad_address");
+    expect(siteRefusal("https://careers.initech.com/x", "Initech")).toBeNull();
+  });
+  it("names the reason a message gave nothing", () => {
+    expect(judgeMail(head({ authResults: null }), verifyText, WD, "CODE")).toBe("sender");
+    expect(judgeMail(head({ fromName: "x", from: "x@myworkday.com" }), text("Your verification code is 123456"), WD, "CODE")).toBe("employer_not_named");
+    expect(judgeMail(head(), text("Acme: your code is 123456. Forgot your password? Reset your password."), WD, "CODE")).toBe("never_rule");
+    expect(judgeMail(head(), text("Acme: welcome"), WD, "CODE")).toBe("no_secret");
   });
 });

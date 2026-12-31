@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
+import { CODE_MESSAGE, MAIL_WORDS } from "@/domain/verification-mail";
+import { controlInputKey } from "@/lib/redis";
 import pino from "pino";
 import { Redis } from "ioredis";
 import { getRunReport } from "@/db/run-reports";
@@ -963,5 +965,67 @@ describe("a finished form is never lost", () => {
     };
     await processApplicationRun(job(app.id, next!.attemptCount), "t", { ...makeDeps(filler, makeDocker().docker), eeoKeyring: () => keyring });
     expect(replayed).toBe("Teal");
+  });
+});
+
+describe("the verification inbox during a run", () => {
+  /** One code wall with a mail request, then done. `during` runs once the wait has begun. */
+  async function runCodeWall(opts: { before?: (id: string) => Promise<unknown>; during?: (id: string) => Promise<unknown> }) {
+    const { app } = await seedApplication(db);
+    const given: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const filler = scripted(async function* () {
+      await opts.before?.(app.id);
+      yield {
+        kind: "NEEDS_HUMAN", reason: "LOGIN_REQUIRED", detail: CODE_MESSAGE, isResolved: neverResolved,
+        mail: { want: "CODE", pageUrl: "https://acme.wd5.myworkdayjobs.com/x", give: (s) => void given.push(s.value) },
+      };
+      yield { kind: "SUBMITTED" };
+    });
+    const search = vi.fn(async (_r: unknown, signal: AbortSignal) => {
+      await Promise.race([gate, new Promise((r) => signal.addEventListener("abort", r, { once: true }))]);
+      return { outcome: "FOUND" as const, secret: { kind: "CODE" as const, value: "123456" } };
+    });
+    const deps: RunDeps = { ...makeDeps(filler, makeDocker().docker), mail: { open: async () => ({ skips: () => null, search }) } };
+    const running = processApplicationRun(job(app.id), "t", deps);
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    await opts.during?.(app.id);
+    release();
+    return { app, given, running, search };
+  }
+  const messages = async (id: string) =>
+    (await db.select().from(applicationEvents).where(eq(applicationEvents.applicationId, id))).map((e) => e.message ?? "");
+
+  it("still looks when the user drove the live view before this wait began", async () => {
+    const { app, given, running } = await runCodeWall({ before: (id) => redis.set(controlInputKey(id), String(Date.now() - 2000)) });
+    await waitForStatus(app.id, "SUBMITTED", 8000);
+    await running;
+    expect(given).toEqual(["123456"]);
+  });
+
+  it("leaves the code to a user who types during the wait, and says so", async () => {
+    const { app, given, running } = await runCodeWall({
+      during: async (id) => {
+        await redis.set(controlInputKey(id), String(Date.now() + 1));
+        await vi.waitFor(async () => expect((await messages(id)).some((m) => m.startsWith(MAIL_WORDS.yours))).toBe(true), { timeout: 8000 });
+      },
+    });
+    expect(given).toEqual([]);
+    await sendRunSignal(redis, app.id, { kind: "CANCEL", attempt: 0, actor: "USER", at: new Date().toISOString() });
+    await running;
+  });
+
+  it("says plainly why a site's mail is not looked for", async () => {
+    const { app } = await seedApplication(db);
+    const search = vi.fn();
+    const filler = scripted([{ kind: "NEEDS_HUMAN", reason: "LOGIN_REQUIRED", detail: CODE_MESSAGE, isResolved: neverResolved, mail: { want: "CODE", pageUrl: "https://x.fa.oraclecloud.com/x", give: () => {} } }]);
+    const deps: RunDeps = { ...makeDeps(filler, makeDocker().docker), mail: { open: async () => ({ skips: () => "no_employer_name", search }) } };
+    const running = processApplicationRun(job(app.id), "t", deps);
+    await waitForStatus(app.id, "AWAITING_HUMAN");
+    expect(await messages(app.id)).toContain(`${MAIL_WORDS.noEmployer} ${CODE_MESSAGE}`);
+    expect(search).not.toHaveBeenCalled();
+    await sendRunSignal(redis, app.id, { kind: "CANCEL", attempt: 0, actor: "USER", at: new Date().toISOString() });
+    await running;
   });
 });
