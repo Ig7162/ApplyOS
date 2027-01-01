@@ -26,6 +26,8 @@ import { jobSyncPayload } from "@/queue/payloads";
 import { FORCED_SYNC_MIN_AGE_MS, runJobSync } from "./processors/job-sync";
 import { runFeedDiscovery, runJobFeed } from "./processors/job-feed";
 import { runSimplifyFeed } from "./processors/simplify-feed";
+import { runTheirStackFeed } from "./processors/theirstack-feed";
+import { configureTheirStack } from "@/db/theirstack";
 import { runStartupDiscovery } from "./processors/startup-discovery";
 import { stubFiller } from "./automation/stub-filler";
 import { denyPermissionPrompts } from "./automation/permissions";
@@ -87,6 +89,8 @@ import { createFormKeeper } from "./xray/form-copy";
 import { deleteOldFormCopies } from "@/db/form-copies";
 import { enqueueApplicationRun, enqueueOrWakeRun } from "@/queue/enqueue";
 import { Queue } from "bullmq";
+
+const THEIRSTACK_INTERVAL_MS = 10 * 60_000;
 
 async function main() {
   const bootAt = Date.now();
@@ -366,8 +370,11 @@ async function main() {
   }
   jobSyncWorker?.on("failed", (job, err) => logger.error({ jobId: job?.id, err }, "job sync failed"));
 
+  // Read by the Jobs page. Whether a key is there, never the key.
+  await configureTheirStack(db, Boolean(env.THEIRSTACK_API_KEY), env.THEIRSTACK_MONTHLY_CAP);
+
   // Real-time feed: watchlist boards every few minutes, plus a weekly look for new companies.
-  const feedQueue = env.JOB_FEED_ENABLED || env.SIMPLIFY_FEED_ENABLED ? createJobFeedQueue(createRedis(env.REDIS_URL, { blocking: true })) : null;
+  const feedQueue = env.JOB_FEED_ENABLED || env.SIMPLIFY_FEED_ENABLED || env.THEIRSTACK_API_KEY ? createJobFeedQueue(createRedis(env.REDIS_URL, { blocking: true })) : null;
   const feedIntervalMs = env.JOB_FEED_INTERVAL_MIN * 60_000;
   const feedWorker = feedQueue
     ? new Worker(
@@ -381,6 +388,17 @@ async function main() {
             await runSimplifyFeed({
               db, log: logger, now: () => new Date(), fetch: (url, init) => fetch(url, init), token: env.GITHUB_FEED_TOKEN,
               intervalMs: env.SIMPLIFY_FEED_INTERVAL_MIN * 60_000,
+              alertScore: env.FEED_ALERT_SCORE, autoQueueScore: env.AUTO_QUEUE_SCORE,
+              enqueueRun: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
+              mailer, mailFrom: env.MAIL_FROM_ADDRESS, push, counter: redis,
+            });
+            return;
+          }
+          if (job.name === "theirstack") {
+            if (!env.THEIRSTACK_API_KEY) return;
+            await runTheirStackFeed({
+              db, log: logger, now: () => new Date(), fetch: (url, init) => fetch(url, init), key: env.THEIRSTACK_API_KEY,
+              monthlyCap: env.THEIRSTACK_MONTHLY_CAP, intervalMs: THEIRSTACK_INTERVAL_MS,
               alertScore: env.FEED_ALERT_SCORE, autoQueueScore: env.AUTO_QUEUE_SCORE,
               enqueueRun: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
               mailer, mailFrom: env.MAIL_FROM_ADDRESS, push, counter: redis,
@@ -407,6 +425,11 @@ async function main() {
       await feedQueue.upsertJobScheduler("simplify-feed", { every: env.SIMPLIFY_FEED_INTERVAL_MIN * 60_000 }, { name: "simplify", opts: { removeOnComplete: true, removeOnFail: true } });
     } else {
       await feedQueue.removeJobScheduler("simplify-feed");
+    }
+    if (env.THEIRSTACK_API_KEY) {
+      await feedQueue.upsertJobScheduler("theirstack-feed", { every: THEIRSTACK_INTERVAL_MS }, { name: "theirstack", opts: { removeOnComplete: true, removeOnFail: true } });
+    } else {
+      await feedQueue.removeJobScheduler("theirstack-feed");
     }
     if (env.JOB_FEED_ENABLED && env.FEED_DISCOVERY_ENABLED) {
       await feedQueue.upsertJobScheduler("job-feed-discovery", { every: 7 * 24 * 60 * 60_000 }, { name: "discover", opts: { removeOnComplete: true, removeOnFail: true } });

@@ -2,7 +2,8 @@
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
 import { listUsersWithSearch, runMatchingForUser } from "@/db/jobs";
-import { countListed, ensureSimplifySource, mergeSimplifyTwins, recordSimplifyFailure, recordSimplifyUnchanged, storeSimplifyList } from "@/db/simplify-feed";
+import { mergeTheirStackTwins } from "@/db/theirstack";
+import { countListed, ensureSimplifySource, LIST_SOURCES, mergeListTwins, recordSimplifyFailure, recordSimplifyUnchanged, storeSimplifyList } from "@/db/simplify-feed";
 import { parseSimplifyList } from "@/domain/simplify-feed";
 import type { FetchLike } from "@/lib/ats-fetchers";
 import { fetchSimplifyList } from "@/lib/simplify-fetch";
@@ -57,7 +58,9 @@ export async function runSimplifyFeed(deps: SimplifyFeedDeps): Promise<SimplifyF
     const stored = await storeSimplifyList(deps.db, source, list.rows, res.etag, now);
     Object.assign(report, stored, { outcome: "updated", rows: list.rows.length });
   }
-  await mergeSimplifyTwins(deps.db, source.id, now);
+  await mergeListTwins(deps.db, source.id, LIST_SOURCES, now);
+  // A role TheirStack reported first is this list's or a company board's now.
+  await mergeTheirStackTwins(deps.db, now);
 
   for (const userId of await listUsersWithSearch(deps.db)) {
     try {

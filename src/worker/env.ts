@@ -87,6 +87,10 @@ const schema = z.object({
   /** Optional read-only token for public repositories; only raises the rate limit. */
   GITHUB_FEED_TOKEN: secret,
 
+  /** TheirStack job search. No key = off. One credit per job returned, so the month is capped. Never log the key. */
+  THEIRSTACK_API_KEY: secret,
+  THEIRSTACK_MONTHLY_CAP: blankAsUnset(z.coerce.number().int().min(0).default(200)),
+
   /** Startup discovery: public startup lists (the unofficial yc-oss list), resolved to job boards a batch at a time. Off by default. */
   STARTUP_DISCOVERY_ENABLED: bool,
   /** Most job-board requests one discovery run may make. */

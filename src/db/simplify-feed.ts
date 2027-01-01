@@ -3,6 +3,7 @@ import { and, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from "drizzl
 import type { Db } from "@/db/application-transitions";
 import { jobMatches, jobPostings, jobSources } from "@/db/schema";
 import { jobSignalsSchema } from "@/domain/job-signals";
+import type { JobSourceAts } from "@/db/schema";
 import { greenhouseJob, urlVariants, type SimplifyRow } from "@/domain/simplify-feed";
 
 export const SIMPLIFY_SLUG = "simplify:new-grad";
@@ -54,18 +55,30 @@ export async function countListed(db: Db): Promise<number> {
 const CHUNK = 300;
 const chunks = <T>(items: readonly T[]) => Array.from({ length: Math.ceil(items.length / CHUNK) }, (_, i) => items.slice(i * CHUNK, (i + 1) * CHUNK));
 
-/** Open postings from company boards that are the same role as one of the URLs, keyed by the URL asked about. */
-export async function boardTwins(db: Db, urls: readonly string[]): Promise<Map<string, { id: string; listedAt: Date | null }>> {
-  const out = new Map<string, { id: string; listedAt: Date | null }>();
+/** Sources that are lists of other companies' roles. A company board's own copy always wins over theirs. */
+export const LIST_SOURCES = ["SIMPLIFY", "THEIRSTACK"] as const;
+
+export interface Twin {
+  id: string;
+  listedAt: Date | null;
+  theirstackAt: Date | null;
+}
+
+/**
+ * Open postings that are the same role as one of the URLs, keyed by the URL asked about. By default only company boards;
+ * `excluded` names the sources that may not be the answer.
+ */
+export async function boardTwins(db: Db, urls: readonly string[], excluded: readonly JobSourceAts[] = LIST_SOURCES): Promise<Map<string, Twin>> {
+  const out = new Map<string, Twin>();
   const asked = new Map(urls.flatMap((u) => urlVariants(u).map((v) => [v, u] as const)));
-  const open = and(isNull(jobPostings.closedAt), ne(jobSources.ats, "SIMPLIFY"));
-  const columns = { id: jobPostings.id, listedAt: jobPostings.simplifyListedAt, urlNormalized: jobPostings.urlNormalized };
+  const open = and(isNull(jobPostings.closedAt), notInArray(jobSources.ats, [...excluded]));
+  const columns = { id: jobPostings.id, listedAt: jobPostings.simplifyListedAt, theirstackAt: jobPostings.theirstackListedAt, urlNormalized: jobPostings.urlNormalized };
   for (const part of chunks([...asked.keys()])) {
     const rows = await db.select(columns).from(jobPostings).innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
       .where(and(open, inArray(jobPostings.urlNormalized, part)));
     for (const r of rows) {
       const url = asked.get(r.urlNormalized);
-      if (url) out.set(url, { id: r.id, listedAt: r.listedAt });
+      if (url) out.set(url, { id: r.id, listedAt: r.listedAt, theirstackAt: r.theirstackAt });
     }
   }
   // A Greenhouse board may publish its company-site address: match those by board and job id.
@@ -79,28 +92,30 @@ export async function boardTwins(db: Db, urls: readonly string[]): Promise<Map<s
       .where(and(open, eq(jobSources.ats, "GREENHOUSE"), inArray(jobPostings.externalId, part)));
     for (const r of rows) {
       const url = byId.get(`${r.board.toLowerCase()}/${r.externalId}`);
-      if (url) out.set(url, { id: r.id, listedAt: r.listedAt });
+      if (url) out.set(url, { id: r.id, listedAt: r.listedAt, theirstackAt: r.theirstackAt });
     }
   }
   return out;
 }
 
 /**
- * A company board now carries a role that the list added first: the board's posting takes over (tag and the user's
- * matches), and the list's copy is closed, so the role is never shown twice.
+ * Another source now carries a role that a list added first: its posting takes over (tags and the user's matches), and
+ * the list's copy is closed, so the role is never shown twice. `excluded` names the sources that may not take over.
  */
-export async function mergeSimplifyTwins(db: Db, sourceId: string, now: Date): Promise<number> {
+export async function mergeListTwins(db: Db, sourceId: string, excluded: readonly JobSourceAts[], now: Date): Promise<number> {
   const mine = await db
-    .select({ id: jobPostings.id, url: jobPostings.urlNormalized, listedAt: jobPostings.simplifyListedAt })
+    .select({ id: jobPostings.id, url: jobPostings.urlNormalized, listedAt: jobPostings.simplifyListedAt, theirstackAt: jobPostings.theirstackListedAt })
     .from(jobPostings)
     .where(and(eq(jobPostings.sourceId, sourceId), isNull(jobPostings.closedAt)));
-  const twins = await boardTwins(db, mine.map((m) => m.url));
+  const twins = await boardTwins(db, mine.map((m) => m.url), excluded);
   let merged = 0;
   for (const copy of mine) {
     const twin = twins.get(copy.url);
     if (!twin) continue;
     await db.transaction(async (tx) => {
-      await tx.update(jobPostings).set({ simplifyListedAt: copy.listedAt }).where(eq(jobPostings.id, twin.id));
+      await tx.update(jobPostings)
+        .set({ simplifyListedAt: copy.listedAt ?? twin.listedAt, theirstackListedAt: copy.theirstackAt ?? twin.theirstackAt })
+        .where(eq(jobPostings.id, twin.id));
       // A user who only has the copy's match keeps it, on the board's posting; otherwise theirs there stands.
       const acted = await tx.select().from(jobMatches).where(eq(jobMatches.postingId, copy.id));
       for (const m of acted) {

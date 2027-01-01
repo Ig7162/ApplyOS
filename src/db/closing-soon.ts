@@ -5,7 +5,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { transitionApplication, TransitionConflictError, type Db } from "@/db/application-transitions";
 import { boardTwins } from "@/db/simplify-feed";
-import { applications, jobMatches, jobPostings } from "@/db/schema";
+import { applications, jobMatches, jobPostings, jobSources } from "@/db/schema";
 import { estimateClosing, type ClosingEstimate, type LifetimeHistory, type LifetimeStats, type UrgencyPosting } from "@/domain/closing-soon";
 
 const columns = {
@@ -26,7 +26,9 @@ export async function lifetimeHistory(db: Db): Promise<LifetimeHistory> {
   const lived = sql`extract(epoch from (least(${jobPostings.closedAt}, ${jobPostings.lastSeenAt} + interval '2 days') - coalesce(${jobPostings.postedAt}, ${jobPostings.firstSeenAt}))) / 86400`;
   const query = sql`
     select source_id, count(*)::int as samples, percentile_cont(0.5) within group (order by days) as median
-    from (select ${jobPostings.sourceId} as source_id, ${lived} as days from ${jobPostings} where ${jobPostings.closedAt} is not null) closed
+    from (select ${jobPostings.sourceId} as source_id, ${lived} as days from ${jobPostings} where ${jobPostings.closedAt} is not null
+      -- TheirStack roles are only ever closed for not being seen again, which says nothing about how long they were up.
+      and ${jobPostings.sourceId} not in (select ${jobSources.id} from ${jobSources} where ${jobSources.ats} = 'THEIRSTACK')) closed
     where days > 0
     group by grouping sets ((source_id), ())`;
   const result: unknown = await db.execute(query);

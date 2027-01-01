@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql, notInArray } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { getCompanyCap, recentCompanies } from "@/db/company-cap";
 import { companyAllowance } from "@/domain/company-cap";
@@ -39,7 +39,7 @@ export const MAX_CONSECUTIVE_FAILURES = 5;
 /* --------------------------------- sources -------------------------------- */
 
 /** Every source that is one company's job board (not the SimplifyJobs list). */
-export const companyBoards = ne(jobSources.ats, "SIMPLIFY");
+export const companyBoards = notInArray(jobSources.ats, ["SIMPLIFY", "THEIRSTACK"]);
 
 /** The posting's own company (list postings), else the board's name. */
 export const companySql = sql<string>`coalesce(${jobPostings.company}, ${jobSources.label})`;
@@ -334,6 +334,8 @@ export interface MatchRow {
   startup: StartupTag | null;
   /** "simplify" when the role is on the SimplifyJobs new-grad list. */
   source: "simplify" | null;
+  /** True when TheirStack reported the role. */
+  theirStack: boolean;
 }
 
 /** The earliest of the board's own times and when ApplyOS first saw it (LEAST skips nulls). See domain/freshness.ts. */
@@ -374,6 +376,7 @@ export async function listJobMatches(
       remote: jobPostings.remote,
       signals: jobPostings.signals,
       simplifyListedAt: jobPostings.simplifyListedAt,
+      theirstackListedAt: jobPostings.theirstackListedAt,
     })
     .from(jobMatches)
     .innerJoin(jobPostings, eq(jobPostings.id, jobMatches.postingId))
@@ -384,9 +387,10 @@ export async function listJobMatches(
       options.freshSince ? sql`${freshnessSql} >= ${options.freshSince.toISOString()}::timestamptz` : undefined))
     .orderBy(...(options.newestFirst ? [sql`${freshnessSql} desc`, asc(jobMatches.id)] : [desc(jobMatches.score), sql`${jobPostings.postedAt} desc nulls last`, asc(jobMatches.id)]))
     .limit(limit);
-  return rows.map(({ startupSource, batch, stage, teamSize, industries, websiteHost, simplifyListedAt, ...row }) => ({
+  return rows.map(({ startupSource, batch, stage, teamSize, industries, websiteHost, simplifyListedAt, theirstackListedAt, ...row }) => ({
     ...row,
     source: simplifyListedAt ? ("simplify" as const) : null,
+    theirStack: theirstackListedAt !== null,
     startup: startupSource === null ? null : { source: startupSource, batch, stage, teamSize, industries: industries ?? [], websiteHost },
   }));
 }

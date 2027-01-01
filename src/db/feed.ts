@@ -97,6 +97,7 @@ export async function matchFreshPostings(db: Db, userId: string, now: Date): Pro
     remote: jobPostings.remote, minYears: jobPostings.minYears, signals: jobPostings.signals, url: jobPostings.url,
     postedAt: jobPostings.postedAt, atsUpdatedAt: jobPostings.atsUpdatedAt,
     firstSeenAt: jobPostings.firstSeenAt, simplifyListedAt: jobPostings.simplifyListedAt,
+    theirstackListedAt: jobPostings.theirstackListedAt,
   };
   const since = new Date(now.getTime() - FRESH_WINDOW_MS);
   const watched = await db
@@ -109,7 +110,7 @@ export async function matchFreshPostings(db: Db, userId: string, now: Date): Pro
     .select({ ...columns, company: companySql })
     .from(jobPostings)
     .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
-    .where(and(isNull(jobPostings.closedAt), gte(jobPostings.simplifyListedAt, since)));
+    .where(and(isNull(jobPostings.closedAt), or(gte(jobPostings.simplifyListedAt, since), gte(jobPostings.theirstackListedAt, since))));
   const rows = [...new Map([...listed, ...watched].map((r) => [r.postingId, r])).values()];
   if (rows.length === 0) return [];
 
@@ -117,7 +118,7 @@ export async function matchFreshPostings(db: Db, userId: string, now: Date): Pro
   const profile = await getFitProfile(db, userId, now);
   const fits = rows.flatMap((p) => {
     // Appearing on the list is news in itself, even when the role was posted earlier.
-    const onList = p.simplifyListedAt !== null && p.simplifyListedAt >= since;
+    const onList = [p.simplifyListedAt, p.theirstackListedAt].some((at) => at !== null && at >= since);
     const freshness = onList ? { ...freshnessOf(p, now), fromAts: true } : freshnessOf(p, now);
     const match = matchPosting({ ...p, postedAt: freshness.at }, criteria, now);
     if (!match.ok) return [];

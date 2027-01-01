@@ -5,8 +5,10 @@ import type { JobOrigin } from "@/domain/referral-source";
 import type { Db } from "./application-transitions";
 import { applications, jobMatches, jobPostings, jobSources } from "./schema";
 
+const isList = (ats: string) => ats === "SIMPLIFY" || ats === "THEIRSTACK";
+
 /**
- * Where ApplyOS found an application's job: a list (SimplifyJobs) or the company's own board. An application with no
+ * Where ApplyOS found an application's job: a list (SimplifyJobs, TheirStack) or the company's own board. An application with no
  * match was pasted as a company link (LinkedIn and Indeed links are resolved to one). Owner-scoped.
  */
 export async function getJobOrigin(db: Db, userId: string, applicationId: string): Promise<JobOrigin> {
@@ -16,7 +18,7 @@ export async function getJobOrigin(db: Db, userId: string, applicationId: string
     .innerJoin(jobPostings, eq(jobPostings.id, jobMatches.postingId))
     .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
     .where(and(eq(jobMatches.userId, userId), eq(jobMatches.applicationId, applicationId)));
-  return rows.length > 0 && rows.every((r) => r.ats === "SIMPLIFY") ? "job_board" : "company_site";
+  return rows.length > 0 && rows.every((r) => isList(r.ats)) ? "job_board" : "company_site";
 }
 
 /** getJobOrigin for every application of this user, from one query. */
@@ -28,7 +30,7 @@ export async function jobOrigins(db: Db, userId: string): Promise<(applicationId
     .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
     .where(and(eq(jobMatches.userId, userId), isNotNull(jobMatches.applicationId)));
   const onList = new Map<string, boolean>();
-  for (const r of rows) if (r.applicationId) onList.set(r.applicationId, (onList.get(r.applicationId) ?? true) && r.ats === "SIMPLIFY");
+  for (const r of rows) if (r.applicationId) onList.set(r.applicationId, (onList.get(r.applicationId) ?? true) && isList(r.ats));
   return (applicationId) => (onList.get(applicationId) ? "job_board" : "company_site");
 }
 
