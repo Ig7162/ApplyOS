@@ -57,7 +57,7 @@ const ATS: readonly Ats[] = [
 ];
 
 /** Never read, whatever a run is on: Google itself, free mail (anyone can send from it) and banks. */
-const NEVER_DOMAINS: readonly string[] = [
+export const NEVER_DOMAINS: readonly string[] = [
   "google.com", "googlemail.com", "gmail.com", "youtube.com", "google", "outlook.com", "hotmail.com", "live.com",
   "yahoo.com", "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com",
   "chase.com", "bankofamerica.com", "wellsfargo.com", "citi.com", "citibank.com", "capitalone.com", "usbank.com",
@@ -67,7 +67,7 @@ const NEVER_DOMAINS: readonly string[] = [
 ];
 
 /** Hosting domains where each subdomain is somebody else's. */
-const SHARED_SUFFIXES: readonly string[] = [
+export const SHARED_SUFFIXES: readonly string[] = [
   "github.io", "herokuapp.com", "vercel.app", "netlify.app", "azurewebsites.net", "cloudfront.net", "appspot.com",
   "web.app", "firebaseapp.com", "pages.dev", "workers.dev", "amazonaws.com", "onrender.com", "fly.dev",
 ];

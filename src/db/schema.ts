@@ -1416,7 +1416,10 @@ export const runSteps = pgTable(
 
 export const workdayAccountStatus = pgEnum("workday_account_status", WORKDAY_ACCOUNT_STATUSES);
 
-/** Accounts ApplyOS created with the user's approval, one per user and Workday tenant (domain/workday-account.ts). */
+/**
+ * Accounts ApplyOS created with the user's approval, one per user and exact host: Workday tenants
+ * (domain/workday-account.ts) and other job sites (domain/site-account.ts). `tenant_host` is that host.
+ */
 export const workdayAccounts = pgTable(
   "workday_accounts",
   {
@@ -1425,6 +1428,8 @@ export const workdayAccounts = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     tenantHost: text("tenant_host").notNull(),
+    /** workday | icims | generic. */
+    system: text("system").notNull().default("workday"),
     company: text("company").notNull(),
     email: text("email").notNull(),
     /** AES-256-GCM under VAULT_ENCRYPTION_KEY, bound to user + tenant. Never the password itself. */
@@ -1439,7 +1444,10 @@ export const workdayAccounts = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [uniqueIndex("workday_accounts_user_tenant_uq").on(t.userId, t.tenantHost)],
+  (t) => [
+    uniqueIndex("workday_accounts_user_tenant_uq").on(t.userId, t.tenantHost),
+    check("workday_accounts_system_valid", sql`${t.system} in ('workday','icims','generic')`),
+  ],
 );
 
 /** "Skill-to-offer" plans, one per user and skill (domain/skill-plan.ts). */

@@ -1,0 +1,2 @@
+ALTER TABLE "workday_accounts" ADD COLUMN "system" text DEFAULT 'workday' NOT NULL;--> statement-breakpoint
+ALTER TABLE "workday_accounts" ADD CONSTRAINT "workday_accounts_system_valid" CHECK ("workday_accounts"."system" in ('workday','icims','generic'));
