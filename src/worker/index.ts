@@ -398,7 +398,7 @@ async function main() {
             if (!env.THEIRSTACK_API_KEY) return;
             await runTheirStackFeed({
               db, log: logger, now: () => new Date(), fetch: (url, init) => fetch(url, init), key: env.THEIRSTACK_API_KEY,
-              monthlyCap: env.THEIRSTACK_MONTHLY_CAP, intervalMs: THEIRSTACK_INTERVAL_MS,
+              monthlyCap: env.THEIRSTACK_MONTHLY_CAP, dailyCap: env.THEIRSTACK_DAILY_CAP, intervalMs: THEIRSTACK_INTERVAL_MS,
               alertScore: env.FEED_ALERT_SCORE, autoQueueScore: env.AUTO_QUEUE_SCORE,
               enqueueRun: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
               mailer, mailFrom: env.MAIL_FROM_ADDRESS, push, counter: redis,

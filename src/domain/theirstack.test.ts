@@ -54,10 +54,10 @@ describe("planQueries", () => {
     expect(q?.body.job_title_pattern_and).toBeUndefined();
   });
 
-  it("adds the date, the ids already paid for and the page size", () => {
+  it("asks for the newest first, with the date, the ids already paid for and the page size", () => {
     const [q] = planQueries([criteria()]);
     const body = buildRequest(q!, { since, excludeIds: [1, 2], limit: 7 });
-    expect(body).toMatchObject({ discovered_at_gte: "2027-01-01T12:00:00Z", job_id_not: [1, 2], limit: 7, page: 0, include_total_results: false, order_by: [{ field: "discovered_at", desc: false }] });
+    expect(body).toMatchObject({ discovered_at_gte: "2027-01-01T12:00:00Z", job_id_not: [1, 2], limit: 7, page: 0, include_total_results: false, order_by: [{ field: "discovered_at", desc: true }] });
     expect(buildRequest(q!, { since, excludeIds: [], limit: 1 }).job_id_not).toBeUndefined();
   });
 });
@@ -107,10 +107,11 @@ describe("helpers", () => {
     expect(isAggregatorHost("careers.monsterenergy.com")).toBe(false);
   });
   it("says its state without a key or a code", () => {
-    const base = { enabled: true, used: 34, cap: 200, errorCode: null };
+    const base = { enabled: true, used: 34, cap: 310, usedToday: 3, dailyCap: 10, errorCode: null };
     expect(theirStackLine({ ...base, enabled: false })).toBe("Off. It needs a key on the server.");
-    expect(theirStackLine(base)).toBe("On. 34 of 200 credits used this month.");
-    expect(theirStackLine({ ...base, used: 200 })).toMatch(/^Paused until next month/);
+    expect(theirStackLine(base)).toBe("On. 34 of 310 credits used this month, 3 of 10 today.");
+    expect(theirStackLine({ ...base, used: 310 })).toMatch(/^Paused until next month/);
+    expect(theirStackLine({ ...base, usedToday: 10 })).toBe("Paused until midnight UTC. 34 of 310 credits used this month, 10 of 10 today.");
     expect(theirStackLine({ ...base, errorCode: "UNAUTHORIZED" })).toContain("refused the key");
     expect(theirStackLine({ ...base, errorCode: "TIMEOUT" })).not.toContain("TIMEOUT");
   });

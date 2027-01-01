@@ -92,8 +92,8 @@ export function buildRequest(query: SearchQuery, opts: { since: Date; excludeIds
     ...query.body,
     discovered_at_gte: opts.since.toISOString().replace(/\.\d{3}Z$/, "Z"),
     ...(opts.excludeIds.length ? { job_id_not: [...opts.excludeIds] } : {}),
-    // Oldest first, so a full page can be continued from its last row.
-    order_by: [{ field: "discovered_at", desc: false }],
+    // Newest first: when the day's allowance cannot buy everything, it buys the freshest.
+    order_by: [{ field: "discovered_at", desc: true }],
     include_total_results: false,
     page: 0,
     limit: opts.limit,
@@ -158,11 +158,10 @@ export function parseTime(value: string | null | undefined): Date | null {
   return Number.isNaN(at.getTime()) ? null : at;
 }
 
-const rawMeta = z.object({ id: z.number().int().nonnegative(), discovered_at: z.string().max(40).nullish() });
+const rawId = z.object({ id: z.number().int().nonnegative() });
 /** What was paid for, even when the row is not usable. */
-export function jobMeta(raw: unknown): { id: number | null; discoveredAt: Date | null } {
-  const parsed = rawMeta.safeParse(raw);
-  return parsed.success ? { id: parsed.data.id, discoveredAt: parseTime(parsed.data.discovered_at) } : { id: null, discoveredAt: null };
+export function jobId(raw: unknown): number | null {
+  return rawId.safeParse(raw).data?.id ?? null;
 }
 
 export function parseJob(raw: unknown): TheirStackRow | null {
@@ -190,6 +189,15 @@ export function parseJob(raw: unknown): TheirStackRow | null {
 }
 
 export const usageMonth = (now: Date): string => now.toISOString().slice(0, 7);
+export const usageDay = (now: Date): string => now.toISOString().slice(0, 10);
+
+/** Until this UTC hour each search keeps its share of the day; after it, whatever is left goes to whoever finds jobs. */
+export const SHARE_RELEASE_HOUR_UTC = 20;
+
+/** The most one of `searches` searches may have taken of the day's allowance by now. */
+export function searchShare(dailyCap: number, searches: number, now: Date): number {
+  return now.getUTCHours() >= SHARE_RELEASE_HOUR_UTC ? dailyCap : Math.ceil(dailyCap / Math.max(1, searches));
+}
 
 const PROBLEMS: Readonly<Record<string, string>> = {
   UNAUTHORIZED: "TheirStack refused the key",
@@ -198,10 +206,11 @@ const PROBLEMS: Readonly<Record<string, string>> = {
 };
 
 /** One line for the Jobs page. */
-export function theirStackLine(s: { enabled: boolean; used: number; cap: number; errorCode: string | null }): string {
+export function theirStackLine(s: { enabled: boolean; used: number; cap: number; usedToday: number; dailyCap: number; errorCode: string | null }): string {
   if (!s.enabled) return "Off. It needs a key on the server.";
-  const used = `${s.used} of ${s.cap} credits used this month.`;
+  const used = `${s.used} of ${s.cap} credits used this month, ${s.usedToday} of ${s.dailyCap} today.`;
   if (s.used >= s.cap) return `Paused until next month. ${used}`;
+  if (s.usedToday >= s.dailyCap) return `Paused until midnight UTC. ${used}`;
   const problem = s.errorCode ? `Last read failed: ${PROBLEMS[s.errorCode] ?? "it could not be read"}. ` : "";
   return `On. ${problem}${used}`;
 }

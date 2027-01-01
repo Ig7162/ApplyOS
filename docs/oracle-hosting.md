@@ -85,8 +85,9 @@ They carry only company, role, counts and a path.
 ## TheirStack job search (optional)
 
 Get an API key at theirstack.com, then on the server: `cd ~/applyos && bash scripts/server/setup-theirstack.sh`. Paste
-the key at the prompt (it is not shown). Every job it returns costs one credit; ApplyOS stops at 200 a month
-(`THEIRSTACK_MONTHLY_CAP` in `.env` changes that). `--remove` turns it off.
+the key at the prompt (it is not shown). Every job it returns costs one credit; ApplyOS stops at 10 a day (UTC) and
+310 a month (`THEIRSTACK_DAILY_CAP` and `THEIRSTACK_MONTHLY_CAP` in `.env` change that). The newest jobs are bought
+first. `--remove` turns it off.
 
 ## Good to know
 

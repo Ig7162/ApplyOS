@@ -1689,7 +1689,10 @@ export const theirstackState = pgTable(
   (t) => [check("theirstack_state_one_row", sql`${t.id} = 1`)],
 );
 
-/** Credits charged per UTC month ("2027-01"), so the monthly cap survives restarts. */
+/**
+ * Credits charged per period, so the caps survive restarts. The `month` column is the period: a UTC month ("2027-01"),
+ * a UTC day ("2027-01-01") or one search's part of a day ("2027-01-01/local").
+ */
 export const theirstackUsage = pgTable(
   "theirstack_usage",
   { month: text("month").primaryKey(), credits: integer("credits").notNull().default(0) },

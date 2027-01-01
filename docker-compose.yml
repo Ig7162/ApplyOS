@@ -217,6 +217,7 @@ services:
       # TheirStack job search (optional). Empty = off. bash scripts/server/setup-theirstack.sh sets it.
       THEIRSTACK_API_KEY: ${THEIRSTACK_API_KEY:-}
       THEIRSTACK_MONTHLY_CAP: ${THEIRSTACK_MONTHLY_CAP:-}
+      THEIRSTACK_DAILY_CAP: ${THEIRSTACK_DAILY_CAP:-}
       STARTUP_DISCOVERY_ENABLED: ${STARTUP_DISCOVERY_ENABLED:-false}
       RUN_SNAPSHOTS: ${RUN_SNAPSHOTS:-false}
       FAILURE_SNAPSHOTS: ${FAILURE_SNAPSHOTS:-true}

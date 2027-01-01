@@ -1,18 +1,19 @@
-/** TheirStack poll state, the monthly credit count, and its roles as postings. Server-wide shared data; no user data. */
-import { and, eq, sql } from "drizzle-orm";
+/** TheirStack poll state, the daily and monthly credit counts, and its roles as postings. Server-wide shared data; no user data. */
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { boardTwins, mergeListTwins } from "@/db/simplify-feed";
 import { jobPostings, jobSources, theirstackState, theirstackUsage } from "@/db/schema";
 import { jobSignalsSchema } from "@/domain/job-signals";
-import { usageMonth, type TheirStackRow } from "@/domain/theirstack";
+import { usageDay, usageMonth, type TheirStackRow } from "@/domain/theirstack";
 
 const SLUG = "theirstack:jobs";
-export const DEFAULT_MONTHLY_CAP = 200;
+/** 10 a day for the longest month. */
+export const DEFAULT_MONTHLY_CAP = 310;
 
 export type TheirStackState = typeof theirstackState.$inferSelect;
 
 export async function ensureTheirStackState(db: Db): Promise<TheirStackState> {
-  await db.insert(theirstackState).values({ id: 1 }).onConflictDoNothing({ target: theirstackState.id });
+  await db.insert(theirstackState).values({ id: 1, monthlyCap: DEFAULT_MONTHLY_CAP }).onConflictDoNothing({ target: theirstackState.id });
   const [row] = await db.select().from(theirstackState).where(eq(theirstackState.id, 1)).limit(1);
   if (!row) throw new Error("theirstack state missing");
   return row;
@@ -28,29 +29,60 @@ export async function configureTheirStack(db: Db, enabled: boolean, monthlyCap: 
   await saveTheirStackState(db, { enabled, monthlyCap, failures: 0, backoffUntil: null, errorCode: null });
 }
 
-/** Takes up to `want` credits from this month's allowance before a request is made. Returns how many were taken. */
-export async function reserveCredits(db: Db, now: Date, want: number, cap: number): Promise<number> {
-  const month = usageMonth(now);
+export interface CreditCaps {
+  readonly monthly: number;
+  readonly daily: number;
+}
+
+/** One search's part of a day: `limit` is the most it may have taken today (see `searchShare`). */
+export interface SearchShare {
+  readonly kind: string;
+  readonly limit: number;
+}
+
+/**
+ * `theirstack_usage` holds one count per period: the UTC month ("2027-01"), the UTC day ("2027-01-01") and each
+ * search's part of the day ("2027-01-01/local").
+ */
+const periods = (now: Date, kind?: string) => [usageMonth(now), usageDay(now), ...(kind ? [`${usageDay(now)}/${kind}`] : [])];
+
+const usable = (n: number) => Number.isSafeInteger(n) && n >= 0;
+
+/**
+ * Takes up to `want` credits from what is left this month and today, before a request is made. Returns how many were
+ * taken. All counts move in one transaction under row locks; a limit that is not a whole number takes nothing.
+ */
+export async function reserveCredits(db: Db, now: Date, want: number, caps: CreditCaps, share?: SearchShare): Promise<number> {
+  const limits = [caps.monthly, caps.daily, ...(share ? [share.limit] : [])];
+  if (![want, ...limits].every(usable)) return 0;
+  const keys = periods(now, share?.kind);
   return db.transaction(async (tx) => {
-    await tx.insert(theirstackUsage).values({ month }).onConflictDoNothing({ target: theirstackUsage.month });
-    const [row] = await tx.select({ credits: theirstackUsage.credits }).from(theirstackUsage).where(eq(theirstackUsage.month, month)).for("update");
-    const take = Math.max(0, Math.min(want, cap - (row?.credits ?? 0)));
-    if (take > 0) await tx.update(theirstackUsage).set({ credits: sql`${theirstackUsage.credits} + ${take}` }).where(eq(theirstackUsage.month, month));
+    await tx.insert(theirstackUsage).values(keys.map((month) => ({ month }))).onConflictDoNothing({ target: theirstackUsage.month });
+    // Locked in key order, so two reservations cannot deadlock.
+    const rows = await tx
+      .select({ period: theirstackUsage.month, credits: theirstackUsage.credits })
+      .from(theirstackUsage)
+      .where(inArray(theirstackUsage.month, keys))
+      .orderBy(theirstackUsage.month)
+      .for("update");
+    const used = new Map(rows.map((r) => [r.period, r.credits]));
+    const take = Math.max(0, Math.min(want, ...keys.map((k, i) => (limits[i] ?? 0) - (used.get(k) ?? 0))));
+    if (take > 0) await tx.update(theirstackUsage).set({ credits: sql`${theirstackUsage.credits} + ${take}` }).where(inArray(theirstackUsage.month, keys));
     return take;
   });
 }
 
 /** Gives back what a request did not use (or, if negative, counts what it returned beyond what was asked). */
-export async function settleCredits(db: Db, now: Date, unused: number): Promise<void> {
+export async function settleCredits(db: Db, now: Date, unused: number, kind?: string): Promise<void> {
   if (unused === 0) return;
   await db
     .update(theirstackUsage)
     .set({ credits: sql`greatest(${theirstackUsage.credits} - ${unused}, 0)` })
-    .where(eq(theirstackUsage.month, usageMonth(now)));
+    .where(inArray(theirstackUsage.month, periods(now, kind)));
 }
 
-export async function creditsUsed(db: Db, now: Date): Promise<number> {
-  const [row] = await db.select({ credits: theirstackUsage.credits }).from(theirstackUsage).where(eq(theirstackUsage.month, usageMonth(now))).limit(1);
+async function usedIn(db: Db, period: string): Promise<number> {
+  const [row] = await db.select({ credits: theirstackUsage.credits }).from(theirstackUsage).where(eq(theirstackUsage.month, period)).limit(1);
   return row?.credits ?? 0;
 }
 
@@ -58,16 +90,20 @@ export interface TheirStackStatus {
   enabled: boolean;
   used: number;
   cap: number;
+  usedToday: number;
+  dailyCap: number;
   errorCode: string | null;
   lastSuccessAt: Date | null;
 }
 
-export async function getTheirStackStatus(db: Db, now: Date): Promise<TheirStackStatus> {
+export async function getTheirStackStatus(db: Db, now: Date, dailyCap: number): Promise<TheirStackStatus> {
   const [row] = await db.select().from(theirstackState).where(eq(theirstackState.id, 1)).limit(1);
   return {
     enabled: row?.enabled ?? false,
-    used: await creditsUsed(db, now),
+    used: await usedIn(db, usageMonth(now)),
     cap: row?.monthlyCap ?? DEFAULT_MONTHLY_CAP,
+    usedToday: await usedIn(db, usageDay(now)),
+    dailyCap,
     errorCode: row?.errorCode ?? null,
     lastSuccessAt: row?.lastSuccessAt ?? null,
   };

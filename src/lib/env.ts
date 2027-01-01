@@ -26,6 +26,8 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((v) => v === "true"),
+  /** Read here only to show "N of M today" on Jobs; the worker enforces it. */
+  THEIRSTACK_DAILY_CAP: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().min(0).default(10)),
   OUTREACH_MODEL: z.string().default("claude-sonnet-5-5"),
   /** Per-user cap on generated drafts per hour (each one is a paid model call). */
   OUTREACH_GEN_PER_HOUR: z.coerce.number().int().positive().default(10),

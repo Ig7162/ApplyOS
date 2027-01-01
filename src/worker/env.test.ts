@@ -63,3 +63,17 @@ describe("optional features are off by default", () => {
     expect(loadWorkerEnv({ ...base, NODE_ENV: "development" as const, STARTUP_DISCOVERY_ENABLED: "true" }).STARTUP_DISCOVERY_ENABLED).toBe(true);
   });
 });
+
+describe("TheirStack caps", () => {
+  const dev = { ...base, NODE_ENV: "development" as const };
+
+  it("default to 10 a day and 310 a month, also when left blank", () => {
+    for (const source of [dev, { ...dev, THEIRSTACK_DAILY_CAP: "", THEIRSTACK_MONTHLY_CAP: "" }]) {
+      expect(loadWorkerEnv(source)).toMatchObject({ THEIRSTACK_DAILY_CAP: 10, THEIRSTACK_MONTHLY_CAP: 310 });
+    }
+  });
+
+  it("refuses a daily cap that is not a number", () => {
+    expect(() => loadWorkerEnv({ ...dev, THEIRSTACK_DAILY_CAP: "ten" })).toThrow();
+  });
+});

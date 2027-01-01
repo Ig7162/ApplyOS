@@ -170,7 +170,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       experience: m.minYears === null ? (m.ats === "WORKDAY" || m.ats === "SIMPLIFY" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`,
     }));
   const demo = await loadDemo(db, userId);
-  const theirStack = await getTheirStackStatus(db, now);
+  const theirStack = await getTheirStackStatus(db, now, env.THEIRSTACK_DAILY_CAP);
   // Search links are built from preferred cities, which may be the user's own.
   const links = demo.mask(buildSearchLinks(criteria));
   const subtitle = [
