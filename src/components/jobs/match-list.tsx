@@ -28,6 +28,8 @@ export interface MatchItem {
   startup: string | null;
   /** On the SimplifyJobs new-grad list. */
   simplify: boolean;
+  /** Names of the other GitHub lists naming this role. */
+  lists: string[];
   theirStack: boolean;
   places: readonly PlaceTag[];
   /** Contacts the user has at this company. */
@@ -127,6 +129,7 @@ export function MatchList({ items, empty, emptyAction, overnight }: {
             m.startup !== null && { key: "startup", label: m.startup, node: <Badge variant="active">{m.startup}</Badge> },
             ...m.places.map((p) => ({ key: p, label: p, node: <Badge variant={p === "NC" ? "submitted" : "prepared"}>{p}</Badge> })),
             m.simplify && { key: "simplify", label: "SimplifyJobs", node: <Badge variant="prepared">SimplifyJobs</Badge> },
+            ...m.lists.map((l) => ({ key: `list-${l}`, label: l, node: <Badge variant="prepared">{l}</Badge> })),
             m.theirStack && { key: "theirstack", label: "TheirStack", node: <Badge variant="prepared">TheirStack</Badge> },
           ]}
         />

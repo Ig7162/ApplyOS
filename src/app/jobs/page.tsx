@@ -11,6 +11,7 @@ import { startupTag } from "@/domain/startups";
 import { z } from "zod";
 import { db } from "@/db";
 import { getTheirStackStatus } from "@/db/theirstack";
+import { githubListName } from "@/domain/github-lists";
 import { theirStackLine } from "@/domain/theirstack";
 import { estimateForMatches } from "@/db/closing-soon";
 import { listApplications } from "@/db/applications";
@@ -155,6 +156,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       reasons: fit.reasons,
       startup: m.startup ? startupTag(m.startup) : null,
       simplify: m.source === "simplify",
+      lists: m.lists.map(githubListName),
       theirStack: m.theirStack,
       places: placeTags(m),
       isNew: m.seenAt === null && m.status === "NEW",
@@ -167,7 +169,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       tonight: m.status === "QUEUED" && isHeld(m.url),
       saved: m.status === "SAVED",
       posted: postedLabel(freshnessOf(m, now), now),
-      experience: m.minYears === null ? (m.ats === "WORKDAY" || m.ats === "SIMPLIFY" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`,
+      experience: m.minYears === null ? (m.ats === "WORKDAY" || m.ats === "SIMPLIFY" || m.ats === "GITHUB" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`,
     }));
   const demo = await loadDemo(db, userId);
   const theirStack = await getTheirStackStatus(db, now, env.THEIRSTACK_DAILY_CAP);
