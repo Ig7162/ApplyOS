@@ -53,7 +53,7 @@ const VIEW_LABEL: Readonly<Record<View, string>> = { fresh: "Fresh", all: "All",
 
 const viewParams = z.object({
   // Checked by jobView: with no choice the tab depends on what is fresh.
-  tab: z.unknown(),
+  tab: z.unknown().optional(),
   stale: z.literal("1").optional().catch(undefined),
   sort: z.enum(["fit", "newest"]).catch("fit"),
   hide: z.literal("1").optional().catch(undefined),
