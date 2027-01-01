@@ -764,6 +764,19 @@ A role that appears in the SimplifyJobs/New-Grad-Positions README is matched, al
 - UI: `MatchRow.source = "simplify"` shows the "SimplifyJobs" tag on `/jobs`.
 - Limits: a Greenhouse role the board publishes under a company-site address is matched by board and job id only; `classifyLocation` reads "Vienna, VA" as outside the US.
 
+## TheirStack job source
+
+POST `https://api.theirstack.com/v1/jobs/search` (`lib/theirstack-fetch.ts`: fixed host, no redirects, 30 s, 4 MB, zod per item). Only when `THEIRSTACK_API_KEY` is set (worker env via compose); the key is never logged, stored in the database or sent to a browser. Job `theirstack` on the `job-feed` queue every 10 minutes (`processors/theirstack-feed.ts`).
+
+- **One credit per job returned** (free plan: 350 a month). `THEIRSTACK_MONTHLY_CAP` (default 200) is counted per UTC month in `theirstack_usage`: credits are reserved before a request and the unused part given back. A request that may have been billed but gave nothing usable keeps them. Page size 10. Anything that filters belongs in the request, not after it.
+- Request (pure `domain/theirstack.ts`, all saved searches combined): US, title keywords, required engineering words (regex), words every search excludes plus intern, junior and mid level, no "N years experience" in the text, `property_exists_and: final_url`, posted within 3 days, `discovered_at_gte` (first read: 24 h back) and `job_id_not` for ids already paid for. Two searches when both places and remote are wanted (the API cannot ask for either). NC by location id 4482348 (GeoNames); other states by name pattern. No saved search = no request.
+- Only `final_url` (the employer's or ATS's page) is read; `url` and `source_url` never. Aggregators (`isAggregatorHost`: LinkedIn, Indeed, Glassdoor, ZipRecruiter and the like) are never stored or opened. Descriptions give years and signals and are not stored.
+- Merge (`db/theirstack.ts`): same URL rules as SimplifyJobs. A company board's posting wins over a list's, SimplifyJobs over TheirStack (`mergeListTwins`). The tag is `job_postings.theirstack_listed_at`; its own postings sit under one `job_sources` row (`ats = 'THEIRSTACK'`, outside source caps, sync, the bridge's boards and closing-soon lifetimes). Only the staleness sweep closes them. Then the ordinary matching, alerts, first-hour and auto-queue.
+- Backoff (`theirstack_state`): 401/403 and 422 6 h, 402 24 h, 429 the reset time; the worker clears it on start.
+- UI: "TheirStack" tag on `/jobs`; on/off and credits under Search settings (`theirStackLine`).
+- Setup on the server: `scripts/server/setup-theirstack.sh` (hidden prompt; `--remove`).
+- Not verified against the live API: written from the public docs. The response envelope (`data`), location text fields, and how `workplace_types_or`, location and title filters combine are assumed.
+
 ## First-hour mode
 
 Opt-in (`user_settings.first_hour_mode`, default off; `first_hour_min_fit` 85, 60-100; `first_hour_max_per_day` 5, 1-20; "First-hour mode" on `/profile` Automation; migration 0024). A strong job is started while it is new.
@@ -890,6 +903,7 @@ Home Screen app for iPhone (iOS 16.4+) with push notifications.
 - Payloads come only from `domain/push-messages.ts`: company, role or posting title, counts, a relative path. Add new notifications there, never with field values or other personal data.
 - When: handoff to the user ("<Company> needs you"), confirmed automatic submission, prepared park (count), new job-feed alerts (one per poll), and the test button. The reaper's and startup recovery's transitions do not notify.
 - Phone UI: `tap` utility and coarse-pointer rules in `globals.css`; the live page's actions are a fixed bottom bar below `sm`; the typing bar types into the noVNC view (the gateway filter still decides; see "Live viewer on a phone").
+- On a server, `scripts/server/setup-push.sh` does it all: keys (kept if valid, private one never printed), contact address, `configure-env.sh` for HTTPS, and a recreate of web, worker and gateway only when `.env` changed (marker `.env.push-applied`). It sources `configure-env.sh`, which runs nothing when sourced. Tests: `src/ops/server-scripts.test.ts`.
 - HTTPS is required: `scripts/server/configure-env.sh` runs `tailscale serve` (:443 -> web, :8443 -> gateway) and sets the https/wss URLs; without tailnet certificates it stays on http.
 
 ## Self-improving ApplyOS

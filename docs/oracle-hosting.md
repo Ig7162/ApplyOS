@@ -69,20 +69,24 @@ The iPhone app (Add to Home Screen) and its push notifications need HTTPS. Once:
 
 1. https://login.tailscale.com/admin/dns -> turn on **MagicDNS** and **HTTPS Certificates**. (The machine's full name
    then appears in public certificate logs; it is still reachable only from your tailnet.)
-2. On the server, run setup again: `cd ~/applyos && bash scripts/server/setup-server.sh`. It runs
-   `tailscale serve --bg --https=443 http://127.0.0.1:3000` (site) and
-   `tailscale serve --bg --https=8443 http://127.0.0.1:8081` (live view), and switches `.env` to the `https://` address.
-   Sign in again at the new address; the old `:3000` one no longer signs in. `tailscale serve status` shows the mapping.
-3. Push keys, on the server in `~/applyos`: `pnpm -s push:keys >> .env`, then edit `.env` and put your own address in
-   `VAPID_SUBJECT=mailto:...`. Then `pnpm runtime:up` and `docker compose --profile runtime restart web`.
-   Keep the keys: new ones mean turning notifications on again on each device.
-4. On the iPhone (iOS 16.4 or later): connect the **Tailscale app** (the site and its live view are unreachable
+2. On the server: `cd ~/applyos && bash scripts/server/setup-push.sh`. It asks once for your email address (Apple wants a
+   contact), makes the push keys if there are none, runs `tailscale serve` (:443 -> website, :8443 -> live view), switches
+   `.env` to the `https://` address and restarts what reads it. The website rebuilds, so it is down for several minutes.
+   Sign in again at the new address; the old `:3000` one no longer signs in. Safe to run again. Keep the keys: new ones
+   mean turning notifications on again on each device.
+3. On the iPhone (iOS 16.4 or later): connect the **Tailscale app** (the site and its live view are unreachable
    without it), open the `https://` address in **Safari**, tap **Share -> Add to Home Screen**, open ApplyOS from the
    Home Screen, sign in (it does not share Safari's sign-in), then Profile -> **Phone app** -> **Turn on notifications**
    and **Send test notification**.
 
 Notifications go through Apple's push service, so they arrive even while Tailscale is off; opening one needs Tailscale.
 They carry only company, role, counts and a path.
+
+## TheirStack job search (optional)
+
+Get an API key at theirstack.com, then on the server: `cd ~/applyos && bash scripts/server/setup-theirstack.sh`. Paste
+the key at the prompt (it is not shown). Every job it returns costs one credit; ApplyOS stops at 200 a month
+(`THEIRSTACK_MONTHLY_CAP` in `.env` changes that). `--remove` turns it off.
 
 ## Good to know
 

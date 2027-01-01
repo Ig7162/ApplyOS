@@ -149,6 +149,10 @@ mail stays off unless you set its own (`SERVER_MAIL_SMTP_URL`). Copy the two lin
 Follow [HTTPS and the phone app](oracle-hosting.md#https-and-the-phone-app): it is the same on Azure. Nothing needs to be
 opened in the Azure portal; `tailscale serve` is reachable only from your tailnet.
 
+## TheirStack job search (optional)
+
+Same as on Oracle: [TheirStack job search](oracle-hosting.md#theirstack-job-search-optional).
+
 ## Cost
 
 - B2pls_v2 is about **$25/month** of student credit running all the time. The OS disk and public IP cost a few dollars
