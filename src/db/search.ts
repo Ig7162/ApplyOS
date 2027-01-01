@@ -28,8 +28,9 @@ export async function searchOwn(db: Db, userId: string, q: string): Promise<Sear
       .limit(EACH),
     loadDemo(db, userId),
   ]);
-  return demo.mask([
-    ...apps.map((a): SearchHit => ({ group: "Applications", href: `/applications/${a.id}/live`, title: a.role, detail: a.company })),
-    ...jobs.map((j): SearchHit => ({ group: "Jobs", href: `/jobs?match=${j.id}`, title: j.title, detail: j.company })),
-  ]);
+  // Only the words are masked: a link must stay exactly as it is.
+  return [
+    ...apps.map((a): SearchHit => ({ group: "Applications", href: `/applications/${a.id}/live`, ...demo.mask({ title: a.role, detail: a.company }) })),
+    ...jobs.map((j): SearchHit => ({ group: "Jobs", href: `/jobs?match=${j.id}`, ...demo.mask({ title: j.title, detail: j.company }) })),
+  ];
 }

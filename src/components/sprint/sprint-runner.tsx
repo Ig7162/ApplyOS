@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { SPRINT_MINUTES, sprintProgress, type SprintLive, type SprintStep } from "@/domain/sprint";
-import { savePlan, useSprintPlan } from "./sprint-store";
+import { readPlan, savePlan, useSprintPlan } from "./sprint-store";
 
 const plural = (n: number) => `${n} ${n === 1 ? "step" : "steps"}`;
 
@@ -19,9 +19,10 @@ export function SprintRunner({ fresh, live, start }: { fresh: SprintStep[]; live
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    if (start || !plan) savePlan({ at: Date.now(), steps: fresh, passed: [] });
+    // Read from storage itself: while hydrating, `plan` is still the server's empty one.
+    if (start || !readPlan()) savePlan({ at: Date.now(), steps: fresh, passed: [] });
     if (start) router.replace("/review/sprint");
-  }, [start, plan, fresh, router]);
+  }, [start, fresh, router]);
 
   const progress = plan ? sprintProgress(plan.steps, live, plan.passed) : null;
   // A finished step counts as passed too, so the strip on the other screens names the right one.

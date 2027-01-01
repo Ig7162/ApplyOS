@@ -149,6 +149,17 @@ describe.skipIf(!executablePath)("daily-use pieces on a phone", () => {
     await page.close();
   });
 
+  it("a reload keeps the ten minutes already under way", async () => {
+    const page = await show("sprint");
+    await page.getByRole("button", { name: "Skip" }).click();
+    await page.getByText("Step 2 of 2").first().waitFor();
+    await page.reload();
+    await page.waitForFunction(() => "__show" in window);
+    await page.evaluate(() => (window as unknown as { __show(n: string): void }).__show("sprint"));
+    await page.getByText("Step 2 of 2").first().waitFor();
+    await page.close();
+  });
+
   it("a number key fills the box with that saved answer, and nothing is sent", async () => {
     const page = await show("deck", 1100);
     const input = page.getByRole("textbox");
