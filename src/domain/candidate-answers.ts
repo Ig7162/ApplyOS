@@ -31,6 +31,8 @@ export interface CandidateAnswers {
   linkedinUrl?: string;
   githubUrl?: string;
   portfolioUrl?: string;
+  /** The user said they have no portfolio or website, and none is on the profile. */
+  noPortfolio?: boolean;
   websiteUrl?: string;
   currentCompany?: string;
   currentTitle?: string;
@@ -227,6 +229,7 @@ export function buildCandidateAnswers(resume: ResumeData, prefs: ApplicationPref
     githubUrl: findLink(basics.links, ["github.com"], /github/i) ?? links?.githubUrl ?? undefined,
     portfolioUrl: findLink(basics.links, [], /portfolio/i) ?? otherSite ?? links?.portfolioUrl ?? undefined,
     websiteUrl: findLink(basics.links, [], /website|personal|site|blog/i) ?? otherSite,
+    ...(links?.noPortfolio && !links.portfolioUrl && !otherSite && !findLink(basics.links, [], /portfolio|website|personal|site|blog/i) ? { noPortfolio: true } : {}),
     currentCompany: clean(job?.company),
     currentTitle: clean(job?.title),
     school: clean(edu?.institution),

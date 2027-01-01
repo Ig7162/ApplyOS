@@ -966,6 +966,21 @@ const LINK_WORDS_RE = /\b(github|portfolio|website|personal site)\b/;
 const LINK_ASK_RE = /\b(link\w*|url|share|provide|include|add)\b/;
 const PROSE_RE = /\b(describe|why|tell|explain|how|proud|walk)\b/;
 
+const OWN_LINK_BOX_RE = /\bpassword\b|\bour\b|\bcompany\b/;
+
+/**
+ * The saved portfolio or website link. With "I don't have one" saved instead, a required plain text box gets "N/A",
+ * marked to check; a link input stays the user's, and no link is ever made up.
+ */
+function ownSite(url: string | undefined, n: string, f: FieldDescriptor, a: CandidateAnswers): RuleAnswer {
+  if (url) return text(url);
+  const plainBox = (f.kind === "text" || f.kind === "textarea") && !/^\s*(https?:|www\.)/i.test(f.placeholder ?? "");
+  // Only a box asking for the link itself: never prose, or a question about the employer's own site.
+  const words = n.split(" ").length;
+  const asksForLink = !PROSE_RE.test(n) && !OWN_LINK_BOX_RE.test(n) && (words <= 4 || (words <= 20 && LINK_ASK_RE.test(n)));
+  return a.noPortfolio && f.required && plainBox && asksForLink ? { text: "N/A", flag: "check" } : undefined;
+}
+
 const isGpaQuestion = (n: string): boolean => {
   if (!GPA_LABEL_RE.test(n)) return false;
   // "your last higher education degree (bachelor's or master's)" asks about the latest education, which is what is saved.
@@ -1653,11 +1668,11 @@ const RULES: Rule[] = [
   {
     name: "githubOrPortfolio",
     test: (n) => /\bgithub\b/.test(n) && /\b(portfolio|website|personal site)\b/.test(n),
-    answer: (_n, _f, a) => text(a.githubUrl ?? a.portfolioUrl ?? a.websiteUrl),
+    answer: (n, f, a) => ownSite(a.githubUrl ?? a.portfolioUrl ?? a.websiteUrl, n, f, a),
   },
   { name: "github", test: (n) => /\bgithub\b/.test(n), answer: (_n, _f, a) => text(a.githubUrl) },
-  { name: "portfolio", test: (n) => /\bportfolio\b/.test(n), answer: (_n, _f, a) => text(a.portfolioUrl ?? a.websiteUrl) },
-  { name: "website", test: (n) => /\b(website|personal site|personal url|homepage|web site)\b/.test(n), answer: (_n, _f, a) => text(a.websiteUrl ?? a.portfolioUrl) },
+  { name: "portfolio", test: (n) => /\bportfolio\b/.test(n), answer: (n, f, a) => ownSite(a.portfolioUrl ?? a.websiteUrl, n, f, a) },
+  { name: "website", test: (n) => /\b(website|personal site|personal url|homepage|web site)\b/.test(n), answer: (n, f, a) => ownSite(a.websiteUrl ?? a.portfolioUrl, n, f, a) },
   {
     name: "currentCompany",
     test: (n) => /\b(current|present|most recent|latest) (company|employer|organi[sz]ation)\b/.test(n),

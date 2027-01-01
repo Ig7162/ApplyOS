@@ -98,7 +98,7 @@ const HINTS: readonly Hint[] = [
   hint("Field of study", EDUCATION, re(/^(discipline|field of study|major)$/), (a) => !a.educationField),
   hint("LinkedIn link", BASICS, re(/\blinkedin\b/), (a) => !a.linkedinUrl),
   hint("GitHub link", BASICS, re(/\bgithub\b/), (a) => !a.githubUrl),
-  hint("Portfolio or website link", BASICS, re(/\bportfolio\b|\bwebsite\b/), (a) => !a.portfolioUrl && !a.websiteUrl),
+  hint("Portfolio or website link", BASICS, re(/\bportfolio\b|\bwebsite\b/), (a) => !a.portfolioUrl && !a.websiteUrl && !a.noPortfolio),
   hint("Phone", BASICS, re(/\b(phone|mobile|telephone)\b/), (a) => !a.phone),
   hint("Street address or county (Setup, Where you live)", "/setup?g=where-you-live", (_n, label) => homeAddressPart(label) !== null, (a) => !a.addressLine1 || !a.county),
   hint("Postal code", BASICS, re(/\b(postal code|zip|zip ?code|postcode|postal zip)\b|^postal$/), (a) => !a.postalCode),

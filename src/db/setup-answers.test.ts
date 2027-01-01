@@ -246,3 +246,26 @@ describe("question bank", () => {
     expect(await listBank(db, user.id)).toHaveLength(0);
   });
 });
+
+describe("the portfolio question's one-tap choices", () => {
+  const facts = async (userId: string) => (await getSetupRecord(db, userId, keyring)).facts;
+
+  it("saves that there is none, and a link replaces that", async () => {
+    const { user } = await seedApplication(db);
+    expect(await saveSetupAnswer(db, user.id, "portfolioUrl", ["none"], keyring)).toEqual({ ok: true });
+    expect(await facts(user.id)).toMatchObject({ noPortfolio: true, portfolioUrl: null });
+    await saveSetupAnswer(db, user.id, "portfolioUrl", ["https://ada.dev"], keyring);
+    expect(await facts(user.id)).toMatchObject({ noPortfolio: null, portfolioUrl: "https://ada.dev" });
+    await saveSetupAnswer(db, user.id, "portfolioUrl", ["none"], keyring);
+    await saveSetupAnswer(db, user.id, "portfolioUrl", [], keyring);
+    expect(await facts(user.id)).toMatchObject({ noPortfolio: null, portfolioUrl: null });
+  });
+
+  it("saves the GitHub link the server holds, and nothing when there is none", async () => {
+    const { user } = await seedApplication(db);
+    expect((await saveSetupAnswer(db, user.id, "portfolioUrl", ["github"], keyring)).ok).toBe(false);
+    await saveSetupAnswer(db, user.id, "githubUrl", ["https://github.com/ada"], keyring);
+    expect(await saveSetupAnswer(db, user.id, "portfolioUrl", ["github"], keyring)).toEqual({ ok: true });
+    expect((await facts(user.id)).portfolioUrl).toBe("https://github.com/ada");
+  });
+});

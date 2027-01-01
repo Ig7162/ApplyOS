@@ -234,11 +234,15 @@ export interface SavedValue {
   values: string[];
   /** Set when the answer comes from the profile itself, so /setup does not ask it. */
   fromProfile?: boolean;
+  /** "I don't have one" was saved. */
+  none?: boolean;
 }
+
+export const NO_PORTFOLIO_TEXT = "I don't have one";
 
 const LINK_HOSTS: Record<string, RegExp> = { linkedinUrl: /linkedin\.com/i, githubUrl: /github\.com/i };
 
-function profileLink(id: string, resume: ResumeData | null): string | undefined {
+export function profileLink(id: string, resume: ResumeData | null): string | undefined {
   const links = resume?.basics.links ?? [];
   const host = LINK_HOSTS[id];
   if (host) return links.find((l) => host.test(l.url))?.url;
@@ -275,6 +279,7 @@ export function savedValue(entry: CatalogEntry, s: SetupSources): SavedValue | n
   const store: Record<string, unknown> = entry.store === "common" ? (s.common ?? {}) : entry.store === "preferences" ? s.preferences : entry.store === "facts" ? s.facts : s.private;
   let raw = entry.id === "salaryMin" ? s.preferences.salaryExpectation?.min : store[entry.id];
   if (entry.id === "needsSponsorshipNow") raw ??= s.preferences.requiresSponsorship;
+  if (entry.id === "portfolioUrl" && !raw && s.facts.noPortfolio) return { values: [NO_PORTFOLIO_TEXT], none: true };
   if (raw === null || raw === undefined) return null;
   if (typeof raw === "boolean") return { values: [raw ? "yes" : "no"] };
   if (Array.isArray(raw)) {

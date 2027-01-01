@@ -29,7 +29,7 @@ import { exactOptionIndex, learnableValues, learnedValueSchema } from "@/domain/
 import type { PermissionKey } from "@/domain/permissions";
 import { bankAnswerKind } from "@/domain/question-bank";
 import type { NamedQuestion } from "@/domain/named-questions";
-import { catalogEntry, parseSetupAnswer, type SetupSources } from "@/domain/setup-catalog";
+import { catalogEntry, parseSetupAnswer, profileLink, type SetupSources } from "@/domain/setup-catalog";
 import { withNamed } from "@/domain/setup-questions";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { decryptSetup, encryptSetup, setupEnvelopeSchema } from "@/lib/setup-crypto";
@@ -140,7 +140,19 @@ const NO_PROFILE: SaveResult = { ok: false, error: "Add your name and email to y
 export async function saveSetupAnswer(db: Db, userId: string, id: string, posted: readonly string[], keyring: EeoKeyring | null): Promise<SaveResult> {
   const entry = catalogEntry(id);
   if (!entry) return { ok: false, error: "That question doesn't exist." };
-  const parsed = parseSetupAnswer(entry, posted);
+  // The portfolio question's two one-tap choices. Neither word is a link, so nothing typed can be mistaken for one.
+  const tap = id === "portfolioUrl" && posted.length === 1 ? posted[0] : undefined;
+  const none = tap === "none";
+  let typed = posted;
+  if (none) typed = [];
+  else if (tap === "github") {
+    // The link is read here, never taken from the browser.
+    const { sources } = await loadSetupView(db, userId, keyring);
+    const github = profileLink("githubUrl", sources.resume) ?? sources.facts.githubUrl;
+    if (!github) return { ok: false, error: "Your profile has no GitHub link." };
+    typed = [github];
+  }
+  const parsed = parseSetupAnswer(entry, typed);
   if (!parsed.ok) return parsed;
   const value = parsed.value;
 
@@ -165,7 +177,7 @@ export async function saveSetupAnswer(db: Db, userId: string, id: string, posted
       const empty = (EMPTY_SETUP_FACTS as Record<string, unknown>)[id];
       await tx
         .update(setupAnswers)
-        .set({ facts: setupFactsSchema.parse({ ...facts, [id]: value ?? empty }), updatedAt: new Date() })
+        .set({ facts: setupFactsSchema.parse({ ...facts, [id]: value ?? empty, ...(id === "portfolioUrl" ? { noPortfolio: none || null } : {}) }), updatedAt: new Date() })
         .where(eq(setupAnswers.userId, userId));
     });
     return { ok: true };

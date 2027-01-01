@@ -243,6 +243,8 @@ export const setupFactsSchema = z.object({
   linkedinUrl: link,
   githubUrl: link,
   portfolioUrl: link,
+  /** "I don't have one": the user has no portfolio or website. Never set beside a saved portfolio link. */
+  noPortfolio: flag,
 });
 export type SetupFacts = z.infer<typeof setupFactsSchema>;
 export const EMPTY_SETUP_FACTS: SetupFacts = setupFactsSchema.parse({});

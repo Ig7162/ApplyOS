@@ -15,7 +15,7 @@ import { listLearnedAnswers } from "@/db/learned-answers";
 import { listBank } from "@/db/question-bank";
 import { loadSetupView } from "@/db/setup-answers";
 import { employerKey } from "@/domain/employer-details";
-import { catalogIdFor } from "@/domain/setup-catalog";
+import { catalogIdFor, profileLink } from "@/domain/setup-catalog";
 import { setupOverview } from "@/domain/setup-overview";
 import { reportKeyring } from "@/lib/report-keyring";
 import { verifySession } from "@/lib/session";
@@ -94,6 +94,8 @@ async function Setup({ searchParams }: { searchParams: Promise<{ g?: string }> }
                   entry={{ id: r.entry.id, question: r.entry.question, help: r.entry.help, input: r.entry.input, options: r.entry.options }}
                   values={r.saved?.values ?? null}
                   fromProfile={r.saved?.fromProfile ?? false}
+                  none={r.saved?.none ?? false}
+                  github={Boolean(profileLink("githubUrl", view.sources.resume) ?? view.sources.facts.githubUrl)}
                   stopped={r.stopped}
                 />
               ))}

@@ -15,6 +15,10 @@ export interface QuestionProps {
   values: string[] | null;
   /** The saved answer comes from the profile's links. */
   fromProfile?: boolean;
+  /** "I don't have one" is the saved answer. */
+  none?: boolean;
+  /** The profile has a GitHub link that can be used as the portfolio. */
+  github?: boolean;
   stopped: number;
 }
 
@@ -41,11 +45,11 @@ function Choices({ options, current, labelledBy, disabled }: { options: Readonly
 
 const YES_NO = [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }];
 
-export function QuestionRow({ entry, values, fromProfile, stopped }: QuestionProps) {
+export function QuestionRow({ entry, values, fromProfile, none, github, stopped }: QuestionProps) {
   const [state, action, pending] = useActionState<SetupFormState, FormData>(saveAnswerAction, {});
   const id = `q-${entry.id}`;
   const current = values?.[0];
-  const typed = state.typed ?? values?.join(LINES.has(entry.input) ? "\n" : ", ") ?? "";
+  const typed = state.typed ?? (none ? undefined : values)?.join(LINES.has(entry.input) ? "\n" : ", ") ?? "";
   const describedBy = entry.help ? `${id}-help` : undefined;
   const common = { "aria-labelledby": id, "aria-describedby": describedBy, className: fieldClass, name: "value" };
   const save = (
@@ -92,6 +96,15 @@ export function QuestionRow({ entry, values, fromProfile, stopped }: QuestionPro
     );
   }
 
+  // A second form, so the link box's own check does not stand in the way of a tap.
+  const taps = entry.id !== "portfolioUrl" || fromProfile ? null : (
+    <form action={action} className="flex flex-wrap gap-2">
+      <input type="hidden" name="id" value={entry.id} />
+      {github ? <button type="submit" name="value" value="github" disabled={pending} className={buttonClass("secondary")}>Use my GitHub link</button> : null}
+      <button type="submit" name="value" value="none" aria-pressed={none === true} disabled={pending} className={buttonClass("secondary", "aria-pressed:border-accent aria-pressed:bg-indigo aria-pressed:text-indigo-ink aria-pressed:font-semibold")}>I don&apos;t have one</button>
+    </form>
+  );
+
   return (
     <li className="flex flex-col gap-2.5 p-4 sm:p-5">
       <div>
@@ -113,6 +126,7 @@ export function QuestionRow({ entry, values, fromProfile, stopped }: QuestionPro
           </div>
         </form>
       )}
+      {taps}
     </li>
   );
 }
