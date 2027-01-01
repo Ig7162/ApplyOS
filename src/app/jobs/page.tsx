@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { listSearches, MAX_SEARCHES } from "@/db/job-searches";
 import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
 import { buttonClass } from "@/components/ui/button";
@@ -23,20 +24,21 @@ import { getCompanyHistories } from "@/db/outcomes";
 import { companyKey } from "@/domain/company-match";
 import { estimateSpeed, movesFastTag } from "@/domain/fast-loop";
 import { normalizeJobUrl } from "@/domain/job-url";
-import { getFitProfile, getJobCriteria, listJobMatches, summarizeSources } from "@/db/jobs";
+import { getFitProfile, listJobMatches, summarizeSources } from "@/db/jobs";
 import { ensureWatchlistSeeded } from "@/db/watchlist";
 import { getDailyRunCap, getRunsUsedToday } from "@/db/run-quota";
-import { POOR_FIT_BELOW, scoreFit } from "@/domain/job-match";
+import { POOR_FIT_BELOW, bestScoreFit, foundBy } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { buildSearchLinks } from "@/domain/job-search-links";
 import { siteVerdict } from "@/domain/site-readiness";
 import { listSiteOutcomes } from "@/db/site-readiness";
+import { DEFAULT_JOB_CRITERIA } from "@/db/types";
 import { freshnessOf, FRESH_WINDOW_MS, postedLabel, relativeTime, STALE_AFTER_MS } from "@/domain/freshness";
 import { listCompanyApplications } from "@/db/company-cap";
 import { appliedBefore } from "@/domain/company-cap";
 import { MarkSeen } from "@/components/jobs/mark-seen";
 import { TopGapLink } from "@/components/skills/top-gap-link";
-import { AddCompanyForm, CriteriaForm } from "@/components/jobs/jobs-forms";
+import { AddCompanyForm, CriteriaForm, DeleteSearchForm } from "@/components/jobs/jobs-forms";
 import { MatchList, type MatchItem } from "@/components/jobs/match-list";
 import { RunCapForm } from "@/components/jobs/run-cap-form";
 import { env } from "@/lib/env";
@@ -61,6 +63,8 @@ const viewParams = z.object({
   sort: z.enum(["fit", "newest"]).catch("fit"),
   hide: z.literal("1").optional().catch(undefined),
   fast: z.literal("1").optional().catch(undefined),
+  /** The saved search open under Search settings: its id, or "new". */
+  search: z.union([z.literal("new"), z.string().uuid()]).optional().catch(undefined),
   /** One job, as the search box links to it. */
   match: z.string().uuid().optional().catch(undefined),
 });
@@ -89,8 +93,8 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
   const now = new Date();
   await ensureWatchlistSeeded(db, userId, now);
   const recent = showStale ? {} : { freshSince: new Date(now.getTime() - STALE_AFTER_MS) };
-  const [criteria, summary, lists, profile, cap, used] = await Promise.all([
-    getJobCriteria(db, userId),
+  const [searches, summary, lists, profile, cap, used] = await Promise.all([
+    listSearches(db, userId),
     summarizeSources(db),
     // All four views are read so that each tab can show its count.
     Promise.all([
@@ -103,6 +107,11 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
     getDailyRunCap(db, userId),
     getRunsUsedToday(db, userId, now),
   ]);
+  const all = searches.length > 0 ? searches.map((x) => x.criteria) : [DEFAULT_JOB_CRITERIA];
+  // The one being edited: "new", a chosen one, else the first.
+  const editing = view.search === "new" && searches.length > 0 && searches.length < MAX_SEARCHES ? null : (searches.find((x) => x.id === view.search) ?? searches[0] ?? null);
+  const adding = view.search === "new" && editing === null && searches.length > 0;
+  const criteria = editing?.criteria ?? all[0]!;
   const byView: Record<View, (typeof lists)[number]> = { fresh: lists[0], all: lists[1], startups: lists[2], saved: lists[3] };
   const one = view.match ? await listJobMatches(db, userId, ["NEW", "SAVED", "QUEUED"], 1, { matchId: view.match }) : null;
   const tab = one ? "all" : jobView(view.tab, byView.fresh.length);
@@ -110,7 +119,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
   const matches = one ?? byView[tab];
   const scored = matches.map((m) => {
     const signals = jobSignalsSchema.safeParse(m.signals);
-    return { match: m, fit: scoreFit({ ...m, signals: signals.success ? signals.data : null }, criteria, profile) };
+    return { match: m, fit: bestScoreFit({ ...m, signals: signals.success ? signals.data : null }, all, profile) };
   });
   const visible = hide ? scored.filter((x) => x.fit.score >= POOR_FIT_BELOW) : scored;
   const histories = await getCompanyHistories(db, userId);
@@ -137,6 +146,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
     const job = normalizeJobUrl(url);
     return own.get(job.ok ? job.url : url) ?? null;
   };
+  const demo = await loadDemo(db, userId);
   const byHistory = (m: (typeof matches)[number]) => Number(speedOf(m).basis === "your history");
   const items: MatchItem[] = [...(fresh ? scored : visible)]
     .filter((x) => !fastOnly || speedOf(x.match).speed === "fast")
@@ -152,6 +162,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       title: m.title,
       company: m.company,
       known: known.get(m.company) ?? 0,
+      foundBy: searches.length > 1 ? demo.mask(foundBy(m, searches, now)) : [],
       before: appliedBefore(mine, m.company, ownId(m.url), (at) => relativeTime(at, now)),
       location: m.location,
       url: m.url,
@@ -174,11 +185,10 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       posted: postedLabel(freshnessOf(m, now), now),
       experience: m.minYears === null ? (m.ats === "WORKDAY" || m.ats === "SIMPLIFY" || m.ats === "GITHUB" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`,
     }));
-  const demo = await loadDemo(db, userId);
   const theirStack = await getTheirStackStatus(db, now, env.THEIRSTACK_DAILY_CAP);
   // Search links are built from preferred cities, which may be the user's own.
   const links = demo.mask(buildSearchLinks(criteria));
-  const subtitle = [
+  const subtitle = searches.length > 1 ? `${searches.length} searches: ${demo.mask(searches.map((x) => x.name).join(", "))}` : [
     criteria.titleKeywords.slice(0, 3).join(", "),
     [...criteria.states, ...(criteria.includeRemote ? ["remote"] : [])].join(", "),
     `skips more than ${criteria.maxYears} ${criteria.maxYears === 1 ? "year" : "years"}`,
@@ -232,14 +242,27 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       />
       <TopGapLink userId={userId} />
 
-      <details className="rounded-xl border border-line bg-card">
+      <details open={view.search !== undefined} className="rounded-xl border border-line bg-card">
         <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 px-4 py-2">
           <span className="text-sm font-semibold">Search settings</span>
           <span className="text-[0.8125rem] text-muted">{summary.enabled} company lists · {used} of {cap} runs used today</span>
         </summary>
         <div className={part}>
           <h2 className={partTitle}>What to look for</h2>
-          {demo.on ? <DemoNote>your saved search is hidden. Turn demo mode off to edit it.</DemoNote> : <CriteriaForm criteria={criteria} />}
+          {demo.on ? <DemoNote>your saved search is hidden. Turn demo mode off to edit it.</DemoNote> : (
+            <>
+              {searches.length > 0 ? (
+                <nav aria-label="Saved searches" className="flex flex-wrap gap-1.5">
+                  {searches.map((x) => (
+                    <Link key={x.id} href={`/jobs?search=${x.id}`} scroll={false} aria-current={editing?.id === x.id ? "true" : undefined} className={pillClass}>{x.name}</Link>
+                  ))}
+                  {searches.length < MAX_SEARCHES ? <Link href="/jobs?search=new" scroll={false} aria-current={adding ? "true" : undefined} className={pillClass}>+ New search</Link> : null}
+                </nav>
+              ) : null}
+              <CriteriaForm key={editing?.id ?? (adding ? "new" : "first")} criteria={criteria} id={editing?.id} name={editing?.name ?? (adding ? "" : "My search")} />
+              {editing && searches.length > 1 ? <DeleteSearchForm id={editing.id} name={editing.name} /> : null}
+            </>
+          )}
         </div>
         <div className={part}>
           <h2 className={partTitle}>Companies</h2>

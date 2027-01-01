@@ -7,9 +7,10 @@
  * same starting point is asked again without the ids already paid for, so older jobs follow on a day with room and
  * nothing is bought twice. The request's posting-age limit is what finally drops the ones never reached.
  */
+import { getJobSearches } from "@/db/job-searches";
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
-import { getJobCriteria, listUsersWithSearch, runMatchingForUser } from "@/db/jobs";
+import { listUsersWithSearch, runMatchingForUser } from "@/db/jobs";
 import { ensureTheirStackState, mergeTheirStackTwins, reserveCredits, saveTheirStackState, settleCredits, storeTheirStackRows } from "@/db/theirstack";
 import { buildRequest, jobId, parseJob, planQueries, searchShare, usageDay } from "@/domain/theirstack";
 import type { FetchLike } from "@/lib/ats-fetchers";
@@ -56,7 +57,7 @@ export async function runTheirStackFeed(deps: TheirStackFeedDeps): Promise<Their
   if (state.backoffUntil && state.backoffUntil > now) return { ...report, outcome: "backing_off" };
 
   const users = await listUsersWithSearch(deps.db);
-  const queries = planQueries(await Promise.all(users.map((id) => getJobCriteria(deps.db, id))));
+  const queries = planQueries((await Promise.all(users.map((id) => getJobSearches(deps.db, id)))).flat());
   if (queries.length === 0) return { ...report, outcome: "no_search" };
 
   const cursors = { ...state.cursors };

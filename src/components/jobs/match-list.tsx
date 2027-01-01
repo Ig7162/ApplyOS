@@ -31,6 +31,8 @@ export interface MatchItem {
   /** Names of the other GitHub lists naming this role. */
   lists: string[];
   theirStack: boolean;
+  /** Saved searches that find it; empty with only one search. */
+  foundBy?: string[];
   places: readonly PlaceTag[];
   /** Contacts the user has at this company. */
   known: number;
@@ -128,6 +130,7 @@ export function MatchList({ items, empty, emptyAction, overnight }: {
             m.isNew && { key: "new", label: "New", node: <Badge variant="active">New</Badge> },
             m.startup !== null && { key: "startup", label: m.startup, node: <Badge variant="active">{m.startup}</Badge> },
             ...m.places.map((p) => ({ key: p, label: p, node: <Badge variant={p === "NC" ? "submitted" : "prepared"}>{p}</Badge> })),
+            ...(m.foundBy ?? []).map((s) => ({ key: `search-${s}`, label: `Found by ${s}`, node: <span title="The search that found this"><Badge variant="prepared">{s}</Badge></span> })),
             m.simplify && { key: "simplify", label: "SimplifyJobs", node: <Badge variant="prepared">SimplifyJobs</Badge> },
             ...m.lists.map((l) => ({ key: `list-${l}`, label: l, node: <Badge variant="prepared">{l}</Badge> })),
             m.theirStack && { key: "theirstack", label: "TheirStack", node: <Badge variant="prepared">TheirStack</Badge> },

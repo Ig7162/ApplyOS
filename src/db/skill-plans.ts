@@ -1,12 +1,13 @@
 /** "Skill-to-offer" storage. Every query is scoped by userId. Plans and bullets are never logged. */
+import { getJobSearches } from "@/db/job-searches";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
-import { getFitProfile, getJobCriteria, listJobMatches, type MatchRow } from "@/db/jobs";
+import { getFitProfile, listJobMatches, type MatchRow } from "@/db/jobs";
 import { getOvernightSettings } from "@/db/overnight-settings";
 import { candidateProfiles, resumeFacts, skillPlans } from "@/db/schema";
 import { resumeDataSchema } from "@/db/types";
 import { isBlockedSite } from "@/domain/job-posting";
-import { scoreFit, type FitPosting } from "@/domain/job-match";
+import { bestScoreFit, type FitPosting } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { buildSourceResume, EMPTY_RESUME_FACTS, resumeFactsSchema, sourceText, type SourceResume } from "@/domain/resume-facts";
 import { userBulletIssues } from "@/domain/resume-lint";
@@ -70,7 +71,7 @@ export async function loadSkillGaps(db: Db, userId: string, now: Date): Promise<
   if (!source) return null;
   const [matches, criteria, profile, settings] = await Promise.all([
     listJobMatches(db, userId, ["NEW", "SAVED", "QUEUED"], 1000, { freshSince: since(now), newestFirst: true }),
-    getJobCriteria(db, userId),
+    getJobSearches(db, userId),
     getFitProfile(db, userId, now),
     getOvernightSettings(db, userId),
   ]);
@@ -241,7 +242,7 @@ export interface ReaimMatch {
 export async function reaimMatches(db: Db, userId: string, skill: string, now: Date): Promise<ReaimMatch[]> {
   const [matches, criteria, profile] = await Promise.all([
     listJobMatches(db, userId, ["NEW", "SAVED"], 1000, { freshSince: since(now), newestFirst: true }),
-    getJobCriteria(db, userId),
+    getJobSearches(db, userId),
     getFitProfile(db, userId, now),
   ]);
   const before = withoutSkill(profile, skill);
@@ -250,7 +251,7 @@ export async function reaimMatches(db: Db, userId: string, skill: string, now: D
     .filter((m) => !blocked(m.url))
     .map((m) => ({ m, posting: fitPosting(m) }))
     .filter(({ posting }) => posting.signals?.tech.includes(skill))
-    .map(({ m, posting }) => ({ matchId: m.matchId, company: m.company, title: m.title, before: scoreFit(posting, criteria, before).score, after: scoreFit(posting, criteria, after).score }))
+    .map(({ m, posting }) => ({ matchId: m.matchId, company: m.company, title: m.title, before: bestScoreFit(posting, criteria, before).score, after: bestScoreFit(posting, criteria, after).score }))
     .filter((r) => r.after > r.before)
     .sort((a, b) => b.after - a.after || b.after - b.before - (a.after - a.before));
 }

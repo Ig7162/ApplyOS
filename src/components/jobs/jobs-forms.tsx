@@ -1,8 +1,9 @@
 "use client";
 
 import { useActionState } from "react";
-import { addCompanyAction, saveCriteriaAction, type JobsFormState } from "@/app/jobs/actions";
+import { addCompanyAction, deleteSearchAction, saveCriteriaAction, type JobsFormState } from "@/app/jobs/actions";
 import { Button } from "@/components/ui/button";
+import { ConfirmButton } from "@/components/ui/confirm-button";
 import { fieldClass as field } from "@/components/ui/field";
 import type { JobCriteria } from "@/db/types";
 
@@ -15,7 +16,16 @@ function Status({ state }: { state: JobsFormState }) {
   );
 }
 
-export function CriteriaForm({ criteria }: { criteria: JobCriteria }) {
+export function DeleteSearchForm({ id, name }: { id: string; name: string }) {
+  return (
+    <form action={deleteSearchAction}>
+      <input type="hidden" name="id" value={id} />
+      <ConfirmButton message={`Delete the search "${name}"?`} className="tap text-sm text-danger-ink underline">Delete this search</ConfirmButton>
+    </form>
+  );
+}
+
+export function CriteriaForm({ criteria, id, name }: { criteria: JobCriteria; id?: string; name: string }) {
   const [state, action, pending] = useActionState<JobsFormState, FormData>(saveCriteriaAction, {});
   const err = state.fieldErrors ?? {};
   const text = (name: keyof JobCriteria, label: string, value: readonly string[], hint: string) => (
@@ -28,6 +38,11 @@ export function CriteriaForm({ criteria }: { criteria: JobCriteria }) {
   );
   return (
     <form action={action} aria-label="Your search" className="flex flex-col gap-3">
+      {id ? <input type="hidden" name="searchId" value={id} /> : null}
+      <label className="flex flex-col gap-1 text-sm">
+        Name
+        <input name="searchName" required maxLength={40} defaultValue={name} placeholder="Remote data" className={field} />
+      </label>
       {text("titleKeywords", "Job titles", criteria.titleKeywords, "A title must contain one of these. Separate with commas.")}
       {text("requireAnyOf", "…and one of", criteria.requireAnyOf, "Keeps “associate” to engineering roles. Leave empty to skip this check.")}
       {text("excludeWords", "Skip titles containing", criteria.excludeWords, "Seniority words and levels like II or III.")}

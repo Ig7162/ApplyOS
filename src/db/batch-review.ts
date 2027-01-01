@@ -1,9 +1,10 @@
 /** Owner-scoped reads for batch review mode (/review/batch). Report entries hold personal data: never log them. */
+import { getJobSearches } from "@/db/job-searches";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { estimateByUrl } from "@/db/closing-soon";
 import type { Db } from "@/db/application-transitions";
-import { getFitProfile, getJobCriteria } from "@/db/jobs";
+import { getFitProfile } from "@/db/jobs";
 import { getOvernightSettings } from "@/db/overnight-settings";
 import { preparedEnding, type Ending } from "@/domain/ending";
 import { waitingEnding } from "@/domain/turn";
@@ -12,7 +13,7 @@ import { getReviewQueue } from "@/db/review-queue";
 import { getRunReport, type RunReport } from "@/db/run-reports";
 import { applications, jobPostings, tailoredResumes } from "@/db/schema";
 import { isFromLastNight, mergeBatch, morningStack, type BatchEntry, type BatchSort } from "@/domain/batch-review";
-import { scoreFit } from "@/domain/job-match";
+import { bestScoreFit } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { detectAts } from "@/domain/job-url";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
@@ -78,7 +79,7 @@ export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | nul
     .select()
     .from(jobPostings)
     .where(inArray(jobPostings.urlNormalized, apps.map((a) => a.key)));
-  const [criteria, profile] = postings.length > 0 ? await Promise.all([getJobCriteria(db, userId), getFitProfile(db, userId, now)]) : [null, null];
+  const [criteria, profile] = postings.length > 0 ? await Promise.all([getJobSearches(db, userId), getFitProfile(db, userId, now)]) : [null, null];
 
   const estimates = await estimateByUrl(db, apps.map((a) => a.key), now);
   // Ranked before the limit, so the best cards are never cut off.
@@ -91,7 +92,7 @@ export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | nul
     let fit: number | null = null;
     if (posting && criteria && profile) {
       const signals = jobSignalsSchema.safeParse(posting.signals);
-      fit = scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile).score;
+      fit = bestScoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile).score;
     }
     return [{ ...entry, app, fit, done: done.get(entry.id) ?? 0, urgency: estimates.get(app.key)?.urgency ?? null, posting: posting ? { postedAt: posting.postedAt, lastSeenAt: posting.lastSeenAt, closed: posting.closedAt !== null } : null }];
   });

@@ -2,6 +2,7 @@
  * What domain/question-deck.ts needs, read from the user's own rows. Everything is scoped by `userId`, the browser
  * names a card by an opaque id and the deck is computed again here every time. Entries hold personal data: never log.
  */
+import { getJobSearches } from "@/db/job-searches";
 import { savedAccountsFor } from "@/db/workday-accounts";
 import { ACCOUNT_SENTENCE, accountNeed } from "@/domain/workday-account";
 import { createHash } from "node:crypto";
@@ -10,7 +11,7 @@ import type { Db } from "@/db/application-transitions";
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { estimateByUrl } from "@/db/closing-soon";
 import { listCorrections } from "@/db/corrections";
-import { getFitProfile, getJobCriteria } from "@/db/jobs";
+import { getFitProfile } from "@/db/jobs";
 import { listPrepared, type PreparedItem } from "@/db/prepared";
 import { listLearnedAnswers } from "@/db/learned-answers";
 import { loadSaveSources } from "@/db/profile-save";
@@ -24,7 +25,7 @@ import { isGreyedButton, isNoticeGate } from "@/domain/block-page";
 import { endingOf, preparedEnding, returnsByItself } from "@/domain/ending";
 import type { FillReportEntry } from "@/domain/fill-report";
 import { normalizeLabel } from "@/domain/form-field-mapping";
-import { scoreFit } from "@/domain/job-match";
+import { bestScoreFit } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { currentValue, saveTargetFor } from "@/domain/profile-save";
 import { buildDeck, maySettle, reportItems, xrayItems, type Deck, type DeckApp } from "@/domain/question-deck";
@@ -74,12 +75,12 @@ export async function loadDeck(db: Db, userId: string, keyring: EeoKeyring | nul
     estimateByUrl(db, rows.map((r) => r.key), now),
     db.select().from(jobPostings).where(inArray(jobPostings.urlNormalized, rows.map((r) => r.key))),
   ]);
-  const [criteria, profile] = postings.length > 0 ? await Promise.all([getJobCriteria(db, userId), getFitProfile(db, userId, now)]) : [null, null];
+  const [criteria, profile] = postings.length > 0 ? await Promise.all([getJobSearches(db, userId), getFitProfile(db, userId, now)]) : [null, null];
   const fitOf = (key: string): number | null => {
     const posting = postings.find((p) => p.urlNormalized === key);
     if (!posting || !criteria || !profile) return null;
     const signals = jobSignalsSchema.safeParse(posting.signals);
-    return scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile).score;
+    return bestScoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile).score;
   };
 
   // Nothing is asked about a job that will not start. A failed check asks as before.

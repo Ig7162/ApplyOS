@@ -189,3 +189,17 @@ export function experienceMonths(work: readonly { startDate: string; endDate: st
   }
   return months.size;
 }
+
+/* ------------------------------ saved searches ---------------------------- */
+
+/** The fit against whichever saved search suits it best: those that find it, else any. */
+export function bestScoreFit(posting: FitPosting, searches: JobCriteria | readonly JobCriteria[], profile: FitProfile): FitResult {
+  const list: readonly JobCriteria[] = Array.isArray(searches) ? searches : [searches as JobCriteria];
+  const finds = list.filter((c) => matchPosting({ ...posting, postedAt: null }, c, new Date(0)).ok);
+  return (finds.length > 0 ? finds : list).map((c) => scoreFit(posting, c, profile)).reduce((a, b) => (b.score > a.score ? b : a));
+}
+
+/** Names of the searches that find this posting. */
+export function foundBy(posting: PostingForMatch, searches: readonly { name: string; criteria: JobCriteria }[], now: Date): string[] {
+  return searches.filter((s) => matchPosting(posting, s.criteria, now).ok).map((s) => s.name);
+}

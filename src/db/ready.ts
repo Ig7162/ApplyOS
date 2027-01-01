@@ -1,7 +1,8 @@
 /** Owner-scoped reads for the ready page (/applications/<id>/ready). Report entries hold personal data: never log them. */
+import { getJobSearches } from "@/db/job-searches";
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
-import { getFitProfile, getJobCriteria } from "@/db/jobs";
+import { getFitProfile } from "@/db/jobs";
 import { getProof, type StoredProof } from "@/db/form-proofs";
 import { getRunReport, type RunReport } from "@/db/run-reports";
 import { getAutoSubmitAttempt } from "@/db/submissions";
@@ -11,7 +12,7 @@ import { applicationEvents, applications, jobPostings, type ApplicationStatus } 
 import { attachedResume } from "@/domain/answer-source";
 import { allEntries, requiredLeft } from "@/domain/fill-report";
 import { vagueInBullet } from "@/domain/vague-claims";
-import { scoreFit, type FitResult } from "@/domain/job-match";
+import { bestScoreFit, type FitResult } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { NO_BUTTON_REASONS, noButtonWhy, type NoButtonWhy } from "@/domain/submit-button";
 import { SUBMIT_LOCKED } from "@/domain/submit-lock";
@@ -123,10 +124,10 @@ async function fitFor(db: Db, userId: string, applicationId: string, now: Date):
     .where(and(eq(applications.id, applicationId), eq(applications.userId, userId)));
   const posting = (copies.find((c) => c.posting.closedAt === null) ?? copies[0])?.posting;
   if (!posting) return null;
-  const [criteria, profile] = await Promise.all([getJobCriteria(db, userId), getFitProfile(db, userId, now)]);
+  const [criteria, profile] = await Promise.all([getJobSearches(db, userId), getFitProfile(db, userId, now)]);
   if (!criteria || !profile) return null;
   const signals = jobSignalsSchema.safeParse(posting.signals);
-  return scoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile);
+  return bestScoreFit({ ...posting, signals: signals.success ? signals.data : null }, criteria, profile);
 }
 
 async function tailoredBadge(db: Db, userId: string, applicationId: string, on: ReadyView["resume"]): Promise<Pick<ReadyView, "tailored" | "approvedUnused">> {

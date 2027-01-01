@@ -837,11 +837,13 @@ export const jobSearches = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    /** "NC software", "remote data": up to five per user, their matches together. */
+    name: text("name").notNull().default("My search"),
     criteria: jsonb("criteria").$type<JobCriteria>().notNull(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [uniqueIndex("job_searches_user_uq").on(t.userId)],
+  (t) => [uniqueIndex("job_searches_user_name_uq").on(t.userId, sql`lower(${t.name})`)],
 );
 
 /** A posting that fits a user's search. The user decides what gets queued; nothing is applied to automatically. */

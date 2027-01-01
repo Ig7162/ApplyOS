@@ -3,7 +3,7 @@
  * Pure. "Missing" uses the tailored resume's vocabulary and support rules (resume-terms); fit is scoreFit.
  */
 import type { JobCriteria } from "@/db/types";
-import { scoreFit, type FitPosting, type FitProfile } from "./job-match";
+import { bestScoreFit, type FitPosting, type FitProfile } from "./job-match";
 import { extractTech } from "./job-signals";
 import { findTerm, isSupported } from "./resume-terms";
 
@@ -38,11 +38,11 @@ export const withoutSkill = (profile: FitProfile, skill: string): FitProfile => 
 /** `evidence` is everything the user has said about themselves (sourceText). */
 export function rankSkillGaps(
   postings: readonly FitPosting[],
-  input: { criteria: JobCriteria; profile: FitProfile; evidence: string; threshold: number },
+  input: { criteria: JobCriteria | readonly JobCriteria[]; profile: FitProfile; evidence: string; threshold: number },
   limit = TOP_GAPS,
 ): SkillGapReport {
   const { criteria, profile, evidence, threshold } = input;
-  const scored = postings.map((posting) => ({ posting, fit: scoreFit(posting, criteria, profile).score }));
+  const scored = postings.map((posting) => ({ posting, fit: bestScoreFit(posting, criteria, profile).score }));
   const goodMatches = scored.filter((s) => s.fit >= GOOD_FIT).length;
   const bySkill = new Map<string, { inGood: number; weight: number; becomeStrong: number }>();
   const shown = new Map<string, boolean>();
@@ -57,7 +57,7 @@ export function rankSkillGaps(
         row.inGood += 1;
         row.weight += fit / 100;
       }
-      if (fit < threshold && scoreFit(posting, criteria, withSkill(profile, skill)).score >= threshold) row.becomeStrong += 1;
+      if (fit < threshold && bestScoreFit(posting, criteria, withSkill(profile, skill)).score >= threshold) row.becomeStrong += 1;
       bySkill.set(skill, row);
     }
   }

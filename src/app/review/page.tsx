@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { getJobSearches } from "@/db/job-searches";
 import { Suspense } from "react";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
@@ -25,7 +26,7 @@ import { SignInAll } from "@/components/workday/sign-in-all";
 import { WorkdayCard } from "@/components/workday/workday-card";
 import { db } from "@/db";
 import { loadDemo } from "@/db/demo-mode";
-import { getFitProfile, getJobCriteria, listJobMatches } from "@/db/jobs";
+import { getFitProfile, listJobMatches } from "@/db/jobs";
 import { listPrepared } from "@/db/prepared";
 import { countFinishing, loadDeck } from "@/db/question-deck";
 import { heldForReadiness } from "@/db/site-readiness";
@@ -38,7 +39,7 @@ import { reportKeyring } from "@/lib/report-keyring";
 import { mergeBatch } from "@/domain/batch-review";
 import { preparedEnding } from "@/domain/ending";
 import { FRESH_WINDOW_MS, freshnessOf, postedLabel } from "@/domain/freshness";
-import { scoreFit } from "@/domain/job-match";
+import { bestScoreFit } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { summaryText } from "@/domain/overnight";
 import { nextUp, todayRows } from "@/domain/review-today";
@@ -69,7 +70,7 @@ async function lastNight(userId: string, now: Date, loaded: Parameters<typeof ni
 async function freshMatches(userId: string, now: Date) {
   const [matches, criteria, profile] = await Promise.all([
     listJobMatches(db, userId, ["NEW", "SAVED"], 100, { freshSince: new Date(now.getTime() - FRESH_WINDOW_MS), newestFirst: true }),
-    getJobCriteria(db, userId),
+    getJobSearches(db, userId),
     getFitProfile(db, userId, now),
   ]);
   return matches
@@ -79,7 +80,7 @@ async function freshMatches(userId: string, now: Date) {
         id: m.matchId,
         title: m.title,
         meta: [m.company, m.location, postedLabel(freshnessOf(m, now), now)].filter(Boolean).join(" · "),
-        score: scoreFit({ ...m, signals: signals.success ? signals.data : null }, criteria, profile).score,
+        score: bestScoreFit({ ...m, signals: signals.success ? signals.data : null }, criteria, profile).score,
       };
     })
     .sort((a, b) => b.score - a.score)

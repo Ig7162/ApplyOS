@@ -4,6 +4,7 @@ import { getCompanyCap, recentCompanies } from "@/db/company-cap";
 import { companyAllowance } from "@/domain/company-cap";
 import { notReadyCheck } from "@/db/site-readiness";
 import { createApplication } from "@/db/applications";
+import { getJobSearches, listSearches, saveSearch } from "@/db/job-searches";
 import { withRunSlot } from "@/db/run-quota";
 import {
   candidateProfiles,
@@ -19,7 +20,6 @@ import {
 import {
   applicationPreferencesSchema,
   commonAnswersSchema,
-  DEFAULT_JOB_CRITERIA,
   jobCriteriaSchema,
   resumeDataSchema,
   type JobCriteria,
@@ -230,24 +230,21 @@ export async function recordSourceFailure(db: Db, sourceId: string, code: FetchE
 
 /* -------------------------------- criteria -------------------------------- */
 
+/** The first saved search. Matching uses them all: getJobSearches. */
 export async function getJobCriteria(db: Db, userId: string): Promise<JobCriteria> {
-  const [row] = await db.select({ criteria: jobSearches.criteria }).from(jobSearches).where(eq(jobSearches.userId, userId)).limit(1);
-  if (!row) return DEFAULT_JOB_CRITERIA;
-  const parsed = jobCriteriaSchema.safeParse(row.criteria);
-  return parsed.success ? parsed.data : DEFAULT_JOB_CRITERIA;
+  return (await getJobSearches(db, userId))[0]!;
 }
 
+/** Changes the first saved search, or saves the first one. */
 export async function saveJobCriteria(db: Db, userId: string, raw: unknown): Promise<JobCriteria> {
   const criteria = jobCriteriaSchema.parse(raw);
-  await db
-    .insert(jobSearches)
-    .values({ userId, criteria })
-    .onConflictDoUpdate({ target: jobSearches.userId, set: { criteria, updatedAt: new Date() } });
+  const [first] = await listSearches(db, userId);
+  await saveSearch(db, userId, { id: first?.id, name: first?.name ?? "My search", criteria });
   return criteria;
 }
 
 export async function listUsersWithSearch(db: Db): Promise<string[]> {
-  const rows = await db.select({ userId: jobSearches.userId }).from(jobSearches);
+  const rows = await db.selectDistinct({ userId: jobSearches.userId }).from(jobSearches);
   return rows.map((r) => r.userId);
 }
 
@@ -265,7 +262,7 @@ export interface MatchRunReport {
  * NEW matches that no longer fit (or whose posting closed) are removed. Anything the user acted on is left alone.
  */
 export async function runMatchingForUser(db: Db, userId: string, now: Date): Promise<MatchRunReport> {
-  const criteria = await getJobCriteria(db, userId);
+  const searches = await getJobSearches(db, userId);
   const postings = await db
     .select({
       id: jobPostings.id,
@@ -281,8 +278,10 @@ export async function runMatchingForUser(db: Db, userId: string, now: Date): Pro
 
   const fits = new Map<string, number>();
   for (const p of postings) {
-    const r = matchPosting(p, criteria, now);
-    if (r.ok) fits.set(p.id, r.score);
+    for (const criteria of searches) {
+      const r = matchPosting(p, criteria, now);
+      if (r.ok && r.score > (fits.get(p.id) ?? -1)) fits.set(p.id, r.score);
+    }
   }
 
   const existing = await db

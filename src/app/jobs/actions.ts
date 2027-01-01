@@ -1,16 +1,17 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
 import {
   addJobSource,
   queueJobMatches,
   runMatchingForUser,
-  saveJobCriteria,
   setMatchStatus,
 } from "@/db/jobs";
 import { markMatchesSeen } from "@/db/feed";
+import { deleteSearch, saveSearch } from "@/db/job-searches";
 import { getCompanyCap } from "@/db/company-cap";
 import { companyCapMessage } from "@/domain/company-cap";
 import { getOvernightSettings, queueForTonight } from "@/db/overnight";
@@ -36,10 +37,21 @@ export async function saveCriteriaAction(_prev: JobsFormState, formData: FormDat
   const { userId } = await verifySession();
   const parsed = parseCriteriaForm(formData);
   if (!parsed.ok) return { fieldErrors: parsed.fieldErrors };
-  await saveJobCriteria(db, userId, parsed.criteria);
+  const id = z.string().uuid().safeParse(formData.get("searchId"));
+  const name = formData.get("searchName");
+  const saved = await saveSearch(db, userId, { id: id.success ? id.data : undefined, name: typeof name === "string" ? name : "", criteria: parsed.criteria });
+  if (!saved.ok) return { error: saved.error };
   const report = await runMatchingForUser(db, userId, new Date());
   revalidatePath("/jobs");
   return { ok: true, message: `Saved. ${report.matched} matching roles right now.` };
+}
+
+export async function deleteSearchAction(formData: FormData): Promise<void> {
+  const { userId } = await verifySession();
+  const id = z.string().uuid().safeParse(formData.get("id"));
+  if (!id.success || !(await deleteSearch(db, userId, id.data))) return;
+  await runMatchingForUser(db, userId, new Date());
+  redirect("/jobs");
 }
 
 export async function addCompanyAction(_prev: JobsFormState, formData: FormData): Promise<JobsFormState> {

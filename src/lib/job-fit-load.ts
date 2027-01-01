@@ -1,8 +1,9 @@
 /** Owner-scoped inputs for the job-fit simulator. Reads only; nothing is stored or logged. */
+import { getJobSearches } from "@/db/job-searches";
 import { and, eq } from "drizzle-orm";
 import { getPostingText } from "@/db/ats-mirror";
 import type { Db } from "@/db/application-transitions";
-import { getFitProfile, getJobCriteria } from "@/db/jobs";
+import { getFitProfile } from "@/db/jobs";
 import { applications } from "@/db/schema";
 import { bestProject, type BestProject } from "@/domain/best-project";
 import { getApprovedTailoredId, getLatestTailored, getProfileFacts, getTailoredById } from "@/db/tailored-resumes";
@@ -52,7 +53,7 @@ export async function runJobFit(
   if (!posting) return { ok: false, reason: "no_posting" };
   const profile = await getProfileFacts(db, userId);
   if (!profile) return { ok: false, reason: "no_profile" };
-  const [fit, criteria] = await Promise.all([getFitProfile(db, userId, now), getJobCriteria(db, userId)]);
+  const [fit, criteria] = await Promise.all([getFitProfile(db, userId, now), getJobSearches(db, userId)]);
 
   const run = (resume: SimResume) =>
     simulateFit({
@@ -64,7 +65,7 @@ export async function runJobFit(
       experienceMonths: fit.experienceMonths,
       needsSponsorship: fit.needsSponsorship,
       willingToRelocate: fit.willingToRelocate,
-      cities: criteria.cities,
+      cities: [...new Set(criteria.flatMap((c) => c.cities))],
     });
 
   const variants: FitVariant[] = [{ id: "profile", label: "Your profile resume", sim: run(simResumeFromSource(profile.source)) }];

@@ -2,12 +2,13 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/application-transitions";
-import { companySql, freshnessSql, getFitProfile, getJobCriteria, queueJobMatches } from "@/db/jobs";
+import { getJobSearches } from "@/db/job-searches";
+import { companySql, freshnessSql, getFitProfile, queueJobMatches } from "@/db/jobs";
 import { jobMatches, jobPostings, jobSources, jobWatchCompanies, notifications, userSettings, users } from "@/db/schema";
 import { freshnessOf, FRESH_WINDOW_MS, type Freshness } from "@/domain/freshness";
 import { isBlockedSite } from "@/domain/job-posting";
 import { canonicalJobLink, jobKey, urlVariants } from "@/domain/simplify-feed";
-import { matchPosting, scoreFit } from "@/domain/job-match";
+import { bestScoreFit, matchPosting } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { isWatchAts, type WatchAts } from "@/domain/watch-url";
 
@@ -115,17 +116,20 @@ export async function matchFreshPostings(db: Db, userId: string, now: Date): Pro
   const rows = [...new Map([...listed, ...watched].map((r) => [r.postingId, r])).values()];
   if (rows.length === 0) return [];
 
-  const criteria = await getJobCriteria(db, userId);
+  const searches = await getJobSearches(db, userId);
   const profile = await getFitProfile(db, userId, now);
   const fits = rows.flatMap((p) => {
     // Appearing on the list is news in itself, even when the role was posted earlier.
     const onList = [p.simplifyListedAt, p.theirstackListedAt, p.githubListedAt].some((at) => at !== null && at >= since);
     const freshness = onList ? { ...freshnessOf(p, now), fromAts: true } : freshnessOf(p, now);
-    const match = matchPosting({ ...p, postedAt: freshness.at }, criteria, now);
-    if (!match.ok) return [];
+    const scores = searches.flatMap((c) => {
+      const m = matchPosting({ ...p, postedAt: freshness.at }, c, now);
+      return m.ok ? [m.score] : [];
+    });
+    if (scores.length === 0) return [];
     const signals = jobSignalsSchema.safeParse(p.signals);
-    const fit = scoreFit({ ...p, signals: signals.success ? signals.data : null }, criteria, profile).score;
-    return [{ ...p, freshness, score: match.score, fit }];
+    const fit = bestScoreFit({ ...p, signals: signals.success ? signals.data : null }, searches, profile).score;
+    return [{ ...p, freshness, score: Math.max(...scores), fit }];
   });
 
   const out: FreshMatch[] = [];
