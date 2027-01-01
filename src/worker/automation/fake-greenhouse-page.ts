@@ -1,4 +1,5 @@
 import { blurCombobox, fieldShowsValue, RESUME_FILE_GROUP, RESUME_INPUT_SELECTOR, RESUME_REMOVE_SELECTOR, resolveOwnMenu, type ResolveMenuArg } from "./greenhouse/actions";
+import { EMPLOYMENT_ADD_SELECTOR, tagEmploymentAdd } from "./greenhouse/employment";
 import { APPLICATION_FORM_SELECTOR, APPLY_SELECTOR, enumerateFormFields, tagApplyControl, visibleChallenge, type RawField } from "./greenhouse/enumerate";
 import { readHeldFile, readShownFileName } from "./resume-swap";
 import { readFieldHelp } from "./field-help";
@@ -90,6 +91,9 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
     recaptchaFrame: false,
     challengeVisible: false,
     html: "<html><body>Apply to Acme</body></html>",
+    /** The employment section's "Add another": the boxes the n-th press (from 1) brings. */
+    addEmployment: null as null | ((press: number) => FakeFieldSpec[]),
+    addPresses: 0,
   };
   const actions: RecordedAction[] = [];
   const values = new Map<string, string>(specs.map((s) => [s.selector, s.initialValue ?? ""]));
@@ -323,6 +327,9 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
         return simple(s && !files.has(s.selector) ? 1 : 0, undefined, selector);
       }
       if (selector === APPLICATION_FORM_SELECTOR) return simple(state.formPresent ? 1 : 0);
+      if (selector === EMPLOYMENT_ADD_SELECTOR) {
+        return simple(state.addEmployment ? 1 : 0, () => void specs.push(...(state.addEmployment?.(++state.addPresses) ?? [])), selector);
+      }
       if (selector === APPLY_SELECTOR) {
         return simple(state.applyControl ? 1 : 0, () => {
           if (state.formAppearsAfterApply) state.formPresent = true;
@@ -373,6 +380,7 @@ export function createFakeGreenhousePage(specs: FakeFieldSpec[], init: { url?: s
       }
       if (fn === readFieldHelp) return (arg as { selectors: string[] }).selectors.map((selector) => bySelector(selector)?.help ?? "");
       if (fn === tagApplyControl) return state.applyControl;
+      if (fn === tagEmploymentAdd) return state.addEmployment !== null;
       if (fn === visibleChallenge) return state.challengeVisible;
       if (fn === readHeldFile) {
         const { selector } = arg as { selector: string };

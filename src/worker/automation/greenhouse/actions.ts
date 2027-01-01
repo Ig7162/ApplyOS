@@ -3,6 +3,7 @@ import { ListTrace, ListTraces } from "@/domain/form-copy-lists";
 import { chooseComboboxOption, searchQueries, type ComboboxMatch, normalizeOptionText } from "@/domain/form-field-mapping";
 import type { DomWindow } from "../generic/dom";
 import type { FileUpload, LocatorLike, PageLike } from "../types";
+import { EMPLOYMENT_ADD_SELECTOR } from "./employment";
 import { APPLY_SELECTOR } from "./enumerate";
 import { movedIsDone } from "../steady-read";
 import { actionCause, type ActionCause } from "@/domain/action-cause";
@@ -10,7 +11,8 @@ import { actionCause, type ActionCause } from "@/domain/action-cause";
 /**
  * The ONLY code that touches the page's controls. Everything the Greenhouse adapter is allowed to do is a method here:
  * fill, selectOption, check, setInputFiles, clicking a react-select option (role=option), clicking a combobox's own
- * input (to open its menu), typing a search into it, and clicking the page's own "Apply" anchor/button. There is no
+ * input (to open its menu), typing a search into it, clicking the page's own "Apply" anchor/button, and the employment
+ * section's own "Add another" (employment.ts). There is no
  * generic click, and no generic key press: the ONE narrow exception is press(), which only accepts exactly
  * "ControlOrMeta+a" and "Backspace" (clearing a combobox's search box; anything else throws REFUSED). Enter and Tab are
  * never pressed, so nothing can reach a submit control.
@@ -832,6 +834,13 @@ export class GuardedActor {
   clickApply(): Promise<void> {
     return this.timed(async (page) => {
       await page.locator(APPLY_SELECTOR).click().catch(movedIsDone);
+    });
+  }
+
+  /** Adds one empty job to the employment section: only the control tagEmploymentAdd() marked. */
+  clickAddEmployment(): Promise<void> {
+    return this.timed(async (page) => {
+      await page.locator(EMPLOYMENT_ADD_SELECTOR).click();
     });
   }
 }

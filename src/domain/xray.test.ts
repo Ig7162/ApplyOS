@@ -28,6 +28,13 @@ describe("questionStatus", () => {
     expect(questionStatus(q("Resume/CV", { kind: "file" }), context()).status).toBe("ready");
   });
 
+  it("does not ask about Add another Employment when there is a history to add", () => {
+    const label = "Please enter your relevant employment and military service above using the + Add Another Employment link.";
+    const work = [{ company: "Acme", title: "Intern", startDate: "2025-06", endDate: null, highlights: [] }];
+    expect(questionStatus(q(label, { kind: "select" }), context({ answers: { ...answers, history: { work, education: [] } } })).status).toBe("ready");
+    expect(questionStatus(q(label, { kind: "select" }), context()).status).not.toBe("ready");
+  });
+
   it("asks once for what nothing saved answers", () => {
     expect(questionStatus(q("Which shift can you cover?"), context())).toEqual({ status: "ask", scope: "shared" });
     expect(questionStatus(q("How did you learn about Acme?"), context())).toMatchObject({ status: "ask", scope: "company" });

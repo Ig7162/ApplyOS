@@ -4,6 +4,7 @@
  * rules a run uses (form-field-mapping, learned answers, permissions, cover letter rule, AI blocklist). A run never
  * trusts this: it reads and maps the live form again.
  */
+import { isHistoryAddInstruction } from "./employment-history";
 import { HELP_MAX } from "./field-help";
 import { applyCorrection, ASK_NOTE, BLANK_NOTE, type Correction } from "./corrections";
 import { isFollowUpLabel } from "./follow-up";
@@ -246,6 +247,8 @@ export function questionStatus(q: XrayQuestion, c: AnswerContext): QuestionStatu
   }
   // A follow-up waits for the answer above it (follow-up.ts): nothing is promised or drafted ahead.
   if (isFollowUpLabel(q.label)) return skipOr({ status: "yours", reason: "Depends on the question before it" });
+  // Answered at run time, once the saved jobs are on the form (the Greenhouse filler).
+  if (isHistoryAddInstruction(q.label) && (c.answers.history?.work.length ?? 0) > 0) return { status: "ready" };
   if (ruled(q, c.answers)) return { status: "ready" };
   if (findLearned({ label: q.label, kind: q.kind, options: q.options, multi: q.multi }, c.learned)) return { status: "ready" };
   if (!q.required) return { status: "skip" };

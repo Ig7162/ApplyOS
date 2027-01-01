@@ -3,6 +3,7 @@ import { withFieldHelp } from "./field-help";
 import { shapeError } from "./shape-error";
 import { disabilitySignatureValue, isDisabilityQuestion, maySignDisability } from "@/domain/disability-signature";
 import { revealer } from "./reveal";
+import { employmentAnswer, employmentField, historyInstructionChoice, isHistoryAddInstruction } from "@/domain/employment-history";
 import { followUpState, gatedResult, replayed, type ChildState } from "./follow-up-step";
 import { findDisabilityBoxes } from "./disability-form";
 import { FormNotFoundError, HandoffCapError } from "./form-not-found";
@@ -25,6 +26,7 @@ import { runEquivalenceStep, type EquivalenceItem } from "./equivalence-step";
 import { isCoverLetterField } from "@/domain/cover-letter";
 import { withCoverLetter, type CoverSlot } from "./cover-letter";
 import { ActionError, GuardedActor, offeredOptions, RESUME_FILE_GROUP, type ActorConfig, type MenuDiag, type MenuVia } from "./greenhouse/actions";
+import { tagEmploymentAdd } from "./greenhouse/employment";
 import { boardFromHtml, boardFromIframeSrc, embedFormUrl, ghJobId, type EmbedBoard } from "./greenhouse/embed";
 import {
   APPLICATION_FORM_SELECTOR,
@@ -93,6 +95,9 @@ export interface GreenhouseOptions {
   maxHandoffs?: number;
 }
 
+/** More jobs than this are the user's to add. */
+const MAX_JOBS = 10;
+
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** esbuild/tsx "keepNames" wraps inner functions in __name(); the page has no such helper. Idempotent, DOM untouched. */
@@ -115,7 +120,12 @@ export async function readFormFields(page: PageLike, tag: boolean): Promise<RawF
     const raw = await page.evaluate(enumerateFormFields, { tag });
     const parsed = rawFieldsSchema.safeParse(raw);
     if (!parsed.success) throw shapeError("Greenhouse form enumeration", parsed.error);
-    return withFieldHelp(page, parsed.data);
+    // The same boxes repeat once per job: the entry is part of the question.
+    const named = parsed.data.map((f) => {
+      const job = employmentField(f.selector);
+      return job ? { ...f, label: `${f.label} (Work Experience ${job.index + 1})` } : f;
+    });
+    return withFieldHelp(page, named);
   });
 }
 
@@ -219,6 +229,38 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       }
       return boardFromHtml(await page.content());
     });
+  }
+
+  /**
+   * Presses the employment section's "Add another" until there is an entry per saved job. Only over an empty section;
+   * a press that brings nothing ends it. Nothing is ever removed.
+   */
+  async function addEmploymentEntries(page: PageLike, actor: GuardedActor, jobs: number, signal: AbortSignal, log: AutomationLog): Promise<void> {
+    const section = async () => (await readFormFields(page, false)).filter((f) => employmentField(f.selector));
+    const entries = (fields: RawField[]) => fields.filter((f) => employmentField(f.selector)?.part === "company-name").length;
+    let now = await section();
+    let have = entries(now);
+    if (have === 0 || now.some((f) => f.filled)) return;
+    let added = 0;
+    while (have < Math.min(jobs, MAX_JOBS) && (await page.evaluate(tagEmploymentAdd, undefined))) {
+      signal.throwIfAborted();
+      try {
+        await actor.clickAddEmployment();
+      } catch (e) {
+        signal.throwIfAborted();
+        if (!(e instanceof ActionError)) throw e;
+        break;
+      }
+      const before = have;
+      for (let i = 0; i < 6 && have <= before; i++) {
+        await sleep(pollMs);
+        now = await section();
+        have = entries(now);
+      }
+      if (have <= before) break;
+      added += 1;
+    }
+    if (added > 0) log("greenhouse.employment_added", { count: added });
   }
 
   /** On a company page: read it, use its own "Apply" control at most once, and return the Greenhouse embed URL. */
@@ -367,6 +409,9 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         posting = await readJobDescription(page, { selectors: GREENHOUSE_DESCRIPTION, bodyFallback: false }, { ats: "greenhouse", signal, log });
         if (posting) await onDescription?.(posting);
       }
+
+      const jobs = profile.answers.history?.work ?? [];
+      await addEmploymentEntries(page, actor, jobs.length, signal, log);
 
       // ---- discovery ----
       // Voluntary self-ID sections are only touched with consented, readable EEO answers; otherwise they stay blank.
@@ -545,7 +590,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       const via = await intentLabels(
         ai,
         profile.answers,
-        fields.filter((f) => !f.filled && !f.eeoSection && !corrected?.(f)).map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options, help: f.help })),
+        fields.filter((f) => !f.filled && !f.eeoSection && !corrected?.(f) && !employmentField(f.selector) && !isHistoryAddInstruction(f.label)).map((f) => ({ key: f.selector, label: f.label, kind: f.kind, required: f.required, options: f.options, help: f.help })),
         { signal, log },
       );
       const viaIntent = new Set<string>();
@@ -556,12 +601,17 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       /** Follow-up questions: rules only, and only once the answer above meets their condition. */
       const children = new Map<string, ChildState>();
 
+      /** Answered from the saved history or not at all. */
+      const historyOnly = (f: RawField) => employmentField(f.selector) !== null || isHistoryAddInstruction(f.label);
+
       const replayFallback = new Map<string, MappingResult>();
       /** What each field should hold, for the vision help (eyes/) if it will not go in. */
       const wanted = new Map<string, MappingResult>();
       // The disability form's name and date are its signature: left out of everything below, signed at the end or not at all.
       const signatureBoxes = await findDisabilityBoxes(page, fields);
       await eyes?.before(fields.filter((f) => !f.filled && f.kind !== "file").map((f) => f.selector));
+      /** A job box already holding something: the whole section is then the user's. */
+      const sectionHeld = fields.some((f) => employmentField(f.selector) && f.filled);
       const queue = [...fields];
       const reveal = revealer({
         fields,
@@ -582,6 +632,37 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
             alreadyFilled.push({ field: f, ruled: hasKind(f) ? mapField(toDescriptor(f), profile.answers, null) : mapBoxes(f, profile.answers) });
           }
           continue; // never overwrite something already there
+        }
+        // The employment section is answered from the saved history only: no rule, past answer, replay or model.
+        const box = employmentField(f.selector);
+        if (box) {
+          const job = jobs[box.index];
+          const value = job && !sectionHeld && !corrected?.(f) ? employmentAnswer(box.part, job) : null;
+          if (value === null) {
+            // The current job's end date is meant to stay empty.
+            const ended = !(job && box.part.startsWith("end-date") && employmentAnswer("current-role", job));
+            outcomes.set(f.selector, { outcome: f.required && ended ? "NEEDS_HUMAN_MAPPER" : "SKIPPED" });
+            if (ended) flagHuman(f);
+            continue;
+          }
+          const result: MappingResult = { kind: "VALUE", value };
+          try {
+            await applyValue(f, result);
+            outcomes.set(f.selector, { outcome: "FILLED" });
+            filledNow.set(f.selector, { field: f, result });
+          } catch (e) {
+            signal.throwIfAborted();
+            if (!(e instanceof ActionError)) throw e;
+            log("greenhouse.field_degraded", { code: e.code, kind: f.kind, required: f.required });
+            outcomes.set(f.selector, degraded(e));
+            flagHuman(f);
+          }
+          continue;
+        }
+        if (isHistoryAddInstruction(f.label) && !corrected?.(f)) {
+          outcomes.set(f.selector, { outcome: f.required ? "NEEDS_HUMAN_MAPPER" : "SKIPPED" });
+          flagHuman(f);
+          continue;
         }
         if (signatureBoxes.has(f.selector)) {
           outcomes.set(f.selector, { outcome: f.required ? "NEEDS_HUMAN_MAPPER" : "SKIPPED" });
@@ -692,10 +773,38 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         }
       }
 
+      // ---- "enter your employment above": only once every saved job really is there ----
+      const filledBox = (selector: string) => outcomes.get(selector)?.outcome === "FILLED";
+      const historyThere =
+        jobs.length > 0 &&
+        jobs.every((job, i) =>
+          (["company-name", "title", "start-date-month", "start-date-year", "end-date-month", "end-date-year", "current-role"] as const).every((part) => {
+            if (employmentAnswer(part, job) === null) return true;
+            return filledBox(part === "current-role" ? `#${part}-${i}_1` : `#${part}-${i}`);
+          }),
+        );
+      for (const f of historyThere ? fields : []) {
+        if (!isHistoryAddInstruction(f.label) || f.filled || corrected?.(f)) continue;
+        signal.throwIfAborted();
+        try {
+          const options = f.kind === "combobox" ? await actor.listComboboxOptions(f.selector) : (f.options ?? []);
+          const choice = historyInstructionChoice(options ?? []);
+          if (choice === null) continue;
+          const result: MappingResult = { kind: "VALUE", value: choice, flag: "check" };
+          await applyValue(f, result);
+          outcomes.set(f.selector, { outcome: "FILLED" });
+          filledNow.set(f.selector, { field: f, result });
+          needHuman.delete(f.selector);
+        } catch (e) {
+          signal.throwIfAborted();
+          if (!(e instanceof ActionError)) throw e;
+        }
+      }
+
       // ---- the saved answer is worded unlike every option ----
       const equivalents: EquivalenceItem[] = fields.flatMap((f): EquivalenceItem[] => {
         const outcome = outcomes.get(f.selector)?.outcome;
-        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || eeoFields.has(f.selector) || children.has(f.selector) || held.has(f.selector) || !hasKind(f)) return [];
+        if ((outcome !== "NEEDS_HUMAN_MAPPER" && outcome !== "DEGRADED:NO_OPTION") || historyOnly(f) || eeoFields.has(f.selector) || children.has(f.selector) || held.has(f.selector) || !hasKind(f)) return [];
         if (f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
         const rule = ruleChoice({ ...toDescriptor(f), label: via.get(f.selector) ?? f.label }, profile.answers);
         const past = rule ? null : pastAnswer(f);
@@ -826,11 +935,11 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
       let aiDetail: string | undefined;
       if (ai) {
         const aiEligible = new Set(["NEEDS_HUMAN_MAPPER", "DEGRADED:NO_OPTION"]);
-        const optional = fields.filter((f) => !f.filled && !held.has(f.selector) && optionalForAi(f, outcomes.get(f.selector)?.outcome));
+        const optional = fields.filter((f) => !f.filled && !held.has(f.selector) && !historyOnly(f) && optionalForAi(f, outcomes.get(f.selector)?.outcome));
         const candidates = [...needHuman.values(), ...optional].flatMap((f): AiCandidate[] => {
           if (f.required && !aiEligible.has(outcomes.get(f.selector)?.outcome ?? "")) return [];
           if (f.kind !== "text" && f.kind !== "textarea" && f.kind !== "select" && f.kind !== "radio" && f.kind !== "combobox") return [];
-          if (eeoFields.has(f.selector) || signatureBoxes.has(f.selector) || children.has(f.selector) || held.has(f.selector)) return [];
+          if (historyOnly(f) || eeoFields.has(f.selector) || signatureBoxes.has(f.selector) || children.has(f.selector) || held.has(f.selector)) return [];
           const kind = f.kind;
           const candidate: AiCandidate = {
             question: {
@@ -945,7 +1054,7 @@ export function createGreenhouseFiller(opts: GreenhouseOptions = {}): FormFiller
         if (outcome !== "FILLED" || !result) return [unfilledOutcome(f.required), "none", undefined];
         if (result.kind !== "VALUE") return ["FILLED", "eeo", undefined];
         const v = result.value;
-        return ["FILLED", fromPast.has(f.selector) ? "past_answer" : ruleSource(f.label), typeof v === "string" || Array.isArray(v) ? v : undefined];
+        return ["FILLED", employmentField(f.selector) ? "profile" : fromPast.has(f.selector) ? "past_answer" : ruleSource(f.label), typeof v === "string" || Array.isArray(v) ? v : undefined];
       }
 
       const onPage = await readPageAnswers(page, signal, alreadyFilled);

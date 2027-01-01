@@ -4,6 +4,7 @@
  */
 import { isSignInHost } from "@/domain/sign-in-page";
 import { workdayTenantHost } from "@/domain/workday-account";
+import { employmentField } from "@/domain/employment-history";
 import { cleanQuestion, neverRead, type XrayCode, type XrayCoverage, type XrayQuestion } from "@/domain/xray";
 import { ashbyApplicationUrl, isAshbyUrl, readAshbyFields } from "../automation/ashby-filler";
 import { asksToAgree, coversTheForm } from "@/domain/ready-check";
@@ -114,7 +115,8 @@ async function adapterForm(s: Session, jobUrl: string, boardHint: EmbedBoard | u
     url = leverApplyUrl(jobUrl);
     read = async () => (await readLeverFields(s.page, false)).filter((f) => !f.filled).map((f) => ({ ...now, label: (isEeoName(f.name) ? FIXED_LABELS[f.name] : undefined) ?? f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.help ? { help: f.help } : {}), eeo: isEeoName(f.name) }));
   } else if (isGreenhouseHost(jobUrl) || ghJobId(jobUrl) !== null) {
-    read = async () => (await readFormFields(s.page, false)).filter((f) => !f.filled).map((f) => ({ ...now, label: f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.multi ? { multi: true } : {}), ...(f.help ? { help: f.help } : {}), eeo: f.eeoSection }));
+    // Job boxes are answered from the saved history at run time.
+    read = async () => (await readFormFields(s.page, false)).filter((f) => !f.filled && !employmentField(f.selector)).map((f) => ({ ...now, label: f.label, kind: f.kind, required: f.required, ...(f.options ? { options: f.options } : {}), ...(f.multi ? { multi: true } : {}), ...(f.help ? { help: f.help } : {}), eeo: f.eeoSection }));
   } else {
     return null;
   }
