@@ -981,6 +981,29 @@ function ownSite(url: string | undefined, n: string, f: FieldDescriptor, a: Cand
   return a.noPortfolio && f.required && plainBox && asksForLink ? { text: "N/A", flag: "check" } : undefined;
 }
 
+/**
+ * "Do you have a portfolio or website?", whole label only: shaped like yes/no, but in a text box it asks for the link.
+ * Anything added to it (a negation, an employer, a second question) does not match.
+ */
+const OWN_SITE_ASK_RE =
+  /^do you (currently )?have (a |an )?(your own )?(personal |online |professional )?(portfolio|website|web site|personal site)( (or|and or|and) (a |an )?(personal |online )?(portfolio|website|web site|personal site|site))?( website| site)?( (that )?you (would like|d like|can|want) to share| to share)?( if (so|yes) (please )?(share|provide|include|add|list|enter) (it|the link|a link|the url|a url|your url|your link)( below| here)?)?$/;
+
+const isYesNoPair = (f: FieldDescriptor): boolean =>
+  f.options?.length
+    ? f.options.length === 2 && matchYesNoOption(f.options, true) !== null && matchYesNoOption(f.options, false) !== null
+    : f.kind === "yesno";
+
+const isOwnSiteAsk = (n: string, f: FieldDescriptor): boolean =>
+  OWN_SITE_ASK_RE.test(n) &&
+  (f.kind === "text" || f.kind === "textarea" || ((f.kind === "radio" || f.kind === "select" || f.kind === "combobox" || f.kind === "yesno") && isYesNoPair(f)));
+
+/** The link in a text box, Yes or No in a Yes/No choice; "No" for someone who saved that they have none. */
+function ownSiteAsk(f: FieldDescriptor, a: CandidateAnswers): RuleAnswer {
+  const url = a.portfolioUrl ?? a.websiteUrl;
+  if (url) return text(f.kind === "text" || f.kind === "textarea" ? url : "Yes");
+  return a.noPortfolio ? text("No") : undefined;
+}
+
 const isGpaQuestion = (n: string): boolean => {
   if (!GPA_LABEL_RE.test(n)) return false;
   // "your last higher education degree (bachelor's or master's)" asks about the latest education, which is what is saved.
@@ -1233,7 +1256,7 @@ const PAST_PAY_RE = /\b(history|previous|former|past|last|most recent|prior) |\b
 
 /** Rules that hand out the candidate's own details: never for a box about somebody else (other-party.ts). */
 const OWN_DETAIL_RULES: ReadonlySet<string> = new Set([
-  "firstAndLastName", "firstName", "lastName", "fullName", "email", "phone", "linkedin", "githubOrPortfolio", "github", "portfolio", "website",
+  "firstAndLastName", "firstName", "lastName", "fullName", "email", "phone", "linkedin", "githubOrPortfolio", "github", "portfolio", "website", "ownSiteAsk",
   "currentCompany", "currentTitle", "cityCountry", "city", "location", "region", "country", "postalCode", "addressLine1", "addressLine2", "county",
   "residenceState", "school", "degree", "discipline", "educationDate",
 ]);
@@ -1665,6 +1688,7 @@ const RULES: Rule[] = [
   },
   { name: "phone", test: (n) => /\b(phone|mobile|cell|telephone)\b/.test(n) && !ASKS_ABOUT_YOU_RE.test(n), answer: (_n, _f, a) => text(a.phone) },
   { name: "linkedin", test: (n) => /\blinkedin\b/.test(n), answer: (_n, _f, a) => text(a.linkedinUrl) },
+  { name: "ownSiteAsk", test: isOwnSiteAsk, answer: (_n, f, a) => ownSiteAsk(f, a) },
   {
     name: "githubOrPortfolio",
     test: (n) => /\bgithub\b/.test(n) && /\b(portfolio|website|personal site)\b/.test(n),
