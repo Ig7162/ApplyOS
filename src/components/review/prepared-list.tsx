@@ -61,7 +61,7 @@ export function OpenPostingLink({ href, variant = "primary" }: { href: string; v
  */
 export function PreparedDetails({ item, now, headed = false, timeZone }: { item: PreparedItem; now: Date; headed?: boolean; /** The user's own. Absent = the form check is shown elsewhere on the card. */ timeZone?: string | undefined }) {
   const card = preparedCard(item);
-  const empty = emptyParkReason({ reason: item.reason, filled: item.filled, needs: item.needs.length, notes: item.notes });
+  const empty = emptyParkReason({ reason: item.reason, filled: item.filled, needs: item.needs.length, notes: item.notes, savedAccount: item.savedAccount });
   const extras = headed || noticeGateNote(item.notes) || isSiteBlockedNotes(item.notes) ? card.extras : [...unsaid(empty ? [empty] : [], [card.sentence]), ...card.extras];
   return (
     <div className="flex min-w-0 flex-col">

@@ -16,11 +16,11 @@ export interface TodayRow {
  * Rows with nothing in them are left out. "Everything else" holds what no other row covers: filled but not checked,
  * needs an answer, and `others` (running, queued, unfinished and the like).
  */
-export function todayRows(t: TurnCounts, deck: Pick<Deck, "questions" | "finishable" | "waitingJobs">, others = 0): TodayRow[] {
+export function todayRows(t: TurnCounts, deck: Pick<Deck, "questions" | "finishable" | "waitingJobs">, others = 0, signInHint = ""): TodayRow[] {
   const rows: TodayRow[] = [
     { id: "ready", count: t.ready, title: `${t.ready} ${t.ready === 1 ? "application" : "applications"} ready to submit`, hint: "Filled and checked." },
     { id: "questions", count: deck.questions, title: deckBannerText(deck), hint: "Answer once, reused where it matches." },
-    { id: "signin", count: t.signIn, title: `${t.signIn} ${t.signIn === 1 ? "application needs" : "applications need"} a sign-in or check`, hint: "Only you can do these." },
+    { id: "signin", count: t.signIn, title: `${t.signIn} ${t.signIn === 1 ? "application needs" : "applications need"} a sign-in or check`, hint: signInHint ? `${signInHint}.` : "Only you can do these." },
     { id: "rest", count: t.check + t.answer + others, title: "Everything else", hint: "" },
   ];
   return rows.filter((r) => r.count > 0);

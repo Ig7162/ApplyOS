@@ -2,6 +2,8 @@
  * What domain/question-deck.ts needs, read from the user's own rows. Everything is scoped by `userId`, the browser
  * names a card by an opaque id and the deck is computed again here every time. Entries hold personal data: never log.
  */
+import { savedAccountsFor } from "@/db/workday-accounts";
+import { ACCOUNT_SENTENCE, accountNeed } from "@/domain/workday-account";
 import { createHash } from "node:crypto";
 import { and, count, desc, eq, inArray, or } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
@@ -139,7 +141,11 @@ export async function loadDeck(db: Db, userId: string, keyring: EeoKeyring | nul
     // Nothing to ask here and not a finished form: only the site can say what it wants.
     const unexplained =
       found.items.length === 0 && !answered && reason !== "FINAL_REVIEW" && (entries.length > 0 || reason !== null);
-    const wall = gate || found.hidden || unexplained ? (gate ? ending.sentence : NOT_SHOWN_WHY) : null;
+    const saved = gate && !isNoticeGate(detail) && !isGreyedButton(detail)
+      ? (parked ? parked.savedAccount : (await savedAccountsFor(db, userId, [{ id: row.id, jobUrl: row.jobUrl, reason }])).get(row.id))
+      : undefined;
+    const sentence = saved && accountNeed(reason, saved) ? ACCOUNT_SENTENCE[saved] : ending.sentence;
+    const wall = gate || found.hidden || unexplained ? (gate ? sentence : NOT_SHOWN_WHY) : null;
     const stuck =
       wall !== null || found.refused || (mode === "waiting" && reason !== "UNKNOWN_FIELD") ||
       (parked !== undefined && !returnsByItself(parked));

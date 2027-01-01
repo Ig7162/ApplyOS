@@ -20,6 +20,7 @@ import { formatReportCounts, type ReportCounts } from "@/domain/fill-report";
 import { detectAts } from "@/domain/job-url";
 import { pipelineStage } from "@/domain/pipeline";
 import type { Shelf } from "@/domain/turn";
+import type { WorkdayAccountStatus } from "@/domain/workday-account";
 import { statusLine, stopAction, type StatusTone } from "@/domain/stop-reason";
 import { ApplyYourself, RunAnyway } from "./not-ready";
 import { OutcomeMenu } from "./outcome-menu";
@@ -50,7 +51,9 @@ export interface ApplicationRowProps {
   /** Recorded outcome, already masked for demo mode. */
   outcome: string | null;
   /** The parked row of a prepared application. */
-  parked?: Pick<PreparedItem, "reason" | "needs" | "notes" | "proof" | "postingClosed"> | undefined;
+  parked?: Pick<PreparedItem, "reason" | "needs" | "notes" | "proof" | "postingClosed" | "savedAccount"> | undefined;
+  /** A waiting sign-in wall at an employer with a saved account. */
+  savedAccount?: WorkdayAccountStatus | undefined;
   /** A waiting final review: the form check of its current attempt. */
   proof?: StoredProof | undefined;
   /** Something the posting asks for that the user said they do not have. */
@@ -76,7 +79,7 @@ function IdForm({ id, action, children, className, confirm }: { id: string; acti
 export const selectable = (at: ReturnType<typeof pipelineStage>, pressed: boolean): boolean => !pressed && (at === "prepared" || at === "failed");
 
 /** One application: who, where it stands, at most two tags, one action, and the rest behind a menu. */
-export function ApplicationRow({ row: r, shelf = "waiting", report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proof, notReady, demo }: ApplicationRowProps) {
+export function ApplicationRow({ row: r, shelf = "waiting", report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proof, notReady, demo, savedAccount }: ApplicationRowProps) {
   const at = pipelineStage(r);
   const live = `/applications/${r.id}/live` as const;
   const status = statusLine({
@@ -84,7 +87,8 @@ export function ApplicationRow({ row: r, shelf = "waiting", report, submission, 
     reason: r.humanActionReason,
     failureCode: r.failureCode,
     needsYou: report?.needsYou,
-    parked: parked ? { reason: parked.reason, filled: report ? report.filled + report.ai : undefined, needs: parked.needs.length, notes: parked.notes } : undefined,
+    parked: parked ? { reason: parked.reason, filled: report ? report.filled + report.ai : undefined, needs: parked.needs.length, notes: parked.notes, savedAccount: parked.savedAccount } : undefined,
+    savedAccount,
     tonight: r.overnightHold,
     notReady: notReady !== undefined,
     autoReturn: r.autoReturn,

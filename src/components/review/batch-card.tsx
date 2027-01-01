@@ -42,7 +42,7 @@ export function BatchCardBody({ card, now, proof, demo = false }: { card: BatchC
           {card.fit !== null ? ` · fit ${card.fit}` : ""}
           {card.kind === "waiting" ? ` · ${proof?.notApplication ? "not the application yet" : proof?.proven ? "ready to submit" : "filled, not checked yet"}, waiting ${formatWait(card.since, now)}` : card.prepared ? ` · ${ENDING_TITLES[preparedEnding(card.prepared).ending].toLowerCase()}` : ""}
         </p>
-        <p className="text-sm font-medium">Left to do: {(card.prepared ? emptyParkReason({ reason: card.prepared.reason, filled: card.prepared.filled, needs: card.prepared.needs.length, notes: card.prepared.notes }) : null) ?? whatsLeft(card.prepared ? card.prepared.reason : "FINAL_REVIEW", card.prepared?.needs ?? [])}</p>
+        <p className="text-sm font-medium">Left to do: {(card.prepared ? emptyParkReason({ reason: card.prepared.reason, filled: card.prepared.filled, needs: card.prepared.needs.length, notes: card.prepared.notes, savedAccount: card.prepared.savedAccount }) : null) ?? whatsLeft(card.prepared ? card.prepared.reason : "FINAL_REVIEW", card.prepared?.needs ?? [], card.prepared?.savedAccount)}</p>
         {/* The prepared details below say it for parked cards. */}
         {card.postingClosed && !card.prepared?.postingClosed ? <p className="text-sm font-medium text-danger-ink">Posting closed</p> : null}
         <ResumeOnForm card={card} demo={demo} />

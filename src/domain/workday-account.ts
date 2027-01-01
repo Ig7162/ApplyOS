@@ -43,6 +43,35 @@ export const WORKDAY_STATUS_LABEL: Readonly<Record<WorkdayAccountStatus, string>
   NEEDS_USER: "Needs you",
 };
 
+/** What a wall at an employer with a saved account really asks for, on every list, card and count. */
+export const ACCOUNT_NEED: Readonly<Record<WorkdayAccountStatus, string>> = {
+  PENDING_VERIFICATION: "Check your email to verify",
+  ACTIVE: "Sign in with saved account",
+  NEEDS_USER: "Needs you",
+};
+
+export const ACCOUNT_SENTENCE: Readonly<Record<WorkdayAccountStatus, string>> = {
+  PENDING_VERIFICATION: "The Workday account is saved. Click the link in the email Workday sent you to verify it.",
+  ACTIVE: "ApplyOS has an account saved for this employer and can sign in with it.",
+  NEEDS_USER: "The saved account did not work. Sign in yourself to sort it out.",
+};
+
+/** Null where a saved account changes nothing: no account, or the stop is not a sign-in wall. */
+export const accountNeed = (reason: string | null | undefined, status: WorkdayAccountStatus | undefined): string | null =>
+  status && (reason === "WORKDAY_ACCOUNT" || reason === "LOGIN_REQUIRED") ? ACCOUNT_NEED[status] : null;
+
+/** "17 check your email · 4 sign in with saved account". */
+export function accountNeedText(statuses: readonly (WorkdayAccountStatus | undefined)[]): string {
+  const of = (s: WorkdayAccountStatus) => statuses.filter((x) => x === s).length;
+  const active = of("ACTIVE");
+  const user = of("NEEDS_USER");
+  return [
+    of("PENDING_VERIFICATION") > 0 && `${of("PENDING_VERIFICATION")} check your email`,
+    active > 0 && `${active} sign in with saved account`,
+    user > 0 && `${user} ${user === 1 ? "needs" : "need"} you`,
+  ].filter(Boolean).join(" · ");
+}
+
 /** Starts every "the last step of the account is yours" handoff; the push and the card single it out by this. */
 const FINISH_PREFIX = "Almost done: ";
 export const isWorkdayFinishDetail = (detail: string | null | undefined): detail is string => detail?.startsWith(FINISH_PREFIX) === true;

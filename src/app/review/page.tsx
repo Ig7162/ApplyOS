@@ -41,6 +41,7 @@ import { nextUp, todayRows } from "@/domain/review-today";
 import { countTurn, shelfOf, turnBreakdown, turnHeadline, turnTotal, waitingEnding, type Shelf } from "@/domain/turn";
 import { verifySession } from "@/lib/session";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
+import { accountNeedText } from "@/domain/workday-account";
 
 const WEEK_MS = 7 * 24 * 60 * 60_000;
 /** How long the morning's card stays. */
@@ -128,7 +129,11 @@ async function ReviewContent() {
   // Ready ones and sign-ins have rows of their own; these do not.
   const others = saved.filter((s) => s.ending === "CHECK" || s.ending === "ANSWER").map((s) => s.item);
   const fresher = demo.mask(fresh);
-  const rows = todayRows(turn, deck, queue.running.length + queue.queued.length + unfinished.length + stuck.length + closed.length + archived.length + fresher.length + (night ? 1 : 0));
+  const signInHint = accountNeedText([
+    ...signIn.map((s) => s.savedAccount),
+    ...queue.awaiting.filter((a) => waitingEnding(a) === "SIGN_IN").map((a) => a.savedAccount),
+  ]);
+  const rows = todayRows(turn, deck, queue.running.length + queue.queued.length + unfinished.length + stuck.length + closed.length + archived.length + fresher.length + (night ? 1 : 0), signInHint);
   // Sign-ins with the browser still open are in the list at the top of the page.
   const openSignIns = turn.signIn - signIn.length;
 

@@ -1,8 +1,9 @@
-import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@/db/application-transitions";
 import { applicationEvents, applications, preparedApplications, userSettings, workdayAccounts } from "@/db/schema";
-import { isWorkdayFinishDetail, isWorkdayTenantHost, type WorkdayAccountStatus } from "@/domain/workday-account";
+import type { HumanReason } from "@/domain/application-transition";
+import { isWorkdayFinishDetail, isWorkdayTenantHost, workdayTenantHost, type WorkdayAccountStatus } from "@/domain/workday-account";
 import { decryptPassword, encryptPassword, type VaultKeyring } from "@/lib/workday-crypto";
 
 /** The Workday account vault. Every function is scoped by `userId`. Never log an email or anything about a password. */
@@ -228,4 +229,40 @@ export async function getPreparedWorkdayPrompt(db: Db, userId: string, applicati
     company: app.company, tenantHost, attempt: app.attempt, account: await getWorkdayAccount(db, userId, tenantHost), handoffId: String(event.id),
     prepared: true,
   };
+}
+
+/** The tenant each of the user's applications is at: the latest one a handoff named, else the job link's own. */
+export async function tenantsOf(db: Db, userId: string, apps: readonly { id: string; jobUrl?: string | undefined }[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (apps.length === 0) return out;
+  const named = await db
+    .select({ id: applicationEvents.applicationId, tenant: sql<string | null>`${applicationEvents.metadata}->>'workdayTenant'` })
+    .from(applicationEvents)
+    .innerJoin(applications, and(eq(applications.id, applicationEvents.applicationId), eq(applications.userId, userId)))
+    .where(and(inArray(applicationEvents.applicationId, apps.map((a) => a.id)), sql`${applicationEvents.metadata}->>'workdayTenant' is not null`))
+    .orderBy(desc(applicationEvents.createdAt));
+  for (const e of named) if (!out.has(e.id) && e.tenant && isWorkdayTenantHost(e.tenant)) out.set(e.id, e.tenant);
+  for (const a of apps) {
+    const host = out.has(a.id) || !a.jobUrl ? null : workdayTenantHost(a.jobUrl);
+    if (host) out.set(a.id, host);
+  }
+  return out;
+}
+
+/** For the words on lists and cards: which of these stops are at an employer an account is already saved for. */
+export async function savedAccountsFor(
+  db: Db,
+  userId: string,
+  apps: readonly { id: string; jobUrl?: string | undefined; reason: HumanReason | null }[],
+): Promise<Map<string, WorkdayAccountStatus>> {
+  const out = new Map<string, WorkdayAccountStatus>();
+  const walled = apps.filter((a) => a.reason === "WORKDAY_ACCOUNT" || a.reason === "LOGIN_REQUIRED");
+  if (walled.length === 0) return out;
+  const accounts = new Map((await listWorkdayAccounts(db, userId)).map((a) => [a.tenantHost, a.status]));
+  if (accounts.size === 0) return out;
+  for (const [id, tenant] of await tenantsOf(db, userId, walled)) {
+    const status = accounts.get(tenant);
+    if (status) out.set(id, status);
+  }
+  return out;
 }

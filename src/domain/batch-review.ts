@@ -1,4 +1,5 @@
 /** Batch review mode (/review/batch): queue order, position keeping, keys and swipes. Pure. */
+import { accountNeed, type WorkdayAccountStatus } from "./workday-account";
 import type { HumanReason } from "./application-transition";
 import { preparedEnding } from "./ending";
 import { nightOf } from "./overnight";
@@ -98,7 +99,9 @@ export function morningStack<T extends RankInput>(cards: readonly T[], now: Date
 }
 
 /** What is left for the user, in plain words. */
-export function whatsLeft(reason: HumanReason | null, needs: readonly string[]): string {
+export function whatsLeft(reason: HumanReason | null, needs: readonly string[], savedAccount?: WorkdayAccountStatus): string {
+  const need = accountNeed(reason, savedAccount);
+  if (need) return need;
   if (reason === "CAPTCHA") return "CAPTCHA to solve";
   if (reason === "LOGIN_REQUIRED") return "Sign-in needed";
   if (reason === "WORKDAY_ACCOUNT") return "Workday account to approve";

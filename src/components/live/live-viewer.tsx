@@ -1,5 +1,6 @@
 "use client";
 
+import { ACCOUNT_SENTENCE, accountNeed, type WorkdayAccountStatus } from "@/domain/workday-account";
 import { SECURITY_CODE_MESSAGE } from "@/domain/security-code";
 import { SUBMIT_UNKNOWN_MESSAGE } from "@/domain/application-transition";
 import { failureWording } from "@/domain/failure-wording";
@@ -90,7 +91,9 @@ const SUBMIT_GIVE_UP_MS = 90_000;
 const EXHAUSTED = "Could not reach the live view. Press Reconnect to try again.";
 const UNEXPECTED_CLOSE = "Connection closed by the server (the run may have changed state).";
 
-export function LiveViewer({ applicationId, initial, demo, header, task, inline = false, prepared, preparedTitle, preparedState, preparedSentence, preparedAction, preparedMenu, evidence, retry, submitted, support, notReady, sendFacts }: {
+export function LiveViewer({ applicationId, initial, demo, header, task, inline = false, prepared, preparedTitle, preparedState, preparedSentence, preparedAction, preparedMenu, evidence, retry, submitted, support, notReady, sendFacts, savedAccount }: {
+  /** An account saved for this employer: a sign-in wall says what is really needed. */
+  savedAccount?: WorkdayAccountStatus | undefined;
   applicationId: string;
   initial: LiveStatus;
   /** Demo mode: the live browser shows real data, so Highlights is the view that opens. */
@@ -699,10 +702,10 @@ export function LiveViewer({ applicationId, initial, demo, header, task, inline 
       {awaiting ? (
         <section aria-labelledby="task-title" className={`${cardClass} flex flex-col gap-4 border-warn-solid/50`}>
           <div>
-            <h2 id="task-title" className="text-base font-semibold text-warn-ink">{pausedLabel(reason ?? "", status.humanActionDetail, status.proven === true) ?? "Waiting for you"}</h2>
+            <h2 id="task-title" className="text-base font-semibold text-warn-ink">{accountNeed(reason, savedAccount) ?? pausedLabel(reason ?? "", status.humanActionDetail, status.proven === true) ?? "Waiting for you"}</h2>
             <p className="mt-1 break-words text-sm text-muted">
               {(reason === "FINAL_REVIEW" ? (locked ? SUBMIT_LOCKED : status.submitBlocked) : null) ??
-                handoffLine({ reason, detail: status.humanActionDetail, fallback: REASONS[reason ?? ""] ?? "Waiting for you.", requiredLeft: status.requiredLeft ?? null })}
+                handoffLine({ reason, detail: status.humanActionDetail, fallback: (accountNeed(reason, savedAccount) && savedAccount ? ACCOUNT_SENTENCE[savedAccount] : REASONS[reason ?? ""]) ?? "Waiting for you.", requiredLeft: status.requiredLeft ?? null })}
             </p>
             {locked && reason !== "FINAL_REVIEW" ? <p className="mt-1 text-sm text-warn-ink">{CONTROL_LOCKED}</p> : null}
           </div>

@@ -173,6 +173,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
         <LiveViewer
           applicationId={app.id}
           demo={demo.on}
+          savedAccount={workday?.account?.status}
           notReady={notReady ? <NotReadyCard id={app.id} reason={notReady} jobUrl={subject?.jobUrl} demo={demo.on} /> : undefined}
           header={{ company: app.company, role: app.role, ats: atsName(subject?.jobUrl) }}
           task={showTaskPanel || workdayCard ? (

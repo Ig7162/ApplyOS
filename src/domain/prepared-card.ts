@@ -7,6 +7,7 @@ import { isNoticeGate, isSiteBlockedNotes, NOTICE_GATE_PREFIX, noticeGateNote, P
 import { ENDING_TITLES, preparedEnding } from "./ending";
 import { detectAts } from "./job-url";
 import { emptyParkReason } from "./stop-reason";
+import { ACCOUNT_SENTENCE, accountNeed, type WorkdayAccountStatus } from "./workday-account";
 
 export interface PreparedCardFacts {
   reason: HumanReason | null;
@@ -16,6 +17,7 @@ export interface PreparedCardFacts {
   humanTouched: boolean;
   proof?: { proven: boolean } | null | undefined;
   jobUrl?: string | undefined;
+  savedAccount?: WorkdayAccountStatus | undefined;
 }
 
 export interface PreparedCardText {
@@ -55,8 +57,11 @@ export function preparedCard(item: PreparedCardFacts): PreparedCardText {
   // The boxes in front of a sign-in are not the application: what comes after it has not been seen, let alone filled.
   const behindSignIn = item.reason === "LOGIN_REQUIRED" || item.reason === "WORKDAY_ACCOUNT";
   const before = behindSignIn && empty === null ? (item.filled ?? 0) : 0;
-  const title = empty ?? (behindSignIn ? "Not filled yet: it needs you to sign in" : ENDING_TITLES[view.ending]);
-  const sentence = notice
+  const need = !notice && !blocked && view.ending !== "CANT" && accountNeed(item.reason, item.savedAccount) ? item.savedAccount : undefined;
+  const title = need ? accountNeed(item.reason, need)! : empty ?? (behindSignIn ? "Not filled yet: it needs you to sign in" : ENDING_TITLES[view.ending]);
+  const sentence = need
+    ? ACCOUNT_SENTENCE[need]
+    : notice
     ? noticeSentence(notice)
     : blocked
       ? SITE_BLOCKED_MESSAGE

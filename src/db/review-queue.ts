@@ -3,9 +3,11 @@ import { and, asc, count, desc, eq, gte, inArray, isNull, notInArray, or } from 
 import type { Db } from "@/db/application-transitions";
 import { listProofs, type StoredProof } from "@/db/form-proofs";
 import { listReportCounts } from "@/db/run-reports";
+import { savedAccountsFor } from "@/db/workday-accounts";
 import { applications, tailoredResumes } from "@/db/schema";
 import type { ReportCounts } from "@/domain/fill-report";
 import type { HumanReason } from "@/domain/application-transition";
+import type { WorkdayAccountStatus } from "@/domain/workday-account";
 
 export interface ReviewItem {
   id: string;
@@ -16,6 +18,8 @@ export interface ReviewItem {
   counts: ReportCounts | null;
   /** The current attempt's form check. Absent = not checked. */
   proof?: StoredProof | null;
+  /** An account saved for this employer: the words say what is really needed. */
+  savedAccount?: WorkdayAccountStatus | undefined;
 }
 
 export interface QueueItem {
@@ -41,6 +45,7 @@ export async function getReviewQueue(db: Db, userId: string): Promise<ReviewQueu
       status: applications.status,
       reason: applications.humanActionReason,
       waitingSince: applications.awaitingHumanSince,
+      jobUrl: applications.jobUrl,
     })
     .from(applications)
     .where(and(eq(applications.userId, userId), inArray(applications.status, ["AWAITING_HUMAN", "RUNNING", "QUEUED"])))
@@ -51,11 +56,12 @@ export async function getReviewQueue(db: Db, userId: string): Promise<ReviewQueu
     .sort((a, b) => (a.waitingSince?.getTime() ?? 0) - (b.waitingSince?.getTime() ?? 0));
   const counts = await listReportCounts(db, userId, waiting.map((r) => r.id));
   const proofs = await listProofs(db, userId, waiting.map((r) => r.id));
+  const accounts = await savedAccountsFor(db, userId, waiting);
   const plain = (status: "RUNNING" | "QUEUED") =>
     rows.filter((r) => r.status === status).map(({ id, company, role }) => ({ id, company, role }));
 
   return {
-    awaiting: waiting.map(({ id, company, role, reason, waitingSince }) => ({ id, company, role, reason, waitingSince, counts: counts.get(id) ?? null, proof: proofs.get(id) ?? null })),
+    awaiting: waiting.map(({ id, company, role, reason, waitingSince }) => ({ id, company, role, reason, waitingSince, counts: counts.get(id) ?? null, proof: proofs.get(id) ?? null, ...(accounts.has(id) ? { savedAccount: accounts.get(id) } : {}) })),
     running: plain("RUNNING"),
     queued: plain("QUEUED"),
   };

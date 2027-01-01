@@ -9,9 +9,9 @@ export interface ReviewCardText {
 }
 
 /** The words on one "Needs you" row: a single action, named by what the user has to do. */
-export function reviewCard({ reason, counts, proof }: Pick<ReviewItem, "reason" | "counts" | "proof">): ReviewCardText {
+export function reviewCard({ reason, counts, proof, savedAccount }: Pick<ReviewItem, "reason" | "counts" | "proof" | "savedAccount">): ReviewCardText {
   return {
-    why: stopReason({ reason, needsYou: counts?.needsYou, proven: proof?.proven, notApplication: notTheForm(proof) }),
+    why: stopReason({ reason, needsYou: counts?.needsYou, proven: proof?.proven, notApplication: notTheForm(proof), savedAccount }),
     action: stopAction(reason),
     filled: counts ? `${counts.filled + counts.ai} filled` : null,
   };

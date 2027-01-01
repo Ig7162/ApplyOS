@@ -1,4 +1,6 @@
 /** Prepared applications (domain/prepared.ts). Every function but the retention one is scoped by `userId`. */
+import { savedAccountsFor } from "@/db/workday-accounts";
+import type { WorkdayAccountStatus } from "@/domain/workday-account";
 import { and, asc, count, desc, eq, gt, isNotNull, isNull, lt, lte, sql } from "drizzle-orm";
 import { transitionApplication, type Db } from "@/db/application-transitions";
 import { listProofs, type StoredProof } from "@/db/form-proofs";
@@ -109,6 +111,8 @@ export async function loadPrepared(db: Db, userId: string, applicationId: string
 }
 
 export interface PreparedItem {
+  /** An account saved for this employer: the words say what is really needed. */
+  savedAccount?: WorkdayAccountStatus | undefined;
   jobUrl: string;
   id: string;
   company: string;
@@ -171,6 +175,7 @@ export async function listPrepared(db: Db, userId: string, applicationId?: strin
     .orderBy(asc(applications.failedAt), asc(applications.id));
   const counts = await listReportCounts(db, userId, rows.map((r) => r.id));
   const proofs = await listProofs(db, userId, rows.map((r) => r.id));
+  const accounts = await savedAccountsFor(db, userId, rows);
   return rows.map(({ failedAt, tailoredResumeId, needs, notes, humanTouched, saved, activeAt, sent, ...r }) => ({
     ...r,
     sent: sent === true,
@@ -183,6 +188,7 @@ export async function listPrepared(db: Db, userId: string, applicationId?: strin
     saved: saved === true,
     ...filledCount(counts.get(r.id)),
     proof: proofs.get(r.id) ?? null,
+    ...(accounts.has(r.id) ? { savedAccount: accounts.get(r.id) } : {}),
   }));
 }
 

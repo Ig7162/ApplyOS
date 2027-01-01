@@ -22,6 +22,7 @@ import { verifySession } from "@/lib/session";
 import { newCropKey, signStorageKey } from "@/lib/storage";
 import { getStorage, storageSigningSecret } from "@/lib/storage-server";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
+import { ACCOUNT_SENTENCE, accountNeed } from "@/domain/workday-account";
 
 const GATES: Record<string, string> = {
   CAPTCHA: "The site wants a CAPTCHA solved. Only you can do that.",
@@ -69,7 +70,7 @@ async function AskContent({ params, searchParams }: { params: Promise<{ id: stri
   const workday = state === "waiting" || isPrepared
     ? demo.mask((await getWorkdayPrompt(db, userId, app.id)) ?? (isPrepared ? await getPreparedWorkdayPrompt(db, userId, app.id) : null))
     : null;
-  const gate = report && !view ? "The answers can't be shown here." : reason && reason !== "FINAL_REVIEW" ? (isNoticeGate(app.humanActionDetail) || isGreyedButton(app.humanActionDetail) ? app.humanActionDetail : (GATES[reason] ?? null)) : null;
+  const gate = report && !view ? "The answers can't be shown here." : reason && reason !== "FINAL_REVIEW" ? (isNoticeGate(app.humanActionDetail) || isGreyedButton(app.humanActionDetail) ? app.humanActionDetail : ((accountNeed(reason, workday?.account?.status) && workday?.account ? ACCOUNT_SENTENCE[workday.account.status] : GATES[reason]) ?? null)) : null;
   const q = (await searchParams).q;
   const total = questions.length;
 
