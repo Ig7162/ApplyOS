@@ -101,11 +101,14 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
         {resumeId ? <p className="text-xs text-faint">Tailored automatically</p> : null}
         {warning ? <p className="text-xs text-warn-ink">{warning}</p> : null}
       </div>
-      <p className={`col-span-2 flex items-center gap-2 text-[0.8125rem] lg:col-span-1 ${TONE[status.tone]}`}>
+      {/* A held job's reason is a sentence: it takes the whole row, under the rest on a wide screen. */}
+      <p className={`col-span-full text-[0.8125rem] ${notReady ? "lg:order-last" : "flex items-center gap-2 lg:col-span-1"} ${TONE[status.tone]}`}>
         {status.tone === "active" ? <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-success-solid" /> : null}
         {status.text}
-        {notReady ? <span className="text-muted">· {notReady}</span> : null}
+        {notReady ? <span className="text-muted"> · {notReady}</span> : null}
       </p>
+      {/* Holds the status column's place. */}
+      {notReady ? <div aria-hidden className="hidden lg:block" /> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-mono">
         <TagRow
           tags={[
