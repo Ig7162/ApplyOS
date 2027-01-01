@@ -22,6 +22,8 @@ import { isAnswered } from "@/domain/inline-fix";
 import { loadForecasts } from "@/db/question-forecast";
 import { getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome } from "@/db/submissions";
 import { recordSent } from "@/db/sent-records";
+import { resumeForJob } from "@/db/base-resumes";
+import { resumeText } from "@/lib/resume-text";
 import { estimateByUrl, failAsClosed, NO_HISTORY } from "@/db/closing-soon";
 import { fastLaneAhead } from "@/db/fast-lane";
 import { hasDueLook, heldGroups, recordCanaryResult, similarity, takeCanaryTurn } from "@/db/xray-batch";
@@ -1004,6 +1006,21 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     }
     const tailoredUsed = resumeFile !== null;
     resumeUnread = tailoredUsed && approvedUnread;
+    // Another of the user's resumes may suit this job better, or they picked one (domain/resume-pick.ts).
+    if (!resumeFile && prof.baseResumeKey) {
+      const picked = await resumeForJob(d.db, app.userId, id, async (key) => {
+        const file = await d.loadResume(key);
+        return file ? resumeText(file.buffer) : "";
+      }).catch(() => null);
+      if (picked && picked.key !== prof.baseResumeKey) {
+        try {
+          const other = await d.loadResume(picked.key);
+          resumeFile = other && { ...other, resume: { key: picked.key, tailored: false } };
+        } catch (e) {
+          log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not load the picked resume; using the main one");
+        }
+      }
+    }
     if (!resumeFile && prof.baseResumeKey) {
       try {
         const original = await d.loadResume(prof.baseResumeKey);

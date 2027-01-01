@@ -20,6 +20,8 @@ import { getMailConnection } from "@/db/mail-connections";
 import { ProfileForm } from "@/components/profile/profile-form";
 import { PROFILE_TABS } from "@/components/profile/profile-tabs";
 import { ResumeUpload } from "@/components/profile/resume-upload";
+import { OtherResumes } from "@/components/profile/other-resumes";
+import { listBaseResumes } from "@/db/base-resumes";
 import { WorkdayAccounts } from "@/components/workday/workday-accounts";
 import { getWorkdayAliasEmail, getWorkdayAutoCreate, listWorkdayAccounts } from "@/db/workday-accounts";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
@@ -168,6 +170,9 @@ async function ProfileContent() {
     ? `/api/files/${signStorageKey(storageSigningSecret(), profile.baseResumeKey, 300)}`
     : null;
 
+  // Only once there is a main resume to stand beside.
+  const otherResumes = profile?.baseResumeKey && !demo.on ? (await listBaseResumes(db, session.userId)).map((r) => ({ id: r.id, label: r.label })) : null;
+
   return (
     <main className={pageClass}>
       <PageHeader title="Profile" subtitle="What ApplyOS uses to fill applications for you." />
@@ -189,6 +194,7 @@ async function ProfileContent() {
             <div className="flex flex-col gap-6 empty:hidden">
               <TabSection tab="experience" className="max-w-3xl">
                 <ResumeUpload hasProfile={Boolean(profile)} resumeUrl={resumeUrl} />
+                {otherResumes ? <div className="mt-3"><OtherResumes resumes={otherResumes} /></div> : null}
               </TabSection>
               <AnswerLayout summaries={summaries} initial={firstOpen}>
                 <TabSection tab={["basics", "experience", "answers"]} className="flex max-w-3xl flex-col gap-6">

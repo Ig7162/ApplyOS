@@ -295,6 +295,8 @@ export const applications = pgTable(
     /** The user's own note and tags (domain/notes.ts). */
     note: text("note"),
     tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
+    /** The resume the user picked for this job: "main", a base_resumes id, or null for the automatic pick. */
+    resumeChoice: text("resume_choice"),
     /** "Queued for tonight": the run is only claimed inside the user's overnight window, once released for that night. */
     overnightHold: boolean("overnight_hold").notNull().default(false),
     /** The night (overnight_runs.night) it was last released for. */
@@ -1521,6 +1523,26 @@ export const applicationOutcomes = pgTable(
     check("application_outcomes_interview_only", sql`${t.interviewAt} is null or ${t.stage} = 'INTERVIEW'`),
     check("application_outcomes_deadline_offer_only", sql`${t.offerDeadline} is null or ${t.stage} = 'OFFER'`),
   ],
+);
+
+/* -------------------------------------------------------------------------- */
+/* base_resumes: the user's other resume files, beside the default profile's   */
+/* -------------------------------------------------------------------------- */
+
+export const baseResumes = pgTable(
+  "base_resumes",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    label: text("label").notNull(),
+    fileKey: text("file_key").notNull(),
+    /** Technology names read from the file, to pick between resumes. Nothing else of it is stored. */
+    tech: text("tech").array().notNull().default(sql`'{}'::text[]`),
+    createdAt: createdAt(),
+  },
+  (t) => [index("base_resumes_user_idx").on(t.userId)],
 );
 
 /* -------------------------------------------------------------------------- */
