@@ -88,6 +88,8 @@ export interface ApplicationRow {
   autoReturn: boolean;
   /** Queued by first-hour mode. */
   firstHour: boolean;
+  /** The user's own. */
+  tags: string[];
 }
 
 export async function listApplications(db: Db, userId: string, limit = 100): Promise<ApplicationRow[]> {
@@ -106,6 +108,7 @@ export async function listApplications(db: Db, userId: string, limit = 100): Pro
       queuedAt: applications.queuedAt,
       overnightHold: applications.overnightHold,
       autoReturn: applications.autoReturn,
+      tags: applications.tags,
     })
     .from(applications)
     .where(eq(applications.userId, userId))

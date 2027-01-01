@@ -131,6 +131,7 @@ export function ApplicationRow({ row: r, shelf = "waiting", report, submission, 
         <TagRow
           tags={[
             closing?.label === "Closing soon" && { key: "closing", label: "Closing soon", node: <span title={closing.reason}><Badge variant="needs-you">Closing soon</Badge></span> },
+            ...r.tags.map((tag) => ({ key: `tag-${tag}`, label: tag, node: <Badge variant="prepared">{tag}</Badge> })),
             r.status === "QUEUED" && r.overnightHold && { key: "tonight", label: "Tonight", node: <Badge variant="prepared">Tonight</Badge> },
             known !== undefined && { key: "known", label: `You know ${known} at ${r.company}`, node: <KnownLink count={known} company={r.company} role={r.role} /> },
             r.firstHour && { key: "first", label: "First-hour", node: <Badge variant="prepared">First-hour</Badge> },

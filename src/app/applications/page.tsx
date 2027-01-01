@@ -80,7 +80,14 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
     const p = pipelineStage(r) === "prepared" ? parked.get(r.id) : undefined;
     return p ? shelfOf({ ...p, ending: preparedEnding(p).ending }) : "waiting";
   };
-  const listed = rows.filter((r) => shelfFor(r) === "waiting");
+  const listed = rows.filter((r) => shelfFor(r) === "waiting" && tagged(r));
+  const tags = [...new Set(rows.flatMap((r) => r.tags))].sort((a, b) => a.localeCompare(b));
+  const tag = typeof query.tag === "string" && tags.includes(query.tag) ? query.tag : null;
+  const tagged = (r: (typeof rows)[number]) => tag === null || r.tags.includes(tag);
+  const href = (status: string | null, withTag: string | null) => {
+    const q = new URLSearchParams({ ...(status ? { status } : {}), ...(withTag ? { tag: withTag } : {}) }).toString();
+    return q ? `/applications?${q}` : "/applications";
+  };
   const grouped = PIPELINE_GROUPS.map((group) => ({
     group,
     total: listed.filter((r) => groupOf(pipelineStage(r)) === group).length,
@@ -95,7 +102,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
     return (
       <ApplicationRow
         key={r.id}
-        row={r}
+        row={demo.on ? { ...r, tags: demo.mask(r.tags) } : r}
         report={reports.get(r.id)}
         shelf={shelfFor(r)}
         parked={parked.get(r.id)}
@@ -145,7 +152,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
           {grouped.map((g) => (
             <Link
               key={g.group}
-              href={activeGroup === g.group ? "/applications" : `/applications?status=${g.group}`}
+              href={href(activeGroup === g.group ? null : g.group, tag)}
               scroll={false}
               aria-current={activeGroup === g.group ? "true" : undefined}
               className={`${pillClass} shrink-0`}
@@ -156,9 +163,21 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
           ))}
         </nav>
       ) : null}
+      {tags.length > 0 ? (
+        <details open={tag !== null} className="text-sm">
+          <summary className="flex min-h-11 cursor-pointer items-center text-link underline">{tag === null ? "Filter by tag" : `Tag: ${demo.mask(tag)}`}</summary>
+          <nav aria-label="Filter by tag" className="flex flex-wrap gap-1.5">
+            {tags.map((t) => (
+              <Link key={t} href={href(activeGroup, tag === t ? null : t)} scroll={false} aria-current={tag === t ? "true" : undefined} className={pillClass}>
+                {demo.mask(t)}
+              </Link>
+            ))}
+          </nav>
+        </details>
+      ) : null}
       <DiscardedNotice userId={userId} />
       {rows.some((r) => ["prepared", "failed"].includes(pipelineStage(r))) ? <BulkBar /> : null}
-      {grouped.every((g) => g.rows.length === 0) && (rows.length === listed.length || (filter !== "all" && activeGroup !== "needs-you")) ? (
+      {grouped.every((g) => g.rows.length === 0) && (rows.filter(tagged).length === listed.length || (filter !== "all" && activeGroup !== "needs-you")) ? (
         <EmptyState title={rows.length === 0 ? "Nothing queued yet." : "Nothing here."}>
           Pick roles on the <Link href="/jobs" className="underline">Jobs</Link> page, or paste a link above.
         </EmptyState>
@@ -175,7 +194,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
           ))
       )}
       {filter === "all" || activeGroup === "needs-you" ? SHELVES.map(({ shelf, title, hint }) => {
-        const shelved = rows.filter((r) => shelfFor(r) === shelf);
+        const shelved = rows.filter((r) => shelfFor(r) === shelf && tagged(r));
         return shelved.length === 0 ? null : (
           <details key={shelf} className="rounded-xl border border-line bg-card">
             <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 px-4 py-2">

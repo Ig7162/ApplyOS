@@ -292,6 +292,9 @@ export const applications = pgTable(
     fastLane: boolean("fast_lane").notNull().default(false),
     /** The user chose "Run anyway" on a job held as not ready. */
     runAnyway: boolean("run_anyway").notNull().default(false),
+    /** The user's own note and tags (domain/notes.ts). */
+    note: text("note"),
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
     /** "Queued for tonight": the run is only claimed inside the user's overnight window, once released for that night. */
     overnightHold: boolean("overnight_hold").notNull().default(false),
     /** The night (overnight_runs.night) it was last released for. */
@@ -323,6 +326,8 @@ export const applications = pgTable(
     uniqueIndex("applications_active_vnc_port_uq")
       .on(t.runnerHost, t.vncWsPort)
       .where(sql`${t.vncWsPort} is not null and ${t.status} in ('RUNNING','AWAITING_HUMAN')`),
+    check("applications_note_length", sql`${t.note} is null or length(${t.note}) <= 2000`),
+    check("applications_tags_count", sql`cardinality(${t.tags}) <= 8`),
     check("applications_vnc_port_range", sql`${t.vncWsPort} is null or ${t.vncWsPort} between 1024 and 65535`),
     check("applications_submitted_requires_ts", sql`${t.status} <> 'SUBMITTED' or ${t.submittedAt} is not null`),
     check("applications_failed_requires_reason", sql`${t.status} <> 'FAILED' or ${t.failureReason} is not null`),

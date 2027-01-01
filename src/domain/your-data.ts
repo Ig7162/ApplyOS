@@ -29,7 +29,7 @@ export function storedItems(c: DataCounts | null): StoredItem[] {
     { what: "Answers you typed on past forms", detail: counted((c) => c.savedAnswers, "answer", "Reused on later forms. You can edit or delete them."), encrypted: false },
     {
       what: "Applications",
-      detail: `${c ? `${some(c.applications, "job", "jobs")} ` : ""}The company, role, link and what happened.`,
+      detail: `${c ? `${some(c.applications, "job", "jobs")} ` : ""}The company, role, link, what happened, and your notes and tags.`,
       encrypted: false,
     },
     {

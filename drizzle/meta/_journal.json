@@ -372,6 +372,13 @@
       "when": 1798847075514,
       "tag": "0052_stormy_calypso",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1798847284123,
+      "tag": "0053_fantastic_black_bolt",
+      "breakpoints": true
     }
   ]
 }
