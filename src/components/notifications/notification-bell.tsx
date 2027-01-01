@@ -2,7 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { hasShell } from "@/components/shell/nav";
+import { hasShell, PUBLIC_DOCS } from "@/components/shell/nav";
 import { z } from "zod";
 import { markNotificationsReadAction } from "@/app/notification-actions";
 import { showBrowserNotification } from "./browser-notification";
@@ -24,8 +24,9 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [permission, setPermission] = useState<NotificationPermission | null>(null);
   const known = useRef<Set<string> | null>(null);
-  // Signed-out pages have no bell, so there is nothing to ask for.
-  const signedIn = hasShell(usePathname());
+  // Signed-out pages have no bell, so there is nothing to ask for. The public ones may have no one signed in.
+  const pathname = usePathname();
+  const signedIn = hasShell(pathname) && !PUBLIC_DOCS.includes(pathname);
 
   const load = useCallback(async () => {
     try {
