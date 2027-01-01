@@ -4,6 +4,7 @@ import { discardPreparedAction, openPreparedAction } from "@/app/review/actions"
 import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/confirm-button";
 import { MoreList } from "@/components/ui/more-list";
+import { RowMenu } from "@/components/ui/row-menu";
 import type { PreparedItem } from "@/db/prepared";
 import { isSiteBlockedNotes, noticeGateNote } from "@/domain/block-page";
 import { ENDING_ORDER, ENDING_TITLES, notTheForm, preparedEnding } from "@/domain/ending";
@@ -43,22 +44,6 @@ export function OpenPostingLink({ href, variant = "primary" }: { href: string; v
   return <a href={href} target="_blank" rel="noopener noreferrer" className={buttonClass(variant)}>Open the job posting</a>;
 }
 
-export function PreparedActions({ id, variant = "primary", postingUrl, label = "Open & finish" }: { id: string; variant?: "primary" | "secondary"; postingUrl?: string | undefined; label?: string | undefined }) {
-  return (
-    <div className="flex items-center gap-3">
-      {postingUrl ? <OpenPostingLink href={postingUrl} variant={variant} /> : null}
-      <form action={openPreparedAction}>
-        <input type="hidden" name="id" value={id} />
-        <Button type="submit" variant={postingUrl ? "secondary" : variant}>{label}</Button>
-      </form>
-      <form action={discardPreparedAction}>
-        <input type="hidden" name="id" value={id} />
-        <ConfirmButton message={DISCARD_CONFIRM} className={buttonClass("danger")}>Discard</ConfirmButton>
-      </form>
-    </div>
-  );
-}
-
 /**
  * What one prepared application is waiting for, each thing once (domain/prepared-card.ts). Labels and reasons only.
  * `headed` = the card around this already shows the title and the sentence.
@@ -84,37 +69,120 @@ export function PreparedDetails({ item, now, headed = false, timeZone }: { item:
   );
 }
 
-export function PreparedList({ items, now, prompts, defaultOpen, timeZone }: {
-  timeZone: string;
-  items: readonly PreparedItem[];
-  now: Date;
-  /** Shown inside a row: the Workday account question. */
-  prompts?: ReadonlyMap<string, ReactNode>;
-  defaultOpen?: boolean;
+const rowButton = "w-[4.75rem] shrink-0 !px-0 sm:w-24";
+
+/** As RowMenu's `menuItemClass`, which a server component cannot join into a longer string: that module is a client one. */
+const menuItem = "flex min-h-11 w-full items-center rounded-md px-3 text-left text-[0.8125rem] hover:bg-inset";
+
+/**
+ * One job on one line: who, what, one status, one button and the rest in a menu. On a phone the status drops to a
+ * second line. Anything long is cut off; `title` keeps the full text.
+ */
+export function JobRow({ company, role, status, warn = false, note, action, menu, below }: {
+  company: string;
+  role: string;
+  status: string;
+  /** Something is wanted from the user. */
+  warn?: boolean;
+  /** A second thing that must not be cut off with the status. */
+  note?: string | undefined;
+  action: ReactNode;
+  menu?: ReactNode;
+  below?: ReactNode;
 }) {
+  return (
+    <li className="py-1.5">
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="sm:flex sm:items-baseline sm:gap-3">
+            <p className="truncate text-sm sm:contents" title={`${company} · ${role}`}>
+              <span className="font-medium sm:max-w-[45%] sm:shrink-0 sm:truncate">{company}</span>
+              <span className="text-muted sm:hidden"> · </span>
+              <span className="text-muted sm:min-w-0 sm:truncate">{role}</span>
+            </p>
+            <p className={`truncate text-xs sm:max-w-[45%] sm:shrink-0 sm:text-[0.8125rem] ${warn ? "text-warn-ink" : "text-muted"}`} title={status}>{status}</p>
+          </div>
+          {note ? <p className="text-xs text-muted">{note}</p> : null}
+        </div>
+        {action}
+        {menu ? <RowMenu label={`More actions: ${role} at ${company}`}>{menu}</RowMenu> : null}
+      </div>
+      {below ? <div className="w-full pb-2 pt-1">{below}</div> : null}
+    </li>
+  );
+}
+
+/** A saved application as one row. Nothing here submits; Discard sits in the menu and asks first. */
+export function PreparedRow({ item, status, prompt }: { item: PreparedItem; status: string; prompt?: ReactNode }) {
+  const { ending } = preparedEnding(item);
+  const context = <span className="sr-only">: {item.role} at {item.company}</span>;
+  const openLabel = ending === "CHECK" ? "Open & check" : "Open & finish";
+  const answer = ending !== "CANT" && item.needs.length > 0;
+  const review = ending === "READY";
+  const opens = ending !== "CANT" && !answer && !review;
+  const link = (href: string, label: string) => <Link href={href} className={buttonClass("secondary", rowButton)}>{label}{context}</Link>;
+  return (
+    <JobRow
+      company={item.company}
+      role={item.role}
+      status={status}
+      warn={ending !== "READY" && ending !== "CANT"}
+      note={preparedCard(item).checkEmail ? "If you pressed Submit yourself, check your email first." : undefined}
+      action={
+        ending === "CANT" ? (
+          <a href={item.jobUrl} target="_blank" rel="noopener noreferrer" className={buttonClass("secondary", rowButton)}>Posting{context}</a>
+        ) : answer ? link(`/applications/${item.id}/ask`, "Answer") : review ? link(`/applications/${item.id}/ready`, "Review") : (
+          <form action={openPreparedAction} className="flex">
+            <input type="hidden" name="id" value={item.id} />
+            <Button type="submit" className={rowButton}>Open{context}</Button>
+          </form>
+        )
+      }
+      menu={
+        <>
+          {opens ? null : (
+            <form action={openPreparedAction}>
+              <input type="hidden" name="id" value={item.id} />
+              <button type="submit" className={menuItem}>{openLabel}</button>
+            </form>
+          )}
+          <Link href={`/applications/${item.id}/live?view=browser`} className={menuItem}>Details</Link>
+          <a href={item.jobUrl} target="_blank" rel="noopener noreferrer" className={menuItem}>View posting</a>
+          <DiscardPreparedItem id={item.id} className={`${menuItem} text-danger-ink`} />
+        </>
+      }
+      below={prompt}
+    />
+  );
+}
+
+/** What a saved application is waiting for, for its row: the open questions, else the card's sentence. */
+const waitingText = (item: PreparedItem): string => (item.needs.length > 0 ? item.needs.join(", ") : preparedCard(item).sentence);
+
+export function PreparedRows({ items, prompts }: {
+  items: readonly PreparedItem[];
+  /** Shown under a row: the Workday account question. */
+  prompts?: ReadonlyMap<string, ReactNode>;
+}) {
+  return (
+    <MoreList
+      className="flex flex-col divide-y divide-line"
+      items={items.map((item) => <PreparedRow key={item.id} item={item} status={waitingText(item)} prompt={prompts?.get(item.id)} />)}
+    />
+  );
+}
+
+export function PreparedList({ items }: { items: readonly PreparedItem[] }) {
   if (items.length === 0) return null;
   return (
-    <SummaryBox title="Saved for you" hint="Closed until you open them" count={items.length} defaultOpen={defaultOpen}>
+    <SummaryBox title="Saved for you" hint="Closed until you open them" count={items.length} defaultOpen>
       {ENDING_ORDER.map((ending) => ({ ending, rows: items.filter((i) => preparedEnding(i).ending === ending) }))
         .filter((g) => g.rows.length > 0)
         .map((g) => (
-      <section key={g.ending}>
-      <h3 className="pt-3 text-xs font-medium text-muted">{ENDING_TITLES[g.ending]} ({g.rows.length})</h3>
-      <MoreList
-        className="flex flex-col divide-y divide-line"
-        items={g.rows.map((item) => (
-          <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
-            <div className="flex min-w-0 flex-col">
-              <span className="text-sm"><span className="font-medium">{item.company}</span> <span className="text-muted">{item.role}</span></span>
-              <PreparedDetails item={item} now={now} timeZone={timeZone} />
-            </div>
-            {item.needs.length > 0 ? <Link href={`/applications/${item.id}/ask`} className={buttonClass("secondary")}>Answer</Link> : null}
-            <PreparedActions id={item.id} variant="secondary" label={preparedEnding(item).ending === "CHECK" ? "Open & check" : undefined} postingUrl={isSiteBlockedNotes(item.notes) ? item.jobUrl : undefined} />
-            {prompts?.get(item.id) ? <div className="w-full">{prompts.get(item.id)}</div> : null}
-          </li>
-        ))}
-      />
-      </section>
+          <section key={g.ending}>
+            <h3 className="pt-3 text-xs font-medium text-muted">{ENDING_TITLES[g.ending]} ({g.rows.length})</h3>
+            <PreparedRows items={g.rows} />
+          </section>
         ))}
     </SummaryBox>
   );

@@ -3,14 +3,17 @@ import { Suspense } from "react";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { FreshMatches } from "@/components/review/fresh-matches";
-import { DeckBanner } from "@/components/review/deck-banner";
+import { DeckNotes } from "@/components/review/deck-banner";
 import { HeldGroups, XrayLineView, xrayLines } from "@/components/xray/notices";
 import { LastNight } from "@/components/review/last-night";
-import { PreparedList } from "@/components/review/prepared-list";
-import { ReviewLists } from "@/components/review/review-lists";
+import { NextUp } from "@/components/review/next-up";
+import { PreparedList, PreparedRows } from "@/components/review/prepared-list";
+import { ReviewLists, WaitingRuns } from "@/components/review/review-lists";
+import { TodayBox } from "@/components/review/today-box";
 import { ReviewNotifier } from "@/components/review/review-notifier";
 import { UnfinishedList } from "@/components/review/unfinished-list";
 import { buttonClass } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { WorkdayCard } from "@/components/workday/workday-card";
@@ -18,10 +21,10 @@ import { db } from "@/db";
 import { loadDemo } from "@/db/demo-mode";
 import { getFitProfile, getJobCriteria, listJobMatches } from "@/db/jobs";
 import { listPrepared } from "@/db/prepared";
+import { countFinishing, loadDeck } from "@/db/question-deck";
 import { heldForReadiness } from "@/db/site-readiness";
 import { countSubmittedSince, getReviewCardDetails, getReviewQueue, listUnfinished } from "@/db/review-queue";
 import { getLastSummary, listRestarted, nightIds, nightReport } from "@/db/overnight";
-import { getOvernightSettings } from "@/db/overnight-settings";
 import { getPreparedWorkdayPrompt, getWorkdayPrompt } from "@/db/workday-accounts";
 import { loadForecasts } from "@/db/question-forecast";
 import { UpcomingQuestions } from "@/components/live/upcoming-questions";
@@ -32,7 +35,8 @@ import { FRESH_WINDOW_MS, freshnessOf, postedLabel } from "@/domain/freshness";
 import { scoreFit } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { summaryText } from "@/domain/overnight";
-import { countTurn, turnHeadline, turnText, turnTotal, waitingEnding } from "@/domain/turn";
+import { nextUp, todayRows } from "@/domain/review-today";
+import { countTurn, turnHeadline, turnTotal, waitingEnding } from "@/domain/turn";
 import { verifySession } from "@/lib/session";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
 
@@ -75,7 +79,6 @@ async function ReviewContent() {
   const queue = demo.mask(await getReviewQueue(db, userId));
   const prepared = demo.mask(await listPrepared(db, userId));
   const now = new Date();
-  const { timeZone } = await getOvernightSettings(db, userId);
   const [submitted, details, fresh, failed, night] = await Promise.all([
     countSubmittedSince(db, userId, new Date(now.getTime() - WEEK_MS)),
     getReviewCardDetails(db, userId, queue.awaiting.map((a) => a.id)),
@@ -116,39 +119,64 @@ async function ReviewContent() {
   const batch = mergeBatch(queue.awaiting, prepared).length;
   const notify = queue.awaiting.map((a) => ({ key: `${a.id}:${a.waitingSince?.getTime() ?? 0}`, title: `${a.role} at ${a.company}` }));
   const turn = countTurn([...queue.awaiting.map(waitingEnding), ...mine.map((p) => preparedEnding(p).ending)]);
-  const counts = [
-    ...(turnTotal(turn) > turn.ready ? [turnText(turn)] : []),
-    `${queue.running.length} filling now`,
-    `${queue.queued.length} queued`,
-    `${submitted} submitted this week`,
-  ].join(" · ");
+  const [{ deck }, finishing] = await Promise.all([loadDeck(db, userId, reportKeyring()), countFinishing(db, userId)]);
+  const saved = mine.map((item) => ({ item, ending: preparedEnding(item).ending, since: item.preparedAt }));
+  const signIn = saved.filter((s) => s.ending === "SIGN_IN").map((s) => s.item);
+  // Ready ones and sign-ins have rows of their own; these do not.
+  const others = saved.filter((s) => s.ending === "CHECK" || s.ending === "ANSWER").map((s) => s.item);
+  const fresher = demo.mask(fresh);
+  const rows = todayRows(turn, deck, queue.running.length + queue.queued.length + unfinished.length + stuck.length + fresher.length + (night ? 1 : 0));
+  // Sign-ins with the browser still open are in the list at the top of the page.
+  const openSignIns = turn.signIn - signIn.length;
 
   return (
     <main className={pageClass}>
       <AutoRefresh active intervalMs={10_000} />
+      <WaitingRuns awaiting={queue.awaiting} details={details} now={now} prompts={prompts} />
       <PageHeader
+        title="Today"
         // The same number as the Review badge in the navigation.
-        title={turnHeadline(turn)}
-        subtitle={counts}
+        subtitle={turnHeadline(turn)}
         actions={
           <>
             <Link href="/applications" className={buttonClass("ghost")}>Add a job link</Link>
             <Link href="/setup" className={buttonClass("ghost")}>Never ask me again</Link>
-            {batch > 0 ? <Link href="/review/batch" className={buttonClass("primary")}>Review {batch} filled {batch === 1 ? "form" : "forms"}</Link> : null}
           </>
         }
       />
 
-      {night ? <LastNight summary={night.summary} broke={unfinished.filter((f) => ran.has(f.id))} restarted={demo.mask(night.restarted)} /> : null}
-      <HeldGroups userId={userId} />
-      <DeckBanner userId={userId} />
-
-      <ReviewLists queue={queue} details={details} now={now} prompts={prompts} formLines={formLines} notReady={notReady} saved={mine.length}>
-        <PreparedList timeZone={timeZone} items={mine} now={now} prompts={preparedPrompts} defaultOpen={queue.awaiting.length === 0 || preparedPrompts.size > 0} />
-        <UnfinishedList failed={unfinished} stuck={stuck} lastNight={ran} now={now} />
-      </ReviewLists>
+      {turnTotal(turn) === 0 && deck.questions === 0 ? (
+        <EmptyState title="Nothing is waiting for you.">
+          Pick roles on the <Link href="/jobs" className="underline">Jobs</Link> page to queue more.
+        </EmptyState>
+      ) : null}
+      <TodayBox
+        rows={rows}
+        signIn={
+          <>
+            <PreparedRows items={signIn} prompts={preparedPrompts} />
+            {openSignIns > 0 ? <p className="py-2 text-sm text-muted">{openSignIns} {openSignIns === 1 ? "is" : "are"} open at the top of this page.</p> : null}
+          </>
+        }
+        rest={
+          <>
+            {night ? <LastNight summary={night.summary} broke={unfinished.filter((f) => ran.has(f.id))} restarted={demo.mask(night.restarted)} /> : null}
+            <HeldGroups userId={userId} />
+            <ReviewLists queue={queue} formLines={formLines} notReady={notReady}>
+              <PreparedList items={others} />
+              <UnfinishedList failed={unfinished} stuck={stuck} lastNight={ran} now={now} />
+            </ReviewLists>
+            <FreshMatches matches={fresher} />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-muted">{submitted} submitted this week</p>
+              {batch > turn.ready ? <Link href="/review/batch" className={buttonClass("ghost")}>Review all {batch} filled forms</Link> : null}
+            </div>
+          </>
+        }
+      />
+      <DeckNotes deck={deck} finishing={finishing} withoutQuestions />
+      <NextUp items={nextUp(saved).map((s) => s.item)} />
       <ReviewNotifier items={notify} />
-      <FreshMatches matches={demo.mask(fresh)} />
     </main>
   );
 }
