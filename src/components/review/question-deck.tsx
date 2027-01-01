@@ -53,7 +53,10 @@ export function Walls({ walls }: { walls: DeckWallView[] }) {
   );
 }
 
-export function QuestionDeck({ view }: { view: DeckView }) {
+const TO_REVIEW = { href: "/review", label: "Review" };
+
+/** `back`: where the deck was opened from, when not Review. */
+export function QuestionDeck({ view, back = TO_REVIEW }: { view: DeckView; back?: { href: string; label: string } }) {
   const router = useRouter();
   const [seen, setSeen] = useState(view.cards);
   const [shown, setShown] = useState(view.cards);
@@ -155,13 +158,13 @@ export function QuestionDeck({ view }: { view: DeckView }) {
     <div className="flex flex-col bg-page max-sm:fixed max-sm:inset-0 max-sm:z-[60] max-sm:h-dvh sm:mx-auto sm:w-full sm:max-w-xl sm:py-6">
       <header className="flex shrink-0 flex-col gap-2 border-b border-line px-4 pb-3 pt-[max(0.5rem,env(safe-area-inset-top))] sm:border-0">
         <div className="flex items-center justify-between gap-2">
-          <Link href="/review" className="inline-flex !min-h-12 items-center text-base text-link">‹ Review</Link>
+          <Link href={back.href} className="inline-flex !min-h-12 items-center text-base text-link">‹ {back.label}</Link>
           {card ? (
             <button type="button" aria-expanded={listed} onClick={() => setListed(!listed)} className="inline-flex !min-h-12 items-center gap-1.5 px-2 text-base text-link">
               {listed ? "Back to the question" : <><span className="font-mono text-sm" aria-live="polite">{place}</span> See all</>}
             </button>
           ) : null}
-          {card ? <Link href="/review" className="inline-flex !min-h-12 items-center text-base text-link">Not now</Link> : <span />}
+          {card ? <Link href={back.href} className="inline-flex !min-h-12 items-center text-base text-link">Not now</Link> : <span />}
         </div>
         {total > 0 ? (
           <div aria-hidden className="h-1 overflow-hidden rounded-full bg-track">
@@ -229,7 +232,7 @@ export function QuestionDeck({ view }: { view: DeckView }) {
               {onForm > 0 ? <p className="text-muted">{onForm === 1 ? "1 question has" : `${onForm} questions have`} to be done on the form.</p> : null}
             </div>
             {skipped >= 0 ? <button type="button" className={big("primary")} onClick={() => go(skipped)}>Go back to them</button> : null}
-            <Link href="/review" className={big(skipped >= 0 ? "ghost" : "primary")}>Back to Review</Link>
+            <Link href={back.href} className={big(skipped >= 0 ? "ghost" : "primary")}>Back to {back.label}</Link>
             <Walls walls={view.walls} />
           </div>
         )}

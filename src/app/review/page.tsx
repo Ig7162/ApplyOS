@@ -191,6 +191,7 @@ async function ReviewContent() {
       <DiscardedNotice userId={userId} />
       {turnTotal(turn) > 0 ? <p className="text-sm text-muted">{turnBreakdown(turn)}</p> : null}
       <SinceLine items={news} />
+      {nothingWaiting ? null : <Link href="/review/sprint?start=1" className={buttonClass("secondary", "self-start")}>I have 10 minutes</Link>}
       <WaitingRuns awaiting={queue.awaiting} details={details} now={now} prompts={prompts} />
 
       {done ? (

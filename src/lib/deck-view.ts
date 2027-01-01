@@ -89,3 +89,14 @@ export async function loadDeckView(db: Db, userId: string, keyring: EeoKeyring |
   }));
   return { cards, walls, finishing, demo: demo.on };
 }
+
+/** `?only=`: the card ids "I have 10 minutes" chose. Anything else in it is ignored. */
+export function cardIds(param: string | string[] | undefined): string[] | null {
+  const ids = (typeof param === "string" ? param.split(",") : []).filter((id) => /^[0-9a-f]{32}$/.test(id)).slice(0, 10);
+  return ids.length > 0 ? ids : null;
+}
+
+/** Just those cards, in that order. Walls are left to the whole deck. */
+export function onlyCards(view: DeckView, ids: readonly string[]): DeckView {
+  return { ...view, walls: [], cards: ids.flatMap((id) => view.cards.filter((c) => c.id === id)) };
+}

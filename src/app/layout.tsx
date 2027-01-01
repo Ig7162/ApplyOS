@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import { NotificationBell } from "@/components/notifications/notification-bell";
 import { RegisterServiceWorker } from "@/components/pwa/register-sw";
+import { SprintStrip } from "@/components/sprint/sprint-strip";
 import { AppNav } from "@/components/shell/app-nav";
 import { DemoMenuToggle, DemoPill, NeedsYouBadge, StatusChip, SubmitLockPill, SystemLink } from "@/components/shell/shell-slots";
 import { THEME_SCRIPT } from "@/domain/theme";
@@ -64,6 +65,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           />
         </Suspense>
         <div className="flex min-w-0 flex-1 flex-col">
+          <Suspense fallback={null}>
+            <SprintStrip />
+          </Suspense>
           <Suspense>{children}</Suspense>
         </div>
         {/* Reads the path, so it needs a boundary on dynamic routes. */}
