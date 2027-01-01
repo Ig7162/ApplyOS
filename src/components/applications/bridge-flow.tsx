@@ -2,6 +2,7 @@
 
 import { buttonClass } from "@/components/ui/button";
 import { fieldClass } from "@/components/ui/field";
+import Link from "next/link";
 import { useActionState, useState } from "react";
 import { addApplicationAction, type QueueFormState } from "@/app/applications/actions";
 import { findOnCompanySiteAction, watchFromBridgeAction, type BridgeState, type WatchState } from "@/app/applications/bridge-actions";
@@ -87,6 +88,7 @@ export function BridgeFlow({ formId, site, hints, doItNow }: { formId: string; s
         <p className="text-sm text-muted">
           We&apos;ll find this job on {company.trim() || "the company"}&apos;s own site. ApplyOS never opens {site}.
         </p>
+        <Link href="/my-details" className="inline-flex min-h-11 items-center self-start text-sm text-link underline">Applying there yourself? Copy my details</Link>
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="flex flex-col gap-1 text-sm">
             Company

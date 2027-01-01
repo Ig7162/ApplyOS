@@ -61,6 +61,7 @@ import { buildQuestions } from "@/domain/ask-flow";
 import { isSiteBlockedNotes } from "@/domain/block-page";
 import { preparedCard } from "@/domain/prepared-card";
 import { sendFactsOf } from "@/lib/send-facts-load";
+import { canApplyByHand } from "@/domain/my-details";
 import { listClearanceWarnings } from "@/db/posting-warnings";
 import { CLEARANCE_WARNING } from "@/domain/posting-requirements";
 
@@ -153,6 +154,10 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const workdayCard = workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat />
     : site ? <SiteAccountCard key={site.handoffId} applicationId={app.id} prompt={site} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat /> : null;
   const counts = report ? formatReportCounts(report.readable ? report.view.counts : report.counts, app.status === "SUBMITTED") : null;
+  const byHand = !demo.on && canApplyByHand({
+    status: app.status, failureCode: app.failureCode, reason: app.humanActionReason,
+    ending: prepared ? preparedEnding(prepared).ending : null, notReady: notReady !== undefined, sent: prepared?.sent ?? false,
+  });
   // An unreadable report says so in the task card.
   const showTaskPanel = needsNow && report !== null && (view === null || needsCount > 0);
 
@@ -161,6 +166,9 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
       <PhoneAsk applicationId={app.id} needsUser={hasQuestion} />
       {hasQuestion ? (
         <Link href={`/applications/${app.id}/ask`} className="tap mb-2 inline-flex min-h-11 items-center text-sm text-link underline">Answer one question at a time</Link>
+      ) : null}
+      {byHand ? (
+        <Link href={`/my-details?job=${app.id}`} className="tap mb-2 inline-flex min-h-11 items-center text-sm text-link underline">Apply it yourself: copy my details</Link>
       ) : null}
       <Presence applicationId={app.id} />
       <DiscardedNotice userId={userId} only={app.id} />
