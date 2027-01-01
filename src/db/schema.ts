@@ -125,10 +125,16 @@ export const users = pgTable(
     name: text("name"),
     imageUrl: text("image_url"),
     emailVerified: boolean("email_verified").notNull().default(false),
+    /** When the account agreed to the terms and privacy notice, and which wording. Null on accounts made before that. */
+    termsAcceptedAt: tstz("terms_accepted_at"),
+    termsVersion: text("terms_version"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [uniqueIndex("users_email_lower_uq").on(sql`lower(${t.email})`)],
+  (t) => [
+    uniqueIndex("users_email_lower_uq").on(sql`lower(${t.email})`),
+    check("users_terms_ck", sql`(${t.termsAcceptedAt} IS NULL) = (${t.termsVersion} IS NULL)`),
+  ],
 );
 
 /* -------------------------------------------------------------------------- */

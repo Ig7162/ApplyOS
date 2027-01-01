@@ -7,6 +7,7 @@ import { z } from "zod";
 import { getAuth } from "@/lib/auth";
 import { loadResetMail } from "@/lib/reset-mail";
 import { safeNextPath } from "@/lib/safe-redirect";
+import { TERMS_REQUIRED, TERMS_VERSION } from "@/domain/terms";
 
 export interface AuthFormState {
   error?: string;
@@ -16,7 +17,13 @@ export interface AuthFormState {
 const email = z.string().trim().toLowerCase().email().max(254);
 const password = z.string().min(12, "Use at least 12 characters").max(128);
 
-const signUpSchema = z.object({ name: z.string().trim().min(1, "Required").max(100), email, password });
+const signUpSchema = z.object({
+  name: z.string().trim().min(1, "Required").max(100),
+  email,
+  password,
+  // The box's value is the version the page showed, so a page left open across a change asks again.
+  acceptedTerms: z.literal(TERMS_VERSION, { error: TERMS_REQUIRED }),
+});
 const signInSchema = z.object({ email, password: z.string().min(1).max(128) });
 
 function message(err: unknown, fallback: string): string {
@@ -30,9 +37,11 @@ export async function signUpAction(_prev: AuthFormState, formData: FormData): Pr
     name: formData.get("name"),
     email: formData.get("email"),
     password: formData.get("password"),
+    acceptedTerms: formData.get("acceptedTerms"),
   });
   if (!parsed.success) return { fieldErrors: z.flattenError(parsed.error).fieldErrors };
   try {
+    // `acceptedTerms` is read by the account hook in auth-factory.ts, which refuses the account without it.
     await getAuth().api.signUpEmail({ body: parsed.data, headers: await headers() });
   } catch (err) {
     return { error: message(err, "Could not create an account with those details.") };

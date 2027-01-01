@@ -3,6 +3,7 @@ import { createAuth, type Auth } from "@/lib/auth-factory";
 import { createTestDb, type TestDb } from "@/test/pglite";
 import { createSessionAuthenticator } from "./session-auth";
 import { loadGatewayEnv } from "./env";
+import { TERMS_VERSION } from "@/domain/terms";
 
 let ctx: Awaited<ReturnType<typeof createTestDb>>;
 let db: TestDb;
@@ -17,7 +18,7 @@ afterAll(async () => ctx.close());
 describe("createSessionAuthenticator (real Better Auth on PGlite)", () => {
   it("maps a valid session cookie to its user and rejects everything else", async () => {
     const email = `gw-${crypto.randomUUID()}@example.com`;
-    const up = await auth.api.signUpEmail({ body: { email, password: "correct horse battery staple", name: "G" } });
+    const up = await auth.api.signUpEmail({ body: { ...{ acceptedTerms: TERMS_VERSION }, email, password: "correct horse battery staple", name: "G" } });
     const res = await auth.api.signInEmail({ body: { email, password: "correct horse battery staple" }, returnHeaders: true });
     const cookie = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
 

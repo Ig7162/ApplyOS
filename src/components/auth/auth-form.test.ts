@@ -20,4 +20,16 @@ describe("auth form", () => {
     expect(html).toContain('minLength="12"');
     expect(html).toContain('href="/login"');
   });
+
+  it("asks for agreement with an unticked required box, on sign-up only", () => {
+    const html = render("signup");
+    const box = html.match(/<input type="checkbox"[^>]*>/)![0];
+    expect(box).toContain('name="acceptedTerms"');
+    expect(box).toContain("required");
+    expect(box).not.toContain("checked");
+    expect(html).toContain('href="/terms"');
+    expect(html).toContain('href="/privacy"');
+    expect(render("login")).not.toContain('type="checkbox"');
+    expect(render("login")).toContain('href="/help"');
+  });
 });

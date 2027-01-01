@@ -1,9 +1,11 @@
 import { betterAuth, type BetterAuthPlugin } from "better-auth";
+import { APIError } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { eq } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { accounts, sessions, users, verifications } from "@/db/schema";
 import { RESET_LINK_MINUTES } from "@/domain/reset-link";
+import { TERMS_REQUIRED, TERMS_VERSION } from "@/domain/terms";
 
 export interface AuthConfig {
   db: Db;
@@ -33,7 +35,28 @@ export function createAuth(cfg: AuthConfig) {
     secret: cfg.secret,
     baseURL: cfg.baseURL,
     trustedOrigins: cfg.trustedOrigins ?? [cfg.baseURL],
-    user: { modelName: "users", fields: { image: "imageUrl" } },
+    user: {
+      modelName: "users",
+      fields: { image: "imageUrl" },
+      // Set only by the hook below: a request can neither send them nor read them back.
+      additionalFields: {
+        termsAcceptedAt: { type: "date", required: false, input: false, returned: false },
+        termsVersion: { type: "string", required: false, input: false, returned: false },
+      },
+    },
+    // On the account itself rather than on one page: every way of making one through Better Auth comes here, the
+    // /api/auth route handler included. The sign-up body must name the version being agreed to.
+    databaseHooks: {
+      user: {
+        create: {
+          before: async (user, context) => {
+            const body = context?.body as { acceptedTerms?: unknown } | undefined;
+            if (body?.acceptedTerms !== TERMS_VERSION) throw new APIError("BAD_REQUEST", { message: TERMS_REQUIRED });
+            return { data: { ...user, termsAcceptedAt: new Date(), termsVersion: TERMS_VERSION } };
+          },
+        },
+      },
+    },
     session: {
       modelName: "sessions",
       expiresIn: 60 * 60 * 24 * 30,

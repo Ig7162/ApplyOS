@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applications, workdayAccounts } from "@/db/schema";
 import { transitionApplication } from "@/db/application-transitions";
 import { savePrepared } from "@/db/prepared";
+import { TERMS_VERSION } from "@/domain/terms";
 import { createAuth } from "@/lib/auth-factory";
 import { approveWorkdayAccounts, approveWorkdayChoice, listWorkdayApprovals, reopenForOwnSignIn } from "@/lib/workday-approval";
 import { loadVaultKeyring } from "@/lib/workday-crypto";
@@ -178,7 +179,7 @@ describe("reveal", () => {
   it("needs the ApplyOS password (checked by Better Auth), is owner-scoped and rate limited", async () => {
     const auth = createAuth({ db, secret: "s".repeat(40), baseURL: "http://localhost:3000" });
     const signUp = async (email: string) => {
-      const res = await auth.api.signUpEmail({ body: { email, password: "correct horse battery", name: "A" }, returnHeaders: true });
+      const res = await auth.api.signUpEmail({ body: { ...{ acceptedTerms: TERMS_VERSION }, email, password: "correct horse battery", name: "A" }, returnHeaders: true });
       const headers = new Headers({ cookie: res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") });
       return { id: res.response.user.id, verify: async (p: string) => (await auth.api.verifyPassword({ body: { password: p }, headers })).status };
     };

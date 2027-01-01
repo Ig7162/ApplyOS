@@ -7,6 +7,7 @@ import type { AuthFormState } from "@/app/actions-auth";
 import { buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { fieldClass } from "@/components/ui/field";
+import { TERMS_VERSION } from "@/domain/terms";
 
 type Action = (prev: AuthFormState, formData: FormData) => Promise<AuthFormState>;
 
@@ -45,6 +46,34 @@ export function AuthCard({ title, line, children }: { title: string; line?: stri
   );
 }
 
+const docLink = "inline-flex min-h-11 items-center text-muted underline";
+const inlineLink = "text-link underline";
+
+/** Never ticked for the user. The links open beside the form, so what was typed stays. */
+function TermsConsent({ error }: { error?: string | undefined }) {
+  const errorId = useId();
+  return (
+    <div className="flex flex-col gap-1.5 text-sm">
+      <label className="flex min-h-11 items-start gap-3">
+        <input
+          type="checkbox"
+          name="acceptedTerms"
+          value={TERMS_VERSION}
+          required
+          className="mt-0.5 h-5 w-5 shrink-0"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+        />
+        <span>
+          I agree to the <a href="/terms" target="_blank" className={inlineLink}>terms of use</a> and{" "}
+          <a href="/privacy" target="_blank" className={inlineLink}>privacy notice</a>
+        </span>
+      </label>
+      {error ? <span id={errorId} role="alert" className="text-danger-ink">{error}</span> : null}
+    </div>
+  );
+}
+
 export function AuthForm({ mode, action, next, notice }: {
   mode: "login" | "signup";
   action: Action;
@@ -78,6 +107,7 @@ export function AuthForm({ mode, action, next, notice }: {
             The person who runs this server can read what you save here, and AI services help write your answers. You can delete your account at any time.
           </p>
         ) : null}
+        {isSignup ? <TermsConsent error={state.fieldErrors?.acceptedTerms?.[0]} /> : null}
         <button type="submit" disabled={pending} className={buttonClass("primary", "w-full")}>
           {pending ? "Please wait…" : isSignup ? "Sign up" : "Sign in"}
         </button>
@@ -88,6 +118,11 @@ export function AuthForm({ mode, action, next, notice }: {
           {isSignup ? "Sign in" : "Create an account"}
         </Link>
       </p>
+      <nav aria-label="Help and legal" className="flex flex-wrap justify-center gap-x-4 text-sm">
+        <Link href="/help" className={docLink}>Help</Link>
+        <Link href="/terms" className={docLink}>Terms</Link>
+        <Link href="/privacy" className={docLink}>Privacy</Link>
+      </nav>
     </AuthCard>
   );
 }

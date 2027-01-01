@@ -1,8 +1,9 @@
 import { APIError } from "better-auth/api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { requestResetAction, resetPasswordAction } from "./actions-auth";
+import { TERMS_REQUIRED, TERMS_VERSION } from "@/domain/terms";
+import { requestResetAction, resetPasswordAction, signUpAction } from "./actions-auth";
 
-const api = vi.hoisted(() => ({ requestPasswordReset: vi.fn(), resetPassword: vi.fn() }));
+const api = vi.hoisted(() => ({ requestPasswordReset: vi.fn(), resetPassword: vi.fn(), signUpEmail: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ getAuth: () => ({ api }) }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("next/navigation", () => ({
@@ -19,6 +20,7 @@ const form = (values: Record<string, string>) => {
 beforeEach(() => {
   api.requestPasswordReset.mockReset().mockResolvedValue({ status: true });
   api.resetPassword.mockReset().mockResolvedValue({ status: true });
+  api.signUpEmail.mockReset().mockResolvedValue({});
   vi.stubEnv("RESET_MAIL_GMAIL_ADDRESS", "owner@gmail.com");
   vi.stubEnv("RESET_MAIL_APP_PASSWORD", "abcd efgh ijkl mnop");
 });
@@ -52,5 +54,21 @@ describe("choosing a new password", () => {
     expect((await resetPasswordAction({}, form({ token: "", password: "a brand new passphrase" }))).error).toMatch(/expired or was already used/);
     api.resetPassword.mockRejectedValue(new APIError("BAD_REQUEST", { message: "invalid token" }));
     expect((await resetPasswordAction({}, form({ token, password: "a brand new passphrase" }))).error).toMatch(/expired or was already used/);
+  });
+});
+
+describe("signing up", () => {
+  const person = { name: "Ada", email: "a@b.co", password: "a brand new passphrase" };
+
+  it("refuses an unticked box, or an earlier version, before any account is asked for", async () => {
+    for (const extra of [{}, { acceptedTerms: "on" }] as Record<string, string>[]) {
+      expect((await signUpAction({}, form({ ...person, ...extra }))).fieldErrors?.acceptedTerms).toEqual([TERMS_REQUIRED]);
+    }
+    expect(api.signUpEmail).not.toHaveBeenCalled();
+  });
+
+  it("passes the agreed version on", async () => {
+    await expect(signUpAction({}, form({ ...person, acceptedTerms: TERMS_VERSION }))).rejects.toThrow("redirect /dashboard");
+    expect(api.signUpEmail).toHaveBeenCalledWith(expect.objectContaining({ body: { ...person, acceptedTerms: TERMS_VERSION } }));
   });
 });
