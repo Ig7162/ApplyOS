@@ -1058,6 +1058,17 @@ Redesign done. Stage 1: tokens, fonts, theme, shared components, shell, `/review
 - Live page views (`?tab=browser|theater`, "Theater" is labelled Highlights) stay mounted so switching keeps the noVNC connection. Steps come from the server render plus `GET /api/applications/[id]/steps` (SSE): owner-scoped read BEFORE subscribing, each message zod-validated (`lib/run-step-stream.ts`), closed on disconnect and after 15 min. Field bursts are staggered (`scheduleReveal`, none with reduced motion).
 - `/insights` (under More): "time saved" is always labelled Estimate with its editable assumptions; company names are in the shareable summary only with `?companies=1` (the tick box).
 
+## Daily use
+
+Small pieces for opening the app often. Nothing here answers or sends anything by itself. Migration 0051 (`user_settings.today_seen_at`, `today_since_at`, `checklist_done_at`).
+
+- **Since you were gone** (Today): pure `domain/today.ts`, `db/today.ts`. A look more than 30 min after the last one starts a new visit; `components/today/visit-mark.tsx` records it (render never writes). New matches, filled forms, needs-you and runs that didn't finish, each a link; nothing when nothing changed.
+- **Getting started**: six steps read from real rows (phone alerts only when VAPID is set); gone when done (put away for good) or hidden. **You're done for today**: when nothing waits and the user has applications, with today's submitted / filled / added counts (day = overnight time zone).
+- **I have 10 minutes** (`/review/sprint`, pure `domain/sprint.ts`, `db/sprint.ts`): up to 4 deck questions that finish the most jobs (`/review/questions?only=<card ids>`), then ready forms, then other jobs closing soon, within 10 min. The plan lives in `sessionStorage`; a step is done only when what it points at is no longer waiting, else "left for later". `SprintStrip` leads to the next step. A form with a Submit press on record is never offered.
+- **Answer chips** (pure `domain/answer-chips.ts`, added in `lib/deck-view.ts`): only learned answers for the same question (`askKey`) and the profile's own value, and only the form's options where it has them. Never for unlearnable, EEO, private screening or address questions; none in demo mode. Number keys 1-9 pick a button or chip. Save still confirms.
+- **Copy my details** (`/my-details?job=`, allowlist `domain/my-details.ts`): contact, links, everyday saved answers, resume download (`/api/profile/resume-file`). Never EEO, IDs, passwords, street address or private screening answers; empty in demo mode. Offered by `canApplyByHand` (not after `SUBMIT_UNKNOWN`) and in the LinkedIn bridge.
+- **Search** (Cmd+K / Ctrl+K, and a button): pages (`components/search/pages.ts`), and `/api/search` over the user's applications and NEW/SAVED matches (`db/search.ts`, owner-scoped, masked in demo mode, 200 ms debounce). A job opens `/jobs?match=<id>`. Ignored while the live browser has focus.
+
 ## Run timeline and analytics
 
 Backend only; the screens are redesign stage 2. No values are ever stored or published here.
