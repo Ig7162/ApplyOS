@@ -69,7 +69,7 @@ function isForeign(part: string): boolean {
   return !namesUsStateAfterCity(part) && mentionsForeign(part);
 }
 
-function mentionsForeign(part: string): boolean {
+export function mentionsForeign(part: string): boolean {
   const lower = part.toLowerCase();
   const masked = lower.replace(/new mexico/g, "").replace(/\bindiana\b/g, "");
   return FOREIGN.some((f) => hasWord(masked, f));
@@ -86,6 +86,14 @@ function stateCodeOf(part: string): string | null {
 
 function isUnknownMulti(part: string): boolean {
   return /^\d+\s+locations?$/i.test(part.trim()) || /^multiple locations?$/i.test(part.trim());
+}
+
+/** Words that say how or how widely a job is done, not where. */
+const NOT_A_PLACE = /\b(united states( of america)?|usa|u\.s\.a?\.?|us|remote|anywhere|nationwide|hybrid|on[- ]?site|in[- ]?office|flexible|multiple|various|\d+|locations?|offices?|headquarters|hq)\b/gi;
+
+/** Whether the location text names somewhere: "United States" and "2 Locations" do not. */
+export function namesAPlace(text: string): boolean {
+  return /\p{L}{2}/u.test(text.replace(NOT_A_PLACE, " "));
 }
 
 const COUNTRY_US = /^(us|usa|u\.s\.a?\.?|united states(?: of america)?)$/i;

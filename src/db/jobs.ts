@@ -491,5 +491,6 @@ export async function getFitProfile(db: Db, userId: string, now: Date): Promise<
     skills: resume.success ? [...resume.data.skills.flatMap((s) => [s.name, ...s.keywords]), ...projectTech] : [],
     needsSponsorship: prefs?.requiresSponsorship === true || answers?.needsSponsorshipNow === true || answers?.needsSponsorshipFuture === true,
     willingToRelocate: prefs?.willingToRelocate === true,
+    openToAnyLocation: answers?.openToAnyLocation === true,
   };
 }

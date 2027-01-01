@@ -1,5 +1,5 @@
 import type { JobCriteria } from "@/db/types";
-import { classifyLocation, type LocationTier } from "./job-location";
+import { classifyLocation, mentionsForeign, namesAPlace, type LocationTier } from "./job-location";
 import { extractTech, type JobSignals } from "./job-signals";
 import { hasWord } from "./job-text";
 
@@ -55,6 +55,8 @@ export interface FitProfile {
   readonly skills: readonly string[];
   readonly needsSponsorship: boolean;
   readonly willingToRelocate: boolean;
+  /** "Open to any location" in the profile. */
+  readonly openToAnyLocation?: boolean;
 }
 
 export interface FitPosting {
@@ -79,6 +81,10 @@ export interface FitResult {
 }
 
 export const POOR_FIT_BELOW = 40;
+export const NOT_IN_PLACES = "Not in your places";
+/** The most a role outside the saved places can score: under every automatic threshold, or under auto-queue if the user would move. */
+const ELSEWHERE_CAP = 55;
+const ELSEWHERE_FLEXIBLE_CAP = 75;
 
 const TOO_SENIOR = ["senior", "sr", "staff", "principal", "lead", "manager", "director", "head of", "architect", "ii", "iii", "iv", "level 2", "level 3"];
 const ENTRY_TITLE = [...EARLY_CAREER, "university grad", "apprentice"];
@@ -126,15 +132,27 @@ export function scoreFit(posting: FitPosting, criteria: JobCriteria, profile: Fi
     add(10, "Entry level", 12);
   }
 
-  const { tier } = classifyLocation(
+  const { tier, remote } = classifyLocation(
     { text: posting.location, country: posting.country, remoteFlag: posting.remote },
     { cities: criteria.cities, states: criteria.states },
   );
+  // Somewhere named that is none of the saved places and cannot be done from home.
+  const elsewhere =
+    (criteria.cities.length > 0 || criteria.states.length > 0) &&
+    (tier === "US" || tier === "OTHER") &&
+    !(remote && criteria.includeRemote) &&
+    namesAPlace(posting.location);
   if (tier === "PREFERRED_CITY") add(15, LOCATION_REASON[tier], 14);
   else if (tier === "PREFERRED_STATE") add(12, LOCATION_REASON[tier], 11);
   else if (tier === "REMOTE_US") {
     if (criteria.includeRemote) add(10, LOCATION_REASON[tier]);
     else add(-10, "Remote (you excluded it)");
+  } else if (elsewhere) {
+    const abroad = tier === "OTHER" && mentionsForeign(posting.location);
+    // Being willing to move does not mean to another country, unless the search itself goes beyond the US.
+    const flexible = (profile.willingToRelocate || profile.openToAnyLocation === true) && !(abroad && criteria.usOnly);
+    add(flexible ? -15 : abroad && criteria.usOnly ? -35 : -30, abroad ? LOCATION_REASON.OTHER : NOT_IN_PLACES, 90);
+    cap = Math.min(cap, flexible ? ELSEWHERE_FLEXIBLE_CAP : ELSEWHERE_CAP);
   } else if (tier === "US") {
     if (!profile.willingToRelocate) add(-10, LOCATION_REASON[tier]);
   } else if (posting.location.trim()) {

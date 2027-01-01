@@ -128,6 +128,13 @@ describe("runJobFeed", () => {
     expect(rows.every((r) => r.autoQueuedAt !== null && r.fitScore !== null)).toBe(true);
   });
 
+  it("neither alerts about nor auto-queues a role outside the saved places", async () => {
+    await saveFeedSettings(db, userId, { emailAlerts: false, autoQueue: true });
+    const { d, runs } = deps(() => [job(1, { location: { name: "Vienna, VA" } }), job(2, { location: { name: "Seattle, WA" } })]);
+    expect(await runJobFeed(d)).toMatchObject({ alerts: 0, autoQueued: 0 });
+    expect(runs).toEqual([]);
+  });
+
   it("keeps postings open on 304 and backs off after errors", async () => {
     const first = deps(() => [job(1)]);
     await runJobFeed(first.d);

@@ -93,3 +93,53 @@ describe("experienceMonths", () => {
     expect(experienceMonths([], now)).toBe(0);
   });
 });
+
+describe("scoreFit and the places the user saved", () => {
+  const signals = extractJobSignals("New grads welcome. You will write TypeScript and React.");
+  const at = (location: string, profile: Partial<FitProfile> = {}, over: Partial<FitPosting> = {}, criteria = DEFAULT_JOB_CRITERIA) =>
+    scoreFit(post({ title: "Software Engineer, New Grad", signals, location, ...over }), criteria, { ...me, ...profile });
+  const OUT = "Not in your places";
+
+  it.each(["Vienna, VA", "Seattle, WA", "Seattle"])("keeps a strong role in %s well under an in-area one and under every automatic threshold", (location) => {
+    const r = at(location);
+    expect(at("Raleigh, NC").score).toBeGreaterThanOrEqual(90);
+    expect(r.score).toBeLessThanOrEqual(55);
+    expect(r.reasons[0]).toEqual({ text: OUT, tone: "bad" });
+  });
+
+  it("takes less off when the user will move or is open to any place, but still under auto-queue", () => {
+    for (const profile of [{ willingToRelocate: true }, { openToAnyLocation: true }]) {
+      const r = at("Seattle, WA", profile);
+      expect(r.score).toBeGreaterThan(at("Seattle, WA").score);
+      expect(r.score).toBeLessThan(80);
+      expect(r.reasons.map((x) => x.text)).toContain(OUT);
+    }
+  });
+
+  it("does not let a plain willingness to move cover another country", () => {
+    const r = at("London, UK", { willingToRelocate: true, openToAnyLocation: true });
+    expect(r.score).toBeLessThanOrEqual(55);
+    expect(r.reasons.map((x) => x.text)).toContain("Outside the US");
+  });
+
+  it.each([
+    ["Remote - US", null],
+    ["Seattle, WA", true],
+    ["Durham, NC", null],
+    ["Vienna, VA; Raleigh, NC", null],
+    ["United States", null],
+    ["2 Locations", null],
+    ["", null],
+  ])("does not call %s (remote flag %s) out of the user's places", (location, remote) => {
+    expect(at(location, {}, { remote }).reasons.map((x) => x.text)).not.toContain(OUT);
+  });
+
+  it("counts a remote-flagged role elsewhere when the user excluded remote", () => {
+    expect(at("Seattle, WA", {}, { remote: true }, { ...DEFAULT_JOB_CRITERIA, includeRemote: false }).reasons.map((x) => x.text)).toContain(OUT);
+  });
+
+  it("says nothing about places when the search names none", () => {
+    const anywhere = { ...DEFAULT_JOB_CRITERIA, states: [], cities: [] };
+    expect(at("Seattle, WA", {}, {}, anywhere).reasons.map((x) => x.text)).not.toContain(OUT);
+  });
+});
