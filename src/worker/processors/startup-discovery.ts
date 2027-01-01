@@ -20,7 +20,7 @@ import {
   type StartupCompany,
 } from "@/db/startups";
 import { extractBoards } from "@/domain/feed-discovery";
-import { companyKey } from "@/domain/job-bridge";
+import { namesFit } from "@/domain/job-bridge";
 import { isBlockedSite } from "@/domain/job-posting";
 import { MAX_STARTUP_TOKENS, parseYcCompanies, startupTokens } from "@/domain/startups";
 import type { WatchAts } from "@/domain/watch-url";
@@ -109,9 +109,7 @@ async function greenhouseNameFits(run: Run, token: string, company: string): Pro
     const url = `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(token)}`;
     const name = boardName.safeParse(JSON.parse(await getText(run.deps.fetch, url, 1024 * 1024)));
     if (!name.success) return null;
-    const a = companyKey(name.data.name);
-    const b = companyKey(company);
-    return a !== "" && b !== "" && (a.startsWith(b) || b.startsWith(a));
+    return namesFit(name.data.name, company);
   } catch {
     return null;
   }

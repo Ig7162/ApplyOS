@@ -93,6 +93,42 @@ export async function removeWatchCompany(db: Db, userId: string, id: string, now
   await db.update(jobWatchCompanies).set({ removedAt: now, enabled: false, updatedAt: now }).where(owned(userId, id));
 }
 
+export type MoveResult = "moved" | "already_watched" | "not_found" | "full";
+
+/**
+ * Points a watch whose board is gone at the board found for it. The old board stays on record as removed, so seeding
+ * and discovery never bring it back.
+ */
+export async function moveWatchToBoard(db: Db, userId: string, id: string, board: { ats: WatchAts; token: string }, publishedName?: string): Promise<MoveResult> {
+  return db.transaction(async (tx): Promise<MoveResult> => {
+    const [row] = await tx.select().from(jobWatchCompanies).where(and(owned(userId, id), isNull(jobWatchCompanies.removedAt))).for("update");
+    if (!row) return "not_found";
+    const name = publishedName ?? (row.name === row.token ? board.token : row.name);
+    if (!(await ensureSource(tx, board.ats, board.token, name, true))) return "full";
+    const [other] = await tx
+      .select({ id: jobWatchCompanies.id, suggested: jobWatchCompanies.suggested, removedAt: jobWatchCompanies.removedAt })
+      .from(jobWatchCompanies)
+      .where(and(eq(jobWatchCompanies.userId, userId), eq(jobWatchCompanies.ats, board.ats), eq(jobWatchCompanies.token, board.token)));
+    if (other && other.id !== row.id) {
+      if (!other.removedAt && !other.suggested) {
+        await removeWatchCompany(tx, userId, row.id);
+        return "already_watched";
+      }
+      await tx.delete(jobWatchCompanies).where(owned(userId, other.id));
+    }
+    const now = new Date();
+    await tx
+      .update(jobWatchCompanies)
+      .set({ ats: board.ats, token: board.token, name, enabled: true, suggested: false, lastStatus: null, lastCheckedAt: null, updatedAt: now })
+      .where(owned(userId, row.id));
+    await tx
+      .insert(jobWatchCompanies)
+      .values({ userId, ats: row.ats, token: row.token, name: row.name, addedVia: row.addedVia, enabled: false, removedAt: now })
+      .onConflictDoNothing();
+    return "moved";
+  });
+}
+
 export async function acceptSuggestion(db: Db, userId: string, id: string): Promise<boolean> {
   const [row] = await db
     .select({ ats: jobWatchCompanies.ats, token: jobWatchCompanies.token, name: jobWatchCompanies.name })

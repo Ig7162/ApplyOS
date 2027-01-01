@@ -3,7 +3,7 @@
 import { useActionState } from "react";
 import { saveOnChange, submitKeeping } from "@/components/ui/settings-form";
 import type { JobsFormState } from "@/app/jobs/actions";
-import { addWatchAction, findStartupsNowAction, saveAutoWatchAction, saveFeedSettingsAction } from "@/app/jobs/watchlist/actions";
+import { addWatchAction, findBoardAction, findStartupsNowAction, removeBrokenWatchAction, saveAutoWatchAction, saveFeedSettingsAction } from "@/app/jobs/watchlist/actions";
 import { Button } from "@/components/ui/button";
 import { fieldClass } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
@@ -78,6 +78,34 @@ export function AutoWatchForm({ on }: { on: boolean }) {
       />
       <Status state={state} />
     </form>
+  );
+}
+
+/**
+ * "Find it" and "Remove" for a watch whose board is gone. Rendered on every row so that what "Find it" said stays
+ * once the row is no longer broken.
+ */
+export function BrokenBoardActions({ id, name, broken }: { id: string; name: string; broken: boolean }) {
+  const [found, find, finding] = useActionState<JobsFormState, FormData>(findBoardAction, {});
+  const [removed, remove, removing] = useActionState<JobsFormState, FormData>(removeBrokenWatchAction, {});
+  if (!broken && !found.message) return null;
+  return (
+    <div className="flex basis-full flex-wrap items-center gap-2 pb-1">
+      {broken ? (
+        <>
+          <form action={find}>
+            <input type="hidden" name="id" value={id} />
+            <Button type="submit" disabled={finding || removing}>{finding ? "Looking…" : "Find it"}<span className="sr-only">: {name}</span></Button>
+          </form>
+          <form action={remove}>
+            <input type="hidden" name="id" value={id} />
+            <Button type="submit" variant="ghost" disabled={finding || removing}>Remove<span className="sr-only">: {name}</span></Button>
+          </form>
+        </>
+      ) : null}
+      <Status state={found} />
+      <Status state={removed} />
+    </div>
   );
 }
 

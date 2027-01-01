@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { FeedSettingsForm, AddWatchForm, AutoWatchForm, FindStartupsForm } from "@/components/jobs/watch-forms";
+import { FeedSettingsForm, AddWatchForm, AutoWatchForm, BrokenBoardActions, FindStartupsForm } from "@/components/jobs/watch-forms";
 import { buttonClass } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cardClass } from "@/components/ui/card";
@@ -104,8 +104,9 @@ async function WatchlistContent() {
                   {r.enabled ? null : <Badge variant="prepared">Paused</Badge>}
                   <RowMenu label={`More for ${r.name}`}>
                     <RowButton id={r.id} intent={r.enabled ? "disable" : "enable"} label={r.enabled ? "Pause" : "Resume"} menu />
-                    <RowButton id={r.id} intent="remove" label="Remove" menu />
+                    {r.lastStatus === "NOT_FOUND" ? null : <RowButton id={r.id} intent="remove" label="Remove" menu />}
                   </RowMenu>
+                  <BrokenBoardActions id={r.id} name={r.name} broken={r.lastStatus === "NOT_FOUND"} />
                 </li>
               ))}
             />

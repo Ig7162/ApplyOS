@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FetcherDeps } from "./ats-fetchers";
-import { MAX_BOARD_PROBES, resolveBridge, type KnownCompany } from "./job-bridge-resolver";
+import { findCurrentBoard, MAX_BOARD_PROBES, resolveBridge, type KnownCompany } from "./job-bridge-resolver";
 
 const none: KnownCompany = { sources: [], postings: [] };
 const query = { company: "Acme Inc", title: "Software Engineer", location: "" };
@@ -59,5 +59,40 @@ describe("resolveBridge", () => {
     const known: KnownCompany = { sources: [], postings: [{ title: "Software Engineer", location: "", url: "https://acme.example/1", ats: "LEVER" }] };
     expect((await resolveBridge(query, known, d)).kind).toBe("found");
     expect(calls).toEqual([]);
+  });
+});
+
+describe("findCurrentBoard", () => {
+  const dead = { ats: "GREENHOUSE" as const, token: "acme" };
+  const ashbyJobs = { jobs: [{ id: "1", title: "Engineer", jobUrl: "https://jobs.ashbyhq.com/acme/1" }] };
+  const ashby = (token: string) => (url: string) =>
+    url.startsWith(`https://api.ashbyhq.com/posting-api/job-board/${token}?`) ? Response.json(ashbyJobs) : new Response("", { status: 404 });
+
+  it("finds the company on another job board and never asks the dead one again", async () => {
+    const { d, calls } = deps(ashby("acme"));
+    expect(await findCurrentBoard("Acme", dead, d)).toEqual({ kind: "found", board: { ats: "ASHBY", token: "acme" } });
+    expect(calls.some((u) => u.startsWith("https://boards-api.greenhouse.io/v1/boards/acme/"))).toBe(false);
+    for (const url of calls) expect(new URL(url).hostname).toMatch(/^(boards-api\.greenhouse\.io|api(\.eu)?\.lever\.co|api\.ashbyhq\.com)$/);
+  });
+
+  it("takes a Greenhouse board only when the board's own name fits the company", async () => {
+    const board = (name: string) => (url: string) => {
+      if (url === "https://boards-api.greenhouse.io/v1/boards/acmehq") return Response.json({ name });
+      if (url.startsWith("https://boards-api.greenhouse.io/v1/boards/acmehq/")) return Response.json({ jobs: [job(1, "Engineer")] });
+      return new Response("", { status: 404 });
+    };
+    expect(await findCurrentBoard("Acme", dead, deps(board("Acme Inc")).d)).toEqual({ kind: "found", board: { ats: "GREENHOUSE", token: "acmehq" }, publishedName: "Acme Inc" });
+    expect(await findCurrentBoard("Acme", dead, deps(board("Zenith")).d)).toEqual({ kind: "none" });
+  });
+
+  it("does not claim an empty board, and stays within the probe budget", async () => {
+    const empty = deps((url) => (url.includes("ashbyhq") ? Response.json({ jobs: [] }) : new Response("", { status: 404 })));
+    expect(await findCurrentBoard("Blue Sky Technologies", { ats: "LEVER", token: "bluesky" }, empty.d)).toEqual({ kind: "none" });
+    expect(empty.calls.filter((u) => !u.includes("api.eu.lever.co")).length).toBeLessThanOrEqual(MAX_BOARD_PROBES);
+  });
+
+  it("says unreachable rather than not found when the boards could not be asked", async () => {
+    const { d } = deps(() => new Response("", { status: 500 }));
+    expect(await findCurrentBoard("Acme", dead, d)).toEqual({ kind: "unreachable" });
   });
 });

@@ -124,6 +124,13 @@ export function companyKey(name: string): string {
   return withoutSuffix(companyWords(name)).join("");
 }
 
+/** A board's published name belongs to this company: one comparison key starts the other. */
+export function namesFit(published: string, company: string): boolean {
+  const a = companyKey(published);
+  const b = companyKey(company);
+  return a !== "" && b !== "" && (a.startsWith(b) || b.startsWith(a));
+}
+
 export const MAX_TOKEN_VARIANTS = 3;
 
 /** Likely board tokens, most likely first. Few on purpose: each one is tried on three job boards. */
