@@ -1132,6 +1132,13 @@ For recording or screen sharing: `user_settings.demo_mode` (migration 0026, defa
 - Not covered: push messages (company, role and counts only), inputs the user types into, and what a form itself shows.
 - The checks are patterns over known values: a nickname or a town that is not on the profile is not caught.
 
+## Help, terms, privacy and signup consent
+
+- `/help`, `/terms` and `/privacy` are public (not in the `proxy.ts` matcher, no `verifySession()`); the shell shows on them only to a signed-in user (`PUBLIC_DOCS`, `components/shell/nav.ts`). Frame: `components/legal/doc-page.tsx`.
+- Terms and privacy are DRAFTS, not reviewed by a lawyer. The owner's blanks are the words in [SQUARE BRACKETS]. Never invent a name, address, law or promise for them.
+- Every sentence on the three pages must stay true to the code. When behaviour, what is sent out, or a retention period changes, update them (`app/privacy/page.tsx` `RETENTION`, `domain/your-data.ts`, which `/your-data` shares).
+- Signup consent: `TERMS_VERSION` (`domain/terms.ts`) is the box's value; bump it when either page changes in substance. The server action refuses without it, and so does a Better Auth `databaseHooks.user.create.before` in `auth-factory.ts` (covers the `/api/auth` route: the sign-up body must carry `acceptedTerms`). Stored in `users.terms_accepted_at` / `terms_version` (migration 0046); both null on older accounts, which are never blocked or prompted. Dev seeds insert users directly and leave them null.
+
 ## Cover letters
 
 Written only when a form asks for one (or the user asks), and used only after the user approves it, unless they opt in. Migration 0028.
