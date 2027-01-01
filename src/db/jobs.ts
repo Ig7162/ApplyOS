@@ -39,7 +39,7 @@ export const MAX_CONSECUTIVE_FAILURES = 5;
 /* --------------------------------- sources -------------------------------- */
 
 /** Every source that is one company's job board (not the SimplifyJobs list). */
-export const companyBoards = notInArray(jobSources.ats, ["SIMPLIFY", "THEIRSTACK"]);
+export const companyBoards = notInArray(jobSources.ats, ["SIMPLIFY", "THEIRSTACK", "GITHUB"]);
 
 /** The posting's own company (list postings), else the board's name. */
 export const companySql = sql<string>`coalesce(${jobPostings.company}, ${jobSources.label})`;
@@ -334,6 +334,8 @@ export interface MatchRow {
   startup: StartupTag | null;
   /** "simplify" when the role is on the SimplifyJobs new-grad list. */
   source: "simplify" | null;
+  /** Other GitHub lists naming the role (domain/github-lists.ts). */
+  lists: string[];
   /** True when TheirStack reported the role. */
   theirStack: boolean;
 }
@@ -377,6 +379,7 @@ export async function listJobMatches(
       signals: jobPostings.signals,
       simplifyListedAt: jobPostings.simplifyListedAt,
       theirstackListedAt: jobPostings.theirstackListedAt,
+      lists: jobPostings.githubLists,
     })
     .from(jobMatches)
     .innerJoin(jobPostings, eq(jobPostings.id, jobMatches.postingId))

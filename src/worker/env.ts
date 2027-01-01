@@ -84,6 +84,8 @@ const schema = z.object({
   /** The SimplifyJobs new-grad list: new rows are matched and alerted within minutes. */
   SIMPLIFY_FEED_ENABLED: boolDefaultTrue,
   SIMPLIFY_FEED_INTERVAL_MIN: blankAsUnset(z.coerce.number().int().min(3).default(5)),
+  /** The other GitHub new-grad lists (domain/github-lists.ts), read every 10 minutes. */
+  GITHUB_LISTS_ENABLED: boolDefaultTrue,
   /** Optional read-only token for public repositories; only raises the rate limit. */
   GITHUB_FEED_TOKEN: secret,
 

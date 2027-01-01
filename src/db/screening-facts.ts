@@ -5,10 +5,10 @@ import type { JobOrigin } from "@/domain/referral-source";
 import type { Db } from "./application-transitions";
 import { applications, jobMatches, jobPostings, jobSources } from "./schema";
 
-const isList = (ats: string) => ats === "SIMPLIFY" || ats === "THEIRSTACK";
+const isList = (ats: string) => ats === "SIMPLIFY" || ats === "THEIRSTACK" || ats === "GITHUB";
 
 /**
- * Where ApplyOS found an application's job: a list (SimplifyJobs, TheirStack) or the company's own board. An application with no
+ * Where ApplyOS found an application's job: a list (SimplifyJobs, another GitHub list, TheirStack) or the company's own board. An application with no
  * match was pasted as a company link (LinkedIn and Indeed links are resolved to one). Owner-scoped.
  */
 export async function getJobOrigin(db: Db, userId: string, applicationId: string): Promise<JobOrigin> {

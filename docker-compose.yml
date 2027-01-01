@@ -213,6 +213,7 @@ services:
       FEED_DISCOVERY_ENABLED: ${FEED_DISCOVERY_ENABLED:-true}
       SIMPLIFY_FEED_ENABLED: ${SIMPLIFY_FEED_ENABLED:-true}
       SIMPLIFY_FEED_INTERVAL_MIN: ${SIMPLIFY_FEED_INTERVAL_MIN:-}
+      GITHUB_LISTS_ENABLED: ${GITHUB_LISTS_ENABLED:-true}
       GITHUB_FEED_TOKEN: ${GITHUB_FEED_TOKEN:-}
       # TheirStack job search (optional). Empty = off. bash scripts/server/setup-theirstack.sh sets it.
       THEIRSTACK_API_KEY: ${THEIRSTACK_API_KEY:-}

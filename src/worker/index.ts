@@ -25,6 +25,7 @@ import { createJobFeedQueue, createJobSyncQueue, createOutreachQueue, createResu
 import { jobSyncPayload } from "@/queue/payloads";
 import { FORCED_SYNC_MIN_AGE_MS, runJobSync } from "./processors/job-sync";
 import { runFeedDiscovery, runJobFeed } from "./processors/job-feed";
+import { GITHUB_LISTS_INTERVAL_MS, runGithubLists } from "./processors/github-lists";
 import { runSimplifyFeed } from "./processors/simplify-feed";
 import { runTheirStackFeed } from "./processors/theirstack-feed";
 import { configureTheirStack } from "@/db/theirstack";
@@ -374,7 +375,7 @@ async function main() {
   await configureTheirStack(db, Boolean(env.THEIRSTACK_API_KEY), env.THEIRSTACK_MONTHLY_CAP);
 
   // Real-time feed: watchlist boards every few minutes, plus a weekly look for new companies.
-  const feedQueue = env.JOB_FEED_ENABLED || env.SIMPLIFY_FEED_ENABLED || env.THEIRSTACK_API_KEY ? createJobFeedQueue(createRedis(env.REDIS_URL, { blocking: true })) : null;
+  const feedQueue = env.JOB_FEED_ENABLED || env.SIMPLIFY_FEED_ENABLED || env.GITHUB_LISTS_ENABLED || env.THEIRSTACK_API_KEY ? createJobFeedQueue(createRedis(env.REDIS_URL, { blocking: true })) : null;
   const feedIntervalMs = env.JOB_FEED_INTERVAL_MIN * 60_000;
   const feedWorker = feedQueue
     ? new Worker(
@@ -388,6 +389,16 @@ async function main() {
             await runSimplifyFeed({
               db, log: logger, now: () => new Date(), fetch: (url, init) => fetch(url, init), token: env.GITHUB_FEED_TOKEN,
               intervalMs: env.SIMPLIFY_FEED_INTERVAL_MIN * 60_000,
+              alertScore: env.FEED_ALERT_SCORE, autoQueueScore: env.AUTO_QUEUE_SCORE,
+              enqueueRun: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
+              mailer, mailFrom: env.MAIL_FROM_ADDRESS, push, counter: redis,
+            });
+            return;
+          }
+          if (job.name === "github-lists") {
+            await runGithubLists({
+              db, log: logger, now: () => new Date(), fetch: (url, init) => fetch(url, init), token: env.GITHUB_FEED_TOKEN,
+              intervalMs: GITHUB_LISTS_INTERVAL_MS,
               alertScore: env.FEED_ALERT_SCORE, autoQueueScore: env.AUTO_QUEUE_SCORE,
               enqueueRun: async (id, attempt) => void (await enqueueApplicationRun(runQueue, db, id, attempt)),
               mailer, mailFrom: env.MAIL_FROM_ADDRESS, push, counter: redis,
@@ -425,6 +436,11 @@ async function main() {
       await feedQueue.upsertJobScheduler("simplify-feed", { every: env.SIMPLIFY_FEED_INTERVAL_MIN * 60_000 }, { name: "simplify", opts: { removeOnComplete: true, removeOnFail: true } });
     } else {
       await feedQueue.removeJobScheduler("simplify-feed");
+    }
+    if (env.GITHUB_LISTS_ENABLED) {
+      await feedQueue.upsertJobScheduler("github-lists", { every: GITHUB_LISTS_INTERVAL_MS }, { name: "github-lists", opts: { removeOnComplete: true, removeOnFail: true } });
+    } else {
+      await feedQueue.removeJobScheduler("github-lists");
     }
     if (env.THEIRSTACK_API_KEY) {
       await feedQueue.upsertJobScheduler("theirstack-feed", { every: THEIRSTACK_INTERVAL_MS }, { name: "theirstack", opts: { removeOnComplete: true, removeOnFail: true } });

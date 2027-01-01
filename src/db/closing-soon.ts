@@ -27,8 +27,8 @@ export async function lifetimeHistory(db: Db): Promise<LifetimeHistory> {
   const query = sql`
     select source_id, count(*)::int as samples, percentile_cont(0.5) within group (order by days) as median
     from (select ${jobPostings.sourceId} as source_id, ${lived} as days from ${jobPostings} where ${jobPostings.closedAt} is not null
-      -- TheirStack roles are only ever closed for not being seen again, which says nothing about how long they were up.
-      and ${jobPostings.sourceId} not in (select ${jobSources.id} from ${jobSources} where ${jobSources.ats} = 'THEIRSTACK')) closed
+      -- TheirStack roles are only closed for not being seen again, and the GitHub lists trim by age: neither says how long a role was up.
+      and ${jobPostings.sourceId} not in (select ${jobSources.id} from ${jobSources} where ${jobSources.ats} in ('THEIRSTACK', 'GITHUB'))) closed
     where days > 0
     group by grouping sets ((source_id), ())`;
   const result: unknown = await db.execute(query);

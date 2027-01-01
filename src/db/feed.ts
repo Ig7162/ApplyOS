@@ -6,7 +6,7 @@ import { companySql, freshnessSql, getFitProfile, getJobCriteria, queueJobMatche
 import { jobMatches, jobPostings, jobSources, jobWatchCompanies, notifications, userSettings, users } from "@/db/schema";
 import { freshnessOf, FRESH_WINDOW_MS, type Freshness } from "@/domain/freshness";
 import { isBlockedSite } from "@/domain/job-posting";
-import { canonicalJobLink, urlVariants } from "@/domain/simplify-feed";
+import { canonicalJobLink, jobKey, urlVariants } from "@/domain/simplify-feed";
 import { matchPosting, scoreFit } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { isWatchAts, type WatchAts } from "@/domain/watch-url";
@@ -88,7 +88,7 @@ export interface FreshMatch {
 
 /**
  * Postings under a day old that fit the user's search, each with a match row and a fit score: those from watched
- * boards, and those that appeared on the SimplifyJobs list. Idempotent: it reads current state, so it does not matter
+ * boards, and those that appeared on a job list. Idempotent: it reads current state, so it does not matter
  * which poll stored the posting first.
  */
 export async function matchFreshPostings(db: Db, userId: string, now: Date): Promise<FreshMatch[]> {
@@ -98,6 +98,7 @@ export async function matchFreshPostings(db: Db, userId: string, now: Date): Pro
     postedAt: jobPostings.postedAt, atsUpdatedAt: jobPostings.atsUpdatedAt,
     firstSeenAt: jobPostings.firstSeenAt, simplifyListedAt: jobPostings.simplifyListedAt,
     theirstackListedAt: jobPostings.theirstackListedAt,
+    githubListedAt: jobPostings.githubListedAt,
   };
   const since = new Date(now.getTime() - FRESH_WINDOW_MS);
   const watched = await db
@@ -110,7 +111,7 @@ export async function matchFreshPostings(db: Db, userId: string, now: Date): Pro
     .select({ ...columns, company: companySql })
     .from(jobPostings)
     .innerJoin(jobSources, eq(jobSources.id, jobPostings.sourceId))
-    .where(and(isNull(jobPostings.closedAt), or(gte(jobPostings.simplifyListedAt, since), gte(jobPostings.theirstackListedAt, since))));
+    .where(and(isNull(jobPostings.closedAt), or(gte(jobPostings.simplifyListedAt, since), gte(jobPostings.theirstackListedAt, since), gte(jobPostings.githubListedAt, since))));
   const rows = [...new Map([...listed, ...watched].map((r) => [r.postingId, r])).values()];
   if (rows.length === 0) return [];
 
@@ -118,7 +119,7 @@ export async function matchFreshPostings(db: Db, userId: string, now: Date): Pro
   const profile = await getFitProfile(db, userId, now);
   const fits = rows.flatMap((p) => {
     // Appearing on the list is news in itself, even when the role was posted earlier.
-    const onList = [p.simplifyListedAt, p.theirstackListedAt].some((at) => at !== null && at >= since);
+    const onList = [p.simplifyListedAt, p.theirstackListedAt, p.githubListedAt].some((at) => at !== null && at >= since);
     const freshness = onList ? { ...freshnessOf(p, now), fromAts: true } : freshnessOf(p, now);
     const match = matchPosting({ ...p, postedAt: freshness.at }, criteria, now);
     if (!match.ok) return [];
@@ -148,13 +149,14 @@ export async function createAlerts(db: Db, userId: string, matches: readonly Fre
   const told = await db.select({ url: notifications.url }).from(notifications).where(eq(notifications.userId, userId));
   const known = new Set(told.flatMap((n) => {
     const link = canonicalJobLink(n.url);
-    return link ? urlVariants(link.urlNormalized) : [];
+    return link ? [...urlVariants(link.urlNormalized), jobKey(link.urlNormalized)] : [];
   }));
   const unseen = wanted.filter((m) => {
     const link = canonicalJobLink(m.url);
     if (!link) return true;
-    if (known.has(link.urlNormalized)) return false;
+    if (known.has(link.urlNormalized) || known.has(jobKey(link.urlNormalized))) return false;
     for (const v of urlVariants(link.urlNormalized)) known.add(v);
+    known.add(jobKey(link.urlNormalized));
     return true;
   });
   if (unseen.length === 0) return [];
