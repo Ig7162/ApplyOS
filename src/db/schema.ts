@@ -1505,6 +1505,8 @@ export const applicationOutcomes = pgTable(
     at: timestamp("at", { withTimezone: true }).notNull(),
     note: text("note"),
     offerDeadline: date("offer_deadline", { mode: "string" }),
+    /** When the interview is, for the calendar file. */
+    interviewAt: timestamp("interview_at", { withTimezone: true }),
     /** When the "offer deadline" push went out: once per offer. */
     notifiedAt: timestamp("notified_at", { withTimezone: true }),
     createdAt: createdAt(),
@@ -1514,6 +1516,7 @@ export const applicationOutcomes = pgTable(
     index("application_outcomes_user_idx").on(t.userId),
     check("application_outcomes_stage", sql`${t.stage} in ('REPLIED','INTERVIEW','OFFER','REJECTED','WITHDRAWN')`),
     check("application_outcomes_note_length", sql`${t.note} is null or length(${t.note}) <= 200`),
+    check("application_outcomes_interview_only", sql`${t.interviewAt} is null or ${t.stage} = 'INTERVIEW'`),
     check("application_outcomes_deadline_offer_only", sql`${t.offerDeadline} is null or ${t.stage} = 'OFFER'`),
   ],
 );

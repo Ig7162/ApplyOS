@@ -10,6 +10,7 @@ import {
   currentStage, dateProblem, daysBetween, expediteMessage, localDay, namesOfferCompany, outcomeInput, stageProblem,
   type OutcomeStage,
 } from "@/domain/outcomes";
+import { zonedToUtc } from "@/domain/ics";
 import { offerDeadlineMessage, type PushMessage } from "@/domain/push-messages";
 import { z } from "zod";
 import { emailAddress, linkedinUrl, singleLine } from "@/domain/outreach-schemas";
@@ -20,6 +21,7 @@ export interface Outcome {
   at: Date;
   note: string | null;
   offerDeadline: string | null;
+  interviewAt: Date | null;
 }
 
 const columns = {
@@ -28,6 +30,7 @@ const columns = {
   at: applicationOutcomes.at,
   note: applicationOutcomes.note,
   offerDeadline: applicationOutcomes.offerDeadline,
+  interviewAt: applicationOutcomes.interviewAt,
 };
 
 /** By application id, oldest first. */
@@ -64,6 +67,15 @@ export async function recordOutcome(db: Db, userId: string, raw: unknown, now = 
     const problem = stageProblem(have.map((h) => h.stage), input.stage) ?? dateProblem(input, localDay(app.submittedAt, timeZone), today);
     if (problem) return { ok: false, error: problem };
 
+    let interviewAt: Date | undefined;
+    if (input.interviewAt) {
+      if (input.stage !== "INTERVIEW") return { ok: false, error: "An interview time only goes with an interview." };
+      const when = zonedToUtc(input.interviewAt, timeZone);
+      if (!when) return { ok: false, error: "Not a real date and time." };
+      if (when < app.submittedAt || daysBetween(today, localDay(when, timeZone)) > 365) return { ok: false, error: "Check the interview date." };
+      interviewAt = when;
+    }
+
     // A past day is taken as its noon, never earlier than the submission itself.
     const at = input.on && input.on < today ? new Date(Math.max(Date.parse(`${input.on}T12:00:00Z`), app.submittedAt.getTime())) : now;
     const existing = have.find((h) => h.stage === input.stage);
@@ -71,6 +83,7 @@ export async function recordOutcome(db: Db, userId: string, raw: unknown, now = 
       ...(input.on ? { at } : {}),
       ...(input.note ? { note: input.note } : {}),
       ...(input.offerDeadline ? { offerDeadline: input.offerDeadline } : {}),
+      ...(interviewAt ? { interviewAt } : {}),
     };
     if (!existing) {
       await tx.insert(applicationOutcomes).values({ userId, applicationId: input.applicationId, stage: input.stage, at, ...set });

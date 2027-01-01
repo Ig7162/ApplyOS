@@ -1,0 +1,2 @@
+ALTER TABLE "application_outcomes" ADD COLUMN "interview_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "application_outcomes" ADD CONSTRAINT "application_outcomes_interview_only" CHECK ("application_outcomes"."interview_at" is null or "application_outcomes"."stage" = 'INTERVIEW');

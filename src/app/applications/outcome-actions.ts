@@ -38,6 +38,7 @@ export async function recordOutcomeAction(_prev: OutcomeFormState, form: FormDat
     on: text(form, "on"),
     // The field is always in the form; it only counts for an offer.
     offerDeadline: stage === "OFFER" ? text(form, "offerDeadline") : undefined,
+    interviewAt: stage === "INTERVIEW" ? text(form, "interviewAt") : undefined,
     note: text(form, "note"),
   });
   if (!result.ok) return { error: result.error };

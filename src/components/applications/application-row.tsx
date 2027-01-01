@@ -50,6 +50,8 @@ export interface ApplicationRowProps {
   overnight: boolean;
   /** Recorded outcome, already masked for demo mode. */
   outcome: string | null;
+  /** Recorded dates that can go in a calendar. */
+  calendar?: readonly ("interview" | "offer")[];
   /** The parked row of a prepared application. */
   parked?: Pick<PreparedItem, "reason" | "needs" | "notes" | "proof" | "postingClosed" | "savedAccount"> | undefined;
   /** A waiting sign-in wall at an employer with a saved account. */
@@ -79,7 +81,7 @@ function IdForm({ id, action, children, className, confirm }: { id: string; acti
 export const selectable = (at: ReturnType<typeof pipelineStage>, pressed: boolean): boolean => !pressed && (at === "prepared" || at === "failed");
 
 /** One application: who, where it stands, at most two tags, one action, and the rest behind a menu. */
-export function ApplicationRow({ row: r, shelf = "waiting", report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proof, notReady, demo, savedAccount }: ApplicationRowProps) {
+export function ApplicationRow({ row: r, shelf = "waiting", report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proof, notReady, demo, savedAccount, calendar }: ApplicationRowProps) {
   const at = pipelineStage(r);
   const live = `/applications/${r.id}/live` as const;
   const status = statusLine({
@@ -153,7 +155,7 @@ export function ApplicationRow({ row: r, shelf = "waiting", report, submission, 
         {at === "failed" && !submission ? <IdForm id={r.id} action={retryApplicationAction} className={visible}>Retry</IdForm> : null}
         {r.status === "SUBMITTED" ? (
           <div data-outcome className="min-w-0 has-[details[open]]:w-full">
-            <OutcomeMenu applicationId={r.id} summary={outcome} />
+            <OutcomeMenu applicationId={r.id} summary={outcome} calendar={calendar} />
           </div>
         ) : null}
         <RowMenu label={`More actions: ${r.role} at ${r.company}`}>

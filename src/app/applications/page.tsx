@@ -35,7 +35,7 @@ import { CLEARANCE_WARNING } from "@/domain/posting-requirements";
 import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
 import { AddApplicationForm } from "@/components/applications/add-application-form";
 import { NudgeCard } from "@/components/applications/nudge-card";
-import { outcomeSummary } from "@/components/applications/outcome-section";
+import { calendarEvents, outcomeSummary } from "@/components/applications/outcome-section";
 import { listOutcomes, speedForApplications } from "@/db/outcomes";
 import { movesFastTag } from "@/domain/fast-loop";
 import { verifySession } from "@/lib/session";
@@ -59,7 +59,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const filter = statusParam.parse(query.status);
   const cap = capHit ? await getDailyRunCap(db, userId) : 0;
   const rows = await listApplications(db, userId, LIST_LIMIT);
-  const overnight = (await getOvernightSettings(db, userId)).enabled;
+  const { enabled: overnight, timeZone } = await getOvernightSettings(db, userId);
   const reports = await listReportCounts(db, userId, rows.map((r) => r.id));
   const parked = new Map((await listPrepared(db, userId)).map((p) => [p.id, p]));
   const proofs = await listProofs(db, userId, rows.filter((r) => r.status === "AWAITING_HUMAN").map((r) => r.id));
@@ -119,7 +119,8 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
         demo={demo.on}
         formLine={formLines.has(r.id) && !notReady.has(r.id) ? <XrayLineView applicationId={r.id} line={formLines.get(r.id)!} /> : null}
         overnight={overnight}
-        outcome={r.status === "SUBMITTED" ? demo.mask(outcomeSummary(outcomes.get(r.id) ?? [])) : null}
+        outcome={r.status === "SUBMITTED" ? demo.mask(outcomeSummary(outcomes.get(r.id) ?? [], timeZone)) : null}
+        calendar={r.status === "SUBMITTED" && !demo.on ? calendarEvents(outcomes.get(r.id) ?? []) : []}
       />
     );
   };

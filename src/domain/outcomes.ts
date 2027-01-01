@@ -25,6 +25,8 @@ export const outcomeInput = z.object({
   /** When it happened; today if left out. */
   on: day.optional(),
   offerDeadline: day.optional(),
+  /** A datetime-local value, in the user's time zone. */
+  interviewAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, "Not a real date and time").optional(),
   note: z.string().trim().max(NOTE_MAX, `Keep the note under ${NOTE_MAX} characters`).refine((v) => !hasControlChars(v, false), "One line only").optional(),
 });
 export type OutcomeInput = z.infer<typeof outcomeInput>;

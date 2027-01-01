@@ -47,6 +47,14 @@ describe("outcomes", () => {
     expect((await listOutcomes(db, userId)).size).toBe(0);
   });
 
+  it("keeps an interview time typed in the user's zone, for interviews only", async () => {
+    const { userId, other } = await setup();
+    expect(await recordOutcome(db, userId, { applicationId: other.id, stage: "REPLIED", interviewAt: "2027-01-05T14:30" }, now)).toMatchObject({ ok: false });
+    expect(await recordOutcome(db, userId, { applicationId: other.id, stage: "INTERVIEW", interviewAt: "2029-01-05T14:30" }, now)).toMatchObject({ ok: false });
+    expect(await recordOutcome(db, userId, { applicationId: other.id, stage: "INTERVIEW", interviewAt: "2027-01-05T14:30" }, now)).toMatchObject({ ok: true });
+    expect((await listOutcomes(db, userId, [other.id])).get(other.id)?.[0]?.interviewAt?.toISOString()).toBe("2027-01-05T19:30:00.000Z");
+  });
+
   it("feeds speed and analytics from what was recorded", async () => {
     const { userId, other } = await setup();
     await recordOutcome(db, userId, { applicationId: other.id, stage: "INTERVIEW", on: "2026-12-04" }, now);
