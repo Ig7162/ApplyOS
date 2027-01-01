@@ -3,9 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/db";
+import { getDemoSettings } from "@/db/demo-mode";
 import {
   approveOutreachDraft,
   createOutreachDraft,
+  deleteOutreachDraft,
   editOutreachDraft,
   markOutreachSentManually,
   rejectOutreachDraft,
@@ -111,6 +113,16 @@ export async function rejectOutreachAction(_prev: OutreachActionState, formData:
   return run(async () => {
     await rejectOutreachDraft(db, userId, draftId.data);
   }, "Rejected.");
+}
+
+export async function deleteOutreachAction(_prev: OutreachActionState, formData: FormData): Promise<OutreachActionState> {
+  const { userId } = await verifySession();
+  if ((await getDemoSettings(db, userId)).on) return { error: "Turn demo mode off to delete drafts." };
+  const draftId = uuid.safeParse(formData.get("draftId"));
+  if (!draftId.success) return INVALID;
+  return run(async () => {
+    await deleteOutreachDraft(db, userId, draftId.data);
+  }, "Deleted.");
 }
 
 export async function markOutreachSentAction(_prev: OutreachActionState, formData: FormData): Promise<OutreachActionState> {

@@ -6,6 +6,7 @@ import { useActionState, useState } from "react";
 import { plainSendFailure } from "@/domain/outreach-failure";
 import {
   approveOutreachAction,
+  deleteOutreachAction,
   editOutreachAction,
   markOutreachSentAction,
   rejectOutreachAction,
@@ -223,6 +224,16 @@ export function DraftCard({ draft, sendDelaySeconds, readOnly }: {
         ) : null}
         {draft.status === "DRAFT" || draft.status === "APPROVED" ? (
           <ActionForm action={rejectOutreachAction} draftId={draft.id} label="Reject" pendingLabel="Rejecting…" variant="danger" confirm="Reject this draft? It cannot be undone." />
+        ) : null}
+        {draft.status !== "SENDING" ? (
+          <ActionForm
+            action={deleteOutreachAction}
+            draftId={draft.id}
+            label="Delete"
+            pendingLabel="Deleting…"
+            variant="danger"
+            confirm={draft.status === "SENT" ? "Delete this message from ApplyOS? It was already sent; only your record of it is removed. It cannot be undone." : "Delete this draft? It cannot be undone."}
+          />
         ) : null}
       </div>
     </div>

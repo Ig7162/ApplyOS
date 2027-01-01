@@ -335,6 +335,21 @@ export function reopenFailedOutreach(exec: Db, userId: string, draftId: string):
 }
 
 /**
+ * Removes a draft and its history. Refused while SENDING: the message may be going out and the outcome still has to be
+ * recorded. A send already queued for a deleted draft finds nothing to claim and does nothing.
+ */
+export async function deleteOutreachDraft(exec: Db, userId: string, draftId: string): Promise<void> {
+  await exec.transaction(async (tx) => {
+    // The row lock orders this against the worker's claim: whichever is second sees what the first did.
+    const row = await lockDraft(tx, draftId, { kind: "USER", userId });
+    if (row.status === "SENDING") {
+      throw new OutreachTransitionError("ILLEGAL_TRANSITION", "A message being sent can't be deleted");
+    }
+    await tx.delete(outreachDrafts).where(and(eq(outreachDrafts.id, row.id), eq(outreachDrafts.userId, userId)));
+  });
+}
+
+/**
  * Worker claim: APPROVED -> SENDING (EMAIL only). Call this BEFORE talking to the mail provider and send
  * only if it returns a draft. Use `effectiveMessage(draft)` for the body. Pass the content version the job was
  * queued for so a stale job can never send a newer version early.
