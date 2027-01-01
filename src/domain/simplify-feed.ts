@@ -1,6 +1,6 @@
 /**
- * The SimplifyJobs new-grad list (a README with HTML or markdown tables), turned into rows. Pure.
- * Only the direct employer / job board link is ever taken: never simplify.jobs, LinkedIn or Indeed.
+ * A GitHub new-grad list (HTML or markdown tables: SimplifyJobs, and domain/github-lists.ts), turned into rows. Pure.
+ * Only the direct employer / job board link is ever taken: never an aggregator, a redirect, LinkedIn or Indeed.
  */
 import { z } from "zod";
 import { isBlockedSite } from "./job-posting";
@@ -27,7 +27,12 @@ const ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">",
 
 /** "3d" / "1mo" (age) or "Dec 22" (date posted). */
 export function parsePosted(text: string, now: Date): Date | null {
-  const t = text.trim().toLowerCase();
+  const t = text.trim().toLowerCase().replace(/^first seen\s+/, "");
+  const iso = /^(20\d{2})-(\d{2})-(\d{2})$/.exec(t);
+  if (iso) {
+    const day = Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), 12);
+    return day > now.getTime() + DAY_MS ? null : new Date(day);
+  }
   const age = /^(\d{1,3})\s*(h|d|w|mo|y)$/.exec(t);
   if (age?.[1] && age[2]) return new Date(now.getTime() - Number(age[1]) * (AGE_UNIT_MS[age[2]] ?? DAY_MS));
   const date = /^([a-z]{3})[a-z]*\.?\s+(\d{1,2})$/.exec(t);
@@ -61,6 +66,13 @@ function locationText(cell: string): string {
     .slice(0, 500);
 }
 
+/** Aggregators, job search sites, link shorteners and redirect / tracking hosts: never an employer's own link. */
+const NOT_EMPLOYERS = [
+  "simplify.jobs", "go.vansh.nyc", "zapply.jobs", "speedyapply.com", "softwarejobs.dev", "jobright.ai", "ziprecruiter.com",
+  "glassdoor.com", "monster.com", "dice.com", "builtin.com", "wellfound.com", "workatastartup.com", "joinhandshake.com",
+  "jooble.org", "adzuna.com", "talent.com", "simplyhired.com", "bit.ly", "tinyurl.com", "t.co", "lnkd.in",
+];
+
 /**
  * One spelling per role: tracking removed, and the "apply" page of Lever and Ashby or a Workday locale segment reduced
  * to the address the job boards themselves publish.
@@ -70,7 +82,7 @@ export function canonicalJobLink(link: string): { url: string; urlNormalized: st
   if (!checked.ok) return null;
   const url = new URL(`https://${checked.normalized}`);
   const host = url.hostname;
-  if (isBlockedSite(host) || host === "simplify.jobs" || host.endsWith(".simplify.jobs")) return null;
+  if (isBlockedSite(host) || NOT_EMPLOYERS.some((d) => host === d || host.endsWith(`.${d}`))) return null;
   if (/^jobs(\.eu)?\.lever\.co$/.test(host)) url.pathname = url.pathname.replace(/\/apply$/, "");
   else if (host === "jobs.ashbyhq.com") url.pathname = url.pathname.replace(/\/application$/, "");
   else if (host.endsWith(".myworkdayjobs.com")) url.pathname = url.pathname.replace(/^\/[a-z]{2}-[A-Z]{2}(?=\/)/, "");
@@ -100,6 +112,38 @@ export function urlVariants(urlNormalized: string): string[] {
   return [...out];
 }
 
+/** Sites where one job has several addresses that `urlVariants` cannot list: they are compared by `jobKey`. */
+const LOOSE_HOSTS = /\.myworkdayjobs\.com$|^(www\.)?amazon\.jobs$|^jobs\.ashbyhq\.com$|^apply\.workable\.com$/;
+
+/**
+ * What makes two stored addresses the same job: Workday paths ignore case, Amazon's job number is the job, Ashby's embed
+ * flag and Workable's apply page are the same posting.
+ */
+export function jobKey(urlNormalized: string): string {
+  const [address = "", query] = urlNormalized.split("?");
+  const host = address.split("/")[0] ?? "";
+  if (/^(www\.)?amazon\.jobs$/.test(host)) {
+    const id = /\/jobs\/(\d+)/.exec(address)?.[1];
+    if (id) return `amazon.jobs/${id}`;
+  }
+  if (host.endsWith(".myworkdayjobs.com")) return address.toLowerCase().replace(/^([^/]+)\/[a-z]{2}-[a-z]{2}(?=\/)/, "$1") + (query ? `?${query}` : "");
+  if (host === "jobs.ashbyhq.com") {
+    const params = new URLSearchParams(query);
+    params.delete("embed");
+    const rest = params.toString();
+    return `${address.toLowerCase().replace(/\/application$/, "")}${rest ? `?${rest}` : ""}`;
+  }
+  if (host === "apply.workable.com") return `${address.replace(/\/apply$/, "")}${query ? `?${query}` : ""}`;
+  return urlNormalized;
+}
+
+/** The lower-case start every address of a loosely compared job shares; null when exact variants are enough. */
+export function jobKeyPrefix(urlNormalized: string): string | null {
+  const [host = "", first = ""] = (urlNormalized.split("?")[0] ?? "").split("/");
+  if (!LOOSE_HOSTS.test(host)) return null;
+  return host.endsWith("amazon.jobs") || host.endsWith(".myworkdayjobs.com") ? `${host}/` : `${host}/${first}/`.toLowerCase();
+}
+
 function directLink(cell: string): { url: string; urlNormalized: string } | null {
   const withoutImages = cell.replace(/!\[[^\]]*\]\([^)]*\)/g, "image");
   for (const m of withoutImages.matchAll(/href\s*=\s*["']([^"']+)["']|\]\((https?:\/\/[^)\s]+)\)/gi)) {
@@ -120,7 +164,7 @@ interface Columns {
 function columnsOf(headers: readonly string[]): Columns | null {
   const names = headers.map((h) => clean(cellText(h)).toLowerCase());
   const find = (re: RegExp) => names.findIndex((n) => re.test(n));
-  const cols = { company: find(/^company/), role: find(/^role|^position/), location: find(/^location/), link: find(/^appl|^link/), posted: find(/^age|^date/) };
+  const cols = { company: find(/^company/), role: find(/^role|^position/), location: find(/^location/), link: find(/^appl|^link|^posting$/), posted: find(/^age|^date|^posted/) };
   return cols.company >= 0 && cols.role >= 0 && cols.link >= 0 ? cols : null;
 }
 

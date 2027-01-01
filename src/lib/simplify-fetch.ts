@@ -1,5 +1,5 @@
 /**
- * The one place the SimplifyJobs README is downloaded from. Fixed host, https, no redirects, time and size limited,
+ * The one place the public GitHub job lists are downloaded from. Fixed host, https, no redirects, time and size limited,
  * conditional (ETag). The body is never logged.
  */
 import { parseRetryAfter } from "./feed-fetch";
@@ -22,12 +22,17 @@ export interface SimplifyFetchOptions {
   readonly token?: string;
 }
 
-export async function fetchSimplifyList({ fetch, now, etag, token }: SimplifyFetchOptions): Promise<SimplifyFetch> {
+export function fetchSimplifyList(options: SimplifyFetchOptions): Promise<SimplifyFetch> {
+  return fetchJobList(SIMPLIFY_LIST_URL, options);
+}
+
+/** `url` is always one of the fixed list addresses, never anything a user or a list supplied. */
+export async function fetchJobList(url: string, { fetch, now, etag, token }: SimplifyFetchOptions): Promise<SimplifyFetch> {
   const headers: Record<string, string> = { "user-agent": "ApplyOS-job-discovery" };
   if (etag) headers["if-none-match"] = etag;
   if (token) headers.authorization = `Bearer ${token}`;
   try {
-    const res = await fetch(SIMPLIFY_LIST_URL, { redirect: "error", headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const res = await fetch(url, { redirect: "error", headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
     if (res.status === 304) return { kind: "not_modified" };
     if (!res.ok) {
       const reset = Number(res.headers.get("x-ratelimit-reset") ?? "0") * 1000 - now.getTime();
