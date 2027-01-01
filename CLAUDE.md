@@ -778,6 +778,20 @@ POST `https://api.theirstack.com/v1/jobs/search` (`lib/theirstack-fetch.ts`: fix
 - Setup on the server: `scripts/server/setup-theirstack.sh` (hidden prompt; `--remove`).
 - Not verified against the live API: written from the public docs. The response envelope (`data`), location text fields, and how `workplace_types_or`, location and title filters combine are assumed.
 
+## Other GitHub new-grad lists
+
+SpeedyApply and Zapply, read beside SimplifyJobs with the same parser, fetch, store and matching (`domain/github-lists.ts` holds the fixed addresses).
+
+- Queue `job-feed`, job `github-lists` (`processors/github-lists.ts` over `processors/list-read.ts`, shared with `simplify-feed.ts`), every 10 minutes; `GITHUB_LISTS_ENABLED` default true. Each list has its own `job_sources` row (`ats = 'GITHUB'`, `github:<key>`), ETag and backoff; one failing never stops the other. A reading with no rows, or under 30% of the last reading's, is rejected.
+- `speedyapply/2027-SWE-College-Jobs` is read from `NEW_GRAD_USA.md` (its README is internships). `zapplyjobs/New-Grad-Software-Engineering-Positions` is read from its README.
+- **Not used: `vanshb03/New-Grad-2027`** (checked 2027-01-01). Every link is `go.vansh.nyc` (897 of 899 open README rows; 951 of 951 active entries of its `listings.json`). Redirects are never followed to resolve them. Re-check before adding it.
+- Links: direct employer / ATS only. `parseSimplifyList` drops aggregators, shorteners and redirect hosts (`NOT_EMPLOYERS`) for every list. A denylist: a new aggregator host must be added. Internship and co-op titles are skipped; non-US is left to matching.
+- One role once: a company board outranks SimplifyJobs, which outranks SpeedyApply, then Zapply, then TheirStack; `mergeAllListTwins` hands a lower copy (and the user's match) up. `jobKey` catches other addresses of one job (Workday case and locale, Amazon job number, Ashby `embed`, Workable `/apply`). The same job under two different job numbers stays twice.
+- Storage: `job_postings.github_lists` (keys) and `github_listed_at` (migration 0050). A role ApplyOS already has is tagged from the list's posted date, so one more list naming it is not news.
+- Leaving a list: SpeedyApply closes the posting (it trims at 120 days). Zapply rotates roles off within days, so its postings are left to the staleness sweep (`JOB_POSTING_STALE_DAYS`, needs job sync on). Neither counts toward closing-soon lifetimes.
+- `entryLevel` is false and no sponsorship flags are read (the lists hold level II roles and print none). Zapply cuts long titles with "...", so a level word at the end can be missed.
+- UI: a "SpeedyApply" / "Zapply" tag on `/jobs`.
+
 ## First-hour mode
 
 Opt-in (`user_settings.first_hour_mode`, default off; `first_hour_min_fit` 85, 60-100; `first_hour_max_per_day` 5, 1-20; "First-hour mode" on `/profile` Automation; migration 0024). A strong job is started while it is new.
