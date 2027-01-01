@@ -176,7 +176,8 @@ export function QuestionDeck({ view }: { view: DeckView }) {
         ) : card ? (
           <form id="deck-form" key={card.id} onSubmit={submit} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1">
-              <p className="text-sm font-medium text-muted">{card.reach} · {card.companies}{card.role ? ` · ${card.role}` : ""}</p>
+              <p className="break-words text-sm font-medium text-muted">{card.reach}{card.role ? ` · ${card.role}` : ""}</p>
+              {card.also ? <p className="break-words text-sm text-muted">{card.also}</p> : null}
               <h1 id="deck-question" className={`whitespace-pre-line break-words font-semibold leading-snug ${card.title.length > 160 ? "text-base" : "text-[1.375rem]"}`}>{card.title}</h1>
               {card.type === "form" || card.type === "consent" ? null : <p className="text-sm text-muted">{card.offer && card.scope === "later" ? "Kept for forms that ask it in these words. Tick below to save it for other wordings too." : card.keeps}</p>}
               {card.help ? <p className="whitespace-pre-line break-words text-sm text-muted">{card.help}</p> : null}

@@ -111,7 +111,7 @@ export interface DeckCard {
   scope: "job" | "later" | "these";
   /** Jobs for which this is the last open question. */
   finishes: number;
-  /** Jobs it appears in, finishing ones first. */
+  /** The company of each job it appears in, one per job, the `finishes` finishing ones first. */
   companies: string[];
   jobs: number;
 }
@@ -423,7 +423,7 @@ export function buildDeck(apps: readonly DeckApp[]): Deck {
     });
     card.finishes = finishing.length;
     const rank = [...finishing, ...ids.filter((id) => !finishing.includes(id))];
-    card.companies = [...new Set(rank.map((id) => byId.get(id)!.company))];
+    card.companies = rank.map((id) => byId.get(id)!.company);
     return card;
   });
 
@@ -468,16 +468,28 @@ export const SCOPE_TEXT: Readonly<Record<DeckCard["scope"], string>> = {
   job: "For this job only.",
 };
 
-/** "Finishes 3 jobs" or "In 5 jobs". */
-export const cardReach = (c: Pick<DeckCard, "finishes" | "jobs">): string => {
-  const [word, n] = c.finishes > 0 ? (["Finishes", c.finishes] as const) : (["In", c.jobs] as const);
-  return `${word} ${n} ${n === 1 ? "job" : "jobs"}`;
-};
-
 export const cardCompanies = (companies: readonly string[]): string =>
   companies.length > DECK_COMPANIES
     ? `${companies.slice(0, DECK_COMPANIES).join(", ")} + ${companies.length - DECK_COMPANIES} more`
     : companies.join(", ");
+
+const jobWord = (n: number): string => `${n} ${n === 1 ? "job" : "jobs"}`;
+
+/** "Acme (2 jobs), Initech": a company with several jobs is named once, with its count. */
+const named = (companies: readonly string[]): string => {
+  const count = new Map<string, number>();
+  for (const c of companies) count.set(c, (count.get(c) ?? 0) + 1);
+  return cardCompanies([...count].map(([name, n]) => (n > 1 ? `${name} (${jobWord(n)})` : name)));
+};
+
+/** What the card finishes and which jobs those are; apart from them, the other jobs that ask it. */
+export function cardReach(c: Pick<DeckCard, "finishes" | "jobs" | "companies">): { reach: string; also?: string } {
+  if (c.finishes === 0) return { reach: `In ${jobWord(c.jobs)}: ${named(c.companies)}` };
+  const reach = `Finishes ${jobWord(c.finishes)}: ${named(c.companies.slice(0, c.finishes))}`;
+  const others = c.companies.slice(c.finishes);
+  if (others.length === 0) return { reach };
+  return { reach, also: `${others.length} other ${others.length === 1 ? "job also asks" : "jobs also ask"} it: ${named(others)}` };
+}
 
 export const deckBannerText = (d: Pick<Deck, "questions" | "finishable" | "waitingJobs">): string => {
   const q = d.questions === 1 ? "1 question" : `${d.questions} questions`;

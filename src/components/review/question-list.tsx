@@ -32,7 +32,7 @@ export function QuestionList({ cards, saved, current, onOpen }: {
                   <button type="button" onClick={() => onOpen(index)} aria-current={index === current ? "step" : undefined} className="flex !min-h-14 w-full items-center justify-between gap-3 px-4 py-3 text-left">
                     <span className="min-w-0">
                       <span className="line-clamp-2 break-words text-base">{card.title}</span>
-                      <span className="block truncate text-sm text-muted">{card.companies}{card.role ? ` · ${card.role}` : ""}</span>
+                      <span className="block truncate text-sm text-muted">{card.reach}{card.role ? ` · ${card.role}` : ""}</span>
                     </span>
                     {saved(card.id) ? <span className="shrink-0 text-sm font-medium text-success-ink">✓ Saved</span> : <span aria-hidden className="shrink-0 text-muted">›</span>}
                   </button>

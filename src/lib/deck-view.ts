@@ -7,7 +7,7 @@ import { loadDemo } from "@/db/demo-mode";
 import { cardId, countFinishing, loadDeck, type LoadedDeck } from "@/db/question-deck";
 import type { InlineFix } from "@/domain/inline-fix";
 import { saveTargetFor, currentValue } from "@/domain/profile-save";
-import { cardCompanies, cardReach, SCOPE_TEXT, type DeckCard, type DeckMode } from "@/domain/question-deck";
+import { cardReach, SCOPE_TEXT, type DeckCard, type DeckMode } from "@/domain/question-deck";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 
 export interface DeckCardView {
@@ -22,8 +22,10 @@ export interface DeckCardView {
   note?: string | undefined;
   why?: string | undefined;
   link?: { href: string; label: string } | undefined;
+  /** "Finishes 1 job: Acme". */
   reach: string;
-  companies: string;
+  /** The other jobs that ask it, when it finishes only some. */
+  also?: string | undefined;
   scope: DeckCard["scope"];
   /** Where the answer goes. */
   keeps: string;
@@ -68,9 +70,9 @@ export async function loadDeckView(db: Db, userId: string, keyring: EeoKeyring |
     return {
       // Never masked: the id only names the card to the server.
       id: cardId(c.key),
-      type: c.type, input: c.input, mixed: c.mixed, reach: cardReach(c), scope: c.scope, keeps: SCOPE_TEXT[c.scope],
+      type: c.type, input: c.input, mixed: c.mixed, scope: c.scope, keeps: SCOPE_TEXT[c.scope],
       ...demo.mask({
-        title: c.title, options: c.options, wordings: c.wordings, companies: cardCompanies(c.companies),
+        title: c.title, options: c.options, wordings: c.wordings, ...cardReach(c),
         note: c.note, why: c.why, link: c.link, help: c.help,
       }),
       ...(c.type === "consent" ? { role: demo.mask(first.role) } : {}),

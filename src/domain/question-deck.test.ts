@@ -224,8 +224,14 @@ describe("order and wording", () => {
   });
 
   it("says how far a card reaches", () => {
-    expect(cardReach({ finishes: 3, jobs: 5 })).toBe("Finishes 3 jobs");
-    expect(cardReach({ finishes: 0, jobs: 1 })).toBe("In 1 job");
+    expect(cardReach({ finishes: 1, jobs: 3, companies: ["Broadcom", "Adobe", "Shield AI"] })).toEqual({
+      reach: "Finishes 1 job: Broadcom",
+      also: "2 other jobs also ask it: Adobe, Shield AI",
+    });
+    expect(cardReach({ finishes: 2, jobs: 2, companies: ["A", "B"] })).toEqual({ reach: "Finishes 2 jobs: A, B" });
+    expect(cardReach({ finishes: 0, jobs: 1, companies: ["A"] })).toEqual({ reach: "In 1 job: A" });
+    expect(cardReach({ finishes: 1, jobs: 2, companies: ["A", "A"] })).toEqual({ reach: "Finishes 1 job: A", also: "1 other job also asks it: A" });
+    expect(cardReach({ finishes: 2, jobs: 2, companies: ["A", "A"] })).toEqual({ reach: "Finishes 2 jobs: A (2 jobs)" });
     expect(cardCompanies(["A", "B", "C", "D", "E"])).toBe("A, B, C + 2 more");
     expect(deckBannerText({ questions: 5, finishable: 3, waitingJobs: 4 })).toBe("5 questions would finish 3 jobs");
     expect(deckBannerText({ questions: 1, finishable: 0, waitingJobs: 2 })).toBe("1 question waiting in 2 jobs");
