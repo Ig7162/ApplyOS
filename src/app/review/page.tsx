@@ -44,6 +44,11 @@ import { summaryText } from "@/domain/overnight";
 import { nextUp, todayRows } from "@/domain/review-today";
 import { countTurn, shelfOf, turnBreakdown, turnHeadline, turnTotal, waitingEnding, type Shelf } from "@/domain/turn";
 import { verifySession } from "@/lib/session";
+import { DoneForToday, FirstWeekList, SinceLine } from "@/components/today/today-notes";
+import { VisitMark } from "@/components/today/visit-mark";
+import { countNewMatches, getDoneToday, getFirstWeekFacts, getTodayMarks, hasApplications } from "@/db/today";
+import { countSince, firstWeek, sinceItems, visitWindow } from "@/domain/today";
+import { loadPushEnv } from "@/lib/push-env";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
 import { listSavedSignIns } from "@/lib/workday-sign-in";
 import { accountNeedText } from "@/domain/workday-account";
@@ -151,8 +156,26 @@ async function ReviewContent() {
   // Sign-ins with the browser still open are in the list at the top of the page.
   const openSignIns = turn.signIn - signIn.length;
 
+  const marks = await getTodayMarks(db, userId);
+  const { since } = visitWindow(marks, now);
+  const news = since
+    ? sinceItems(countSince(
+        since,
+        await countNewMatches(db, userId, since),
+        [
+          ...queue.awaiting.map((a) => ({ ending: waitingEnding(a), at: a.waitingSince })),
+          ...mine.map((p) => ({ ending: preparedEnding(p).ending, at: p.preparedAt })),
+        ],
+        failed.map((f) => f.failedAt),
+      ))
+    : [];
+  const steps = marks.checklistDoneAt ? null : firstWeek(await getFirstWeekFacts(db, userId, { push: loadPushEnv().vapid !== null }));
+  const nothingWaiting = turnTotal(turn) === 0 && deck.questions === 0;
+  const done = nothingWaiting && (await hasApplications(db, userId)) ? await getDoneToday(db, userId, now) : null;
+
   return (
     <main className={pageClass}>
+      <VisitMark />
       <AutoRefresh active intervalMs={10_000} />
       <PageHeader
         title="Today"
@@ -167,13 +190,17 @@ async function ReviewContent() {
       />
       <DiscardedNotice userId={userId} />
       {turnTotal(turn) > 0 ? <p className="text-sm text-muted">{turnBreakdown(turn)}</p> : null}
+      <SinceLine items={news} />
       <WaitingRuns awaiting={queue.awaiting} details={details} now={now} prompts={prompts} />
 
-      {turnTotal(turn) === 0 && deck.questions === 0 ? (
+      {done ? (
+        <DoneForToday done={done} running={queue.running.length} />
+      ) : nothingWaiting ? (
         <EmptyState title="Nothing is waiting for you.">
           Pick roles on the <Link href="/jobs" className="underline">Jobs</Link> page to queue more.
         </EmptyState>
       ) : null}
+      {steps ? <FirstWeekList list={steps} /> : null}
       <TodayBox
         rows={rows}
         signIn={
