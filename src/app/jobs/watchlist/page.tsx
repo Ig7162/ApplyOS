@@ -17,6 +17,7 @@ import { isOpsAdmin } from "@/lib/ops-access";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { db } from "@/db";
 import { getFeedSettings } from "@/db/feed";
+import { watchNames } from "@/db/watch-names";
 import { ensureWatchlistSeeded, listWatchCompanies } from "@/db/watchlist";
 import { relativeTime } from "@/domain/freshness";
 import { verifySession } from "@/lib/session";
@@ -44,8 +45,10 @@ async function WatchlistContent() {
   const [rows, settings, autoWatch, admin] = await Promise.all([
     listWatchCompanies(db, userId), getFeedSettings(db, userId), getAutoWatchStartups(db, userId), isOpsAdmin(db, session),
   ]);
-  const watched = rows.filter((r) => !r.suggested);
-  const suggested = rows.filter((r) => r.suggested);
+  const names = await watchNames(db, rows);
+  const shown = rows.map((r) => ({ ...r, name: names.get(r.id) ?? r.name })).sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }));
+  const watched = shown.filter((r) => !r.suggested);
+  const suggested = shown.filter((r) => r.suggested);
 
   return (
     <main className={pageClass}>
