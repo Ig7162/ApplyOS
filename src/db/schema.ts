@@ -93,7 +93,7 @@ export const outreachStatus = pgEnum("outreach_status", [
 ]);
 
 /** Where a job list comes from. WORKDAY slugs are `tenant/wdN/site`. */
-export const jobSourceAts = pgEnum("job_source_ats", ["GREENHOUSE", "LEVER", "ASHBY", "WORKDAY", "SIMPLIFY"]);
+export const jobSourceAts = pgEnum("job_source_ats", ["GREENHOUSE", "LEVER", "ASHBY", "WORKDAY", "SIMPLIFY", "THEIRSTACK"]);
 
 export const jobMatchStatus = pgEnum("job_match_status", ["NEW", "SAVED", "DISMISSED", "QUEUED"]);
 
@@ -799,6 +799,8 @@ export const jobPostings = pgTable(
     company: text("company"),
     /** When this role appeared on the SimplifyJobs list (its posted date for rows already there at the first read). */
     simplifyListedAt: tstz("simplify_listed_at"),
+    /** When TheirStack first reported this role (domain/theirstack.ts). */
+    theirstackListedAt: tstz("theirstack_listed_at"),
     /** Highest "N years of experience" the posting text asks for; null when it asks for none or text was not available. */
     minYears: integer("min_years"),
     /** Facts read from the posting text for the fit score (never the text itself). Validate with jobSignalsSchema. */
@@ -1660,4 +1662,36 @@ export const batchCanaries = pgTable(
     primaryKey({ columns: [t.userId, t.family] }),
     check("batch_canaries_state", sql`${t.state} in ('TESTING', 'PASSED', 'HELD', 'OPEN')`),
   ],
+);
+
+/* -------------------------------------------------------------------------- */
+/* TheirStack job source (server-wide, no user data)                           */
+/* -------------------------------------------------------------------------- */
+
+/** One row (id 1): whether the worker has a key, where each search got to, and backoff. Never holds the key. */
+export const theirstackState = pgTable(
+  "theirstack_state",
+  {
+    id: integer("id").primaryKey().default(1),
+    enabled: boolean("enabled").notNull().default(false),
+    monthlyCap: integer("monthly_cap").notNull().default(200),
+    /** Per search kind, the discovered_at (ISO) the next read starts from. */
+    cursors: jsonb("cursors").$type<Record<string, string>>().notNull().default({}),
+    /** TheirStack ids already paid for, so they are never asked for again. */
+    recentIds: jsonb("recent_ids").$type<number[]>().notNull().default([]),
+    failures: integer("failures").notNull().default(0),
+    backoffUntil: tstz("backoff_until"),
+    /** A short code only, never a response body. */
+    errorCode: text("error_code"),
+    lastSuccessAt: tstz("last_success_at"),
+    updatedAt: updatedAt(),
+  },
+  (t) => [check("theirstack_state_one_row", sql`${t.id} = 1`)],
+);
+
+/** Credits charged per UTC month ("2027-01"), so the monthly cap survives restarts. */
+export const theirstackUsage = pgTable(
+  "theirstack_usage",
+  { month: text("month").primaryKey(), credits: integer("credits").notNull().default(0) },
+  (t) => [check("theirstack_usage_nonneg", sql`${t.credits} >= 0`)],
 );

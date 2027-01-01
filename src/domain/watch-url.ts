@@ -45,6 +45,6 @@ export function parseWatchInput(raw: string): WatchInput {
   }
 
   const parsed = parseSourceInput(text);
-  if (!parsed.ok || parsed.source.ats === "WORKDAY" || parsed.source.ats === "SIMPLIFY") return { ok: false, error: HELP };
+  if (!parsed.ok || parsed.source.ats === "WORKDAY" || parsed.source.ats === "SIMPLIFY" || parsed.source.ats === "THEIRSTACK") return { ok: false, error: HELP };
   return { ok: true, ats: parsed.source.ats, token: parsed.source.slug };
 }

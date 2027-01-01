@@ -30,7 +30,7 @@ export function parseWorkdaySlug(slug: string): WorkdaySlug | null {
 }
 
 export function isValidSourceSlug(ats: JobSourceAts, slug: string): boolean {
-  if (ats === "SIMPLIFY") return false;
+  if (ats === "SIMPLIFY" || ats === "THEIRSTACK") return false;
   return ats === "WORKDAY" ? parseWorkdaySlug(slug) !== null : SLUG.test(slug);
 }
 
