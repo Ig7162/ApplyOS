@@ -3,7 +3,7 @@
  * nothing but the code, or a verification link opened in a tab of its own. Codes and links are never logged.
  */
 import { isOneTimeCodeLabel } from "@/domain/label-safety";
-import { buttonWords, CODE_BUTTON_RE, emailedCodePage, HUMAN_CHECK_RE } from "@/domain/verification-mail";
+import { buttonWords, CODE_BUTTON_RE, emailedCodePage, HUMAN_CHECK_RE, linkExpired } from "@/domain/verification-mail";
 import { ActionError } from "./greenhouse/actions";
 import { boundedWait } from "./greenhouse/settle";
 import { installNameShim } from "./greenhouse-filler";
@@ -122,15 +122,18 @@ export async function enterCode(i: {
 
 /**
  * Opens the link in the run's own browser (through its proxy, never a server request), in a new tab where there are
- * tabs. False when it did not load or asks for a person. Nothing on the page it opens is touched.
+ * tabs. False when it did not load or asks for a person; "EXPIRED" when the page says the link is no longer good.
+ * Nothing on the page it opens is touched.
  */
-export async function openVerificationLink(i: { page: PageLike; tabs?: Tabs | undefined; url: string; signal: AbortSignal; loadMs: number }): Promise<boolean> {
+export async function openVerificationLink(i: { page: PageLike; tabs?: Tabs | undefined; url: string; signal: AbortSignal; loadMs: number }): Promise<boolean | "EXPIRED"> {
   const look = async (tab: PageLike, response: unknown) => {
     await boundedWait(() => tab.waitForLoadState("load"), i.loadMs);
     await boundedWait(() => tab.waitForLoadState("networkidle"), i.loadMs);
     const ok = (response as { ok?: () => boolean } | null)?.ok;
     if (typeof ok === "function" && !ok.call(response)) return false;
-    return !HUMAN_CHECK_RE.test(await visibleText(tab));
+    const text = await visibleText(tab);
+    if (HUMAN_CHECK_RE.test(text)) return false;
+    return linkExpired(text) ? ("EXPIRED" as const) : true;
   };
   try {
     i.signal.throwIfAborted();

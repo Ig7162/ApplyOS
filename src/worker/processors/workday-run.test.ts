@@ -10,7 +10,7 @@ import { applicationEvents, applications, candidateProfiles, workdayAccounts } f
 import { getOwnedLiveSummary } from "@/db/application-queries";
 import { getRunReport } from "@/db/run-reports";
 import { getRunTimeline } from "@/db/run-timeline";
-import { getPreparedWorkdayPrompt, getWorkdayAccount, getWorkdayPrompt, readWorkdayPassword } from "@/db/workday-accounts";
+import { createWorkdayAccount, getPreparedWorkdayPrompt, getWorkdayAccount, getWorkdayPrompt, readWorkdayPassword } from "@/db/workday-accounts";
 import { buildDiagnosticsBundle, filterLogLines } from "@/lib/diagnostics-bundle";
 import { parseEeoKey } from "@/lib/eeo-crypto";
 import { setWorkdayAutoCreate } from "@/db/workday-accounts";
@@ -86,8 +86,8 @@ const FORM = `<!doctype html><title>Apply</title>${header}<main><h1>My Informati
   <button type="button">Submit</button></form></main>`;
 
 /** The imitation employer. */
-function employer(opts: { signInFails?: boolean; mustVerify?: boolean } = {}) {
-  const state = { account: null as { email: string; password: string } | null, signedIn: false, creates: 0, signIns: 0, verified: false };
+function employer(opts: { signInFails?: boolean; mustVerify?: boolean; canResend?: boolean; linkExpires?: boolean } = {}) {
+  const state = { account: null as { email: string; password: string } | null, signedIn: false, creates: 0, signIns: 0, verified: false, resends: 0 };
   const serve = async (context: Awaited<ReturnType<Browser["newContext"]>>) => {
     await context.route("**/*", async (route) => {
       const url = new URL(route.request().url());
@@ -108,11 +108,19 @@ function employer(opts: { signInFails?: boolean; mustVerify?: boolean } = {}) {
         state.signedIn = true;
         return json({});
       }
+      if (url.pathname === "/__resend") {
+        state.resends += 1;
+        return json({});
+      }
       if (url.pathname.includes("/activate/")) {
+        if (opts.linkExpires && url.pathname.endsWith("/old")) return html("<!doctype html><title>Expired</title><main><p>This verification link has expired.</p></main>");
         state.verified = true;
         return html("<!doctype html><title>Done</title><main><p>Your email is verified.</p></main>");
       }
-      if (url.pathname.endsWith("/applyManually")) return html(state.signedIn ? FORM : WALL);
+      if (url.pathname.endsWith("/applyManually")) {
+        const resend = `<button type="button" onclick="fetch('/__resend', { method: 'POST' })">Resend Account Verification</button>`;
+        return html(state.signedIn ? FORM : opts.canResend ? WALL.replace("<main>", `<main>${resend}`) : WALL);
+      }
       if (url.pathname.endsWith("/apply")) return html(`<!doctype html>${header}<main><h2>Start Your Application</h2><a href="${JOB}/apply/applyManually">Apply Manually</a></main>`);
       return html(`<!doctype html><title>Engineer</title>${header}<main><h1>Engineer</h1><p>${"Build things. ".repeat(20)}</p><a href="${JOB}/apply">Apply</a></main>`);
     });
@@ -400,6 +408,66 @@ describe.skipIf(!executablePath)("a Workday run", () => {
     await r.reopen(1);
     await r.waitFor("WORKDAY_ACCOUNT", 2);
     expect(site.state.creates).toBe(0);
+    await r.finish();
+  }, 90_000);
+});
+
+/** An account an earlier run made and left unverified, and the run that signs in to it. */
+describe.skipIf(!executablePath)("verifying an account from an earlier run", () => {
+  const APP_PASSWORD = "qzjxkvwpqzjxkvwp";
+  const DAY = 86_400_000;
+
+  async function olderAccount(site: ReturnType<typeof employer>, mail: () => Array<{ uid: number; date: Date; path: string }>) {
+    const connect: MailConnect = async () => ({
+      search: async () => mail().map((m) => m.uid),
+      heads: async (uids) => mail().filter((m) => uids.includes(m.uid)).map((m) => ({
+        uid: m.uid, date: m.date, fromName: "Acme", fromAddress: "acme@myworkday.com", fromCount: 1, subject: "Verify your candidate account",
+        authResults: "mx.google.com; dmarc=pass header.from=myworkday.com",
+      })),
+      body: async (uid) => ({ text: "", html: `<p>Acme candidate account.</p><a href="https://${HOST}/en-US/careers/activate/${mail().find((m) => m.uid === uid)!.path}">Verify email</a>` }),
+      close: async () => {},
+    });
+    const r = await start(site, { inbox: { connect, appPassword: APP_PASSWORD } });
+    await r.waitFor("WORKDAY_ACCOUNT", 1);
+    const password = "Aa1!aaaaaaaaaaaaaaaa";
+    await createWorkdayAccount(db, r.user.id, { tenantHost: HOST, company: "Acme", email: r.user.email, password }, keyring);
+    await db.update(workdayAccounts).set({ createdAt: new Date(Date.now() - 4 * DAY) }).where(eq(workdayAccounts.userId, r.user.id));
+    site.state.account = { email: r.user.email, password };
+    await approveWorkdayChoice(db, redis, { userId: r.user.id, applicationId: r.app.id, choice: "USE_SAVED_ACCOUNT", keyring });
+    return r;
+  }
+  const filled = async (r: Awaited<ReturnType<typeof olderAccount>>, userId: string) => {
+    for (let i = 0; i < 600 && (await r.row()).humanActionReason !== "FINAL_REVIEW"; i++) await new Promise((res) => setTimeout(res, 100));
+    expect(await r.row()).toMatchObject({ status: "AWAITING_HUMAN", humanActionReason: "FINAL_REVIEW" });
+    expect((await getWorkdayAccount(db, userId, HOST))!.status).toBe("ACTIVE");
+  };
+
+  it("finds the days-old email, opens its link and signs in", async () => {
+    const site = employer({ mustVerify: true, canResend: true });
+    const r = await olderAccount(site, () => [{ uid: 1, date: new Date(Date.now() - 3 * DAY), path: "good" }]);
+    await filled(r, r.user.id);
+    expect(site.state).toMatchObject({ verified: true, signIns: 2, resends: 0, creates: 0 });
+    await r.finish();
+  }, 90_000);
+
+  it("presses the site's resend once when the old link has expired, and uses the new email", async () => {
+    const site = employer({ mustVerify: true, canResend: true, linkExpires: true });
+    const r = await olderAccount(site, () => [
+      { uid: 1, date: new Date(Date.now() - 3 * DAY), path: "old" },
+      ...(site.state.resends > 0 ? [{ uid: 2, date: new Date(), path: "new" }] : []),
+    ]);
+    await filled(r, r.user.id);
+    expect(site.state).toMatchObject({ verified: true, signIns: 2, resends: 1 });
+    expect(r.lines.join("")).toContain('"event":"workday.resend"');
+    expect(r.lines.join("")).not.toContain("activate/");
+    await r.finish();
+  }, 90_000);
+
+  it("presses resend once when there is no email at all", async () => {
+    const site = employer({ mustVerify: true, canResend: true });
+    const r = await olderAccount(site, () => (site.state.resends > 0 ? [{ uid: 2, date: new Date(), path: "new" }] : []));
+    await filled(r, r.user.id);
+    expect(site.state).toMatchObject({ verified: true, signIns: 2, resends: 1 });
     await r.finish();
   }, 90_000);
 });

@@ -2,7 +2,7 @@
  * One bounded look through the inbox while a run waits for an emailed code or link. Nothing here logs, stores or throws
  * anything taken from a message: the caller gets an outcome code and, in memory, the secret.
  */
-import { gmailQuery, judgeMail, senderAllowed, type MailBody, type MailHead, type MailRead, type MailRefusal, type MailSecret, type MailSite, type MailWant } from "@/domain/verification-mail";
+import { accountMailSubject, gmailQuery, judgeMail, senderAllowed, VERIFICATION_LOOKBACK_MS, type MailBody, type MailHead, type MailRead, type MailRefusal, type MailSecret, type MailSite, type MailWant } from "@/domain/verification-mail";
 
 export interface MailCredentials {
   address: string;
@@ -53,6 +53,10 @@ export interface LookupInput {
   want: MailWant;
   /** When the site was last asked to send it. */
   requestedAt?: number | undefined;
+  /**
+   * Looking back for the verification of an account made at this time (never past 14 days): one pass, a link only.
+   */
+  since?: number | undefined;
   signal: AbortSignal;
   /** Secrets already handed out in this run: never given twice. */
   used?: ReadonlySet<string>;
@@ -77,8 +81,12 @@ export async function lookInInbox(i: LookupInput): Promise<LookupResult> {
   const now = i.now ?? Date.now;
   const sleep = i.sleep ?? abortableSleep;
   const started = now();
-  const notBefore = Math.max(started - BEFORE_WAIT_MS, i.requestedAt === undefined ? 0 : i.requestedAt - CLOCK_SLACK_MS);
-  const deadline = started + (i.timeoutMs ?? LOOKUP_TIMEOUT_MS);
+  const back = i.since !== undefined;
+  const notBefore = i.since !== undefined
+    ? Math.max(i.since - CLOCK_SLACK_MS, started - VERIFICATION_LOOKBACK_MS)
+    : Math.max(started - BEFORE_WAIT_MS, i.requestedAt === undefined ? 0 : i.requestedAt - CLOCK_SLACK_MS);
+  // Looking back, what is not there now will not appear: no waiting.
+  const deadline = back ? started : started + (i.timeoutMs ?? LOOKUP_TIMEOUT_MS);
   const seen = new Set<number>();
   /** Messages from the right sender, with what each holds. Bodies are not kept. */
   const read: Array<{ date: number; uid: number; result: MailRead }> = [];
@@ -108,7 +116,11 @@ export async function lookInInbox(i: LookupInput): Promise<LookupResult> {
             refuse("sender");
             continue;
           }
-          const result = judgeMail(head, await session.body(head.uid), i.site, i.want);
+          if (back && !accountMailSubject(head.subject)) {
+            refuse("not_account_verification");
+            continue;
+          }
+          const result = judgeMail(head, await session.body(head.uid), i.site, i.want, back);
           if (typeof result === "string") refuse(result);
           else read.push({ date: head.date.getTime(), uid: head.uid, result });
         }

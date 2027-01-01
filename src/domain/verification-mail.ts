@@ -332,7 +332,25 @@ function namesEmployer(text: string, site: MailSite): boolean {
 }
 
 /** Why a message gave nothing. Codes only: safe to log. */
-export type MailRefusal = "sender" | "never_rule" | "employer_not_named" | "no_hiring_words" | "no_secret";
+export type MailRefusal = "sender" | "never_rule" | "employer_not_named" | "no_hiring_words" | "not_account_verification" | "no_secret";
+
+// ---------- looking back for an account's own verification ----------
+
+/** How far back, at most, an account's verification message is looked for. */
+export const VERIFICATION_LOOKBACK_MS = 14 * 24 * 60 * 60_000;
+const VERIFY_WORDS = /\b(verif\w*|activat\w*)\b/i;
+const ACCOUNT_WORDS = /\b(account|e-?mail)\b/i;
+/** Decides from the envelope whether an older message's body is fetched at all. */
+export const accountMailSubject = (subject: string): boolean => /\b(verif\w*|activat\w*|confirm\w*|account)\b/i.test(subject);
+
+/** What a link's page says when the link is no longer good. A sentence with "if" in it is advice, not that. */
+export const linkExpired = (text: string): boolean =>
+  text.split(/[.!?\n]+/).some(
+    (s) => !/\bif\b/i.test(s) && /\b(link|token)\b.{0,60}\b(expired|no longer (valid|active)|invalid)\b|\b(expired|invalid)\b.{0,30}\b(link|token)\b/i.test(s),
+  );
+
+/** The only controls pressed to have the site send its account verification again (lower-cased, whole text). */
+export const RESEND_VERIFICATION_RE = /^resend( account| e-?mail)? verification( e-?mail)?$/;
 
 /** What one message from an allowed sender holds. NONE: not ours, or nothing in it. */
 export function readMail(head: MailHead, body: MailBody, site: MailSite, want: MailWant): MailRead {
@@ -340,18 +358,25 @@ export function readMail(head: MailHead, body: MailBody, site: MailSite, want: M
   return typeof read === "string" ? { kind: "NONE" } : read;
 }
 
-export function judgeMail(head: MailHead, body: MailBody, site: MailSite, want: MailWant): Exclude<MailRead, { kind: "NONE" }> | MailRefusal {
+/** `accountOnly`: an older message, taken only as the link that verifies the account. */
+export function judgeMail(head: MailHead, body: MailBody, site: MailSite, want: MailWant, accountOnly = false): Exclude<MailRead, { kind: "NONE" }> | MailRefusal {
   if (!senderAllowed(head, site)) return "sender";
   const fromHtml = htmlToText(body.html);
   const all = `${head.subject}\n${body.text}\n${fromHtml}`;
   if (NEVER_SUBJECT.test(head.subject) || NEVER_ANYWHERE.some((re) => re.test(all))) return "never_rule";
   if (!namesEmployer(`${head.fromName}\n${all}`, site)) return "employer_not_named";
   if (site.ats === null && !HIRING_RE.test(`${head.fromName}\n${all}`)) return "no_hiring_words";
+  if (accountOnly) {
+    const said = `${head.subject}\n${body.text || fromHtml}`;
+    if (!VERIFY_WORDS.test(said) || !ACCOUNT_WORDS.test(said)) return "not_account_verification";
+  }
   if (want === "LINK_OR_CODE") {
     const link = extractLink({ text: body.text, html: body.html }, site);
     if (link.kind === "AMBIGUOUS") return link;
     if (link.kind === "LINK") return { kind: "FOUND", secret: { kind: "LINK", value: link.url } };
   }
+  // An old code is never typed.
+  if (accountOnly) return "no_secret";
   // Greenhouse's security code is its check that a person is applying.
   if (site.ats === "Greenhouse") return "no_secret";
   const code = extractCode(head.subject, body.text || fromHtml, fromHtml);

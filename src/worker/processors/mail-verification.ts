@@ -17,6 +17,8 @@ export interface MailRequest {
   pageUrl: string;
   /** When the site was last asked to send it. */
   requestedAt?: number | undefined;
+  /** The account's creation time: look back for its verification link (Workday only). */
+  since?: number | undefined;
 }
 
 export type MailSkip = SiteRefusal | "limit";
@@ -87,6 +89,7 @@ export function createRunMail(d: {
           const started = Date.now();
           const result = await lookInInbox({
             connect: d.connect, credentials, site, want: request.want, requestedAt: request.requestedAt, signal, used,
+            ...(request.since !== undefined && site.ats === "Workday" && request.want === "LINK_OR_CODE" ? { since: request.since } : {}),
             ...(d.timeoutMs !== undefined ? { timeoutMs: d.timeoutMs } : {}),
             ...(d.pollMs !== undefined ? { pollMs: d.pollMs } : {}),
           });
@@ -118,7 +121,8 @@ export interface InboxWatch {
 /** Looks while the run waits. The user always goes first: typing on the form or in the live view stops the look. */
 export function watchInbox(d: {
   inbox: Inbox;
-  request: MailRequest & { give(secret: MailSecret): void };
+  /** `nothing`: a look back found nothing, and the run acts on that. */
+  request: MailRequest & { give(secret: MailSecret): void; nothing?(): void };
   signal: AbortSignal;
   userBusy: () => Promise<boolean>;
   /** Looked and has nothing to give: tell the user why. Not called when the user stopped it. */
@@ -127,7 +131,7 @@ export function watchInbox(d: {
   yielded?: () => Promise<void>;
 }): InboxWatch {
   const controller = new AbortController();
-  const { give, ...request } = d.request;
+  const { give, nothing, ...request } = d.request;
   let searching = true;
   let settled = false;
   let result: Looked | undefined;
@@ -160,6 +164,10 @@ export function watchInbox(d: {
       result = undefined;
       if (secret) {
         give(secret);
+        return true;
+      }
+      if (nothing && request.since !== undefined && looked.outcome === "NOT_FOUND") {
+        nothing();
         return true;
       }
       await d.gaveUp(looked);

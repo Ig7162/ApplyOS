@@ -1,6 +1,7 @@
 import { MAPPING_LABEL_MAX } from "@/domain/label-cap";
 import { z } from "zod";
 import { ackAllowed, ackCategories, type AckSettings } from "@/domain/acknowledgments";
+import { RESEND_VERIFICATION_RE } from "@/domain/verification-mail";
 import { workdayTenantHost } from "@/domain/workday-account";
 import { abortablePage, ActionError } from "./greenhouse/actions";
 import { installNameShim } from "./greenhouse-filler";
@@ -23,6 +24,8 @@ const formSchema = z.object({
   switches: z.number().int(),
   /** Social-first walls: exact "Sign in with email" controls, which reveal the form. */
   emailSignIn: z.number().int().optional(),
+  /** Controls worded exactly as "resend account verification" (domain/verification-mail.ts). */
+  resends: z.number().int().optional(),
   /** The form posts to another origin. */
   foreignAction: z.boolean(),
   /** Unticked boxes inside the form. */
@@ -36,7 +39,7 @@ const formSchema = z.object({
 export type AuthForm = z.infer<typeof formSchema>;
 
 /** Self-contained: it runs inside the page and changes nothing but `data-applyos-auth` markers. */
-export function inspectAuthForm(): unknown {
+export function inspectAuthForm(resendWords?: string): unknown {
   const all = (sel: string, root: ParentNode = document): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>(sel));
   const clean = (s: string | null | undefined): string => (s || "").replace(/\s+/g, " ").trim();
   const attr = (el: Element, n: string): string => el.getAttribute(n) || "";
@@ -61,7 +64,16 @@ export function inspectAuthForm(): unknown {
   const captcha =
     document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile, [data-applyos-captcha]') !== null;
   const alerts = all('[role="alert"], [data-automation-id="errorMessage"], [data-automation-id="inputAlert"]').filter(shown).map((el) => clean(el.textContent)).join(" ");
+  // Only these exact words, and never a link that leaves this site.
+  const resendRe = new RegExp(resendWords || "(?!)");
+  const resends = all('button, [role="button"], a', document).filter((el) => {
+    if (!usable(el) || !resendRe.test(nameOf(el))) return false;
+    const href = el.getAttribute("href");
+    return !href || new URL(href, location.href).origin === location.origin;
+  });
+  if (resends.length === 1) resends[0]?.setAttribute("data-applyos-auth", "resend");
   const flags = {
+    resends: resends.length,
     error: alerts.length > 0,
     exists: /already (exists|in use|registered)|account .{0,40}exists/i.test(alerts),
     verify: /verify your (email|account)|not (yet )?(been )?verified|verification (email|link) (has been |was )?sent/i.test(clean(document.body.innerText)),
@@ -224,7 +236,7 @@ class WorkdayAuthActor {
   }
 
   read(): Promise<AuthForm> {
-    return this.guarded(() => steadyRead(this.page, async () => formSchema.parse(await this.page.evaluate(inspectAuthForm, undefined)), { signal: this.ctx.signal }));
+    return this.guarded(() => steadyRead(this.page, async () => formSchema.parse(await this.page.evaluate(inspectAuthForm, RESEND_VERIFICATION_RE.source)), { signal: this.ctx.signal }));
   }
 
   /** The form as expected: one email box, one button, posting nowhere else. */
@@ -248,6 +260,15 @@ class WorkdayAuthActor {
   async submit(mode: "SIGN_IN" | "CREATE"): Promise<void> {
     await this.require(mode);
     await this.guarded(() => this.page.locator(marked("submit")).click().catch(movedIsDone));
+  }
+
+  /** ONE click on the site's own "resend account verification", only when exactly one control says so. */
+  async resend(): Promise<boolean> {
+    const form = await this.read();
+    if (form.captcha || form.resends !== 1) return false;
+    await this.guarded(() => this.page.locator(marked("resend")).click().catch(movedIsDone));
+    await this.ctx.settle();
+    return true;
   }
 
   /** Social buttons first: ONE click on "Sign in with email", then wait for the form it shows. */
@@ -275,6 +296,15 @@ class WorkdayAuthActor {
       form = await this.read();
     }
     return form.mode === mode;
+  }
+}
+
+export async function resendWorkdayVerification(ctx: WorkdayPage): Promise<boolean> {
+  try {
+    return await new WorkdayAuthActor(ctx).resend();
+  } catch (e) {
+    if (e instanceof ActionError) return false;
+    throw e;
   }
 }
 

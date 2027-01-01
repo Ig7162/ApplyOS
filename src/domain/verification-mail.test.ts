@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  authPassed, CODE_BUTTON_RE, codePageRefusal, emailedCodePage, extractCode, extractLink, gmailQuery, htmlToText, judgeMail, mailSite, readMail, siteRefusal, registrableDomain, senderAllowed,
+  accountMailSubject, authPassed, CODE_BUTTON_RE, linkExpired, RESEND_VERIFICATION_RE, codePageRefusal, emailedCodePage, extractCode, extractLink, gmailQuery, htmlToText, judgeMail, mailSite, readMail, siteRefusal, registrableDomain, senderAllowed,
   type MailBody, type MailHead,
 } from "./verification-mail";
 
@@ -181,5 +181,38 @@ describe("why the inbox is not used", () => {
     expect(judgeMail(head({ fromName: "x", from: "x@myworkday.com" }), text("Your verification code is 123456"), WD, "CODE")).toBe("employer_not_named");
     expect(judgeMail(head(), text("Acme: your code is 123456. Forgot your password? Reset your password."), WD, "CODE")).toBe("never_rule");
     expect(judgeMail(head(), text("Acme: welcome"), WD, "CODE")).toBe("no_secret");
+  });
+});
+
+describe("looking back for an account's verification", () => {
+  const judge = (subject: string, body: string) => judgeMail(head({ subject }), text(body), WD, "LINK_OR_CODE", true);
+  it("takes only a link from a message about verifying an account", () => {
+    expect(judge("Verify your candidate account", `Acme: verify your email: ${link}`)).toEqual({ kind: "FOUND", secret: { kind: "LINK", value: link } });
+    expect(judge("Your application", `Acme: confirm your application: https://acme.wd5.myworkdayjobs.com/Careers/confirm/1`)).toBe("not_account_verification");
+    expect(judge("Verify your account", "Acme: your verification code is 123456")).toBe("no_secret");
+  });
+  it("keeps every other rule", () => {
+    expect(judge("Reset your password", `Acme verify your account ${link}`)).toBe("never_rule");
+    expect(judgeMail(head({ subject: "Verify your account", fromName: "Umbrella", from: "umbrella@myworkday.com" }), text("Umbrella: verify your account https://umbrella.wd5.myworkdayjobs.com/activate/1"), WD, "LINK_OR_CODE", true)).toBe("employer_not_named");
+    expect(judgeMail(head({ from: "a@evil.test" }), verifyText, WD, "LINK_OR_CODE", true)).toBe("sender");
+  });
+  it("opens bodies only for subjects about an account", () => {
+    expect(accountMailSubject("Verify your candidate account")).toBe(true);
+    expect(accountMailSubject("Please activate your account")).toBe(true);
+    expect(accountMailSubject("New jobs for you")).toBe(false);
+  });
+  it("knows an expired link's page", () => {
+    expect(linkExpired("This verification link has expired.")).toBe(true);
+    expect(linkExpired("The link is invalid or no longer valid")).toBe(true);
+    expect(linkExpired("Your email is verified. Sign in.")).toBe(false);
+    expect(linkExpired("If your link has expired, request a new one.")).toBe(false);
+  });
+  it("presses only an exact resend wording", () => {
+    for (const ok of ["resend account verification", "resend verification email", "resend verification", "resend email verification", "resend account verification email"]) {
+      expect(RESEND_VERIFICATION_RE.test(ok), ok).toBe(true);
+    }
+    for (const no of ["resend", "resend code", "resend email", "resend password", "send verification text", "resend verification code"]) {
+      expect(RESEND_VERIFICATION_RE.test(no), no).toBe(false);
+    }
   });
 });

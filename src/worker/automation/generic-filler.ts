@@ -59,7 +59,7 @@ import { expectedOf, selfCheck, type Shown, type Written } from "./self-check";
 import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike, StepResult } from "./types";
 import { WorkdayActor } from "./workday/actor";
 import { assignEntries, entryNameFields, mapWorkdayField } from "./workday/rules";
-import { isCreateAccountFormShowing, createWorkdayAccountOnPage, isSignedInToWorkday, signInToWorkday, type WorkdayPage } from "./workday-auth";
+import { isCreateAccountFormShowing, createWorkdayAccountOnPage, isSignedInToWorkday, resendWorkdayVerification, signInToWorkday, type WorkdayPage } from "./workday-auth";
 import { bindReadSignal, steadyRead } from "./steady-read";
 
 /**
@@ -608,6 +608,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       /** Tenants this run must not create an account for without asking. */
       const noAutoCreate = new Set<string>();
       const verifyAgain = new Set<string>();
+      /** The site's "resend verification" was pressed: once per tenant in a run. */
+      const resent = new Set<string>();
       // Getting back to the job after a sign-in: tenants signed in to, and the first page seen on each.
       const signedIn = new Set<string>();
       const entered = new Map<string, string>();
@@ -846,11 +848,12 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         enterCode({ page, code, actor, scan: () => scan(page, true), settle, sleep, signal, waitMs: Math.min(formWaitMs, 5000), pollMs });
       /** A link or code from the verification inbox. False when it did not go through. */
       const applySecret = async (secret: MailSecret): Promise<boolean> => {
-        const ok =
+        const used =
           secret.kind === "LINK"
             ? await openVerificationLink({ page, tabs: ctx.tabs, url: secret.value, signal, loadMs: settleIdleMs })
             : (await typeCode(secret.value)) === "ACCEPTED";
-        log("mail.use", { outcome: ok ? "OK" : "FAILED", kind: secret.kind });
+        const ok = used === true;
+        log("mail.use", { outcome: ok ? "OK" : used === "EXPIRED" ? "EXPIRED" : "FAILED", kind: secret.kind });
         if (ok) ctx.note?.(MAIL_WORDS.confirmed);
         else if (secret.kind === "CODE") codeFailed = "REJECTED";
         return ok;
@@ -859,12 +862,43 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       /** The account was made (or is the user's to finish): wait for them to verify it, then walk back to the wall. */
       async function* verification(tenantHost: string, detail: string): AsyncGenerator<StepResult> {
         // Never resolves by itself: only the user knows the email is verified (or the verification inbox finds it).
-        const found: { secret?: MailSecret } = {};
-        const mail =
-          ctx.mailbox && detail === WORKDAY_MESSAGES.verify && workdayTenantHost(page.url()) === tenantHost
-            ? { want: "LINK_OR_CODE" as const, pageUrl: page.url(), requestedAt: lastPressAt, give: (secret: MailSecret) => { found.secret = secret; } }
-            : undefined;
-        yield askAccount(tenantHost, detail, async () => false, mail).handoff;
+        const found: { secret?: MailSecret; nothing?: boolean } = {};
+        const ask = (since?: number) => {
+          const mail =
+            ctx.mailbox && detail === WORKDAY_MESSAGES.verify && workdayTenantHost(page.url()) === tenantHost
+              ? {
+                  want: "LINK_OR_CODE" as const, pageUrl: page.url(), requestedAt: lastPressAt,
+                  give: (secret: MailSecret) => { found.secret = secret; },
+                  ...(since === undefined ? {} : { since, nothing: () => { found.nothing = true; } }),
+                }
+              : undefined;
+          return askAccount(tenantHost, detail, async () => false, mail).handoff;
+        };
+        // An account from an earlier run: its email may be days old, so the inbox looks back to when it was made.
+        const account = ctx.mailbox && detail === WORKDAY_MESSAGES.verify && !createdHere.has(tenantHost) ? await ctx.workday?.find(tenantHost) : null;
+        const since = account?.status === "PENDING_VERIFICATION" ? account.createdAt?.getTime() : undefined;
+        yield ask(since);
+        if (since !== undefined) {
+          let sendAgain = found.nothing === true;
+          const wallAt = page.url();
+          if (found.secret) {
+            sendAgain = !(await applySecret(found.secret));
+            delete found.secret;
+            if (!sendAgain) handoffs -= 1;
+          }
+          if (sendAgain) {
+            // Without tabs the link took the run's page with it: back to where the control is.
+            if (page.url() !== wallAt) await open(wallAt);
+            // Nothing there, or no longer good: the site's own resend, once, then the ordinary wait.
+            if (!resent.has(tenantHost) && (await resendWorkdayVerification({ page, tenantHost, signal, sleep, settle }))) {
+              resent.add(tenantHost);
+              lastPressAt = Date.now();
+              log("workday.resend", {});
+            }
+            handoffs -= 1;
+            yield ask();
+          }
+        }
         if (found.secret) {
           // It did not go through: the user's after all, asked as it always was.
           if (!(await applySecret(found.secret))) yield askAccount(tenantHost, detail, async () => false).handoff;
@@ -919,7 +953,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           }
           approved.delete(tenantHost);
           // Our own new account, not verified yet, looks like a wrong password: ask once more before giving up on it.
-          if (result === "FAILED" && createdHere.has(tenantHost) && account.status === "PENDING_VERIFICATION" && !verifyAgain.has(tenantHost)) {
+          // With the inbox on, the same goes for an account from an earlier run: its verification may still be there.
+          if (result === "FAILED" && (createdHere.has(tenantHost) || ctx.mailbox === true) && account.status === "PENDING_VERIFICATION" && !verifyAgain.has(tenantHost)) {
             verifyAgain.add(tenantHost);
             yield* verification(tenantHost, WORKDAY_MESSAGES.verify);
             return;

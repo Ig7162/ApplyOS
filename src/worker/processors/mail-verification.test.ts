@@ -160,3 +160,50 @@ describe("the mail client", () => {
     expect(read.froms).toBe(1);
   });
 });
+
+describe("looking back to when the account was made", () => {
+  const DAY = 86_400_000;
+  const LINK = "https://acme.wd5.myworkdayjobs.com/en-US/careers/activate/1";
+  const mail = (uid: number, daysAgo: number, subject = "Verify your candidate account") => ({
+    head: head(uid, { date: new Date(Date.now() - daysAgo * DAY), subject }),
+    text: `Acme: verify your account: ${LINK}${uid}`,
+  });
+  const ask = (since: number) => ({ want: "LINK_OR_CODE" as const, pageUrl: PAGE, since });
+  const found = async (items: Array<ReturnType<typeof mail>>, since: number) => {
+    const m = fake(items);
+    const inbox = (await open(await connected(), m.connect))!;
+    return { ...(await inbox.search(ask(since), signal())), m };
+  };
+
+  it("takes a message sent after the account was made, the newest first", async () => {
+    const r = await found([mail(1, 5), mail(2, 3)], Date.now() - 6 * DAY);
+    expect(r.secret).toEqual({ kind: "LINK", value: `${LINK}2` });
+    expect(r.m.queries[0]).toContain(`after:`);
+    expect(Number(/after:(\d+)/.exec(r.m.queries[0]!)![1]) * 1000).toBeLessThan(Date.now() - 5.9 * DAY);
+  });
+
+  it("never looks before the account, nor further than 14 days, and does not wait when there is nothing", async () => {
+    expect((await found([mail(1, 3)], Date.now() - DAY)).outcome).toBe("NOT_FOUND");
+    const old = await found([mail(1, 15)], Date.now() - 60 * DAY);
+    expect(old.outcome).toBe("NOT_FOUND");
+    expect(Number(/after:(\d+)/.exec(old.m.queries[0]!)![1]) * 1000).toBeGreaterThan(Date.now() - 14.01 * DAY);
+    expect(old.m.queries).toHaveLength(1);
+  });
+
+  it("does not open other messages' bodies", async () => {
+    const r = await found([mail(1, 2, "New jobs for you")], Date.now() - 3 * DAY);
+    expect(r.outcome).toBe("NOT_FOUND");
+    expect(r.m.fetched).toEqual([]);
+  });
+
+  it("ends the wait when there is nothing, so the run can ask the site to send it again", async () => {
+    const nothing = vi.fn();
+    const gaveUp = vi.fn(async () => {});
+    const inbox: Inbox = { skips: () => null, search: async () => ({ outcome: "NOT_FOUND" }) };
+    const watch = watchInbox({ inbox, request: { ...ask(1), give: vi.fn(), nothing }, signal: signal(), userBusy: async () => false, gaveUp });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(await watch.found()).toBe(true);
+    expect(nothing).toHaveBeenCalledOnce();
+    expect(gaveUp).not.toHaveBeenCalled();
+  });
+});

@@ -85,7 +85,15 @@ export type StepResult =
        * The site emailed a code or link: with the verification inbox the worker looks for it while it waits, and hands
        * it over with `give` before resuming. Memory only: never log it.
        */
-      mail?: { want: MailWant; pageUrl: string; requestedAt?: number | undefined; give(secret: MailSecret): void };
+      mail?: {
+        want: MailWant;
+        pageUrl: string;
+        requestedAt?: number | undefined;
+        /** Look back for an account's verification link from this time; `nothing` ends the wait when there is none. */
+        since?: number | undefined;
+        nothing?(): void;
+        give(secret: MailSecret): void;
+      };
     };
 
 /**
@@ -99,7 +107,7 @@ export interface WorkdayVault {
   takeChoice?(tenantHost: string): Promise<PendingWorkdayChoice | null>;
   /** The user's "create accounts without asking" switch, read at the wall. Absent = off. */
   autoCreate?(): Promise<boolean>;
-  find(tenantHost: string): Promise<{ status: WorkdayAccountStatus } | null>;
+  find(tenantHost: string): Promise<{ status: WorkdayAccountStatus; createdAt?: Date } | null>;
   credentials(tenantHost: string): Promise<WorkdayCredentials | null>;
   /** Generates a password and stores the account as PENDING_VERIFICATION. Null when one already exists. */
   create(tenantHost: string): Promise<WorkdayCredentials | null>;
