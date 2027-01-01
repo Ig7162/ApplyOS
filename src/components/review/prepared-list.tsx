@@ -1,3 +1,4 @@
+import { menuItemClass } from "@/components/ui/menu-item";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { discardPreparedAction, openPreparedAction } from "@/app/review/actions";
@@ -71,9 +72,6 @@ export function PreparedDetails({ item, now, headed = false, timeZone }: { item:
 
 const rowButton = "w-[4.75rem] shrink-0 !px-0 sm:w-24";
 
-/** As RowMenu's `menuItemClass`, which a server component cannot join into a longer string: that module is a client one. */
-const menuItem = "flex min-h-11 w-full items-center rounded-md px-3 text-left text-[0.8125rem] hover:bg-inset";
-
 /**
  * One job on one line: who, what, one status, one button and the rest in a menu. On a phone the status drops to a
  * second line. Anything long is cut off; `title` keeps the full text.
@@ -143,12 +141,12 @@ export function PreparedRow({ item, status, prompt }: { item: PreparedItem; stat
           {opens ? null : (
             <form action={openPreparedAction}>
               <input type="hidden" name="id" value={item.id} />
-              <button type="submit" className={menuItem}>{openLabel}</button>
+              <button type="submit" className={menuItemClass}>{openLabel}</button>
             </form>
           )}
-          <Link href={`/applications/${item.id}/live?view=browser`} className={menuItem}>Details</Link>
-          <a href={item.jobUrl} target="_blank" rel="noopener noreferrer" className={menuItem}>View posting</a>
-          <DiscardPreparedItem id={item.id} className={`${menuItem} text-danger-ink`} />
+          <Link href={`/applications/${item.id}/live?view=browser`} className={menuItemClass}>Details</Link>
+          <a href={item.jobUrl} target="_blank" rel="noopener noreferrer" className={menuItemClass}>View posting</a>
+          <DiscardPreparedItem id={item.id} className={`${menuItemClass} text-danger-ink`} />
         </>
       }
       below={prompt}

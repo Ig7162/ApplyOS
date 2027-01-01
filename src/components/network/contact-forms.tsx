@@ -1,7 +1,7 @@
 "use client";
 
 import { buttonClass } from "@/components/ui/button";
-import { menuItemClass } from "@/components/ui/row-menu";
+import { menuItemClass } from "@/components/ui/menu-item";
 import { fieldClass } from "@/components/ui/field";
 import { useActionState } from "react";
 import { deleteAllContactsAction, importContactsAction, saveContactAction, type NetworkActionState } from "@/app/network/actions";

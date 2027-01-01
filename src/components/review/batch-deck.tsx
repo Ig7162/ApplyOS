@@ -3,7 +3,8 @@
 import { cardClass } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { buttonClass } from "@/components/ui/button";
-import { menuItemClass, RowMenu } from "@/components/ui/row-menu";
+import { menuItemClass } from "@/components/ui/menu-item";
+import { RowMenu } from "@/components/ui/row-menu";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";

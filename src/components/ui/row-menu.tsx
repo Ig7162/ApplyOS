@@ -2,10 +2,7 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 
-/** The class for one entry, link or button. */
-export const menuItemClass = "flex min-h-11 w-full items-center rounded-md px-3 text-left text-[0.8125rem] hover:bg-inset";
-
-/** A row's "more actions". A native disclosure, so it works before hydration; closes on Escape or a click elsewhere. */
+/** A row's "more actions" (entries take `menuItemClass`, menu-item.ts). A native disclosure, so it works before hydration; closes on Escape or a click elsewhere. */
 /** `bar`: the menu sits in a bottom bar on phones, so it opens upward there. */
 export function RowMenu({ label, children, bar = false }: { label: string; children: ReactNode; bar?: boolean }) {
   const root = useRef<HTMLDetailsElement>(null);

@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { buttonClass } from "@/components/ui/button";
-import { menuItemClass } from "@/components/ui/row-menu";
+import { menuItemClass } from "@/components/ui/menu-item";
 
 export const dockButton = (primary = false) => buttonClass(primary ? "primary" : "secondary", "min-w-0 flex-1 px-1! text-[0.8125rem] whitespace-nowrap");
 

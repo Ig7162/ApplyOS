@@ -33,7 +33,7 @@ import { storageSigningSecret } from "@/lib/storage-server";
 import { OutcomeSection } from "@/components/applications/outcome-section";
 import { DiscardPreparedItem, OpenPostingLink, OpenPreparedForm, PreparedDetails } from "@/components/review/prepared-list";
 import { retryApplicationAction } from "@/app/applications/actions";
-import { menuItemClass } from "@/components/ui/row-menu";
+import { menuItemClass } from "@/components/ui/menu-item";
 import { getTailorSubject } from "@/db/tailored-resumes";
 import { reviewSections } from "@/domain/fill-report";
 import { inlineFix } from "@/domain/inline-fix";
