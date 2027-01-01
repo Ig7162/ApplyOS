@@ -93,7 +93,7 @@ export const outreachStatus = pgEnum("outreach_status", [
 ]);
 
 /** Where a job list comes from. WORKDAY slugs are `tenant/wdN/site`. */
-export const jobSourceAts = pgEnum("job_source_ats", ["GREENHOUSE", "LEVER", "ASHBY", "WORKDAY", "SIMPLIFY", "THEIRSTACK"]);
+export const jobSourceAts = pgEnum("job_source_ats", ["GREENHOUSE", "LEVER", "ASHBY", "WORKDAY", "SIMPLIFY", "THEIRSTACK", "GITHUB"]);
 
 export const jobMatchStatus = pgEnum("job_match_status", ["NEW", "SAVED", "DISMISSED", "QUEUED"]);
 
@@ -801,6 +801,9 @@ export const jobPostings = pgTable(
     simplifyListedAt: tstz("simplify_listed_at"),
     /** When TheirStack first reported this role (domain/theirstack.ts). */
     theirstackListedAt: tstz("theirstack_listed_at"),
+    /** Which other GitHub lists name this role (keys in domain/github-lists.ts), and since when. */
+    githubLists: text("github_lists").array().notNull().default(sql`'{}'::text[]`),
+    githubListedAt: tstz("github_listed_at"),
     /** Highest "N years of experience" the posting text asks for; null when it asks for none or text was not available. */
     minYears: integer("min_years"),
     /** Facts read from the posting text for the fit score (never the text itself). Validate with jobSignalsSchema. */

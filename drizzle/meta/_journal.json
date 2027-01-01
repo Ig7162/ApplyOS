@@ -351,6 +351,13 @@
       "when": 1798836364116,
       "tag": "0049_theirstack",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1798840001073,
+      "tag": "0050_youthful_stranger",
+      "breakpoints": true
     }
   ]
 }
