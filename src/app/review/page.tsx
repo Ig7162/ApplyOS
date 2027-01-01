@@ -7,6 +7,7 @@ import { DeckNotes } from "@/components/review/deck-banner";
 import { HeldGroups, XrayLineView, xrayLines } from "@/components/xray/notices";
 import { LastNight } from "@/components/review/last-night";
 import { NextUp } from "@/components/review/next-up";
+import { DiscardedNotice } from "@/components/applications/discarded-notice";
 import { PreparedList, PreparedRows, ShelvedLists } from "@/components/review/prepared-list";
 import { ReviewLists, WaitingRuns } from "@/components/review/review-lists";
 import { TodayBox } from "@/components/review/today-box";
@@ -145,6 +146,7 @@ async function ReviewContent() {
           </>
         }
       />
+      <DiscardedNotice userId={userId} />
       {turnTotal(turn) > 0 ? <p className="text-sm text-muted">{turnBreakdown(turn)}</p> : null}
       <WaitingRuns awaiting={queue.awaiting} details={details} now={now} prompts={prompts} />
 

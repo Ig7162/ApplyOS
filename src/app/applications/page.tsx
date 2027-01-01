@@ -10,6 +10,8 @@ import { pageClass, pillClass } from "@/components/ui/page";
 import { groupRepeats, repeatKey } from "@/domain/repeats";
 import { GROUP_LABELS, groupOf, PIPELINE_GROUPS, PIPELINE_STAGES, pipelineStage } from "@/domain/pipeline";
 import { ARCHIVE_AFTER_DAYS } from "@/domain/archive";
+import { BulkBar } from "@/components/applications/bulk-bar";
+import { DiscardedNotice } from "@/components/applications/discarded-notice";
 import { preparedEnding } from "@/domain/ending";
 import { shelfOf, type Shelf } from "@/domain/turn";
 import { db } from "@/db";
@@ -151,6 +153,8 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
           ))}
         </nav>
       ) : null}
+      <DiscardedNotice userId={userId} />
+      {rows.some((r) => ["prepared", "failed"].includes(pipelineStage(r))) ? <BulkBar /> : null}
       {grouped.every((g) => g.rows.length === 0) && (rows.length === listed.length || (filter !== "all" && activeGroup !== "needs-you")) ? (
         <EmptyState title={rows.length === 0 ? "Nothing queued yet." : "Nothing here."}>
           Pick roles on the <Link href="/jobs" className="underline">Jobs</Link> page, or paste a link above.

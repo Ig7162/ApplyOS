@@ -80,12 +80,12 @@ describe("list, open and discard", () => {
     expect(await row(p.id)).toBeDefined();
   });
 
-  it("discard removes the answers and is owner-scoped", async () => {
+  it("discard makes the answers unreadable and is owner-scoped", async () => {
     const p = await parked();
     const other = await parked();
     expect(await discardPrepared(db, other.userId, p.id)).toBe(false);
     expect(await discardPrepared(db, p.userId, p.id)).toBe(true);
-    expect(await row(p.id)).toBeUndefined();
+    expect(await loadPrepared(db, p.userId, p.id, keyring)).toBeNull();
     expect(await status(p.id)).toMatchObject({ status: "FAILED", failureCode: "CANCELLED" });
     expect(await listPrepared(db, p.userId)).toEqual([]);
   });

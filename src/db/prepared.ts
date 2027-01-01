@@ -1,5 +1,5 @@
 /** Prepared applications (domain/prepared.ts). Every function but the retention one is scoped by `userId`. */
-import { and, asc, count, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, isNotNull, isNull, lt, lte, sql } from "drizzle-orm";
 import { transitionApplication, type Db } from "@/db/application-transitions";
 import { listProofs, type StoredProof } from "@/db/form-proofs";
 import { listReportCounts } from "@/db/run-reports";
@@ -13,6 +13,7 @@ import {
   type PreparedAnswer,
 } from "@/domain/prepared";
 import { isArchived } from "@/domain/archive";
+import { undoCutoff } from "@/domain/bulk";
 import { preparedEnding } from "@/domain/ending";
 import { shelfOf } from "@/domain/turn";
 import { keepOpenSchema, keepOpenSeconds } from "@/domain/hold-policy";
@@ -82,6 +83,8 @@ export async function savePrepared(db: Db, p: SavePrepared, keyring: EeoKeyring 
     humanTouched,
     autoEligible: (before?.autoEligible ?? true) && replayMayAutoSubmit({ humanTouched, answers, notes: p.notes }),
     createdAt: now,
+    discardedAt: null,
+    discardedReason: null,
   };
   await db
     .insert(preparedApplications)
@@ -95,7 +98,7 @@ export async function loadPrepared(db: Db, userId: string, applicationId: string
   const [row] = await db
     .select()
     .from(preparedApplications)
-    .where(and(eq(preparedApplications.applicationId, applicationId), eq(preparedApplications.userId, userId)));
+    .where(and(eq(preparedApplications.applicationId, applicationId), eq(preparedApplications.userId, userId), isNull(preparedApplications.discardedAt)));
   if (!row) return null;
   return {
     answers: decryptPrepared(row.answers, { userId, applicationId }, keyring) ?? [],
@@ -242,18 +245,79 @@ export async function resumePrepared(db: Db, userId: string, id: string, options
   return app;
 }
 
-export async function discardPrepared(db: Db, userId: string, id: string): Promise<boolean> {
+/** The saved form stays for UNDO_DISCARD_MINUTES (restoreDiscarded); a run never reads it, because it is not PREPARED. */
+export async function discardPrepared(db: Db, userId: string, id: string, now = new Date()): Promise<boolean> {
   const done = await db.transaction(async (tx) => {
     if (!(await lockPrepared(tx, userId, id))) return false;
+    const [before] = await tx.select({ reason: applications.failureReason }).from(applications).where(and(eq(applications.id, id), eq(applications.userId, userId)));
     await tx
       .update(applications)
       .set({ failureCode: "CANCELLED", failureReason: "Prepared application discarded by user" })
       .where(and(eq(applications.id, id), eq(applications.userId, userId)));
-    await tx.delete(preparedApplications).where(and(eq(preparedApplications.applicationId, id), eq(preparedApplications.userId, userId)));
+    await tx
+      .update(preparedApplications)
+      .set({ discardedAt: now, discardedReason: before?.reason ?? null })
+      .where(and(eq(preparedApplications.applicationId, id), eq(preparedApplications.userId, userId)));
     return true;
   });
   if (done) await refreshPreparedNotification(db, userId);
   return done;
+}
+
+const undoable = (userId: string, now: Date) =>
+  and(
+    eq(applications.userId, userId),
+    eq(applications.status, "FAILED"),
+    eq(applications.failureCode, "CANCELLED"),
+    gt(preparedApplications.discardedAt, undoCutoff(now)),
+    sql`not exists (select 1 from ${submissions} where ${submissions.applicationId} = ${applications.id})`,
+  );
+const discardedForm = and(eq(preparedApplications.applicationId, applications.id), eq(preparedApplications.userId, applications.userId));
+
+/** What the user can still undo, newest first. */
+export async function listDiscarded(db: Db, userId: string, now = new Date()): Promise<{ id: string; company: string; role: string }[]> {
+  return db
+    .select({ id: applications.id, company: applications.company, role: applications.role })
+    .from(applications)
+    .innerJoin(preparedApplications, discardedForm)
+    .where(undoable(userId, now))
+    .orderBy(desc(preparedApplications.discardedAt));
+}
+
+/** Undo: back to PREPARED with its saved answers, only inside the window. Returns how many came back. */
+export async function restoreDiscarded(db: Db, userId: string, ids: readonly string[], now = new Date()): Promise<number> {
+  let restored = 0;
+  for (const id of new Set(ids)) {
+    restored += await db.transaction(async (tx) => {
+      const [found] = await tx
+        .select({ reason: preparedApplications.discardedReason })
+        .from(applications)
+        .innerJoin(preparedApplications, discardedForm)
+        .where(and(eq(applications.id, id), undoable(userId, now)))
+        .for("update");
+      if (!found) return 0;
+      await tx
+        .update(applications)
+        .set({ failureCode: "PREPARED", failureReason: found.reason, userActiveAt: now })
+        .where(and(eq(applications.id, id), eq(applications.userId, userId)));
+      await tx
+        .update(preparedApplications)
+        .set({ discardedAt: null, discardedReason: null })
+        .where(and(eq(preparedApplications.applicationId, id), eq(preparedApplications.userId, userId)));
+      return 1;
+    });
+  }
+  if (restored > 0) await refreshPreparedNotification(db, userId);
+  return restored;
+}
+
+/** Across all users: discarded forms past the undo window are removed for good. */
+export async function purgeDiscarded(db: Db, now = new Date()): Promise<number> {
+  const gone = await db
+    .delete(preparedApplications)
+    .where(lte(preparedApplications.discardedAt, undoCutoff(now)))
+    .returning({ id: preparedApplications.applicationId });
+  return gone.length;
 }
 
 /** Retention, across all users: the answers go, the application stays prepared (it never expires). */

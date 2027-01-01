@@ -316,6 +316,13 @@
       "when": 1798778668328,
       "tag": "0044_loud_sister_grimm",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1798778936205,
+      "tag": "0045_perpetual_omega_sentinel",
+      "breakpoints": true
     }
   ]
 }

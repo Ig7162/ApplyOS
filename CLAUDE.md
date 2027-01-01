@@ -496,6 +496,11 @@ A run never waits on an absent user: it saves its place, closes, and the next jo
 - `shelfOf`: a Submit press on record = "waiting" (never moved); posting closed = "closed" (folded, View posting / Discard, no "Open & finish"); archived = "archived"; CANT = "cant". Only "waiting" is counted.
 - **Archive** (`domain/archive.ts`): a saved application with no user activity for 14 days (`failed_at` or `applications.user_active_at`, migration 0043: viewing its live / ask / ready page, answering, opening, Restore). Worked out on read, never written; nothing is deleted; retention unchanged. Archived ones do not return by themselves and are not in the question deck. Never one with a `submissions` row.
 
+## Several at once, and undo
+
+- `/applications` tick boxes: "Retry" and "Discard" for the ticked rows (`db/bulk-applications.ts`, the single-row rules). Discard only touches saved forms with no `submissions` row. Bulk retry never ticks "I checked": anything that may have been sent is skipped and said so; the daily cap applies.
+- **Undo** (10 minutes, `domain/bulk.ts`): discard keeps the `prepared_applications` row with `discarded_at` (migration 0045); `restoreDiscarded` puts the application back to PREPARED with its answers, never when a `submissions` row exists. A retry of a discarded one deletes the row first, so it fills fresh; maintenance `purgeDiscarded` removes the rest, and question pictures are kept until then. Cancelling a run with an open browser (live or batch review) cannot be undone, and the confirm says so.
+
 ## Per-company cap
 
 - `user_settings.company_auto_cap` (default 3, 1-20, migration 0044; `/profile` Automation). Applications at one company (`companyKey`) started in the last 30 days, discarded ones included. It stops only what ApplyOS starts in bulk or on its own: `queueJobMatches(..., { companyCap: true })` from auto-queue, first-hour, overnight matches, "Queue the best K" and a selection of several on `/jobs`. A single Queue or a pasted link is never refused. Any new automatic caller must pass it.

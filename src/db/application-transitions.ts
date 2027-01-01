@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, isNotNull } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { applicationEvents, applications, preparedApplications, submissions, type Application, type ApplicationStatus } from "./schema";
 import type * as schemaNs from "./schema";
@@ -86,6 +86,9 @@ export async function transitionApplication(db: Db, p: TransitionParams): Promis
         row = marked;
       }
     }
+
+    // A discarded form queued again starts fresh, as if its saved answers had been removed at once.
+    if (p.to === "QUEUED") await tx.delete(preparedApplications).where(and(eq(preparedApplications.applicationId, p.id), isNotNull(preparedApplications.discardedAt)));
 
     // A submitted application has no use for its saved answers.
     if (p.to === "SUBMITTED") await tx.delete(preparedApplications).where(eq(preparedApplications.applicationId, p.id));

@@ -4,7 +4,8 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
-import { discardPrepared, restoreArchived, resumePrepared } from "@/db/prepared";
+import { discardPrepared, restoreArchived, restoreDiscarded, resumePrepared } from "@/db/prepared";
+import { BULK_LIMIT } from "@/domain/bulk";
 import { logger } from "@/lib/logger";
 import { getRunQueue } from "@/lib/queue-server";
 import { verifySession } from "@/lib/session";
@@ -54,4 +55,16 @@ export async function restoreArchivedAction(formData: FormData): Promise<void> {
   revalidatePath("/review");
   revalidatePath("/applications");
   revalidatePath(`/applications/${parsed.data}/live`);
+}
+
+/** Undo after a discard, one or several. Owner-scoped, inside the window only (db/prepared.ts). */
+export async function undoDiscardAction(formData: FormData): Promise<void> {
+  const { userId } = await verifySession();
+  const parsed = z.array(id).min(1).max(BULK_LIMIT).safeParse(formData.getAll("id"));
+  if (!parsed.success) return;
+  await restoreDiscarded(db, userId, parsed.data);
+  revalidatePath("/review");
+  revalidatePath("/review/batch");
+  revalidatePath("/applications");
+  for (const appId of parsed.data) revalidatePath(`/applications/${appId}/live`);
 }

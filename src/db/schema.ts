@@ -1265,6 +1265,10 @@ export const preparedApplications = pgTable(
     checkpoint: boolean("checkpoint").notNull().default(false),
     /** What a park waits for before it comes back by itself (domain/auto-return.ts). Labels only. */
     waiting: jsonb("waiting").$type<WaitingFor>(),
+    /** Discarded, but kept for the few minutes it can be undone (domain/bulk.ts). Then the row is removed. */
+    discardedAt: tstz("discarded_at"),
+    /** The application's note before the discard, put back by undo. */
+    discardedReason: text("discarded_reason"),
     createdAt: createdAt(),
   },
   (t) => [index("prepared_applications_user_idx").on(t.userId), index("prepared_applications_created_idx").on(t.createdAt)],

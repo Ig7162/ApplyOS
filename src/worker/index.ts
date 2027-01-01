@@ -8,7 +8,7 @@ import { deleteOldRunReports } from "@/db/run-reports";
 import { deleteOldQuestions } from "@/db/question-bank";
 import { deleteOldFailureSnapshots } from "@/db/failure-snapshots";
 import { deleteOldRunSteps } from "@/db/run-timeline";
-import { expirePreparedAnswers } from "@/db/prepared";
+import { expirePreparedAnswers, purgeDiscarded } from "@/db/prepared";
 import { deleteOldScreenshots } from "@/db/submissions";
 import { sweepQuestionCrops } from "@/db/question-crops";
 import { realClock } from "./ai/pacer";
@@ -281,6 +281,7 @@ async function main() {
       await deleteOldFormCopies(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form copy retention failed"));
       await deleteOldFailureSnapshots(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "failure snapshot retention failed"));
       await expirePreparedAnswers(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "prepared answer retention failed"));
+      await purgeDiscarded(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "discarded form cleanup failed"));
       await sweepQuestionCrops(db, storage).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "question crop retention failed"));
       await deleteOldScreenshots(db, (key) => storage.delete(key)).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "screenshot retention failed"));
       await deleteOldRunSteps(db, (key) => storage.delete(key)).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "run timeline retention failed"));

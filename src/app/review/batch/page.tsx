@@ -3,6 +3,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { LinkTabs } from "@/components/ui/link-tabs";
 import { pageClass } from "@/components/ui/page";
 import Link from "next/link";
+import { DiscardedNotice } from "@/components/applications/discarded-notice";
 import { Suspense } from "react";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
 import { PageSkeleton } from "@/components/page-skeleton";
@@ -61,6 +62,7 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
           }))}
         />
       </LinkTabs>
+      <DiscardedNotice userId={userId} />
       <DeckBanner userId={userId} />
     </main>
   );

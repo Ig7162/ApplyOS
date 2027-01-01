@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { cancelApplicationAction, queueForTonightAction, retryApplicationAction } from "@/app/applications/actions";
 import { discardPreparedAction } from "@/app/review/actions";
+import { BULK_FORM_ID } from "@/components/applications/bulk-bar";
 import { KnownLink } from "@/components/network/known-link";
 import { OpenPreparedForm, RestoreForm } from "@/components/review/prepared-list";
 import { Badge } from "@/components/ui/badge";
@@ -71,6 +72,9 @@ function IdForm({ id, action, children, className, confirm }: { id: string; acti
   );
 }
 
+/** Rows that can be discarded or retried together: saved forms, and failed ones nothing was pressed on. */
+export const selectable = (at: ReturnType<typeof pipelineStage>, pressed: boolean): boolean => !pressed && (at === "prepared" || at === "failed");
+
 /** One application: who, where it stands, at most two tags, one action, and the rest behind a menu. */
 export function ApplicationRow({ row: r, shelf = "waiting", report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proof, notReady, demo }: ApplicationRowProps) {
   const at = pipelineStage(r);
@@ -96,13 +100,20 @@ export function ApplicationRow({ row: r, shelf = "waiting", report, submission, 
 
   return (
     <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-4 py-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,1.3fr)_minmax(0,1.2fr)_13rem]">
-      <div className="col-span-2 min-w-0 lg:col-span-1">
+      <div className="col-span-2 flex min-w-0 items-start gap-2 lg:col-span-1">
+        {selectable(at, Boolean(submission)) ? (
+          <label className="-m-2 shrink-0 p-2">
+            <input form={BULK_FORM_ID} type="checkbox" name="ids" value={r.id} aria-label={`Select ${r.role} at ${r.company}`} />
+          </label>
+        ) : null}
+        <div className="min-w-0 flex-1">
         <Link href={live} className="group/name block pointer-coarse:min-h-11">
           <h3 className="text-sm font-medium group-hover/name:underline">{r.company}</h3>
           <p className="text-xs text-muted">{r.role}</p>
         </Link>
         {resumeId ? <p className="text-xs text-faint">Tailored automatically</p> : null}
         {warning ? <p className="text-xs text-warn-ink">{warning}</p> : null}
+        </div>
       </div>
       {/* A held job's reason is a sentence: it takes the whole row, under the rest on a wide screen. */}
       <p className={`col-span-full text-[0.8125rem] ${notReady ? "lg:order-last" : "flex items-center gap-2 lg:col-span-1"} ${TONE[status.tone]}`}>
@@ -152,7 +163,7 @@ export function ApplicationRow({ row: r, shelf = "waiting", report, submission, 
           ) : null}
           {notReady && !demo ? <RunAnyway id={r.id} className={menuItemClass} /> : null}
           {r.status === "QUEUED" ? <IdForm id={r.id} action={cancelApplicationAction} className={danger}>Cancel</IdForm> : null}
-          {at === "prepared" ? <IdForm id={r.id} action={discardPreparedAction} className={danger} confirm="Discard this application? The filled form is thrown away and this cannot be undone.">Discard</IdForm> : null}
+          {at === "prepared" ? <IdForm id={r.id} action={discardPreparedAction} className={danger} confirm="Discard this application? The filled form is thrown away. You can undo for a few minutes.">Discard</IdForm> : null}
         </RowMenu>
       </div>
       {formLine ? <div className="col-span-full">{formLine}</div> : null}

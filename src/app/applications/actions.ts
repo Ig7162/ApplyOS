@@ -4,10 +4,12 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
+import { bulkDiscard, bulkRetry } from "@/db/bulk-applications";
+import { BULK_LIMIT, discardMessage, retryMessage } from "@/domain/bulk";
 import { TransitionConflictError } from "@/db/application-transitions";
 import { cancelQueuedApplication, createApplication, newApplicationInput, retryApplication, SubmitUnknownError } from "@/db/applications";
 import { getOvernightSettings, queueForTonight } from "@/db/overnight";
-import { dailyCapMessage, withRunSlot } from "@/db/run-quota";
+import { dailyCapMessage, getDailyRunCap, withRunSlot } from "@/db/run-quota";
 import { logger } from "@/lib/logger";
 import { getRunQueue } from "@/lib/queue-server";
 import { verifySession } from "@/lib/session";
@@ -122,4 +124,25 @@ export async function queueForTonightAction(formData: FormData): Promise<void> {
     if (!(err instanceof TransitionConflictError || err instanceof SubmitUnknownError)) throw err;
   }
   revalidatePath("/applications");
+}
+
+/** The ticked rows: "discard" (saved forms) or "retry" (failed ones). Same rules as one row at a time. */
+export async function bulkApplicationsAction(_prev: QueueFormState, formData: FormData): Promise<QueueFormState> {
+  const { userId } = await verifySession();
+  const parsed = z.array(id).max(BULK_LIMIT).safeParse(formData.getAll("ids"));
+  if (!parsed.success) return { error: `Tick at most ${BULK_LIMIT} at a time.` };
+  if (parsed.data.length === 0) return { error: "Tick at least one application." };
+  const intent = z.enum(["discard", "retry"]).safeParse(formData.get("intent"));
+  if (!intent.success) return { error: "Invalid request." };
+  let message: string;
+  if (intent.data === "discard") {
+    message = discardMessage(await bulkDiscard(db, userId, parsed.data));
+  } else {
+    const result = await bulkRetry(db, userId, parsed.data);
+    for (const q of result.queued) await enqueue(q.id, q.attemptCount);
+    message = retryMessage(result, result.capped > 0 ? dailyCapMessage(await getDailyRunCap(db, userId)) : null);
+  }
+  revalidatePath("/applications");
+  revalidatePath("/review");
+  return { ok: true, message };
 }

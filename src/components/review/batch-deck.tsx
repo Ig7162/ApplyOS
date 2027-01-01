@@ -105,7 +105,7 @@ export function BatchDeck({ cards }: { cards: readonly DeckCard[] }) {
           } else setNote({ text: result.error, bad: true });
           router.refresh();
         });
-      } else if (!pending && window.confirm(`Discard ${card.name}? The filled form is thrown away. If you already pressed Submit yourself, check your email.`)) {
+      } else if (!pending && window.confirm(`Discard ${card.name}? The filled form is thrown away. A saved one can be undone for a few minutes; one open in a browser cannot. If you already pressed Submit yourself, check your email.`)) {
         setNote(null);
         startTransition(async () => {
           const { ok } = await discardBatchAction(id);
