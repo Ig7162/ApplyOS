@@ -1003,6 +1003,11 @@ export const userSettings = pgTable(
     xrayEnabled: boolean("xray_enabled").notNull().default(true),
     /** The longest a new application waits for the user's answers. 0 = never waits. */
     xrayWaitMinutes: integer("xray_wait_minutes").notNull().default(30),
+    /** "Since you were gone" on Today (domain/today.ts): the last look, and where the current visit's news begins. */
+    todaySeenAt: tstz("today_seen_at"),
+    todaySinceAt: tstz("today_since_at"),
+    /** The first-week checklist was dismissed or finished. */
+    checklistDoneAt: tstz("checklist_done_at"),
     updatedAt: updatedAt(),
   },
   (t) => [
