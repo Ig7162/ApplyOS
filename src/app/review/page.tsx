@@ -95,12 +95,12 @@ async function ReviewContent() {
   const prompts = new Map<string, React.ReactNode>();
   for (const a of queue.awaiting.filter((x) => x.reason === "WORKDAY_ACCOUNT")) {
     const prompt = await getWorkdayPrompt(db, userId, a.id);
-    if (prompt) prompts.set(a.id, <WorkdayCard key={prompt.handoffId} applicationId={a.id} prompt={demo.mask(prompt)} canCreate={canCreate} demo={demo.on} flat />);
+    if (prompt) prompts.set(a.id, <WorkdayCard key={prompt.handoffId} applicationId={a.id} prompt={demo.mask(prompt)} canCreate={canCreate} demo={demo.on} flat hidePassword />);
   }
   const preparedPrompts = new Map<string, React.ReactNode>();
   for (const item of prepared.filter((x) => x.reason === "WORKDAY_ACCOUNT")) {
     const prompt = await getPreparedWorkdayPrompt(db, userId, item.id);
-    if (prompt) preparedPrompts.set(item.id, <WorkdayCard key={prompt.handoffId} applicationId={item.id} prompt={demo.mask(prompt)} canCreate={canCreate} demo={demo.on} flat />);
+    if (prompt) preparedPrompts.set(item.id, <WorkdayCard key={prompt.handoffId} applicationId={item.id} prompt={demo.mask(prompt)} canCreate={canCreate} demo={demo.on} flat hidePassword />);
   }
   for (const [id, questions] of await loadForecasts(db, userId, queue.awaiting.map((a) => a.id), reportKeyring())) {
     prompts.set(id, (

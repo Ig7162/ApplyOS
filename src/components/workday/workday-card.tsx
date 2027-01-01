@@ -9,7 +9,7 @@ import { WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { RevealPassword } from "./reveal-password";
 
 /** "Create a Workday account for <Company>?" Shown where nothing is created without the tap on "Create it for me". */
-export function WorkdayCard({ applicationId, prompt, canCreate, demo, flat }: {
+export function WorkdayCard({ applicationId, prompt, canCreate, demo, flat, hidePassword }: {
   applicationId: string;
   prompt: WorkdayPrompt;
   canCreate: boolean;
@@ -17,6 +17,8 @@ export function WorkdayCard({ applicationId, prompt, canCreate, demo, flat }: {
   demo?: boolean;
   /** Inside a list row: a hairline instead of a second card. */
   flat?: boolean;
+  /** On a list of many applications: the password is read on the live page or under Profile. */
+  hidePassword?: boolean;
 }) {
   const [own, setOwn] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -66,7 +68,7 @@ export function WorkdayCard({ applicationId, prompt, canCreate, demo, flat }: {
       <p className="text-xs text-muted">{tenantHost}{account ? ` · ${account.email}` : ""}</p>
       {finish ? <p className="rounded-lg bg-warn p-3 text-sm font-medium text-warn-ink">{finish}</p> : null}
       {!finish && account?.status === "PENDING_VERIFICATION" ? <p className="text-sm">{WORKDAY_MESSAGES.verify}</p> : null}
-      {account && !demo ? <RevealPassword accountId={account.id} label="Show password" firstTime={!account.passwordSeen} /> : null}
+      {account && !demo && !hidePassword ? <RevealPassword accountId={account.id} label="Show password" firstTime={!account.passwordSeen} /> : null}
       {!canCreate ? (
         <p className="text-sm text-muted">Saving accounts isn’t set up on this server yet. Until then, sign in yourself.</p>
       ) : null}
