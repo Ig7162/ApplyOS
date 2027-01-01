@@ -27,7 +27,7 @@ describe("account data", () => {
   it("counts only the user's own", async () => {
     const mine = await seed();
     await seed();
-    expect(await loadDataCounts(t.db, mine.userId)).toEqual({ savedAnswers: 1, applications: 1, documents: 0, contacts: 1, workdayAccounts: 0, mailConnected: false });
+    expect(await loadDataCounts(t.db, mine.userId)).toEqual({ savedAnswers: 1, applications: 1, documents: 0, contacts: 1, workdayAccounts: 0, sentRecords: 0, mailConnected: false });
     expect(await isOnlyUser(t.db, mine.userId)).toBe(false);
   });
 

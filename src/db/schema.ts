@@ -1514,6 +1514,35 @@ export const applicationOutcomes = pgTable(
 );
 
 /* -------------------------------------------------------------------------- */
+/* sent_records: what each company received, kept until the user deletes it    */
+/* -------------------------------------------------------------------------- */
+
+export const sentRecords = pgTable(
+  "sent_records",
+  {
+    applicationId: uuid("application_id")
+      .primaryKey()
+      .references(() => applications.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    attempt: integer("attempt").notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull(),
+    /** AES-256-GCM (the report key ring) of SentAnswers. Null: none could be kept. Personal data: never log it. */
+    answers: jsonb("answers").$type<ReportEnvelope>(),
+    /** Our own copy of the resume file that went up (storage key). */
+    resumeKey: text("resume_key"),
+    resumeTailored: boolean("resume_tailored").notNull().default(false),
+    /** The job post's text as it was then. Public page text. */
+    posting: text("posting"),
+    /** The user deleted it: the row stays, empty, so it is not made again. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("sent_records_user_idx").on(t.userId)],
+);
+
+/* -------------------------------------------------------------------------- */
 /* failure_snapshots                                                           */
 /* -------------------------------------------------------------------------- */
 

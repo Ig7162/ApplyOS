@@ -5,6 +5,7 @@ import { Worker } from "bullmq";
 import { chromium } from "playwright-core";
 import { db } from "@/db";
 import { deleteOldRunReports } from "@/db/run-reports";
+import { sweepSentRecords } from "@/db/sent-records";
 import { deleteOldQuestions } from "@/db/question-bank";
 import { deleteOldFailureSnapshots } from "@/db/failure-snapshots";
 import { deleteOldRunSteps } from "@/db/run-timeline";
@@ -288,6 +289,8 @@ async function main() {
       await deleteOldSiteOutcomes(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "site record retention failed"));
       await deleteOldXrays(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form read retention failed"));
       await runDeckSweep({ db, redis, push, keyring: reportKeyring() }).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "question deck reminder failed"));
+      // Before the reports go: what was sent is kept for good.
+      await sweepSentRecords(db, storage, reportKeyring()).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "sent record sweep failed"));
       await deleteOldRunReports(db).catch((e) => logger.error({ err: e }, "run report retention failed"));
       await deleteOldQuestions(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "question bank retention failed"));
       await deleteOldFormCopies(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form copy retention failed"));

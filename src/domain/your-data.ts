@@ -7,6 +7,7 @@ export interface DataCounts {
   documents: number;
   contacts: number;
   workdayAccounts: number;
+  sentRecords: number;
   mailConnected: boolean;
 }
 
@@ -30,6 +31,11 @@ export function storedItems(c: DataCounts | null): StoredItem[] {
       what: "Applications",
       detail: `${c ? `${some(c.applications, "job", "jobs")} ` : ""}The company, role, link and what happened.`,
       encrypted: false,
+    },
+    {
+      what: "What you sent to each company",
+      detail: `${c ? `${some(c.sentRecords, "record")} ` : ""}The answers, resume and job post, until you delete them. The answers are encrypted; the resume and post are not.`,
+      encrypted: true,
     },
     { what: "Pictures of filled forms", detail: "Deleted after 90 days at most.", encrypted: false },
     { what: "People you added and messages to them", detail: counted((c) => c.contacts, "person", "Contacts, recruiter details and drafts.", "people"), encrypted: false },

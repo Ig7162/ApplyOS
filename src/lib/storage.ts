@@ -17,7 +17,7 @@ export interface UserFiles {
   deleteUser(userId: string): Promise<void>;
 }
 
-const USER_FOLDERS = ["resumes", "submissions", "runs", "crops", "proofs"] as const;
+const USER_FOLDERS = ["resumes", "submissions", "runs", "crops", "proofs", "sent"] as const;
 const USER_ID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const KEY_RE = /^resumes\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(pdf|docx)$/;
@@ -32,6 +32,13 @@ const SUBMISSION_KEY_RE = /^submissions\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-(
 
 const RUN_SNAPSHOT_KEY_RE = /^runs\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-\d\.jpg$/;
 
+/** The resume kept with a record of what was sent. */
+const SENT_KEY_RE = /^sent\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(pdf|docx)$/;
+
+export function newSentKey(userId: string, ext: "pdf" | "docx"): string {
+  return `sent/${userId}/${randomUUID()}.${ext}`;
+}
+
 /** A picture of one field left to the user (domain/question-crops.ts). */
 const CROP_KEY_RE = /^crops\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/\d{1,6}-[0-9a-f]{16}\.jpg$/;
 
@@ -44,7 +51,7 @@ export function newProofKey(userId: string, applicationId: string, attempt: numb
 }
 
 export const isValidStorageKey = (key: string): boolean =>
-  isValidResumeKey(key) || SUBMISSION_KEY_RE.test(key) || RUN_SNAPSHOT_KEY_RE.test(key) || CROP_KEY_RE.test(key) || PROOF_KEY_RE.test(key);
+  isValidResumeKey(key) || SENT_KEY_RE.test(key) || SUBMISSION_KEY_RE.test(key) || RUN_SNAPSHOT_KEY_RE.test(key) || CROP_KEY_RE.test(key) || PROOF_KEY_RE.test(key);
 
 /** Derived from the report label, so the page finds a field's picture without a table. */
 export function newCropKey(userId: string, applicationId: string, attempt: number, label: string): string {

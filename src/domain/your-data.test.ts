@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { PROVIDER_BASE_URLS } from "@/worker/ai/providers";
 import { aiCompanies, NEVER_SENT_TO_AI, otherRecipients, storedItems, type DataCounts } from "./your-data";
 
-const none: DataCounts = { savedAnswers: 0, applications: 0, documents: 0, contacts: 0, workdayAccounts: 0, mailConnected: false };
+const none: DataCounts = { savedAnswers: 0, applications: 0, documents: 0, contacts: 0, workdayAccounts: 0, sentRecords: 0, mailConnected: false };
 const off = { groq: false, gemini: false, openrouter: false, anthropic: false, ownModel: false };
 const find = (counts: DataCounts, what: string) => storedItems(counts).find((i) => i.what === what);
 
@@ -16,7 +16,7 @@ describe("your data", () => {
 
   it("says encrypted only for what is", () => {
     expect(storedItems(none).filter((i) => i.encrypted).map((i) => i.what)).toEqual([
-      "What was filled on each form", "Gender, race, veteran and disability answers", "Street address and other private setup answers",
+      "What you sent to each company", "What was filled on each form", "Gender, race, veteran and disability answers", "Street address and other private setup answers",
       "Job-site passwords", "Gmail app password",
     ]);
   });

@@ -21,6 +21,7 @@ import { knownValues } from "@/domain/failure-snapshot-known";
 import { isAnswered } from "@/domain/inline-fix";
 import { loadForecasts } from "@/db/question-forecast";
 import { getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome } from "@/db/submissions";
+import { recordSent } from "@/db/sent-records";
 import { estimateByUrl, failAsClosed, NO_HISTORY } from "@/db/closing-soon";
 import { fastLaneAhead } from "@/db/fast-lane";
 import { hasDueLook, heldGroups, recordCanaryResult, similarity, takeCanaryTurn } from "@/db/xray-batch";
@@ -463,6 +464,8 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   let prior: PriorPrepared | null = null;
   let capture = createPreparedCapture();
   let tailoredOnForm: string | null = null;
+  /** The job post as this run read it. */
+  let sentPosting = "";
   /** The uploaded resume was tailored automatically and needs reading before an automatic submission. */
   let resumeUnread = false;
   let gateNotes: string[] = [];
@@ -1109,6 +1112,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
     let capturedPosting = "";
     const onDescription = async (text: string): Promise<void> => {
       capturedPosting = text;
+      sentPosting = text;
       answers.requiredEducation = requiredEducation(text, answers.educationField);
       // A warning only: the run goes on.
       if (asksActiveClearance(text)) {
@@ -1949,6 +1953,11 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         });
       }
       recorded = true;
+      // What was sent is kept now, while the resume file and the post read in this run are at hand. The sweep is the backstop.
+      if (outcome.to === "SUBMITTED" && d.storage) {
+        await recordSent(d.db, d.storage, readKeyring(), app.userId, id, sentPosting).catch((e: unknown) =>
+          log.warn({ errName: e instanceof Error ? e.name : "unknown" }, "could not keep what was sent"));
+      }
       if (outcome.to === "FAILED" && outcome.code === "CANCELLED") {
         await d.db.delete(preparedApplications).where(and(eq(preparedApplications.applicationId, id), eq(preparedApplications.checkpoint, true)));
       }

@@ -12,6 +12,7 @@ const RETENTION = [
   { name: "Your profile, resumes, applications, saved answers, contacts and drafts", text: "Until you delete them or your account." },
   { name: "Signing in", text: "You stay signed in for up to 30 days after you last used ApplyOS. A password reset link works for 30 minutes." },
   { name: "What was filled on each form", text: "30 days." },
+  { name: "What you sent to each company (answers, resume, job post)", text: "Until you delete it or your account." },
   { name: "Answers held for a saved, unfinished application", text: "30 days. The application itself stays until you discard it." },
   { name: "Pictures taken just before and after Submit", text: "90 days." },
   { name: "Pictures of questions and filled forms waiting for you", text: "Until submitted or discarded, and 14 days at most." },

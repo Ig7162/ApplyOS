@@ -1,5 +1,6 @@
 import { and, count, eq, isNotNull } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
+import { countSentRecords } from "@/db/sent-records";
 import {
   applications, candidateProfiles, contacts, coverLetters, learnedAnswers, mailConnections, tailoredResumes, users, verifications, workdayAccounts,
 } from "@/db/schema";
@@ -8,7 +9,7 @@ import type { DataCounts } from "@/domain/your-data";
 
 /** How much of each kind the user has here. Counts only: no value is read. */
 export async function loadDataCounts(db: Db, userId: string): Promise<DataCounts> {
-  const [answers, apps, uploads, tailored, letters, people, workday, mail] = await Promise.all([
+  const [answers, apps, uploads, tailored, letters, people, workday, mail, sent] = await Promise.all([
     db.select({ n: count() }).from(learnedAnswers).where(eq(learnedAnswers.userId, userId)),
     db.select({ n: count() }).from(applications).where(eq(applications.userId, userId)),
     db.select({ n: count() }).from(candidateProfiles).where(and(eq(candidateProfiles.userId, userId), isNotNull(candidateProfiles.baseResumeKey))),
@@ -17,11 +18,12 @@ export async function loadDataCounts(db: Db, userId: string): Promise<DataCounts
     db.select({ n: count() }).from(contacts).where(eq(contacts.userId, userId)),
     db.select({ n: count() }).from(workdayAccounts).where(eq(workdayAccounts.userId, userId)),
     db.select({ n: count() }).from(mailConnections).where(eq(mailConnections.userId, userId)),
+    countSentRecords(db, userId),
   ]);
   const n = (rows: { n: number }[]) => rows[0]?.n ?? 0;
   return {
     savedAnswers: n(answers), applications: n(apps), documents: n(uploads) + n(tailored) + n(letters),
-    contacts: n(people), workdayAccounts: n(workday), mailConnected: n(mail) > 0,
+    contacts: n(people), workdayAccounts: n(workday), sentRecords: sent, mailConnected: n(mail) > 0,
   };
 }
 

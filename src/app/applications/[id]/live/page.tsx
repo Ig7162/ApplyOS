@@ -32,6 +32,7 @@ import { pageClass } from "@/components/ui/page";
 import { signStorageKey } from "@/lib/storage";
 import { storageSigningSecret } from "@/lib/storage-server";
 import { OutcomeSection } from "@/components/applications/outcome-section";
+import { SentCard } from "@/components/applications/sent-card";
 import { DiscardPreparedItem, OpenPostingLink, OpenPreparedForm, PreparedDetails } from "@/components/review/prepared-list";
 import { retryApplicationAction } from "@/app/applications/actions";
 import { menuItemClass } from "@/components/ui/menu-item";
@@ -239,6 +240,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
           {panel()}
         </FeatureCard>
       ) : null}
+      {app.status === "SUBMITTED" ? <SentCard userId={userId} applicationId={app.id} /> : null}
       <Group title="Resume and letter">
         <TailoredResumeCard userId={userId} applicationId={app.id} />
         <CoverLetterSection userId={userId} applicationId={app.id} />
