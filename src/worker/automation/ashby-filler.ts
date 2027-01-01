@@ -282,7 +282,7 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
 
     run: (ctx) => {
       const actor = new AshbyActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
-      /** AshbyActor's fill and check only: Yes/No buttons and suggestion boxes need clicks, so they stay the user's. */
+      /** AshbyActor's fill, check and this question's own Yes / No button: suggestion boxes stay the user's. */
       const write = (f: AshbyField) => async (values: string[]) => {
         const [first = ""] = values;
         if (values.length !== 1 && f.kind !== "checkboxes") throw new ActionError("REFUSED");
@@ -291,6 +291,11 @@ export function createAshbyFiller(opts: AshbyOptions = {}): FormFiller {
           const at = exactOptionIndex(f.options ?? [], first);
           if (at === null) throw new ActionError("NO_OPTION");
           return actor.selectOption(f.selector, f.options![at]!);
+        }
+        if (f.kind === "yesno") {
+          const answer = normalizeLabel(first);
+          if (answer !== "yes" && answer !== "no") throw new ActionError("NO_OPTION");
+          return actor.answerYesNo(f.selector, answer === "yes");
         }
         // Only a consent the user tapped gets here with one box (field-fix.ts).
         if (f.kind === "checkbox") return actor.checkChoice(f.selector, 0);

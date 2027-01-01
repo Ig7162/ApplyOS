@@ -17,6 +17,11 @@ describe("inlineFix", () => {
     expect(inlineFix(entry("Preferred team", "radio"))).toEqual({ input: "text", options: [] });
   });
 
+  it("offers Yes / No for a yes/no button pair", () => {
+    expect(inlineFix(entry("Do you have founding engineering experience?", "yesno"))).toEqual({ input: "select", options: ["Yes", "No"] });
+    expect(inlineFix(entry("Do you have founding engineering experience?", "yesno", { options: ["Yes", "No"] }))).toEqual({ input: "select", options: ["Yes", "No"] });
+  });
+
   it("lets the user say how good they are, for how long, and whether they fit", () => {
     for (const label of ["On a scale of 1-10, how would you rate your Python skills?", "How many years of professional experience do you have?", "Do you meet the minimum qualifications?"]) {
       expect(inlineFix(entry(label, "text"))?.input, label).toBe("text");
@@ -43,7 +48,9 @@ describe("inlineFix", () => {
     ["Salary expectations and security clearance level", "text"],
     ["Export control status", "text"],
     ["I consent to a background check", "text"],
-    ["Are you open to weekends?", "yesno"],
+    ["Do you consent to the processing of your personal data?", "yesno"],
+    ["Do you certify that your answers are true?", "yesno"],
+    ["Are you a protected veteran?", "yesno"],
   ])("leaves %s to the browser", (label, kind) => {
     expect(inlineFix(entry(label, kind))).toBeNull();
   });

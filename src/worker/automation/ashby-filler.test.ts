@@ -153,6 +153,26 @@ const expectNoSubmit = (actions: ReturnType<typeof createFakeAshbyPage>["actions
   expect(actions.filter((a) => a.tag === "BUTTON").every((a) => a.elType === "button")).toBe(true);
 };
 
+describe("inline fix of a yes/no question", () => {
+  it("presses only that question's button and checks it stayed pressed", async () => {
+    const r = await run();
+    const review = r.humans.at(-1)!;
+    const before = r.fake.actions.length;
+    expect(await review.fillField!({ label: OFFICE, kind: "yesno", values: ["No"] })).toBe(true);
+    expect(r.pressed(OFFICE)).toEqual(["no"]);
+    expect(r.pressed(AUTH)).toEqual(["yes"]);
+    expect(r.fake.actions.slice(before)).toEqual([expect.objectContaining({ tag: "BUTTON", elType: "button" })]);
+    expectNoSubmit(r.fake.actions);
+  });
+
+  it("fails on a button that does not take, or a value that is neither", async () => {
+    const r = await run({ page: { deadButtons: true } });
+    const review = r.humans.at(-1)!;
+    expect(await review.fillField!({ label: OFFICE, kind: "yesno", values: ["No"] })).toBe(false);
+    expect(await review.fillField!({ label: OFFICE, kind: "yesno", values: ["Maybe"] })).toBe(false);
+  });
+});
+
 describe("matches() and the application URL", () => {
   it.each([
     [URL_, true],

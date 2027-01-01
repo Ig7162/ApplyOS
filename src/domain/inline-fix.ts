@@ -23,8 +23,8 @@ export interface InlineFix {
   options: string[];
 }
 
-/** Not here: file, password, lone checkbox, yes/no button pairs (they need a button click). */
-const KINDS: ReadonlySet<string> = new Set(["text", "textarea", "url", "email", "tel", "date", "select", "radio", "combobox", "checkboxes"]);
+/** Not here: file, password, lone checkbox. */
+const KINDS: ReadonlySet<string> = new Set(["text", "textarea", "url", "email", "tel", "date", "select", "radio", "combobox", "checkboxes", "yesno"]);
 /** Never typed here, whatever else the question asks (a salary question can also ask about clearance). */
 const BROWSER_ONLY_RE = /\b(citizen\w*|export control\w*|itar|u s person|sanction\w*|embargo\w*|immigration status|clearance|polygraph)\b/;
 const LINK_RE = /\b(linkedin|github|gitlab|portfolio|website|url)\b/;
@@ -104,7 +104,8 @@ function allowedFix(e: FillReportEntry, all: readonly FillReportEntry[]): Inline
   if (reason !== null && !own && !userMayType(reason, e.kind, n) && !isOneTimeCodeLabel(e.label)) return null;
   if (all.filter((other) => other.label === e.label).length > 1) return null;
 
-  const options = e.options ?? [];
+  // A button pair: its two answers are known even when the page's texts were not recorded.
+  const options = e.options ?? (e.kind === "yesno" ? ["Yes", "No"] : []);
   if (e.kind === "textarea") return { input: "textarea", options: [] };
   if (e.kind === "url" || e.kind === "email" || e.kind === "tel" || e.kind === "date") return { input: e.kind, options: [] };
   if (e.kind === "text") return { input: reason === "PERSONAL" && isLinkLabel(n) ? "url" : "text", options: [] };

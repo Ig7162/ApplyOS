@@ -415,6 +415,14 @@ const menuWrite = (actor: WorkdayActor, selector: string) => async (values: stri
   await actor.pickFromMenu(selector, (texts) => exactOptionIndex(texts, value));
 };
 
+/** A yes/no pair or a drawn choice: the one button named by the answer, checked to be the chosen one. */
+const buttonWrite = (actor: WorkdayActor, f: GenericField) => async (values: string[]): Promise<void> => {
+  const [value = ""] = values;
+  const selector = f.optionSelectors?.[exactOptionIndex(f.options ?? [], value) ?? -1];
+  if (values.length !== 1 || !selector) throw new ActionError("NO_OPTION");
+  await (f.widget === "choice" ? actor.clickChoice(selector) : actor.clickToggle(selector));
+};
+
 export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
   const adapters = opts.adapters ?? [];
   const sleep = opts.sleep ?? realSleep;
@@ -449,7 +457,7 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
     run: (ctx) => {
       const actor = new WorkdayActor(ctx.page, { fieldTimeoutMs, optionWaitMs, sleep, stuckGraceMs: opts.stuckGraceMs });
       const targets = async () =>
-        (await scan(ctx.page, false)).fields.map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection === true, multi: f.multi, selector: f.selector, optionSelectors: f.optionSelectors, write: f.widget === "menu" ? menuWrite(actor, f.selector) : actorWrite(actor, f) }));
+        (await scan(ctx.page, false)).fields.map((f) => ({ label: f.label, kind: f.kind, eeo: f.eeoSection === true, multi: f.multi, selector: f.selector, optionSelectors: f.optionSelectors, write: f.widget === "menu" ? menuWrite(actor, f.selector) : f.widget === "choice" || f.kind === "yesno" ? buttonWrite(actor, f) : actorWrite(actor, f) }));
       return withFieldFix(withCoverLetter(ctx, sleep, (cover) => withResumeSwap(ctx, sleep, (slot) => steps(ctx, slot, cover))), (request) =>
         fixField(request, {
           sleep,
