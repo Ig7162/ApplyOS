@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TransitionConflictError, transitionApplication } from "@/db/application-transitions";
-import { users } from "@/db/schema";
+import { jobPostings, jobSources, users } from "@/db/schema";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { cancelQueuedApplication, createApplication, listApplications, retryApplication } from "./applications";
 
@@ -102,5 +102,17 @@ describe("cancel and retry", () => {
     expect(await retryApplication(db, other.user.id, app.id)).toBeNull();
     const again = await retryApplication(db, user.id, app.id);
     expect(again).toMatchObject({ status: "QUEUED", attemptCount: 1 });
+  });
+});
+
+describe("listApplications location", () => {
+  it("takes the place from the posting the link came from, else null", async () => {
+    const { user } = await seedApplication(db);
+    const made = await createApplication(db, user.id, input({ jobUrl: "https://boards.greenhouse.io/acme/jobs/555" }));
+    const [source] = await db.insert(jobSources).values({ ats: "GREENHOUSE", slug: "acme-loc", label: "Acme" }).returning();
+    await db.insert(jobPostings).values({ sourceId: source.id, externalId: "555", title: "Engineer", location: "Raleigh, NC", url: "https://boards.greenhouse.io/acme/jobs/555", urlNormalized: (await listApplications(db, user.id)).find((r) => r.id === (made.kind === "created" ? made.id : ""))!.jobUrlNormalized });
+    const rows = await listApplications(db, user.id);
+    expect(rows.find((r) => r.jobUrl.endsWith("/555"))?.location).toBe("Raleigh, NC");
+    expect(rows.find((r) => !r.jobUrl.endsWith("/555"))?.location).toBeNull();
   });
 });

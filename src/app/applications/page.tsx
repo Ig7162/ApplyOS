@@ -7,6 +7,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { MoreList } from "@/components/ui/more-list";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass, pillClass } from "@/components/ui/page";
+import { groupRepeats, repeatKey } from "@/domain/repeats";
 import { countStages, GROUP_LABELS, groupOf, PIPELINE_GROUPS, PIPELINE_STAGES, pipelineStage } from "@/domain/pipeline";
 import { db } from "@/db";
 import { countContactsByCompany } from "@/db/contacts";
@@ -93,6 +94,23 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
       />
     );
   };
+  // The same role at the same place is one entry; the others open under it. Nothing is merged or removed.
+  const merged = (list: typeof rows) =>
+    groupRepeats(list, (r) => repeatKey({ company: r.company, title: r.role, location: r.location ?? "" })).map(({ key, items: [lead, ...rest] }) =>
+      rest.length === 0 ? (
+        row(lead!)
+      ) : (
+        <li key={key}>
+          <ul>{row(lead!)}</ul>
+          <details className="px-4 pb-2">
+            <summary className="tap cursor-pointer text-[0.8125rem] font-medium text-link underline">
+              {rest.length + 1} applications for this role{lead!.location ? ` in ${lead!.location}` : ""} · show the other {rest.length}
+            </summary>
+            <ul className="mt-1 divide-y divide-line border-t border-line">{rest.map(row)}</ul>
+          </details>
+        </li>
+      ),
+    );
   return (
     <main className={pageClass}>
       <PageHeader title="Applications" subtitle={rows.length >= 100 ? "Your 100 most recent applications" : undefined} />
@@ -127,7 +145,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
             <section key={g.group} aria-label={GROUP_LABELS[g.group]} className="flex flex-col gap-2">
               <h2 className="text-xs font-medium uppercase tracking-wider text-faint">{GROUP_LABELS[g.group]}</h2>
               <div className="rounded-xl border border-line bg-card">
-                <MoreList className="flex flex-col divide-y divide-line" limit={g.group === "done" && filter === "all" ? 10 : g.rows.length} items={g.rows.map(row)} />
+                <MoreList className="flex flex-col divide-y divide-line" limit={g.group === "done" && filter === "all" ? 10 : g.rows.length} items={merged(g.rows)} />
               </div>
             </section>
           ))

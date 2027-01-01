@@ -989,13 +989,11 @@ const OWN_SITE_ASK_RE =
   /^do you (currently )?have (a |an )?(your own )?(personal |online |professional )?(portfolio|website|web site|personal site)( (or|and or|and) (a |an )?(personal |online )?(portfolio|website|web site|personal site|site))?( website| site)?( (that )?you (would like|d like|can|want) to share| to share)?( if (so|yes) (please )?(share|provide|include|add|list|enter) (it|the link|a link|the url|a url|your url|your link)( below| here)?)?$/;
 
 const isYesNoPair = (f: FieldDescriptor): boolean =>
-  f.options?.length
-    ? f.options.length === 2 && matchYesNoOption(f.options, true) !== null && matchYesNoOption(f.options, false) !== null
-    : f.kind === "yesno";
+  f.options?.length === 2 && matchYesNoOption(f.options, true) !== null && matchYesNoOption(f.options, false) !== null;
 
 const isOwnSiteAsk = (n: string, f: FieldDescriptor): boolean =>
   OWN_SITE_ASK_RE.test(n) &&
-  (f.kind === "text" || f.kind === "textarea" || ((f.kind === "radio" || f.kind === "select" || f.kind === "combobox" || f.kind === "yesno") && isYesNoPair(f)));
+  (f.kind === "text" || f.kind === "textarea" || ((f.kind === "radio" || f.kind === "select" || f.kind === "combobox") && isYesNoPair(f)));
 
 /** The link in a text box, Yes or No in a Yes/No choice; "No" for someone who saved that they have none. */
 function ownSiteAsk(f: FieldDescriptor, a: CandidateAnswers): RuleAnswer {

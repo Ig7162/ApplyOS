@@ -756,6 +756,7 @@ Queued applications for jobs likely to close soon run first. No migration, no mo
 
 ## Fit score, batch queue, review queue
 
+- Repeats (`domain/repeats.ts`): rows with the same `companyKey`, title and place are shown as one on `/jobs` and `/applications`, the others behind a button. Display only: nothing is merged, deleted or skipped by it. "Select all" ticks one per group and none from a group already queued. An application's place is its posting's (`listApplications.location`).
 - Fit score: `scoreFit` (`src/domain/job-match.ts`) rates a matched posting 0-100 with up to three reasons, computed when `/jobs` renders (title, required years vs resume months, saved locations, sponsorship, skill overlap). It is separate from `job_matches.score`, which `matchPosting` still writes. Places: a non-remote posting naming somewhere outside the saved cities/states shows "Not in your places" (abroad: "Outside the US"), loses 30 and is capped at 55; willing to relocate / open to any location softens that to -15 and a cap of 75 (under auto-queue, overnight and first-hour, never for abroad while `usOnly`). "United States", "2 Locations" and a search naming no place are unaffected. Sort and "hide poor fits (<40)" are URL params (`sort`, `hide`).
 - Posting text is still not stored: `extractJobSignals` (`src/domain/job-signals.ts`) keeps `{noSponsorship, entryLevel, tech}` in `job_postings.signals` at sync time (null for Workday and until a posting is re-synced).
 - `/jobs` with no `tab` in the URL opens Fresh, or All when nothing is fresh (`domain/job-view.ts`).

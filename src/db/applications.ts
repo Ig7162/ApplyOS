@@ -1,8 +1,8 @@
-import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { transitionApplication, type Db } from "@/db/application-transitions";
 import type { HumanReason } from "@/domain/application-transition";
 import { getAutoSubmitAttempt } from "@/db/submissions";
-import { applications, candidateProfiles, jobMatches, type ApplicationStatus } from "@/db/schema";
+import { applications, candidateProfiles, jobMatches, jobPostings, type ApplicationStatus } from "@/db/schema";
 import { isBlockedSite } from "@/domain/job-posting";
 import { normalizeJobUrl } from "@/domain/job-url";
 import { z } from "zod";
@@ -74,6 +74,9 @@ export interface ApplicationRow {
   company: string;
   role: string;
   jobUrl: string;
+  jobUrlNormalized: string;
+  /** From the posting the link belongs to; null when no list holds it. */
+  location: string | null;
   status: ApplicationStatus;
   humanActionReason: HumanReason | null;
   failureCode: string | null;
@@ -94,6 +97,8 @@ export async function listApplications(db: Db, userId: string, limit = 100): Pro
       company: applications.company,
       role: applications.role,
       jobUrl: applications.jobUrl,
+      jobUrlNormalized: applications.jobUrlNormalized,
+      location: applications.location,
       status: applications.status,
       humanActionReason: applications.humanActionReason,
       failureCode: applications.failureCode,
@@ -112,7 +117,12 @@ export async function listApplications(db: Db, userId: string, limit = 100): Pro
     .from(jobMatches)
     .where(and(eq(jobMatches.userId, userId), isNotNull(jobMatches.firstHourQueuedAt)));
   const firstHour = new Set(tagged.map((t) => t.applicationId));
-  return rows.map((r) => ({ ...r, firstHour: firstHour.has(r.id) }));
+  const places = rows.length === 0 ? [] : await db
+    .select({ url: jobPostings.urlNormalized, location: jobPostings.location })
+    .from(jobPostings)
+    .where(inArray(jobPostings.urlNormalized, rows.map((r) => r.jobUrlNormalized)));
+  const placeOf = new Map(places.filter((p) => p.location).map((p) => [p.url, p.location]));
+  return rows.map((r) => ({ ...r, location: placeOf.get(r.jobUrlNormalized) ?? r.location, firstHour: firstHour.has(r.id) }));
 }
 
 async function ownedStatus(db: Db, userId: string, id: string) {
