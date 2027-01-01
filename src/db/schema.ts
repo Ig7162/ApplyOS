@@ -1433,6 +1433,8 @@ export const workdayAccounts = pgTable(
     /** Set once the user has been shown the password. */
     passwordSeenAt: tstz("password_seen_at"),
     lastSignInAt: tstz("last_sign_in_at"),
+    /** "Sign in to all" is waiting for a sign-in here before it reopens the other applications at this employer. */
+    followRequestedAt: tstz("follow_requested_at"),
     statusChangedAt: tstz("status_changed_at").notNull().defaultNow(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

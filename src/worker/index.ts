@@ -76,6 +76,7 @@ import { runOutreachReconcile } from "./processors/reconcile-outreach";
 import { runReconcile } from "./processors/reconcile-run";
 import { deleteExpiredConsents } from "@/db/consent-grants";
 import { sweepReturns } from "@/db/returns";
+import { followSignIns } from "@/lib/workday-sign-in";
 import { heartbeatKey } from "@/lib/redis";
 import { recoverLostRuns } from "./processors/recover-startup";
 import { deleteOldXrays } from "@/db/xray";
@@ -272,6 +273,12 @@ async function main() {
           for (const r of back) await enqueueApplicationRun(runQueue, db, r.applicationId, r.attemptCount);
           if (back.length > 0) logger.info({ returned: back.length }, "returns.sweep");
         })().catch((e: unknown) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "return sweep failed"));
+        // "Sign in to all": the others at an employer, once its account has signed in.
+        await (async () => {
+          const { reopened } = await followSignIns(db, redis, { keyring: usableVaultKeyring() });
+          for (const r of reopened) await enqueueApplicationRun(runQueue, db, r.id, r.attempt);
+          if (reopened.length > 0) logger.info({ reopened: reopened.length }, "workday.follow");
+        })().catch((e: unknown) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "sign-in follow failed"));
       }
       await deleteOldSiteOutcomes(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "site record retention failed"));
       await deleteOldXrays(db).catch((e) => logger.error({ errName: e instanceof Error ? e.name : "unknown" }, "form read retention failed"));

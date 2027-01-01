@@ -9,6 +9,7 @@ import { approveWorkdayAccounts, approveWorkdayChoice, reopenForOwnSignIn, type 
 import { usableVaultKeyring } from "@/lib/workday-crypto";
 import { getRedis, getRunQueue } from "@/lib/queue-server";
 import { verifySession } from "@/lib/session";
+import { signInToAll } from "@/lib/workday-sign-in";
 import { enqueueApplicationRun } from "@/queue/enqueue";
 
 // Server Actions are public endpoints: the session is verified here and the run is owner-scoped.
@@ -63,4 +64,26 @@ export async function approveWorkdayAccountsAction(_prev: BulkApprovalState, for
   revalidatePath("/review");
   revalidatePath("/review/workday-accounts");
   return { approved: out.approved, failed: out.failed };
+}
+
+export interface SignInAllState {
+  started?: number;
+  following?: number;
+  capped?: number;
+  failed?: number;
+  needsUser?: string[];
+  error?: string;
+}
+
+/** "Sign in to all": every employer with a saved account, one run each first. Nothing is submitted. */
+export async function signInToAllAction(): Promise<SignInAllState> {
+  const { userId } = await verifySession();
+  if ((await loadDemo(db, userId)).on) return { error: "Demo mode is on: this is read only." };
+  const keyring = usableVaultKeyring();
+  if (!keyring) return { error: "Saving accounts isn’t set up on this server yet." };
+  const { reopened, ...out } = await signInToAll(db, getRedis(), { userId, keyring });
+  for (const r of reopened) await finish({ ok: true, reopened: r });
+  revalidatePath("/review");
+  revalidatePath("/review/workday-accounts");
+  return out;
 }

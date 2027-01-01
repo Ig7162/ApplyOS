@@ -1,0 +1,1 @@
+ALTER TABLE "workday_accounts" ADD COLUMN "follow_requested_at" timestamp with time zone;

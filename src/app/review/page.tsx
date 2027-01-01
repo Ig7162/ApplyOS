@@ -17,6 +17,7 @@ import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
+import { SignInAll } from "@/components/workday/sign-in-all";
 import { WorkdayCard } from "@/components/workday/workday-card";
 import { db } from "@/db";
 import { listWorkdayApprovals } from "@/lib/workday-approval";
@@ -41,6 +42,7 @@ import { nextUp, todayRows } from "@/domain/review-today";
 import { countTurn, shelfOf, turnBreakdown, turnHeadline, turnTotal, waitingEnding, type Shelf } from "@/domain/turn";
 import { verifySession } from "@/lib/session";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
+import { listSavedSignIns } from "@/lib/workday-sign-in";
 import { accountNeedText } from "@/domain/workday-account";
 
 const WEEK_MS = 7 * 24 * 60 * 60_000;
@@ -123,6 +125,7 @@ async function ReviewContent() {
   const filled = mergeBatch(queue.awaiting, prepared).length;
   const notify = queue.awaiting.map((a) => ({ key: `${a.id}:${a.waitingSince?.getTime() ?? 0}`, title: `${a.role} at ${a.company}` }));
   const turn = countTurn([...queue.awaiting.map(waitingEnding), ...mine.map((p) => preparedEnding(p).ending)]);
+  const signInReady = canCreate ? (await listSavedSignIns(db, userId)).filter((e) => e.canStart).length : 0;
   const [{ deck }, finishing] = await Promise.all([loadDeck(db, userId, reportKeyring()), countFinishing(db, userId)]);
   const saved = mine.map((item) => ({ item, ending: preparedEnding(item).ending, since: item.preparedAt }));
   const signIn = saved.filter((s) => s.ending === "SIGN_IN").map((s) => s.item);
@@ -169,6 +172,7 @@ async function ReviewContent() {
                 {accounts === 1 ? "Create 1 Workday account" : `Create ${accounts} Workday accounts at once`}
               </Link>
             ) : null}
+            <SignInAll count={signInReady} demo={demo.on} linked />
             <PreparedRows items={signIn} prompts={preparedPrompts} />
             {openSignIns > 0 ? <p className="py-2 text-sm text-muted">{openSignIns} {openSignIns === 1 ? "is" : "are"} open above.</p> : null}
           </>
