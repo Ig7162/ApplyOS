@@ -8,6 +8,7 @@ import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
 import type { LearnedAnswer, LearnedHit, LearnedQuestion } from "@/domain/learned-answers";
 import type { MailSecret, MailWant } from "@/domain/verification-mail";
+import type { SiteAccountSystem } from "@/domain/site-account";
 import type { PendingWorkdayChoice, WorkdayAccountStatus, WorkdayChoice } from "@/domain/workday-account";
 import type { AiSession } from "../ai/session";
 import type { Eyes } from "./eyes/eyes";
@@ -81,6 +82,8 @@ export type StepResult =
       proof?: StepProof;
       /** WORKDAY_ACCOUNT only: the tenant the card is about, and where the user's answer goes. */
       workday?: { tenantHost: string; choose(choice: WorkdayChoice): void };
+      /** LOGIN_REQUIRED where ApplyOS may make or use an account on another job site: the card is about this host. */
+      account?: { host: string; system: SiteAccountSystem; choose(choice: WorkdayChoice): void };
       /**
        * The site emailed a code or link: with the verification inbox the worker looks for it while it waits, and hands
        * it over with `give` before resuming. Memory only: never log it.
@@ -112,6 +115,21 @@ export interface WorkdayVault {
   /** Generates a password and stores the account as PENDING_VERIFICATION. Null when one already exists. */
   create(tenantHost: string): Promise<WorkdayCredentials | null>;
   setStatus(tenantHost: string, status: WorkdayAccountStatus): Promise<void>;
+}
+
+/**
+ * The user's accounts on other job sites (db/site-accounts.ts). The password is only ever given to site/site-auth.ts.
+ */
+export interface SiteAccounts {
+  company: string;
+  /** Typed into a new account, or into a site's email step. */
+  email: string;
+  takeChoice?(host: string): Promise<PendingWorkdayChoice | null>;
+  find(host: string): Promise<{ status: WorkdayAccountStatus } | null>;
+  credentials(host: string): Promise<WorkdayCredentials | null>;
+  /** Stores the account as PENDING_VERIFICATION, its password at most `maxLength` long (0 = no limit). Null when one exists. */
+  create(host: string, system: SiteAccountSystem, maxLength: number): Promise<WorkdayCredentials | null>;
+  setStatus(host: string, status: WorkdayAccountStatus): Promise<void>;
 }
 
 export interface WorkdayCredentials {
@@ -264,6 +282,8 @@ export interface FillerContext {
   mailbox?: boolean;
   /** Absent = no vault key: Workday sign-in walls are the user's. */
   workday?: WorkdayVault;
+  /** Absent = no vault key: other sites' sign-in walls are the user's. */
+  accounts?: SiteAccounts;
 }
 
 export interface FormFiller {
