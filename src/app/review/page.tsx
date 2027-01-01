@@ -134,7 +134,6 @@ async function ReviewContent() {
   return (
     <main className={pageClass}>
       <AutoRefresh active intervalMs={10_000} />
-      <WaitingRuns awaiting={queue.awaiting} details={details} now={now} prompts={prompts} />
       <PageHeader
         title="Today"
         // The same number as the Review badge in the navigation.
@@ -146,6 +145,7 @@ async function ReviewContent() {
           </>
         }
       />
+      <WaitingRuns awaiting={queue.awaiting} details={details} now={now} prompts={prompts} />
 
       {turnTotal(turn) === 0 && deck.questions === 0 ? (
         <EmptyState title="Nothing is waiting for you.">
@@ -162,7 +162,7 @@ async function ReviewContent() {
               </Link>
             ) : null}
             <PreparedRows items={signIn} prompts={preparedPrompts} />
-            {openSignIns > 0 ? <p className="py-2 text-sm text-muted">{openSignIns} {openSignIns === 1 ? "is" : "are"} open at the top of this page.</p> : null}
+            {openSignIns > 0 ? <p className="py-2 text-sm text-muted">{openSignIns} {openSignIns === 1 ? "is" : "are"} open above.</p> : null}
           </>
         }
         rest={

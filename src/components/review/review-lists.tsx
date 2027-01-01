@@ -53,7 +53,7 @@ function RunningRow({ item }: { item: QueueItem }) {
   );
 }
 
-/** Runs waiting right now, each with its browser open. Always first on the page; nothing when there are none. */
+/** Runs waiting right now, each with its browser open. First under the page title; nothing when there are none. */
 export function WaitingRuns({ awaiting, details, now, prompts }: {
   awaiting: readonly ReviewItem[];
   details: ReadonlyMap<string, ReviewCardDetail>;
