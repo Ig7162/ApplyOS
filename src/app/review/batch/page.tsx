@@ -28,7 +28,7 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
   const { sort: asked, ready } = await searchParams;
   const readyOnly = ready === "1";
   const batch = await getBatch(db, userId, reportKeyring(), now, asked === "morning" || asked === "oldest" ? asked : undefined, { readyOnly });
-  const { total, sort } = batch;
+  const { total, ready: readyCount, sort } = batch;
   const demo = await loadDemo(db, userId);
   const cards = demo.mask(batch.cards);
   const changes = demo.on ? new Map() : new Map(await Promise.all(batch.cards.map(async (c) => [c.id, await loadChanges(db, userId, c.id, c.report, reportKeyring())] as const)));
@@ -38,11 +38,13 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
 
   return (
     <main className={`${pageClass} !max-w-3xl`}>
-      <PageHeader title="Batch review" subtitle={readyOnly ? "Ready forms only, one at a time." : "One filled form at a time."} actions={<Link href="/review" className={buttonClass("secondary")}>Back to Review</Link>} />
+      <PageHeader title="Batch review" subtitle={readyOnly
+        ? `${total} ${total === 1 ? "form" : "forms"} ready to submit, one at a time.`
+        : `${total} filled ${total === 1 ? "form" : "forms"}, ${readyCount} of them ready to submit. One at a time.`} actions={<Link href="/review" className={buttonClass("secondary")}>Back to Review</Link>} />
       <AutoRefresh active intervalMs={10_000} />
       <FillingAgain companies={refilling.map((x) => x.company)} />
       <LinkTabs label="Order" active={sort} tabs={sortTabs(readyOnly)}>
-        {total > cards.length ? <p className="text-xs text-muted">{cards.length} of {total} are loaded.</p> : null}
+        {total > cards.length ? <p className="text-xs text-muted">Showing the first {cards.length} of {total}. The rest appear as you deal with these.</p> : null}
         <BatchDeck
           key={`${sort}:${readyOnly}`}
           cards={cards.map((c) => ({

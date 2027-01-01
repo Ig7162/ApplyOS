@@ -1,12 +1,13 @@
 import { menuItemClass } from "@/components/ui/menu-item";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { discardPreparedAction, openPreparedAction } from "@/app/review/actions";
+import { discardPreparedAction, openPreparedAction, restoreArchivedAction } from "@/app/review/actions";
 import { Button, buttonClass } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/confirm-button";
 import { MoreList } from "@/components/ui/more-list";
 import { RowMenu } from "@/components/ui/row-menu";
 import type { PreparedItem } from "@/db/prepared";
+import { ARCHIVE_AFTER_DAYS } from "@/domain/archive";
 import { isSiteBlockedNotes, noticeGateNote } from "@/domain/block-page";
 import { ENDING_ORDER, ENDING_TITLES, notTheForm, preparedEnding } from "@/domain/ending";
 import { emptyParkReason } from "@/domain/stop-reason";
@@ -36,6 +37,15 @@ export function DiscardPreparedItem({ id, className }: { id: string; className: 
     <form action={discardPreparedAction}>
       <input type="hidden" name="id" value={id} />
       <ConfirmButton message={DISCARD_CONFIRM} className={className}>Discard</ConfirmButton>
+    </form>
+  );
+}
+
+export function RestoreForm({ id, className, context }: { id: string; className?: string; context?: ReactNode }) {
+  return (
+    <form action={restoreArchivedAction} className="flex">
+      <input type="hidden" name="id" value={id} />
+      <Button type="submit" variant="secondary" className={className}>Restore{context}</Button>
     </form>
   );
 }
@@ -111,23 +121,24 @@ export function JobRow({ company, role, status, warn = false, note, action, menu
 }
 
 /** A saved application as one row. Nothing here submits; Discard sits in the menu and asks first. */
-export function PreparedRow({ item, status, prompt }: { item: PreparedItem; status: string; prompt?: ReactNode }) {
+export function PreparedRow({ item, status, prompt, archived = false }: { item: PreparedItem; status: string; prompt?: ReactNode; archived?: boolean }) {
   const { ending } = preparedEnding(item);
   const context = <span className="sr-only">: {item.role} at {item.company}</span>;
   const openLabel = ending === "CHECK" ? "Open & check" : "Open & finish";
-  const answer = ending !== "CANT" && item.needs.length > 0;
-  const review = ending === "READY";
-  const opens = ending !== "CANT" && !answer && !review;
+  const closed = item.postingClosed && !item.sent;
+  const answer = !archived && ending !== "CANT" && item.needs.length > 0;
+  const review = !archived && ending === "READY";
+  const opens = !archived && ending !== "CANT" && !answer && !review;
   const link = (href: string, label: string) => <Link href={href} className={buttonClass("secondary", rowButton)}>{label}{context}</Link>;
   return (
     <JobRow
       company={item.company}
       role={item.role}
       status={status}
-      warn={ending !== "READY" && ending !== "CANT"}
+      warn={!archived && ending !== "READY" && ending !== "CANT"}
       note={preparedCard(item).checkEmail ? "If you pressed Submit yourself, check your email first." : undefined}
       action={
-        ending === "CANT" ? (
+        archived ? <RestoreForm id={item.id} className={rowButton} context={context} /> : ending === "CANT" ? (
           <a href={item.jobUrl} target="_blank" rel="noopener noreferrer" className={buttonClass("secondary", rowButton)}>Posting{context}</a>
         ) : answer ? link(`/applications/${item.id}/ask`, "Answer") : review ? link(`/applications/${item.id}/ready`, "Review") : (
           <form action={openPreparedAction} className="flex">
@@ -138,7 +149,7 @@ export function PreparedRow({ item, status, prompt }: { item: PreparedItem; stat
       }
       menu={
         <>
-          {opens ? null : (
+          {opens || closed ? null : (
             <form action={openPreparedAction}>
               <input type="hidden" name="id" value={item.id} />
               <button type="submit" className={menuItemClass}>{openLabel}</button>
@@ -183,5 +194,23 @@ export function PreparedList({ items }: { items: readonly PreparedItem[] }) {
           </section>
         ))}
     </SummaryBox>
+  );
+}
+
+/** Saved ones that are no longer on the waiting list, folded away: a closed posting, or long left alone. */
+export function ShelvedLists({ closed, archived }: { closed: readonly PreparedItem[]; archived: readonly PreparedItem[] }) {
+  return (
+    <>
+      {closed.length > 0 ? (
+        <SummaryBox title="Posting closed" hint="Nothing to send them to. View or discard." count={closed.length}>
+          <MoreList className="flex flex-col divide-y divide-line" items={closed.map((i) => <PreparedRow key={i.id} item={i} status="The posting has closed." />)} />
+        </SummaryBox>
+      ) : null}
+      {archived.length > 0 ? (
+        <SummaryBox title="Archived" hint={`Left alone for ${ARCHIVE_AFTER_DAYS} days. Nothing was deleted.`} count={archived.length}>
+          <MoreList className="flex flex-col divide-y divide-line" items={archived.map((i) => <PreparedRow key={i.id} item={i} status={waitingText(i)} archived />)} />
+        </SummaryBox>
+      ) : null}
+    </>
   );
 }

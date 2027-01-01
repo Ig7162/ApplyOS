@@ -194,7 +194,7 @@ export async function nightReport(db: Db, userId: string, night: string, loaded?
   const ofNight = new Set(rows.map((r) => r.id));
   const awaiting = loaded?.awaiting ?? (await getReviewQueue(db, userId)).awaiting;
   const prepared = loaded?.prepared ?? (await listPrepared(db, userId));
-  const parked = prepared.filter((p) => ofNight.has(p.id)).map((p) => preparedEnding(p).ending);
+  const parked = prepared.filter((p) => ofNight.has(p.id) && !(p.archived && !p.postingClosed)).map((p) => preparedEnding(p).ending);
   const waiting = awaiting.filter((a) => ofNight.has(a.id)).map(waitingEnding);
   return {
     ...counts,

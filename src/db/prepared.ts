@@ -3,7 +3,7 @@ import { and, asc, count, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { transitionApplication, type Db } from "@/db/application-transitions";
 import { listProofs, type StoredProof } from "@/db/form-proofs";
 import { listReportCounts } from "@/db/run-reports";
-import { applications, jobPostings, notifications, preparedApplications, userSettings } from "@/db/schema";
+import { applications, jobPostings, notifications, preparedApplications, submissions, userSettings } from "@/db/schema";
 import { type HumanReason } from "@/domain/application-transition";
 import {
   DEFAULT_PARK_AFTER_MINUTES,
@@ -12,7 +12,9 @@ import {
   replayMayAutoSubmit,
   type PreparedAnswer,
 } from "@/domain/prepared";
+import { isArchived } from "@/domain/archive";
 import { preparedEnding } from "@/domain/ending";
+import { shelfOf } from "@/domain/turn";
 import { keepOpenSchema, keepOpenSeconds } from "@/domain/hold-policy";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 import { decryptPrepared, encryptPrepared } from "@/lib/prepared-crypto";
@@ -117,6 +119,10 @@ export interface PreparedItem {
   /** Answers are stored, so the form comes back as it was. */
   saved: boolean;
   postingClosed: boolean;
+  /** Nobody has come back to it for a while (domain/archive.ts): listed apart until restored. */
+  archived: boolean;
+  /** A Submit press is on record, so it may have been sent: never closed away or archived. */
+  sent: boolean;
   /** Fields the run filled (run report counts); unknown when there is no report (they are deleted after 30 days). */
   filled?: number;
   /** The current attempt's form check. Absent = not checked, so never "Ready". */
@@ -135,8 +141,10 @@ function postingClosedSql() {
   return sql<boolean>`${posting(true)} and not ${posting(false)}`;
 }
 
+const sentSql = () => sql<boolean>`exists (select 1 from ${submissions} where ${submissions.applicationId} = ${applications.id})`;
+
 /** Oldest first. `applicationId` narrows it to one. */
-export async function listPrepared(db: Db, userId: string, applicationId?: string): Promise<PreparedItem[]> {
+export async function listPrepared(db: Db, userId: string, applicationId?: string, now = new Date()): Promise<PreparedItem[]> {
   const rows = await db
     .select({
       id: applications.id,
@@ -151,6 +159,8 @@ export async function listPrepared(db: Db, userId: string, applicationId?: strin
       tailoredResumeId: preparedApplications.tailoredResumeId,
       saved: sql<boolean>`${preparedApplications.answers} is not null`,
       postingClosed: postingClosedSql(),
+      activeAt: applications.userActiveAt,
+      sent: sentSql(),
     })
     .from(applications)
     .leftJoin(preparedApplications, and(eq(preparedApplications.applicationId, applications.id), eq(preparedApplications.userId, userId)))
@@ -158,8 +168,10 @@ export async function listPrepared(db: Db, userId: string, applicationId?: strin
     .orderBy(asc(applications.failedAt), asc(applications.id));
   const counts = await listReportCounts(db, userId, rows.map((r) => r.id));
   const proofs = await listProofs(db, userId, rows.map((r) => r.id));
-  return rows.map(({ failedAt, tailoredResumeId, needs, notes, humanTouched, saved, ...r }) => ({
+  return rows.map(({ failedAt, tailoredResumeId, needs, notes, humanTouched, saved, activeAt, sent, ...r }) => ({
     ...r,
+    sent: sent === true,
+    archived: isArchived({ preparedAt: failedAt ?? new Date(0), activeAt, sent: sent === true }, now),
     preparedAt: failedAt ?? new Date(0),
     needs: needs ?? [],
     notes: notes ?? [],
@@ -176,14 +188,32 @@ export async function countPrepared(db: Db, userId: string): Promise<number> {
   return row?.n ?? 0;
 }
 
-/** Parked ones that wait for the user: not those where nothing more can be done (domain/ending.ts "CANT"). For the badge. */
-export async function countPreparedForUser(db: Db, userId: string): Promise<number> {
+/** Parked ones that wait for the user (domain/turn.ts `shelfOf`): not closed, archived or dead ends. */
+export async function countPreparedForUser(db: Db, userId: string, now = new Date()): Promise<number> {
   const rows = await db
-    .select({ notes: preparedApplications.notes, reason: preparedApplications.reason, postingClosed: postingClosedSql() })
+    .select({
+      notes: preparedApplications.notes, reason: preparedApplications.reason, postingClosed: postingClosedSql(),
+      failedAt: applications.failedAt, activeAt: applications.userActiveAt, sent: sentSql(),
+    })
     .from(applications)
     .leftJoin(preparedApplications, and(eq(preparedApplications.applicationId, applications.id), eq(preparedApplications.userId, userId)))
     .where(isPrepared(userId));
-  return rows.filter((r) => preparedEnding({ reason: r.reason, needs: [], notes: r.notes ?? [], postingClosed: r.postingClosed }).ending !== "CANT").length;
+  return rows.filter((r) => {
+    const { ending } = preparedEnding({ reason: r.reason, needs: [], notes: r.notes ?? [], postingClosed: r.postingClosed });
+    const archived = isArchived({ preparedAt: r.failedAt ?? new Date(0), activeAt: r.activeAt, sent: r.sent }, now);
+    return shelfOf({ ending, postingClosed: r.postingClosed, archived, sent: r.sent }) === "waiting";
+  }).length;
+}
+
+/** The user looked at or worked on a saved application: its archive clock starts again. */
+export async function noteUserActivity(db: Db, userId: string, id: string, now = new Date()): Promise<void> {
+  await db.update(applications).set({ userActiveAt: now }).where(and(eq(applications.id, id), isPrepared(userId)));
+}
+
+/** One tap out of the archive. False when it is not this user's saved application. */
+export async function restoreArchived(db: Db, userId: string, id: string, now = new Date()): Promise<boolean> {
+  const rows = await db.update(applications).set({ userActiveAt: now }).where(and(eq(applications.id, id), isPrepared(userId))).returning({ id: applications.id });
+  return rows.length > 0;
 }
 
 /** Locks the row if it is this user's and still prepared, so "open" and "discard" cannot both win. */
@@ -203,7 +233,7 @@ async function lockPrepared(tx: Db, userId: string, id: string): Promise<boolean
 export async function resumePrepared(db: Db, userId: string, id: string, options: { approved?: boolean } = {}) {
   const app = await db.transaction(async (tx) => {
     if (!(await lockPrepared(tx, userId, id))) return null;
-    await tx.update(applications).set({ approvedAt: options.approved ? new Date() : null }).where(and(eq(applications.id, id), eq(applications.userId, userId)));
+    await tx.update(applications).set({ approvedAt: options.approved ? new Date() : null, userActiveAt: new Date() }).where(and(eq(applications.id, id), eq(applications.userId, userId)));
     return transitionApplication(tx, {
       id, from: "FAILED", to: "QUEUED", actor: "USER", message: options.approved ? "You said it looks good; filling it again" : "Opening the prepared application",
     });
@@ -242,7 +272,7 @@ const unreadPrepared = (userId: string) =>
 
 /** Something was just parked: one unread alert with the current count (a new row, so the bell announces it). Returns it. */
 export async function announcePrepared(db: Db, userId: string): Promise<number> {
-  const n = await countPrepared(db, userId);
+  const n = await countPreparedForUser(db, userId);
   await db.transaction(async (tx) => {
     await tx.delete(notifications).where(unreadPrepared(userId));
     if (n === 0) return;
@@ -253,7 +283,7 @@ export async function announcePrepared(db: Db, userId: string): Promise<number> 
 
 /** One was opened or discarded: correct the unread alert without announcing anything. */
 async function refreshPreparedNotification(db: Db, userId: string): Promise<void> {
-  const n = await countPrepared(db, userId);
+  const n = await countPreparedForUser(db, userId);
   if (n === 0) await db.delete(notifications).where(unreadPrepared(userId));
   else await db.update(notifications).set({ title: preparedTitle(n) }).where(unreadPrepared(userId));
 }

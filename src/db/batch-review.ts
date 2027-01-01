@@ -35,13 +35,15 @@ export interface BatchCard extends BatchEntry {
 export interface Batch {
   cards: BatchCard[];
   total: number;
+  /** How many of `total` are ready to submit. */
+  ready: number;
   sort: BatchSort;
 }
 
 const DONE: Readonly<Partial<Record<Ending, 1 | 2>>> = { READY: 2, CHECK: 1 };
 
-async function entries(db: Db, userId: string): Promise<{ all: BatchEntry[]; prepared: PreparedItem[]; done: ReadonlyMap<string, 0 | 1 | 2> }> {
-  const [queue, prepared] = await Promise.all([getReviewQueue(db, userId), listPrepared(db, userId)]);
+async function entries(db: Db, userId: string, now: Date): Promise<{ all: BatchEntry[]; prepared: PreparedItem[]; done: ReadonlyMap<string, 0 | 1 | 2> }> {
+  const [queue, prepared] = await Promise.all([getReviewQueue(db, userId), listPrepared(db, userId, undefined, now)]);
   const endings = [...queue.awaiting.map((a) => [a.id, waitingEnding(a)] as const), ...prepared.map((p) => [p.id, preparedEnding(p).ending] as const)];
   return { all: mergeBatch(queue.awaiting, prepared), prepared, done: new Map(endings.map(([id, ending]) => [id, (ending && DONE[ending]) ?? 0])) };
 }
@@ -60,12 +62,13 @@ function withoutEeoValues(report: RunReport | null): RunReport | null {
  * `readyOnly`: just the forms where only Submit is left.
  */
 export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | null, now = new Date(), wanted?: BatchSort, { readyOnly = false }: { readyOnly?: boolean } = {}): Promise<Batch> {
-  const { all: every, prepared, done } = await entries(db, userId);
+  const { all: every, prepared, done } = await entries(db, userId, now);
   // Filtered before the limit below, and the total counts the same set.
   const all = readyOnly ? every.filter((e) => done.get(e.id) === 2) : every;
   const overnight = await getOvernightSettings(db, userId);
   const sort: BatchSort = wanted ?? (prepared.some((p) => isFromLastNight(overnight, p.preparedAt, now)) ? "morning" : "oldest");
-  if (all.length === 0) return { cards: [], total: 0, sort };
+  const ready = all.filter((e) => done.get(e.id) === 2).length;
+  if (all.length === 0) return { cards: [], total: 0, ready, sort };
 
   const apps = await db
     .select({ id: applications.id, jobUrl: applications.jobUrl, key: applications.jobUrlNormalized })
@@ -113,5 +116,5 @@ export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | nul
       prepared: prepared.find((p) => p.id === entry.id) ?? null,
     });
   }
-  return { cards, total: all.length, sort };
+  return { cards, total: all.length, ready, sort };
 }

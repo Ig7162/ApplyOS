@@ -165,7 +165,7 @@ export function BatchDeck({ cards }: { cards: readonly DeckCard[] }) {
     >
       <div className="flex items-center justify-between gap-3">
         <div className="flex flex-col gap-1.5">
-          <p className="text-sm text-muted" aria-live="polite">{index + 1} of {visible.length}</p>
+          <p className="text-sm text-muted" aria-live="polite">Card {index + 1} of {visible.length}</p>
           {visible.length > 1 && visible.length <= MAX_DOTS ? (
             <span aria-hidden className="flex gap-1.5">
               {visible.map((c, i) => <span key={c.id} className={`h-1.5 w-1.5 rounded-full ${i === index ? "bg-primary" : "bg-line-strong"}`} />)}

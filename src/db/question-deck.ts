@@ -103,7 +103,7 @@ export async function loadDeck(db: Db, userId: string, keyring: EeoKeyring | nul
 
     const mode = row.status === "AWAITING_HUMAN" ? "waiting" : "prepared";
     const parked: PreparedItem | undefined = mode === "prepared" ? prepared.find((p) => p.id === row.id) : undefined;
-    if (mode === "prepared" && (!parked || parked.postingClosed)) continue;
+    if (mode === "prepared" && (!parked || (!parked.sent && (parked.postingClosed || parked.archived)))) continue;
     const report = await getRunReport(db, userId, row.id, keyring);
     let entries: FillReportEntry[] = [];
     if (report?.readable) {

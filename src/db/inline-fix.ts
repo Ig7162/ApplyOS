@@ -51,6 +51,7 @@ export async function savePreparedFix(
     // Unreadable answers are never overwritten.
     if (!before) return { ok: false, reason: "no_key" };
     const answers = [...before.filter((a) => a.labelKey !== answer.data.labelKey || a.kind !== answer.data.kind), answer.data];
+    await tx.update(applications).set({ userActiveAt: new Date() }).where(and(eq(applications.id, applicationId), eq(applications.userId, userId)));
     await tx
       .update(preparedApplications)
       .set({

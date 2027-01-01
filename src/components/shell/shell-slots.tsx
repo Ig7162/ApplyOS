@@ -22,7 +22,7 @@ export async function NeedsYouBadge() {
   return (
     <span className="font-mono text-xs font-medium text-warn-ink">
       {n}
-      <span className="sr-only"> waiting for you</span>
+      <span className="sr-only"> {n === 1 ? "application" : "applications"} waiting for you</span>
     </span>
   );
 }

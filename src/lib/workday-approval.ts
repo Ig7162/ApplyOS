@@ -92,7 +92,7 @@ export interface WorkdayApprovalItem {
 /** Employers whose applications wait for an account ApplyOS may create: one line each, by name. A waiting run is chosen over a parked one. */
 export async function listWorkdayApprovals(db: Db, userId: string): Promise<WorkdayApprovalItem[]> {
   const waiting = (await getReviewQueue(db, userId)).awaiting.filter((a) => a.reason === "WORKDAY_ACCOUNT");
-  const parked = (await listPrepared(db, userId)).filter((p) => p.reason === "WORKDAY_ACCOUNT" && !p.postingClosed);
+  const parked = (await listPrepared(db, userId)).filter((p) => p.reason === "WORKDAY_ACCOUNT" && !p.postingClosed && !p.archived);
   const byTenant = new Map<string, WorkdayApprovalItem>();
   const add = (prompt: WorkdayPrompt | null, applicationId: string) => {
     // A saved account (to verify, or to sign in to) is not one to create.

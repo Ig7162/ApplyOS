@@ -490,6 +490,12 @@ A run never waits on an absent user: it saves its place, closes, and the next jo
 
 `domain/ending.ts` derives one of four for Review, Applications, the live and question pages; statuses and failure codes are unchanged, old rows need no migration: **Ready to submit**, **Needs an answer**, **Needs you to sign in or pass a check**, **Can't be done here** (blocked, closed, already maybe submitted, failed), each with one sentence and one action. These names are the only ones shown for a saved form, everywhere ("prepared" and "parked" are code words); in `domain/pipeline.ts` a saved form is under "Needs you", not "In progress". A Workday form saved at a question says it has more pages (`MORE_PAGES`).
 
+## Waiting, closed, archived (one definition)
+
+- `domain/turn.ts` is the only definition. **Waiting for you** = waiting runs plus saved applications whose `shelfOf` is "waiting". **Ready to submit** = a waiting one whose ending is READY. **Filled form** = `isFilledForm` (batch review, "Review N filled forms"). Review, the nav badge, the Applications "Waiting for you" chip, batch review and the push count from these; a label says what it counts.
+- `shelfOf`: a Submit press on record = "waiting" (never moved); posting closed = "closed" (folded, View posting / Discard, no "Open & finish"); archived = "archived"; CANT = "cant". Only "waiting" is counted.
+- **Archive** (`domain/archive.ts`): a saved application with no user activity for 14 days (`failed_at` or `applications.user_active_at`, migration 0043: viewing its live / ask / ready page, answering, opening, Restore). Worked out on read, never written; nothing is deleted; retention unchanged. Archived ones do not return by themselves and are not in the question deck. Never one with a `submissions` row.
+
 ## Proof before Ready
 
 A form is "Ready to submit" only with a proof of THIS attempt in which everything is proven (`domain/proof.ts` `isProven`). No proof = "Filled, not checked yet" / "Open & check". Migration 0035 (`form_proofs`).

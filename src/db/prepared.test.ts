@@ -3,11 +3,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { transitionApplication } from "@/db/application-transitions";
 import { claimDigest, listNotifications, saveFeedSettings } from "@/db/feed";
 import { getRunsUsedToday } from "@/db/run-quota";
-import { applications, jobPostings, jobSources, preparedApplications } from "@/db/schema";
+import { applications, jobPostings, jobSources, preparedApplications, submissions } from "@/db/schema";
 import { parseEeoKey } from "@/lib/eeo-crypto";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import {
-  announcePrepared, countPreparedForUser, discardPrepared, expirePreparedAnswers, getHoldSettings, listPrepared, loadPrepared, resumePrepared, savePrepared,
+  announcePrepared, countPreparedForUser, discardPrepared, expirePreparedAnswers, getHoldSettings, listPrepared, loadPrepared, resumePrepared, savePrepared, noteUserActivity, restoreArchived,
   setKeepOpenSeconds, type SavePrepared,
 } from "./prepared";
 
@@ -125,5 +125,37 @@ describe("how long a form is kept open", () => {
     expect(await getHoldSettings(db, user.id)).toEqual({ keepOpenSeconds: 1800, parkAfterMinutes: 30 });
     await expect(setKeepOpenSeconds(db, user.id, 10)).rejects.toThrow();
     await expect(setKeepOpenSeconds(db, user.id, 4000)).rejects.toThrow();
+  });
+});
+
+describe("the archive", () => {
+  const long = () => new Date(Date.now() - 15 * 86_400_000);
+
+  it("sets a long-untouched one aside, uncounted, and one restore brings it back", async () => {
+    const p = await parked(keyring, long());
+    const other = await parked();
+    expect((await listPrepared(db, p.userId))[0]).toMatchObject({ archived: true, sent: false });
+    expect(await countPreparedForUser(db, p.userId)).toBe(0);
+    expect(await restoreArchived(db, other.userId, p.id)).toBe(false);
+    expect(await restoreArchived(db, p.userId, p.id)).toBe(true);
+    expect((await listPrepared(db, p.userId))[0]).toMatchObject({ archived: false });
+    expect(await countPreparedForUser(db, p.userId)).toBe(1);
+    expect(await status(p.id)).toMatchObject({ status: "FAILED", failureCode: "PREPARED" });
+  });
+
+  it("restarts the clock when the user looks at it, only for the owner", async () => {
+    const p = await parked(keyring, long());
+    const other = await parked();
+    await noteUserActivity(db, other.userId, p.id);
+    expect((await listPrepared(db, p.userId))[0]?.archived).toBe(true);
+    await noteUserActivity(db, p.userId, p.id);
+    expect((await listPrepared(db, p.userId))[0]?.archived).toBe(false);
+  });
+
+  it("never archives one with a Submit press on record", async () => {
+    const p = await parked(keyring, long());
+    await db.insert(submissions).values({ applicationId: p.id, userId: p.userId, attempt: 0, gateSnapshot: { reasons: [], labels: [] } });
+    expect((await listPrepared(db, p.userId))[0]).toMatchObject({ sent: true, archived: false });
+    expect(await countPreparedForUser(db, p.userId)).toBe(1);
   });
 });

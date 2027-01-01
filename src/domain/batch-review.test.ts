@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { currentIndex, keyCommand, mergeBatch, stepIndex, swipeCommand, type KeyInput, isFromLastNight, morningStack, whatsLeft } from "./batch-review";
 
 const at = (h: number) => new Date(Date.UTC(2026, 0, 1, h));
-const waiting = (id: string, h: number, reason = "FINAL_REVIEW") => ({ id, company: "c", role: "r", reason, waitingSince: at(h) });
+const waiting = (id: string, h: number, reason: "FINAL_REVIEW" | "CAPTCHA" = "FINAL_REVIEW") => ({ id, company: "c", role: "r", reason, waitingSince: at(h), counts: null });
 const prepared = (id: string, h: number) => ({ id, company: "c", role: "r", preparedAt: at(h) });
 const key = (k: string, extra: Partial<KeyInput> = {}): KeyInput => ({ key: k, ctrlKey: false, metaKey: false, altKey: false, repeat: false, typing: false, ...extra });
 

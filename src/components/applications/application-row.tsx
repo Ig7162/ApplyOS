@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { cancelApplicationAction, queueForTonightAction, retryApplicationAction } from "@/app/applications/actions";
 import { discardPreparedAction } from "@/app/review/actions";
 import { KnownLink } from "@/components/network/known-link";
-import { OpenPreparedForm } from "@/components/review/prepared-list";
+import { OpenPreparedForm, RestoreForm } from "@/components/review/prepared-list";
 import { Badge } from "@/components/ui/badge";
 import { buttonClass } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/confirm-button";
@@ -18,6 +18,7 @@ import { notTheForm } from "@/domain/ending";
 import { formatReportCounts, type ReportCounts } from "@/domain/fill-report";
 import { detectAts } from "@/domain/job-url";
 import { pipelineStage } from "@/domain/pipeline";
+import type { Shelf } from "@/domain/turn";
 import { statusLine, stopAction, type StatusTone } from "@/domain/stop-reason";
 import { ApplyYourself, RunAnyway } from "./not-ready";
 import { OutcomeMenu } from "./outcome-menu";
@@ -35,6 +36,8 @@ const ATS_NAME: Readonly<Record<string, string>> = { greenhouse: "Greenhouse", l
 export interface ApplicationRowProps {
   row: Row;
   report?: ReportCounts;
+  /** Where a saved application is listed; only "waiting" ones are counted (domain/turn.ts). */
+  shelf?: Shelf;
   submission?: { auto: boolean; submittedAt: Date | null };
   /** An automatically tailored resume to preview. */
   resumeId?: string;
@@ -69,7 +72,7 @@ function IdForm({ id, action, children, className, confirm }: { id: string; acti
 }
 
 /** One application: who, where it stands, at most two tags, one action, and the rest behind a menu. */
-export function ApplicationRow({ row: r, report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proof, notReady, demo }: ApplicationRowProps) {
+export function ApplicationRow({ row: r, shelf = "waiting", report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proof, notReady, demo }: ApplicationRowProps) {
   const at = pipelineStage(r);
   const live = `/applications/${r.id}/live` as const;
   const status = statusLine({
@@ -128,7 +131,9 @@ export function ApplicationRow({ row: r, report, submission, resumeId, known, cl
         {r.status === "RUNNING" ? <Link href={live} className={visible}>Watch{context}</Link> : null}
         {notReady ? <ApplyYourself href={r.jobUrl} context={`${r.role} at ${r.company}`} /> : null}
         {at === "queued" && !notReady ? <Link href={live} className={buttonClass("ghost")}>Details{context}</Link> : null}
-        {at === "prepared" ? <OpenPreparedForm id={r.id} variant="secondary" /> : null}
+        {at === "prepared" && shelf === "closed" ? <a href={r.jobUrl} target="_blank" rel="noopener noreferrer" className={visible}>View posting{context}</a> : null}
+        {at === "prepared" && shelf === "archived" ? <RestoreForm id={r.id} context={context} /> : null}
+        {at === "prepared" && (shelf === "waiting" || shelf === "cant") ? <OpenPreparedForm id={r.id} variant="secondary" /> : null}
         {at === "failed" && !submission ? <IdForm id={r.id} action={retryApplicationAction} className={visible}>Retry</IdForm> : null}
         {r.status === "SUBMITTED" ? (
           <div data-outcome className="min-w-0 has-[details[open]]:w-full">

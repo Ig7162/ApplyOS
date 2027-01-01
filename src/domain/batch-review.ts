@@ -1,6 +1,8 @@
 /** Batch review mode (/review/batch): queue order, position keeping, keys and swipes. Pure. */
 import type { HumanReason } from "./application-transition";
+import { preparedEnding } from "./ending";
 import { nightOf } from "./overnight";
+import { isFilledForm, waitingEnding } from "./turn";
 
 type Window = Parameters<typeof nightOf>[0];
 
@@ -13,11 +15,11 @@ export interface BatchEntry {
   since: Date;
 }
 
-interface WaitingSource {
+interface WaitingSource extends Pick<Parameters<typeof waitingEnding>[0], "counts" | "proof"> {
   id: string;
   company: string;
   role: string;
-  reason: string | null;
+  reason: HumanReason | null;
   waitingSince: Date | null;
 }
 
@@ -26,18 +28,28 @@ interface PreparedSource {
   company: string;
   role: string;
   preparedAt: Date;
-  reason?: string | null;
-  filled?: number;
+  reason?: HumanReason | null;
+  filled?: number | undefined;
+  needs?: readonly string[];
+  notes?: readonly string[];
+  postingClosed?: boolean;
+  archived?: boolean;
+  sent?: boolean;
 }
 
-/** FINAL_REVIEW handoffs and prepared applications in one list, oldest first. */
+/** Every filled form (domain/turn.ts): open final reviews and saved applications in one list, oldest first. */
 export function mergeBatch(waiting: readonly WaitingSource[], prepared: readonly PreparedSource[]): BatchEntry[] {
   const all: BatchEntry[] = [
     ...waiting
-      .filter((w) => w.reason === "FINAL_REVIEW")
+      .filter((w) => isFilledForm({ mode: "waiting", reason: w.reason, ending: waitingEnding({ ...w, counts: w.counts ?? null }), filled: w.counts ? w.counts.filled + w.counts.ai : undefined }))
       .map(({ id, company, role, waitingSince }) => ({ id, company, role, kind: "waiting" as const, since: waitingSince ?? new Date(0) })),
-    // A form nothing was filled on is not one of the "filled forms".
-    ...prepared.filter((p) => !(p.reason === "FINAL_REVIEW" && p.filled === 0)).map(({ id, company, role, preparedAt }) => ({ id, company, role, kind: "prepared" as const, since: preparedAt })),
+    ...prepared
+      .filter((p) => {
+        const reason = p.reason ?? null;
+        const { ending } = preparedEnding({ reason, needs: p.needs ?? [], notes: p.notes ?? [], postingClosed: p.postingClosed ?? false, filled: p.filled });
+        return isFilledForm({ mode: "prepared", reason, ending, filled: p.filled, postingClosed: p.postingClosed, archived: p.archived, sent: p.sent });
+      })
+      .map(({ id, company, role, preparedAt }) => ({ id, company, role, kind: "prepared" as const, since: preparedAt })),
   ];
   return all.sort((a, b) => a.since.getTime() - b.since.getTime() || a.id.localeCompare(b.id));
 }

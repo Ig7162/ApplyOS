@@ -38,7 +38,7 @@ export const PIPELINE_GROUPS = ["needs-you", "in-progress", "done"] as const;
 export type PipelineGroup = (typeof PIPELINE_GROUPS)[number];
 
 export const GROUP_LABELS: Readonly<Record<PipelineGroup, string>> = {
-  "needs-you": "Needs you",
+  "needs-you": "Waiting for you",
   "in-progress": "In progress",
   done: "Done",
 };

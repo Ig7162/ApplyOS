@@ -14,6 +14,8 @@ afterAll(() => t.close());
 
 type Owner = Awaited<ReturnType<typeof seedApplication>>;
 let n = 0;
+/** Just after the forms below were saved, so none of them is archived yet. */
+const NOW = new Date(Date.UTC(2026, 10, 14));
 
 /** One more filled form of this user's, saved or open; `ready` = with a full check. */
 async function form(owner: Owner, kind: "waiting" | "prepared", ready: boolean, day: number) {
@@ -46,17 +48,17 @@ describe("batch review of ready forms only", () => {
     await form(me, "waiting", false, 1);
     const saved = await form(me, "prepared", true, 2);
     await form(me, "prepared", false, 1);
-    const batch = await getBatch(t.db, me.user.id, null, new Date(), "oldest", { readyOnly: true });
+    const batch = await getBatch(t.db, me.user.id, null, NOW, "oldest", { readyOnly: true });
     expect(batch.cards.map((c) => c.id)).toEqual([saved, open]);
     expect(batch.total).toBe(2);
-    expect((await getBatch(t.db, me.user.id, null, new Date(), "oldest")).total).toBe(4);
+    expect((await getBatch(t.db, me.user.id, null, NOW, "oldest")).total).toBe(4);
   });
 
   it("filters before it limits, so a ready form behind many others is not cut off", async () => {
     const me = await owner();
     for (let i = 0; i < BATCH_LIMIT; i++) await form(me, "prepared", false, 1);
-    const last = await form(me, "prepared", true, 20);
-    const batch = await getBatch(t.db, me.user.id, null, new Date(), "oldest", { readyOnly: true });
+    const last = await form(me, "prepared", true, 12);
+    const batch = await getBatch(t.db, me.user.id, null, NOW, "oldest", { readyOnly: true });
     expect(batch.cards.map((c) => c.id)).toEqual([last]);
     expect(batch.total).toBe(1);
   });
@@ -64,6 +66,6 @@ describe("batch review of ready forms only", () => {
   it("is empty when nothing is ready", async () => {
     const me = await owner();
     await form(me, "prepared", false, 1);
-    expect(await getBatch(t.db, me.user.id, null, new Date(), undefined, { readyOnly: true })).toMatchObject({ cards: [], total: 0 });
+    expect(await getBatch(t.db, me.user.id, null, NOW, undefined, { readyOnly: true })).toMatchObject({ cards: [], total: 0 });
   });
 });

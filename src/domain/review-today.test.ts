@@ -10,15 +10,15 @@ describe("the rows of Today", () => {
   it("one row per move, in order, each with its number", () => {
     const rows = todayRows(turn({ ready: 20, check: 3, answer: 30, signIn: 47 }), deck(69, 23));
     expect(rows.map((r) => [r.id, r.title, r.count])).toEqual([
-      ["ready", "20 ready to submit", 20],
+      ["ready", "20 applications ready to submit", 20],
       ["questions", "69 questions would finish 23 jobs", 69],
-      ["signin", "47 need a sign-in or check", 47],
+      ["signin", "47 applications need a sign-in or check", 47],
       ["rest", "Everything else", 33],
     ]);
   });
 
   it("says one thing in the singular", () => {
-    expect(todayRows(turn({ ready: 1, signIn: 1 }), deck()).map((r) => r.title)).toEqual(["1 ready to submit", "1 needs a sign-in or check"]);
+    expect(todayRows(turn({ ready: 1, signIn: 1 }), deck()).map((r) => r.title)).toEqual(["1 application ready to submit", "1 application needs a sign-in or check"]);
   });
 
   it("leaves out every row with nothing in it", () => {

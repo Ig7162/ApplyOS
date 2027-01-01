@@ -35,7 +35,7 @@ describe("a form with nothing filled is never called filled", () => {
   });
 
   it("and is not counted among the filled forms", () => {
-    const item = (id: string, filled: number) => ({ id, company: "A", role: "B", preparedAt: new Date(), reason: "FINAL_REVIEW", filled, proof: { proven: true } });
+    const item = (id: string, filled: number) => ({ id, company: "A", role: "B", preparedAt: new Date(), reason: "FINAL_REVIEW" as const, filled, proof: { proven: true } });
     expect(mergeBatch([], [item("empty", 0), item("full", 2)]).map((e) => e.id)).toEqual(["full"]);
   });
 });

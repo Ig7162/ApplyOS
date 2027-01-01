@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
 import { loadDemo } from "@/db/demo-mode";
+import { listPrepared } from "@/db/prepared";
 import { getReadyView, submitOffer } from "@/db/ready";
 import { PageSkeleton } from "@/components/page-skeleton";
 import { ActionBar, NotNow, ReadyActions, RefreshWhileFilling } from "@/components/ready/ready-actions";
@@ -27,6 +28,7 @@ import { sendFactsOf } from "@/lib/send-facts-load";
 import { CheckChip } from "@/components/live/check-chip";
 import { ScreeningCard } from "@/components/screening/screening-card";
 import { Badge } from "@/components/ui/badge";
+import { buttonClass } from "@/components/ui/button";
 import { cardClass } from "@/components/ui/card";
 import { Initial } from "@/components/ui/initial";
 import { pageClass } from "@/components/ui/page";
@@ -59,6 +61,8 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
   const offer = submitOffer(view, report);
   const filling = view.status === "QUEUED" || view.status === "RUNNING";
   const prepared = view.failureCode === "PREPARED";
+  const saved = prepared ? (await listPrepared(db, userId, id))[0] : undefined;
+  const closed = saved?.postingClosed === true && !saved.sent;
   const answered = report?.readable ? [...report.view.ai, ...report.view.filled] : [];
   const all = report?.readable ? allEntries(report.view) : [];
   const agreed = report?.readable ? report.view.autoAck : [];
@@ -125,6 +129,8 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
         <p role="alert" className="text-sm text-danger-ink">{SUBMIT_UNKNOWN_MESSAGE}</p>
       ) : view.status === "FAILED" && !prepared ? (
         <p role="alert" className="text-sm text-danger-ink">This run ended before it could be submitted.</p>
+      ) : closed ? (
+        <p className="text-sm">The posting has closed, so there is nothing to send this to.</p>
       ) : prepared ? (
         <p className="text-sm">The form was saved for you. Open it to fill it again up to that place, check it, then submit.</p>
       ) : null}
@@ -236,7 +242,13 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
         <ActionBar>
           <div className="flex items-center gap-2 sm:justify-end">
             <NotNow />
-            <div className="max-sm:flex-1"><OpenPreparedForm id={id} label={proof?.proven ? undefined : "Open & check"} /></div>
+            <div className="max-sm:flex-1">
+              {closed && saved ? (
+                <a href={saved.jobUrl} target="_blank" rel="noopener noreferrer" className={buttonClass("secondary")}>View posting</a>
+              ) : (
+                <OpenPreparedForm id={id} label={proof?.proven ? undefined : "Open & check"} />
+              )}
+            </div>
           </div>
         </ActionBar>
       ) : view.status === "SUBMITTED" ? (

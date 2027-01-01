@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { isGreyedButton, isNoticeGate } from "@/domain/block-page";
 import { Suspense } from "react";
 import { z } from "zod";
@@ -58,11 +58,13 @@ async function AskContent({ params, searchParams }: { params: Promise<{ id: stri
   const questions = built.map((q, i) => ({ ...demo.mask(q), ...(crops[i] ? { crop: crops[i] } : {}) }));
 
   const [queue, prepared] = await Promise.all([getReviewQueue(db, userId), listPrepared(db, userId)]);
-  const nextId = nextJob([...queue.awaiting.map((a) => a.id), ...prepared.filter((p) => p.needs.length > 0 || p.id === app.id).map((p) => p.id)], app.id);
+  const nextId = nextJob([...queue.awaiting.map((a) => a.id), ...prepared.filter((p) => (p.needs.length > 0 && !p.postingClosed && !p.archived) || p.id === app.id).map((p) => p.id)], app.id);
 
   const saves = demo.on ? {} : await loadSaveOffers(db, userId, entries, reportKeyring());
 
   const preparedItem = isPrepared ? prepared.find((p) => p.id === app.id) : undefined;
+  // A closed posting cannot be finished: the live page says so and offers the posting and Discard.
+  if (preparedItem?.postingClosed && !preparedItem.sent) redirect(`/applications/${app.id}/live?view=browser`);
   const reason = app.humanActionReason ?? preparedItem?.reason ?? null;
   const workday = state === "waiting" || isPrepared
     ? demo.mask((await getWorkdayPrompt(db, userId, app.id)) ?? (isPrepared ? await getPreparedWorkdayPrompt(db, userId, app.id) : null))

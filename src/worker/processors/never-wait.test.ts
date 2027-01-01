@@ -233,6 +233,12 @@ describe("comes back by itself", () => {
     await db.update(applications).set({ failureCode: "CANCELLED" }).where(eq(applications.id, gone.app.id));
     expect(await back(gone.user.id, gone.app.id)).toBeNull();
     expect(await back(gone.user.id, pressed.app.id)).toBeNull();
+
+    const shelved = await parked();
+    await answer(shelved.user.id, shelved.app.id, "First");
+    const long = new Date(Date.now() - 15 * 86_400_000);
+    await db.update(applications).set({ failedAt: long, userActiveAt: long }).where(eq(applications.id, shelved.app.id));
+    expect(await back(shelved.user.id, shelved.app.id)).toBeNull();
   });
 });
 

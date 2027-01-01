@@ -8,7 +8,10 @@ import { MoreList } from "@/components/ui/more-list";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass, pillClass } from "@/components/ui/page";
 import { groupRepeats, repeatKey } from "@/domain/repeats";
-import { countStages, GROUP_LABELS, groupOf, PIPELINE_GROUPS, PIPELINE_STAGES, pipelineStage } from "@/domain/pipeline";
+import { GROUP_LABELS, groupOf, PIPELINE_GROUPS, PIPELINE_STAGES, pipelineStage } from "@/domain/pipeline";
+import { ARCHIVE_AFTER_DAYS } from "@/domain/archive";
+import { preparedEnding } from "@/domain/ending";
+import { shelfOf, type Shelf } from "@/domain/turn";
 import { db } from "@/db";
 import { countContactsByCompany } from "@/db/contacts";
 import { loadDemo } from "@/db/demo-mode";
@@ -34,6 +37,15 @@ import { listOutcomes, speedForApplications } from "@/db/outcomes";
 import { movesFastTag } from "@/domain/fast-loop";
 import { verifySession } from "@/lib/session";
 
+/** Far more than anyone has: the counts here must match the ones on Review and in the navigation. */
+const LIST_LIMIT = 2000;
+
+const SHELVES: ReadonlyArray<{ shelf: Exclude<Shelf, "waiting">; title: string; hint: string }> = [
+  { shelf: "closed", title: "Posting closed", hint: "Nothing to send them to. View or discard." },
+  { shelf: "cant", title: "Can't be done here", hint: "Apply on the site yourself, or discard." },
+  { shelf: "archived", title: "Archived", hint: `Left alone for ${ARCHIVE_AFTER_DAYS} days. Nothing was deleted.` },
+];
+
 // Older links filter by a single stage; the chips filter by group.
 const statusParam = z.enum(["all", "in-progress", "done", ...PIPELINE_STAGES]).catch("all");
 
@@ -43,7 +55,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const capHit = query.limit !== undefined;
   const filter = statusParam.parse(query.status);
   const cap = capHit ? await getDailyRunCap(db, userId) : 0;
-  const rows = await listApplications(db, userId);
+  const rows = await listApplications(db, userId, LIST_LIMIT);
   const overnight = (await getOvernightSettings(db, userId)).enabled;
   const reports = await listReportCounts(db, userId, rows.map((r) => r.id));
   const parked = new Map((await listPrepared(db, userId)).map((p) => [p.id, p]));
@@ -52,7 +64,6 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const autoTailored = await listAutoTailored(db, userId, rows.map((r) => r.id));
   const clearance = await listClearanceWarnings(db, userId, rows.map((r) => r.id), reportKeyring());
   const known = await countContactsByCompany(db, userId, rows.map((r) => r.company));
-  const counts = countStages(rows);
   const outcomes = await listOutcomes(db, userId, rows.map((r) => r.id));
   const demo = await loadDemo(db, userId);
   const speeds = await speedForApplications(db, userId, rows.map((r) => r.id));
@@ -61,10 +72,15 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const upcoming = await loadForecasts(db, userId, waitingIds, reportKeyring());
   const formLines = await xrayLines(userId, rows.filter((r) => r.status === "QUEUED").map((r) => r.id));
   const notReady = await heldForReadiness(db, userId);
+  const shelfFor = (r: (typeof rows)[number]): Shelf => {
+    const p = pipelineStage(r) === "prepared" ? parked.get(r.id) : undefined;
+    return p ? shelfOf({ ...p, ending: preparedEnding(p).ending }) : "waiting";
+  };
+  const listed = rows.filter((r) => shelfFor(r) === "waiting");
   const grouped = PIPELINE_GROUPS.map((group) => ({
     group,
-    total: PIPELINE_STAGES.filter((st) => groupOf(st) === group).reduce((n, st) => n + counts[st], 0),
-    rows: rows.filter((r) => {
+    total: listed.filter((r) => groupOf(pipelineStage(r)) === group).length,
+    rows: listed.filter((r) => {
       const at = pipelineStage(r);
       return groupOf(at) === group && (filter === "all" || filter === group || filter === at);
     }),
@@ -77,6 +93,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
         key={r.id}
         row={r}
         report={reports.get(r.id)}
+        shelf={shelfFor(r)}
         parked={parked.get(r.id)}
         proof={proofs.get(r.id)}
         submission={submitted.get(r.id)}
@@ -113,7 +130,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
     );
   return (
     <main className={pageClass}>
-      <PageHeader title="Applications" subtitle={rows.length >= 100 ? "Your 100 most recent applications" : undefined} />
+      <PageHeader title="Applications" subtitle={rows.length >= LIST_LIMIT ? `Your ${LIST_LIMIT} most recent applications` : undefined} />
       {capHit ? <p role="alert" className="text-sm text-danger-ink">{dailyCapMessage(cap)}</p> : null}
       <AddApplicationForm overnight={overnight} compact />
       <NudgeCard userId={userId} />
@@ -134,7 +151,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
           ))}
         </nav>
       ) : null}
-      {grouped.every((g) => g.rows.length === 0) ? (
+      {grouped.every((g) => g.rows.length === 0) && (rows.length === listed.length || (filter !== "all" && activeGroup !== "needs-you")) ? (
         <EmptyState title={rows.length === 0 ? "Nothing queued yet." : "Nothing here."}>
           Pick roles on the <Link href="/jobs" className="underline">Jobs</Link> page, or paste a link above.
         </EmptyState>
@@ -150,6 +167,20 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
             </section>
           ))
       )}
+      {filter === "all" || activeGroup === "needs-you" ? SHELVES.map(({ shelf, title, hint }) => {
+        const shelved = rows.filter((r) => shelfFor(r) === shelf);
+        return shelved.length === 0 ? null : (
+          <details key={shelf} className="rounded-xl border border-line bg-card">
+            <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 px-4 py-2">
+              <h2 className="text-sm font-semibold">{title} <span className="font-mono">{shelved.length}</span></h2>
+              <span className="text-[0.8125rem] text-muted">{hint}</span>
+            </summary>
+            <div className="border-t border-line">
+              <MoreList className="flex flex-col divide-y divide-line" items={merged(shelved)} />
+            </div>
+          </details>
+        );
+      }) : null}
     </main>
   );
 }

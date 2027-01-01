@@ -7,7 +7,7 @@ import { DeckNotes } from "@/components/review/deck-banner";
 import { HeldGroups, XrayLineView, xrayLines } from "@/components/xray/notices";
 import { LastNight } from "@/components/review/last-night";
 import { NextUp } from "@/components/review/next-up";
-import { PreparedList, PreparedRows } from "@/components/review/prepared-list";
+import { PreparedList, PreparedRows, ShelvedLists } from "@/components/review/prepared-list";
 import { ReviewLists, WaitingRuns } from "@/components/review/review-lists";
 import { TodayBox } from "@/components/review/today-box";
 import { ReviewNotifier } from "@/components/review/review-notifier";
@@ -37,7 +37,7 @@ import { scoreFit } from "@/domain/job-match";
 import { jobSignalsSchema } from "@/domain/job-signals";
 import { summaryText } from "@/domain/overnight";
 import { nextUp, todayRows } from "@/domain/review-today";
-import { countTurn, turnHeadline, turnTotal, waitingEnding } from "@/domain/turn";
+import { countTurn, shelfOf, turnBreakdown, turnHeadline, turnTotal, waitingEnding, type Shelf } from "@/domain/turn";
 import { verifySession } from "@/lib/session";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
 
@@ -87,8 +87,8 @@ async function ReviewContent() {
     listUnfinished(db, userId, now),
     lastNight(userId, now, { awaiting: queue.awaiting, prepared }),
   ]);
-  const mine = prepared.filter((p) => preparedEnding(p).ending !== "CANT");
-  const stuck = prepared.filter((p) => preparedEnding(p).ending === "CANT");
+  const on = (shelf: Shelf) => prepared.filter((p) => shelfOf({ ...p, ending: preparedEnding(p).ending }) === shelf);
+  const [mine, stuck, closed, archived] = [on("waiting"), on("cant"), on("closed"), on("archived")];
   const unfinished = demo.mask(failed);
   const ran = night?.ids ?? new Set<string>();
   const canCreate = usableVaultKeyring() !== null;
@@ -118,7 +118,7 @@ async function ReviewContent() {
     [...(await xrayLines(userId, queue.queued.map((q) => q.id)))].map(([id, line]) => [id, <XrayLineView key={id} applicationId={id} line={line} />]),
   );
   const notReady = await heldForReadiness(db, userId);
-  const batch = mergeBatch(queue.awaiting, prepared).length;
+  const filled = mergeBatch(queue.awaiting, prepared).length;
   const notify = queue.awaiting.map((a) => ({ key: `${a.id}:${a.waitingSince?.getTime() ?? 0}`, title: `${a.role} at ${a.company}` }));
   const turn = countTurn([...queue.awaiting.map(waitingEnding), ...mine.map((p) => preparedEnding(p).ending)]);
   const [{ deck }, finishing] = await Promise.all([loadDeck(db, userId, reportKeyring()), countFinishing(db, userId)]);
@@ -127,7 +127,7 @@ async function ReviewContent() {
   // Ready ones and sign-ins have rows of their own; these do not.
   const others = saved.filter((s) => s.ending === "CHECK" || s.ending === "ANSWER").map((s) => s.item);
   const fresher = demo.mask(fresh);
-  const rows = todayRows(turn, deck, queue.running.length + queue.queued.length + unfinished.length + stuck.length + fresher.length + (night ? 1 : 0));
+  const rows = todayRows(turn, deck, queue.running.length + queue.queued.length + unfinished.length + stuck.length + closed.length + archived.length + fresher.length + (night ? 1 : 0));
   // Sign-ins with the browser still open are in the list at the top of the page.
   const openSignIns = turn.signIn - signIn.length;
 
@@ -145,6 +145,7 @@ async function ReviewContent() {
           </>
         }
       />
+      {turnTotal(turn) > 0 ? <p className="text-sm text-muted">{turnBreakdown(turn)}</p> : null}
       <WaitingRuns awaiting={queue.awaiting} details={details} now={now} prompts={prompts} />
 
       {turnTotal(turn) === 0 && deck.questions === 0 ? (
@@ -172,11 +173,12 @@ async function ReviewContent() {
             <ReviewLists queue={queue} formLines={formLines} notReady={notReady}>
               <PreparedList items={others} />
               <UnfinishedList failed={unfinished} stuck={stuck} lastNight={ran} now={now} />
+              <ShelvedLists closed={closed} archived={archived} />
             </ReviewLists>
             <FreshMatches matches={fresher} />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-muted">{submitted} submitted this week</p>
-              {batch > turn.ready ? <Link href="/review/batch" className={buttonClass("ghost")}>Review all {batch} filled forms</Link> : null}
+              {filled > turn.ready ? <Link href="/review/batch" className={buttonClass("ghost")}>Review {filled} filled forms ({turn.ready} ready to submit)</Link> : null}
             </div>
           </>
         }

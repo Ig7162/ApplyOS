@@ -187,7 +187,9 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
                 preparedState: { label: ENDING_TITLES[preparedEnding(prepared).ending], stuck: preparedEnding(prepared).ending === "CANT" },
                 preparedSentence: preparedCard(prepared).sentence,
                 // One filled button: beside an account card that offers to create it, that one leads.
-                preparedAction: isSiteBlockedNotes(prepared.notes) && subject?.jobUrl ? (
+                preparedAction: prepared.postingClosed && !prepared.sent && subject?.jobUrl ? (
+                  <OpenPostingLink href={subject.jobUrl} />
+                ) : isSiteBlockedNotes(prepared.notes) && subject?.jobUrl ? (
                   <div className="flex flex-wrap gap-2">
                     <OpenPostingLink href={subject.jobUrl} />
                     <OpenPreparedForm id={app.id} variant="secondary" />

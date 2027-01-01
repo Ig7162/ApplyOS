@@ -7,6 +7,7 @@ import { transitionApplication, TransitionConflictError, type Db } from "@/db/ap
 import { getRunReport } from "@/db/run-reports";
 import { answerContexts } from "@/db/xray";
 import { applicationEvents, applications, consentGrants, coverLetters, jobPostings, preparedApplications, submissions } from "@/db/schema";
+import { isArchived } from "@/domain/archive";
 import { decideReturn, nextWaiting, refusedNote, RETURN_URGENT_MS, waitingForSchema, type AskedState, type WaitingFor } from "@/domain/auto-return";
 import type { HumanReason } from "@/domain/application-transition";
 import { isPrivacyGateNotes, SITE_BLOCKED_MESSAGE } from "@/domain/block-page";
@@ -146,8 +147,13 @@ export async function maybeReturn(
   const parked = and(eq(applications.id, applicationId), eq(applications.userId, userId), eq(applications.status, "FAILED"), eq(applications.failureCode, "PREPARED"));
   try {
     return await db.transaction(async (tx): Promise<Returned | null> => {
-      const [app] = await tx.select({ url: applications.jobUrlNormalized }).from(applications).where(parked).for("update");
-      if (!app) return null;
+      const [app] = await tx
+        .select({ url: applications.jobUrlNormalized, failedAt: applications.failedAt, activeAt: applications.userActiveAt })
+        .from(applications)
+        .where(parked)
+        .for("update");
+      // One set aside stays aside until the user restores it.
+      if (!app || isArchived({ preparedAt: app.failedAt ?? new Date(0), activeAt: app.activeAt, sent: false }, now)) return null;
       const [row] = await tx.select({ waiting: preparedApplications.waiting }).from(preparedApplications).where(mine);
       const waiting = waitingForSchema.safeParse(row?.waiting);
       if (!waiting.success) return null;

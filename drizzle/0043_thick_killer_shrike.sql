@@ -1,0 +1,1 @@
+ALTER TABLE "applications" ADD COLUMN "user_active_at" timestamp with time zone;

@@ -298,6 +298,8 @@ export const applications = pgTable(
     readyPushedAt: tstz("ready_pushed_at"),
     /** "Looks good" on the saved form: it is filled again and held for Submit, which stays the user's (db/approve.ts). */
     approvedAt: tstz("approved_at"),
+    /** The last time the user looked at or worked on a saved application; restarts its archive clock (domain/archive.ts). */
+    userActiveAt: tstz("user_active_at"),
     startedAt: tstz("started_at"),
     awaitingHumanSince: tstz("awaiting_human_since"),
     submittedAt: tstz("submitted_at"),
