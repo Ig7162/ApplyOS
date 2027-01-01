@@ -1,6 +1,7 @@
 import type { Redis } from "ioredis";
 import type { Db } from "@/db/application-transitions";
-import { resumePrepared } from "@/db/prepared";
+import { listPrepared, resumePrepared } from "@/db/prepared";
+import { getReviewQueue } from "@/db/review-queue";
 import { getPreparedWorkdayPrompt, getWorkdayPrompt, type WorkdayPrompt } from "@/db/workday-accounts";
 import type { WorkdayChoice } from "@/domain/workday-account";
 import { sendRunSignal } from "@/queue/enqueue";
@@ -66,4 +67,52 @@ export async function reopenForOwnSignIn(db: Db, redis: Redis, input: { userId: 
   const app = await resumePrepared(db, userId, applicationId);
   if (!app) return { ok: false, error: UNAVAILABLE };
   return { ok: true, reopened: { id: app.id, attempt: app.attemptCount } };
+}
+
+export interface WorkdayApprovalItem {
+  tenantHost: string;
+  company: string;
+  /** The one application whose run will make the account. */
+  applicationId: string;
+  /** How many of the user's applications are waiting at this employer. */
+  jobs: number;
+}
+
+/** Employers whose applications wait for an account ApplyOS may create: one line each, by name. A waiting run is chosen over a parked one. */
+export async function listWorkdayApprovals(db: Db, userId: string): Promise<WorkdayApprovalItem[]> {
+  const waiting = (await getReviewQueue(db, userId)).awaiting.filter((a) => a.reason === "WORKDAY_ACCOUNT");
+  const parked = (await listPrepared(db, userId)).filter((p) => p.reason === "WORKDAY_ACCOUNT" && !p.postingClosed);
+  const byTenant = new Map<string, WorkdayApprovalItem>();
+  const add = (prompt: WorkdayPrompt | null, applicationId: string) => {
+    // A saved account (to verify, or to sign in to) is not one to create.
+    if (!prompt || prompt.account) return;
+    const item = byTenant.get(prompt.tenantHost);
+    if (item) item.jobs += 1;
+    else byTenant.set(prompt.tenantHost, { tenantHost: prompt.tenantHost, company: prompt.company, applicationId, jobs: 1 });
+  };
+  for (const a of waiting) add(await getWorkdayPrompt(db, userId, a.id), a.id);
+  for (const p of parked) add(await getPreparedWorkdayPrompt(db, userId, p.id), p.id);
+  return [...byTenant.values()].sort((a, b) => a.company.localeCompare(b.company));
+}
+
+/**
+ * One tap for several employers: the single card's path, once for each. The browser only names applications; those not
+ * on the user's own list are ignored, and the tenant still comes from the database.
+ */
+export async function approveWorkdayAccounts(
+  db: Db,
+  redis: Redis,
+  input: { userId: string; applicationIds: readonly string[]; keyring: VaultKeyring | null },
+): Promise<{ approved: number; failed: number; reopened: Array<{ id: string; attempt: number }> }> {
+  const { userId, keyring } = input;
+  const ticked = new Set(input.applicationIds);
+  const out = { approved: 0, failed: 0, reopened: [] as Array<{ id: string; attempt: number }> };
+  for (const item of await listWorkdayApprovals(db, userId)) {
+    if (!ticked.has(item.applicationId)) continue;
+    const res = await approveWorkdayChoice(db, redis, { userId, applicationId: item.applicationId, choice: "CREATE_ACCOUNT", keyring });
+    if (!res.ok) out.failed += 1;
+    else out.approved += 1;
+    if (res.reopened) out.reopened.push(res.reopened);
+  }
+  return out;
 }

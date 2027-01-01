@@ -4,7 +4,7 @@ import { applications, workdayAccounts } from "@/db/schema";
 import { transitionApplication } from "@/db/application-transitions";
 import { savePrepared } from "@/db/prepared";
 import { createAuth } from "@/lib/auth-factory";
-import { approveWorkdayChoice, reopenForOwnSignIn } from "@/lib/workday-approval";
+import { approveWorkdayAccounts, approveWorkdayChoice, listWorkdayApprovals, reopenForOwnSignIn } from "@/lib/workday-approval";
 import { loadVaultKeyring } from "@/lib/workday-crypto";
 import { REVEAL_MAX_TRIES, revealWorkdayPassword } from "@/lib/workday-reveal";
 import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
@@ -198,5 +198,62 @@ describe("reveal", () => {
     expect(theirs.ok).toBe(false);
     for (let i = 0; i < REVEAL_MAX_TRIES; i++) await reveal(me, "wrong password here");
     expect(await reveal(me, "correct horse battery")).toEqual({ ok: false, error: "Too many tries. Wait 15 minutes." });
+  });
+});
+
+describe("approving several employers at once", () => {
+  async function at(userId: string, host: string, company: string, how: "waiting" | "parked") {
+    const s = await seedApplication(db, { company });
+    // The application belongs to the one user under test.
+    await db.update(applications).set({ userId }).where(eq(applications.id, s.app.id));
+    await transitionApplication(db, { id: s.app.id, from: "QUEUED", to: "RUNNING", actor: "WORKER" });
+    if (how === "waiting") {
+      await transitionApplication(db, { id: s.app.id, from: "RUNNING", to: "AWAITING_HUMAN", actor: "WORKER", reason: "WORKDAY_ACCOUNT", metadata: { workdayTenant: host } });
+    } else {
+      await savePrepared(db, { userId, applicationId: s.app.id, attempt: 0, reason: "WORKDAY_ACCOUNT", humanTouched: false, tailoredResumeId: null, answers: [], needs: [], notes: [] }, null);
+      await transitionApplication(db, { id: s.app.id, from: "RUNNING", to: "FAILED", actor: "WORKER", failureCode: "PREPARED", failureReason: "Prepared", metadata: { workdayTenant: host } });
+    }
+    return s.app.id;
+  }
+  const BETA = "beta.wd5.myworkdayjobs.com";
+  const GAMMA = "gamma.wd1.myworkdayjobs.com";
+  const statusOf = async (id: string) => (await db.select().from(applications).where(eq(applications.id, id)))[0]!.status;
+
+  it("lists each employer once, without those that already have an account, and only the user's own", async () => {
+    const { user } = await seedApplication(db);
+    const first = await at(user.id, HOST, "Acme", "parked");
+    await at(user.id, HOST, "Acme", "parked");
+    const live = await at(user.id, BETA, "Beta", "waiting");
+    await at(user.id, GAMMA, "Gamma", "parked");
+    await vaultFor(user.id).create(GAMMA);
+    expect(await listWorkdayApprovals(db, user.id)).toEqual([
+      { tenantHost: HOST, company: "Acme", applicationId: first, jobs: 2 },
+      { tenantHost: BETA, company: "Beta", applicationId: live, jobs: 1 },
+    ]);
+    const other = await seedApplication(db);
+    expect(await listWorkdayApprovals(db, other.user.id)).toEqual([]);
+  });
+
+  it("approves the ticked ones through the single card's path, and nothing else", async () => {
+    const { user } = await seedApplication(db);
+    const parked = await at(user.id, HOST, "Acme", "parked");
+    const live = await at(user.id, BETA, "Beta", "waiting");
+    const unticked = await at(user.id, GAMMA, "Gamma", "parked");
+    const stranger = await waiting();
+    const redis = fakeRedis();
+    const out = await approveWorkdayAccounts(db, redis as never, { userId: user.id, applicationIds: [parked, live, stranger.app.id], keyring });
+    expect(out).toEqual({ approved: 2, failed: 0, reopened: [{ id: parked, attempt: 1 }] });
+    expect(redis.xadd).toHaveBeenCalledTimes(1);
+    expect(redis.set).toHaveBeenCalledExactlyOnceWith(`applyos:workday:choice:${user.id}:${parked}:${HOST}`, "CREATE_ACCOUNT", "EX", 7200);
+    expect(await statusOf(unticked)).toBe("FAILED");
+    expect(await statusOf(stranger.app.id)).toBe("AWAITING_HUMAN");
+  });
+
+  it("does nothing without a vault key", async () => {
+    const { user } = await seedApplication(db);
+    const parked = await at(user.id, HOST, "Acme", "parked");
+    const redis = fakeRedis();
+    expect(await approveWorkdayAccounts(db, redis as never, { userId: user.id, applicationIds: [parked], keyring: null })).toEqual({ approved: 0, failed: 1, reopened: [] });
+    expect(await statusOf(parked)).toBe("FAILED");
   });
 });

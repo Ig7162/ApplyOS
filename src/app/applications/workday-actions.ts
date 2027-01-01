@@ -3,8 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/db";
+import { loadDemo } from "@/db/demo-mode";
 import { logger } from "@/lib/logger";
-import { approveWorkdayChoice, reopenForOwnSignIn, type WorkdayApproval } from "@/lib/workday-approval";
+import { approveWorkdayAccounts, approveWorkdayChoice, reopenForOwnSignIn, type WorkdayApproval } from "@/lib/workday-approval";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
 import { getRedis, getRunQueue } from "@/lib/queue-server";
 import { verifySession } from "@/lib/session";
@@ -42,4 +43,24 @@ export async function signInMyselfAction(applicationId: string): Promise<{ ok: b
   const parsed = input.shape.applicationId.safeParse(applicationId);
   if (!parsed.success) return { ok: false, error: "Invalid request." };
   return finish(await reopenForOwnSignIn(db, getRedis(), { userId, applicationId: parsed.data }));
+}
+
+export interface BulkApprovalState {
+  approved?: number;
+  failed?: number;
+  error?: string;
+}
+
+/** "Create them all": the ticked employers of /review/workday-accounts. */
+export async function approveWorkdayAccountsAction(_prev: BulkApprovalState, formData: FormData): Promise<BulkApprovalState> {
+  const { userId } = await verifySession();
+  if ((await loadDemo(db, userId)).on) return { error: "Demo mode is on: this is read only." };
+  const parsed = z.array(input.shape.applicationId).min(1).max(200).safeParse(formData.getAll("id"));
+  if (!parsed.success) return { error: "Tick at least one company." };
+  const keyring = usableVaultKeyring();
+  const out = await approveWorkdayAccounts(db, getRedis(), { userId, applicationIds: parsed.data, keyring });
+  for (const reopened of out.reopened) await finish({ ok: true, reopened });
+  revalidatePath("/review");
+  revalidatePath("/review/workday-accounts");
+  return { approved: out.approved, failed: out.failed };
 }

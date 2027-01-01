@@ -18,6 +18,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
 import { WorkdayCard } from "@/components/workday/workday-card";
 import { db } from "@/db";
+import { listWorkdayApprovals } from "@/lib/workday-approval";
 import { loadDemo } from "@/db/demo-mode";
 import { getFitProfile, getJobCriteria, listJobMatches } from "@/db/jobs";
 import { listPrepared } from "@/db/prepared";
@@ -112,6 +113,7 @@ async function ReviewContent() {
       </>
     ));
   }
+  const accounts = canCreate ? (await listWorkdayApprovals(db, userId)).length : 0;
   const formLines = new Map(
     [...(await xrayLines(userId, queue.queued.map((q) => q.id)))].map(([id, line]) => [id, <XrayLineView key={id} applicationId={id} line={line} />]),
   );
@@ -154,6 +156,11 @@ async function ReviewContent() {
         rows={rows}
         signIn={
           <>
+            {accounts > 0 ? (
+              <Link href="/review/workday-accounts" className={buttonClass("secondary", "my-2 self-start")}>
+                {accounts === 1 ? "Create 1 Workday account" : `Create ${accounts} Workday accounts at once`}
+              </Link>
+            ) : null}
             <PreparedRows items={signIn} prompts={preparedPrompts} />
             {openSignIns > 0 ? <p className="py-2 text-sm text-muted">{openSignIns} {openSignIns === 1 ? "is" : "are"} open at the top of this page.</p> : null}
           </>
