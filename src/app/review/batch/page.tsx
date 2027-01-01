@@ -20,13 +20,14 @@ import { loadProofViews } from "@/lib/proof-load";
 import { reportKeyring } from "@/lib/report-keyring";
 import { verifySession } from "@/lib/session";
 
-type SearchParams = Promise<{ sort?: string | string[] }>;
+type SearchParams = Promise<{ sort?: string | string[]; ready?: string | string[] }>;
 
 async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
   const { userId } = await verifySession();
   const now = new Date();
-  const asked = (await searchParams).sort;
-  const batch = await getBatch(db, userId, reportKeyring(), now, asked === "morning" || asked === "oldest" ? asked : undefined);
+  const { sort: asked, ready } = await searchParams;
+  const readyOnly = ready === "1";
+  const batch = await getBatch(db, userId, reportKeyring(), now, asked === "morning" || asked === "oldest" ? asked : undefined, { readyOnly });
   const { total, sort } = batch;
   const demo = await loadDemo(db, userId);
   const cards = demo.mask(batch.cards);
@@ -37,13 +38,13 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
 
   return (
     <main className={`${pageClass} !max-w-3xl`}>
-      <PageHeader title="Batch review" subtitle="One filled form at a time." actions={<Link href="/review" className={buttonClass("secondary")}>Back to Review</Link>} />
+      <PageHeader title="Batch review" subtitle={readyOnly ? "Ready forms only, one at a time." : "One filled form at a time."} actions={<Link href="/review" className={buttonClass("secondary")}>Back to Review</Link>} />
       <AutoRefresh active intervalMs={10_000} />
       <FillingAgain companies={refilling.map((x) => x.company)} />
-      <LinkTabs label="Order" active={sort} tabs={SORTS}>
+      <LinkTabs label="Order" active={sort} tabs={sortTabs(readyOnly)}>
         {total > cards.length ? <p className="text-xs text-muted">{cards.length} of {total} are loaded.</p> : null}
         <BatchDeck
-          key={sort}
+          key={`${sort}:${readyOnly}`}
           cards={cards.map((c) => ({
             id: c.id, name: `${c.role} at ${c.company}`, company: c.company,
             lead: c.kind === "waiting"
@@ -63,10 +64,11 @@ async function BatchContent({ searchParams }: { searchParams: SearchParams }) {
   );
 }
 
-const SORTS = [
-  { id: "morning", label: "Best first", href: "/review/batch?sort=morning" },
-  { id: "oldest", label: "Oldest first", href: "/review/batch?sort=oldest" },
-];
+const sortTabs = (readyOnly: boolean) =>
+  [
+    { id: "morning", label: "Best first" },
+    { id: "oldest", label: "Oldest first" },
+  ].map((t) => ({ ...t, href: `/review/batch?sort=${t.id}${readyOnly ? "&ready=1" : ""}` }));
 
 export default function BatchReviewPage({ searchParams }: { searchParams: SearchParams }) {
   return (

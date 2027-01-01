@@ -55,9 +55,14 @@ function withoutEeoValues(report: RunReport | null): RunReport | null {
   return { ...report, view: { ...v, needsYou: strip(v.needsYou), ai: strip(v.ai), filled: strip(v.filled), autoAck: strip(v.autoAck), skipped: strip(v.skipped) } };
 }
 
-/** `wanted` absent: the morning stack when something was parked last night, else oldest first. */
-export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | null, now = new Date(), wanted?: BatchSort): Promise<Batch> {
-  const { all, prepared, done } = await entries(db, userId);
+/**
+ * `wanted` absent: the morning stack when something was parked last night, else oldest first.
+ * `readyOnly`: just the forms where only Submit is left.
+ */
+export async function getBatch(db: Db, userId: string, keyring: EeoKeyring | null, now = new Date(), wanted?: BatchSort, { readyOnly = false }: { readyOnly?: boolean } = {}): Promise<Batch> {
+  const { all: every, prepared, done } = await entries(db, userId);
+  // Filtered before the limit below, and the total counts the same set.
+  const all = readyOnly ? every.filter((e) => done.get(e.id) === 2) : every;
   const overnight = await getOvernightSettings(db, userId);
   const sort: BatchSort = wanted ?? (prepared.some((p) => isFromLastNight(overnight, p.preparedAt, now)) ? "morning" : "oldest");
   if (all.length === 0) return { cards: [], total: 0, sort };
