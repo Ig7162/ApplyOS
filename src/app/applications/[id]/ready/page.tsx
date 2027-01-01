@@ -34,6 +34,8 @@ import { Initial } from "@/components/ui/initial";
 import { pageClass } from "@/components/ui/page";
 import { FeatureCard } from "@/components/ui/feature-card";
 import { FitRing } from "@/components/ui/fit-ring";
+import { SiteAccountCard } from "@/components/accounts/site-account-card";
+import { getPreparedSiteAccountPrompt } from "@/db/site-accounts";
 import { WorkdayCard } from "@/components/workday/workday-card";
 import { getTailorSubject } from "@/db/tailored-resumes";
 import { getPreparedWorkdayPrompt } from "@/db/workday-accounts";
@@ -53,6 +55,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
   const view = demo.mask(found);
   const id = parsed.data;
   const workday = view.failureCode === "PREPARED" ? demo.mask(await getPreparedWorkdayPrompt(db, userId, id)) : null;
+  const site = view.failureCode === "PREPARED" ? demo.mask(await getPreparedSiteAccountPrompt(db, userId, id)) : null;
   const { report, tailored, resume } = view;
   const counts = report ? (report.readable ? report.view.counts : report.counts) : null;
   const proof = demo.mask((await loadProofViews(db, userId, [id], { demo: demo.on })).get(id) ?? null);
@@ -137,6 +140,7 @@ async function ReadyContent({ params }: { params: Promise<{ id: string }> }) {
       {filling ? <RefreshWhileFilling /> : null}
       {view.status === "SUBMITTED" ? <OutcomeSection userId={userId} applicationId={id} /> : null}
       {view.status === "AWAITING_HUMAN" && view.humanActionReason === "FINAL_REVIEW" || (prepared && proof) ? <ProofLine view={proof} /> : null}
+      {prepared && site ? <SiteAccountCard key={site.handoffId} applicationId={id} prompt={site} canCreate={usableVaultKeyring() !== null} demo={demo.on} /> : null}
       {prepared && workday ? <WorkdayCard key={workday.handoffId} applicationId={id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} /> : null}
 
       {looking && report ? <MarkSeen applicationId={id} savedAt={report.savedAt.toISOString()} /> : null}

@@ -42,6 +42,8 @@ import { atsName } from "@/lib/ats-name";
 import { CopyDiagnostics } from "@/components/live/copy-diagnostics";
 import { ReviewPanel } from "@/components/live/review-panel";
 import { reportKeyring } from "@/lib/report-keyring";
+import { SiteAccountCard } from "@/components/accounts/site-account-card";
+import { getPreparedSiteAccountPrompt, getSiteAccountPrompt } from "@/db/site-accounts";
 import { WorkdayCard } from "@/components/workday/workday-card";
 import { getPreparedWorkdayPrompt, getWorkdayPrompt } from "@/db/workday-accounts";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
@@ -103,6 +105,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const prepared = demo.mask(app.failureCode === "PREPARED" ? (await listPrepared(db, userId, app.id))[0] : undefined);
   const timeline = await getRunTimeline(db, userId, app.id);
   const workday = demo.mask((await getWorkdayPrompt(db, userId, app.id)) ?? (prepared ? await getPreparedWorkdayPrompt(db, userId, app.id) : null));
+  const site = demo.mask((await getSiteAccountPrompt(db, userId, app.id)) ?? (prepared ? await getPreparedSiteAccountPrompt(db, userId, app.id) : null));
   // The viewer refreshes this page on every status change, so it is current at the first handoff.
   const upcoming = prepared || (app.status !== "SUBMITTED" && app.status !== "FAILED")
     ? (await loadForecasts(db, userId, [app.id], reportKeyring())).get(app.id)
@@ -147,7 +150,8 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const hasQuestion = needsNow && buildQuestions(all, { prepared: prepared !== undefined, demo: demo.on }).some((q) => q.status !== "saved");
   const inline = fix !== undefined && sections !== null && sections.needsYou.some((e) => inlineFix(e, all) !== null);
   const answered = view ? view.ai.length + view.filled.length + view.autoAck.length + (sections?.skipped.length ?? 0) : 0;
-  const workdayCard = workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat /> : null;
+  const workdayCard = workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat />
+    : site ? <SiteAccountCard key={site.handoffId} applicationId={app.id} prompt={site} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat /> : null;
   const counts = report ? formatReportCounts(report.readable ? report.view.counts : report.counts, app.status === "SUBMITTED") : null;
   // An unreadable report says so in the task card.
   const showTaskPanel = needsNow && report !== null && (view === null || needsCount > 0);
@@ -197,7 +201,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
                     <OpenPostingLink href={subject.jobUrl} />
                     <OpenPreparedForm id={app.id} variant="secondary" />
                   </div>
-                ) : <OpenPreparedForm id={app.id} variant={workday && usableVaultKeyring() !== null ? "secondary" : "primary"} label={prepared.reason === "FINAL_REVIEW" && !prepared.proof?.proven ? "Open & check" : undefined} />,
+                ) : <OpenPreparedForm id={app.id} variant={(workday || site) && usableVaultKeyring() !== null ? "secondary" : "primary"} label={prepared.reason === "FINAL_REVIEW" && !prepared.proof?.proven ? "Open & check" : undefined} />,
                 preparedMenu: <DiscardPreparedItem id={app.id} className={`${menuItemClass} text-danger-ink`} />,
               }
             : {})}

@@ -24,7 +24,7 @@ export async function revealWorkdayPassword(input: {
   const check = await checkPasswordAgain({ redis, key: `applyos:workday-reveal:${userId}`, password: input.applyosPassword, verify: input.verify });
   if (!check.ok) return check;
   const password = await readWorkdayPassword(db, userId, accountId, keyring);
-  if (password === null) return { ok: false, error: "This password can't be read. Check VAULT_ENCRYPTION_KEY, or reset it on Workday." };
+  if (password === null) return { ok: false, error: "This password can't be read. Check VAULT_ENCRYPTION_KEY, or reset it on the site." };
   await markWorkdayPasswordSeen(db, userId, accountId);
   return { ok: true, password };
 }

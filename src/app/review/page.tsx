@@ -17,10 +17,13 @@ import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass } from "@/components/ui/page";
+import { CreateAndSignIn } from "@/components/accounts/create-and-sign-in";
+import { SiteAccountCard } from "@/components/accounts/site-account-card";
+import { getPreparedSiteAccountPrompt, getSiteAccountPrompt } from "@/db/site-accounts";
+import { listAccountApprovals } from "@/lib/site-approval";
 import { SignInAll } from "@/components/workday/sign-in-all";
 import { WorkdayCard } from "@/components/workday/workday-card";
 import { db } from "@/db";
-import { listWorkdayApprovals } from "@/lib/workday-approval";
 import { loadDemo } from "@/db/demo-mode";
 import { getFitProfile, getJobCriteria, listJobMatches } from "@/db/jobs";
 import { listPrepared } from "@/db/prepared";
@@ -106,6 +109,14 @@ async function ReviewContent() {
     const prompt = await getPreparedWorkdayPrompt(db, userId, item.id);
     if (prompt) preparedPrompts.set(item.id, <WorkdayCard key={prompt.handoffId} applicationId={item.id} prompt={demo.mask(prompt)} canCreate={canCreate} demo={demo.on} flat hidePassword />);
   }
+  for (const a of queue.awaiting.filter((x) => x.reason === "LOGIN_REQUIRED")) {
+    const prompt = await getSiteAccountPrompt(db, userId, a.id);
+    if (prompt) prompts.set(a.id, <SiteAccountCard key={prompt.handoffId} applicationId={a.id} prompt={demo.mask(prompt)} canCreate={canCreate} demo={demo.on} flat hidePassword />);
+  }
+  for (const item of prepared.filter((x) => x.reason === "LOGIN_REQUIRED")) {
+    const prompt = await getPreparedSiteAccountPrompt(db, userId, item.id);
+    if (prompt) preparedPrompts.set(item.id, <SiteAccountCard key={prompt.handoffId} applicationId={item.id} prompt={demo.mask(prompt)} canCreate={canCreate} demo={demo.on} flat hidePassword />);
+  }
   for (const [id, questions] of await loadForecasts(db, userId, queue.awaiting.map((a) => a.id), reportKeyring())) {
     prompts.set(id, (
       <>
@@ -117,7 +128,7 @@ async function ReviewContent() {
       </>
     ));
   }
-  const accounts = canCreate ? (await listWorkdayApprovals(db, userId)).length : 0;
+  const accounts = canCreate ? demo.mask(await listAccountApprovals(db, userId)) : [];
   const formLines = new Map(
     [...(await xrayLines(userId, queue.queued.map((q) => q.id)))].map(([id, line]) => [id, <XrayLineView key={id} applicationId={id} line={line} />]),
   );
@@ -167,11 +178,8 @@ async function ReviewContent() {
         rows={rows}
         signIn={
           <>
-            {accounts > 0 ? (
-              <Link href="/review/workday-accounts" className={buttonClass("secondary", "my-2 self-start")}>
-                {accounts === 1 ? "Create 1 Workday account" : `Create ${accounts} Workday accounts at once`}
-              </Link>
-            ) : null}
+            {accounts.length > 0 ? <CreateAndSignIn items={accounts} demo={demo.on} /> : null}
+            {accounts.some((a) => a.workday) ? <Link href="/review/workday-accounts" className="tap text-xs text-link underline">Workday accounts</Link> : null}
             <SignInAll count={signInReady} demo={demo.on} linked />
             <PreparedRows items={signIn} prompts={preparedPrompts} />
             {openSignIns > 0 ? <p className="py-2 text-sm text-muted">{openSignIns} {openSignIns === 1 ? "is" : "are"} open above.</p> : null}

@@ -17,7 +17,7 @@ describe("your data", () => {
   it("says encrypted only for what is", () => {
     expect(storedItems(none).filter((i) => i.encrypted).map((i) => i.what)).toEqual([
       "What was filled on each form", "Gender, race, veteran and disability answers", "Street address and other private setup answers",
-      "Workday passwords", "Gmail app password",
+      "Job-site passwords", "Gmail app password",
     ]);
   });
 

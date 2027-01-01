@@ -102,13 +102,14 @@ export default function PrivacyPage() {
         </p>
       </DocSection>
 
-      <DocSection title="Gmail and Workday sign-ins">
+      <DocSection title="Gmail and job-site sign-ins">
         <DocList
           items={[
             "Connecting Gmail is optional. You give a Google app password. Such a password can open your whole mailbox.",
             "ApplyOS uses it only while a job waits for an emailed code or link, and when you test the connection. It searches your inbox for mail from that job site, marks, moves and deletes nothing, and does not save the messages or codes.",
-            "A Workday account is made only after you say so, or if you switched on “Create accounts without asking”. Its password is stored encrypted. You can see it after typing your ApplyOS password again.",
-            "Deleting a saved Workday account here removes only ApplyOS's copy. The account stays on the employer's site.",
+            "An account on a job site is made only after you say so. Switching on “Create accounts without asking” covers Workday only. The password is stored encrypted. You can see it after typing your ApplyOS password again.",
+            "Some sites ask only for your email and then send a code. ApplyOS types your email there after you say so.",
+            "Deleting a saved account here removes only ApplyOS's copy. The account stays on the employer's site.",
             "Passwords you type into a job site in the live view are not saved.",
           ]}
         />

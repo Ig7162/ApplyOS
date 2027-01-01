@@ -36,7 +36,7 @@ export function storedItems(c: DataCounts | null): StoredItem[] {
     { what: "What was filled on each form", detail: "Deleted after 30 days.", encrypted: true },
     { what: "Gender, race, veteran and disability answers", detail: "Only what you chose to save.", encrypted: true },
     { what: "Street address and other private setup answers", detail: "Only what you chose to save.", encrypted: true },
-    { what: "Workday passwords", detail: counted((c) => c.workdayAccounts, "account", "For accounts ApplyOS made for you on Workday sites."), encrypted: true },
+    { what: "Job-site passwords", detail: counted((c) => c.workdayAccounts, "account", "For accounts ApplyOS made for you on job sites."), encrypted: true },
     { what: "Gmail app password", detail: c ? (c.mailConnected ? "Connected." : "Not connected.") : "Only if you connect your inbox.", encrypted: true },
   ];
 }
@@ -83,13 +83,13 @@ export function otherRecipients(set: { fieldPictures: boolean; jobReader: boolea
 export const DELETED_WITH_ACCOUNT = [
   "Your profile, resumes, letters and saved answers",
   "Every application here, with its history and pictures",
-  "Saved Workday and Gmail passwords",
+  "Saved job-site and Gmail passwords",
   "People, notes, alerts and settings",
 ] as const;
 
 export const NOT_DELETED = [
   "Applications companies already received",
-  "Accounts made for you on Workday sites. Save those passwords first, or you'd have to reset them.",
+  "Accounts made for you on job sites. Save those passwords first, or you'd have to reset them.",
   "The app password in your Google account, if you made one. Remove it there.",
   "Backup copies made by this server's owner. The standard ones last up to about a month. Copies sent to other storage can last longer.",
 ] as const;

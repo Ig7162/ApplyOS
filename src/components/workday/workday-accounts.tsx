@@ -23,11 +23,11 @@ export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, aut
     <FeatureCard
       collapsible
       level={3}
-      title="Workday accounts"
+      title="Job-site accounts"
       status={!vaultReady ? "Not available on this server" : accounts.length === 0 ? "No accounts yet" : `${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`}
     >
       <p className="text-sm text-muted">
-        {auto.enabled ? "ApplyOS makes each account as it is needed" : "ApplyOS asks before making each account"}, then signs in itself. You verify the email.
+        {auto.enabled ? "ApplyOS makes each Workday account as it is needed and asks before making any other" : "ApplyOS asks before making each account"}, then signs in itself. You verify the email.
       </p>
       <Explain label="Who can see these passwords?">
         <p>You can, with your ApplyOS password. They are saved encrypted, but whoever runs this server could read them. Each one is made up for that site and used nowhere else.</p>
@@ -59,7 +59,7 @@ export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, aut
                 <summary className="flex min-h-11 cursor-pointer items-center text-danger-ink">Delete</summary>
                 <div className="flex flex-col gap-2">
                   <p className="text-muted">
-                    This removes only ApplyOS&apos;s copy, password included. The Workday account itself stays. To remove it, sign
+                    This removes only ApplyOS&apos;s copy, password included. The account itself stays. To remove it, sign
                     in at {a.tenantHost} and look for Account Settings, Delete account. If there is no such option, ask the employer.
                   </p>
                   <form action={deleteWorkdayAccountAction}>

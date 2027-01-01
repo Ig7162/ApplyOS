@@ -7,6 +7,8 @@ import { PageSkeleton } from "@/components/page-skeleton";
 import { Presence } from "@/components/presence/presence";
 import { OpenPreparedForm } from "@/components/review/prepared-list";
 import { returnsByItself } from "@/domain/ending";
+import { SiteAccountCard } from "@/components/accounts/site-account-card";
+import { getPreparedSiteAccountPrompt, getSiteAccountPrompt } from "@/db/site-accounts";
 import { WorkdayCard } from "@/components/workday/workday-card";
 import { db } from "@/db";
 import { getOwnedLiveSummary } from "@/db/application-queries";
@@ -70,6 +72,9 @@ async function AskContent({ params, searchParams }: { params: Promise<{ id: stri
   const workday = state === "waiting" || isPrepared
     ? demo.mask((await getWorkdayPrompt(db, userId, app.id)) ?? (isPrepared ? await getPreparedWorkdayPrompt(db, userId, app.id) : null))
     : null;
+  const site = state === "waiting" || isPrepared
+    ? demo.mask((await getSiteAccountPrompt(db, userId, app.id)) ?? (isPrepared ? await getPreparedSiteAccountPrompt(db, userId, app.id) : null))
+    : null;
   const gate = report && !view ? "The answers can't be shown here." : reason && reason !== "FINAL_REVIEW" ? (isNoticeGate(app.humanActionDetail) || isGreyedButton(app.humanActionDetail) ? app.humanActionDetail : ((accountNeed(reason, workday?.account?.status) && workday?.account ? ACCOUNT_SENTENCE[workday.account.status] : GATES[reason]) ?? null)) : null;
   const q = (await searchParams).q;
   const total = questions.length;
@@ -92,7 +97,8 @@ async function AskContent({ params, searchParams }: { params: Promise<{ id: stri
       demo={demo.on}
       returns={preparedItem !== undefined && returnsByItself(preparedItem)}
       finish={isPrepared ? <OpenPreparedForm id={app.id} /> : null}
-      task={workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat /> : null}
+      task={workday ? <WorkdayCard key={workday.handoffId} applicationId={app.id} prompt={workday} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat />
+        : site ? <SiteAccountCard key={site.handoffId} applicationId={app.id} prompt={site} canCreate={usableVaultKeyring() !== null} demo={demo.on} flat /> : null}
     />
     </>
   );

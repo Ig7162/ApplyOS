@@ -123,6 +123,6 @@ export async function getPreparedSiteAccountPrompt(db: Db, userId: string, appli
   if (!app) return null;
   const found = await offered(db, userId, applicationId);
   if (!found) return null;
-  const { message: _message, ...rest } = found;
-  return { ...app, ...rest, prepared: true };
+  const { host, system, handoffId, account } = found;
+  return { ...app, host, system, handoffId, account, prepared: true };
 }

@@ -94,8 +94,9 @@ export default function HelpPage() {
           <Question q="What happens to my passwords?">
             <p>Your ApplyOS password is stored only in a form nobody can turn back. Passwords you type into a job site in the live view are not saved.</p>
             <p>
-              Two kinds are saved, encrypted: a Gmail app password, if you connect your inbox, and passwords for Workday accounts ApplyOS makes for you.
-              It asks before making one, unless you switched on “Create accounts without asking”.
+              Two kinds are saved, encrypted: a Gmail app password, if you connect your inbox, and passwords for job-site accounts ApplyOS makes for you.
+              It asks before making one, unless it is a Workday account and you switched on “Create accounts without asking”. It never makes
+              Amazon, LinkedIn, Indeed or ADP accounts.
             </p>
           </Question>
           <Question q="What goes to AI?">
