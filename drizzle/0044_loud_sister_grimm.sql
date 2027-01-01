@@ -1,0 +1,2 @@
+ALTER TABLE "user_settings" ADD COLUMN "company_auto_cap" integer DEFAULT 3 NOT NULL;--> statement-breakpoint
+ALTER TABLE "user_settings" ADD CONSTRAINT "user_settings_company_auto_cap_range" CHECK ("user_settings"."company_auto_cap" between 1 and 20);

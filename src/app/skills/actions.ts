@@ -5,6 +5,8 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/db";
 import { queueJobMatches } from "@/db/jobs";
+import { getCompanyCap } from "@/db/company-cap";
+import { companyCapMessage } from "@/domain/company-cap";
 import { loadCompanyContext } from "@/db/skill-companies";
 import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
 import { bestToQueue, bulletWarnings, createPlan, dropPlan, finishPlan, getPlan, getSkillSource, reaimMatches, setRepoUrl, setStepChecked } from "@/db/skill-plans";
@@ -116,7 +118,7 @@ export async function queueBestAction(_prev: SkillFormState, form: FormData): Pr
   // Recomputed here: the browser does not choose which jobs.
   const best = bestToQueue(await reaimMatches(db, userId, plan.skill, new Date()));
   if (best.length === 0) return { error: "Nothing to queue right now." };
-  const result = await queueJobMatches(db, userId, best.map((m) => m.matchId), new Date(), { openOnly: true });
+  const result = await queueJobMatches(db, userId, best.map((m) => m.matchId), new Date(), { openOnly: true, companyCap: true });
   for (const q of result.queued) {
     try {
       await enqueueApplicationRun(getRunQueue(), db, q.applicationId, q.attemptCount);
@@ -127,8 +129,9 @@ export async function queueBestAction(_prev: SkillFormState, form: FormData): Pr
   if (result.noProfile) return { error: "Save your profile first." };
   revalidatePath(`/skills/${plan.id}`);
   revalidatePath("/applications");
+  const left = result.companyCapped > 0 ? ` ${companyCapMessage(result.companyCapped, await getCompanyCap(db, userId))}` : "";
   return {
-    message: `Queued ${result.queued.length}.`,
+    message: `Queued ${result.queued.length}.${left}`,
     ...(result.capped > 0 ? { error: `${result.capped} not queued. ${dailyCapMessage(await getDailyRunCap(db, userId))}` } : {}),
   };
 }

@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { CompanyCapForm } from "@/components/profile/company-cap-form";
+import { getCompanyCap } from "@/db/company-cap";
 import { Suspense, type ReactNode } from "react";
 import { RunCapForm } from "@/components/jobs/run-cap-form";
 import { PageSkeleton } from "@/components/page-skeleton";
@@ -129,6 +131,7 @@ async function ProfileContent() {
   const pushEnabled = await getPushEnabled(db, session.userId);
   const runCap = await getDailyRunCap(db, session.userId);
   const runsUsed = await getRunsUsedToday(db, session.userId, now);
+  const companyCap = await getCompanyCap(db, session.userId);
   const overnight = await getOvernightSettings(db, session.userId);
   const firstHour = await getFirstHourSettings(db, session.userId);
   const workdayAccounts = await listWorkdayAccounts(db, session.userId);
@@ -216,6 +219,7 @@ async function ProfileContent() {
               <SubmitLockForm key={String(submitLock)} locked={submitLock} />
               <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />
               <FirstHourForm settings={firstHour} />
+              <CompanyCapForm cap={companyCap} />
               <FeatureCard collapsible level={3} title="Daily run limit" status={`${runsUsed} of ${runCap} used today`}>
                 <RunCapForm cap={runCap} used={runsUsed} />
               </FeatureCard>

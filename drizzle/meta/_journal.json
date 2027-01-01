@@ -309,6 +309,13 @@
       "when": 1798777388163,
       "tag": "0043_thick_killer_shrike",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1798778668328,
+      "tag": "0044_loud_sister_grimm",
+      "breakpoints": true
     }
   ]
 }

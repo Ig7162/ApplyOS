@@ -272,7 +272,7 @@ export function topMatchIds(matches: readonly FreshMatch[], minScore: number): s
 export async function autoQueueMatches(db: Db, userId: string, matches: readonly FreshMatch[], minScore: number, now: Date) {
   if (!(await getFeedSettings(db, userId)).autoQueue) return [];
   const ids = topMatchIds(matches, minScore);
-  const result = await queueJobMatches(db, userId, ids, now, { skipNotReady: true });
+  const result = await queueJobMatches(db, userId, ids, now, { skipNotReady: true, companyCap: true });
   if (result.queued.length > 0) {
     await db
       .update(jobMatches)

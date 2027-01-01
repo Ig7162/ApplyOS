@@ -80,7 +80,7 @@ async function releaseForUser(deps: OvernightDeps, userId: string, s: OvernightS
     if (free <= 0) break;
     if (!(await reserveNightSlot(deps.db, userId, night, s.maxPerNight))) break;
     // The ordinary queue path: daily cap, duplicates, refused sites.
-    const result = await queueJobMatches(deps.db, userId, [matchId], deps.now(), { skipNotReady: true });
+    const result = await queueJobMatches(deps.db, userId, [matchId], deps.now(), { skipNotReady: true, companyCap: true });
     const [app] = result.queued;
     if (!app || !(await markReleased(deps.db, userId, app.applicationId, night))) {
       await returnNightSlot(deps.db, userId, night);

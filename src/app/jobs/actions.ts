@@ -11,6 +11,8 @@ import {
   setMatchStatus,
 } from "@/db/jobs";
 import { markMatchesSeen } from "@/db/feed";
+import { getCompanyCap } from "@/db/company-cap";
+import { companyCapMessage } from "@/domain/company-cap";
 import { getOvernightSettings, queueForTonight } from "@/db/overnight";
 import { dailyCapMessage, dailyRunCapSchema, getDailyRunCap, setDailyRunCap } from "@/db/run-quota";
 import { logger } from "@/lib/logger";
@@ -90,7 +92,8 @@ export async function jobMatchesAction(_prev: JobsFormState, formData: FormData)
     const tonight = intent === "tonight";
     // Checked first: queued rows that cannot be held would sit with no run job.
     if (tonight && !(await getOvernightSettings(db, userId)).enabled) return { error: "Overnight batch mode is off. Turn it on under Profile, Automation." };
-    const result = await queueJobMatches(db, userId, parsed.data);
+    // A batch from the list counts toward the per-company cap; one role chosen by itself is never refused.
+    const result = await queueJobMatches(db, userId, parsed.data, new Date(), { companyCap: parsed.data.length > 1 && !formData.has("single") });
     for (const q of result.queued) {
       // Held for tonight: no run job, the overnight scheduler makes it.
       if (tonight) {
@@ -106,6 +109,7 @@ export async function jobMatchesAction(_prev: JobsFormState, formData: FormData)
     if (result.noProfile) return { error: "Save your profile first (Profile & resume), then queue applications." };
     const parts = [`Queued ${result.queued.length}${tonight ? " for tonight" : ""}.`];
     if (result.skipped > 0) parts.push(`${result.skipped} skipped (already queued or not automatable).`);
+    if (result.companyCapped > 0) parts.push(companyCapMessage(result.companyCapped, await getCompanyCap(db, userId)));
     const limit = result.capped > 0 ? `${result.capped} not queued. ${dailyCapMessage(await getDailyRunCap(db, userId))}` : undefined;
     state = { ok: true, message: parts.join(" "), error: limit };
   }

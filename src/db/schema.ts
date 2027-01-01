@@ -929,6 +929,8 @@ export const userSettings = pgTable(
       .primaryKey()
       .references(() => users.id, { onDelete: "cascade" }),
     dailyRunCap: integer("daily_run_cap").notNull().default(25),
+    /** Most applications ApplyOS starts on its own at one company in 30 days (domain/company-cap.ts). */
+    companyAutoCap: integer("company_auto_cap").notNull().default(3),
     tailorResume: boolean("tailor_resume").notNull().default(false),
     /** Opt-in: a run writes the tailored resume and uploads it without the user reading it. Needs tailorResume. */
     tailorAutoUse: boolean("tailor_auto_use").notNull().default(false),
@@ -999,6 +1001,7 @@ export const userSettings = pgTable(
     check("user_settings_keep_open_range", sql`${t.keepOpenSeconds} between 30 and 3600`),
     check("user_settings_free_slot_range", sql`${t.freeSlotAfterMinutes} between 0 and 30`),
     check("user_settings_daily_run_cap_range", sql`${t.dailyRunCap} between 1 and 100`),
+    check("user_settings_company_auto_cap_range", sql`${t.companyAutoCap} between 1 and 20`),
     check("user_settings_auto_submit_cap_range", sql`${t.autoSubmitDailyCap} between 1 and 50`),
     check("user_settings_auto_submit_blocked_max", sql`cardinality(${t.autoSubmitBlockedCompanies}) <= 100`),
     check("user_settings_manual_field_range", sql`${t.manualSecondsPerField} between 1 and 600`),

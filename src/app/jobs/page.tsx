@@ -28,7 +28,9 @@ import { jobSignalsSchema } from "@/domain/job-signals";
 import { buildSearchLinks } from "@/domain/job-search-links";
 import { siteVerdict } from "@/domain/site-readiness";
 import { listSiteOutcomes } from "@/db/site-readiness";
-import { freshnessOf, FRESH_WINDOW_MS, postedLabel, STALE_AFTER_MS } from "@/domain/freshness";
+import { freshnessOf, FRESH_WINDOW_MS, postedLabel, relativeTime, STALE_AFTER_MS } from "@/domain/freshness";
+import { listCompanyApplications } from "@/db/company-cap";
+import { appliedBefore } from "@/domain/company-cap";
 import { MarkSeen } from "@/components/jobs/mark-seen";
 import { TopGapLink } from "@/components/skills/top-gap-link";
 import { AddCompanyForm, CriteriaForm } from "@/components/jobs/jobs-forms";
@@ -123,6 +125,12 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
     const v = siteVerdict(url, readiness, now);
     return v.verdict === "not_ready" ? v.reason : null;
   };
+  const mine = await listCompanyApplications(db, userId);
+  const own = new Map(applied.map((a) => [a.jobUrl, a.id]));
+  const ownId = (url: string) => {
+    const job = normalizeJobUrl(url);
+    return own.get(job.ok ? job.url : url) ?? null;
+  };
   const byHistory = (m: (typeof matches)[number]) => Number(speedOf(m).basis === "your history");
   const items: MatchItem[] = [...(fresh ? scored : visible)]
     .filter((x) => !fastOnly || speedOf(x.match).speed === "fast")
@@ -138,6 +146,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       title: m.title,
       company: m.company,
       known: known.get(m.company) ?? 0,
+      before: appliedBefore(mine, m.company, ownId(m.url), (at) => relativeTime(at, now)),
       location: m.location,
       url: m.url,
       score: fit.score,

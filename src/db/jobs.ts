@@ -1,5 +1,7 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
+import { getCompanyCap, recentCompanies } from "@/db/company-cap";
+import { companyAllowance } from "@/domain/company-cap";
 import { notReadyCheck } from "@/db/site-readiness";
 import { createApplication } from "@/db/applications";
 import { withRunSlot } from "@/db/run-quota";
@@ -411,6 +413,8 @@ export interface QueueMatchesResult {
   skipped: number;
   /** Selected roles left out because the daily run cap was reached. */
   capped: number;
+  /** Left out by the per-company cap on automatic queueing. */
+  companyCapped: number;
   noProfile: boolean;
 }
 
@@ -423,9 +427,9 @@ export async function queueJobMatches(
   userId: string,
   matchIds: readonly string[],
   now = new Date(),
-  opts: { fastLane?: boolean; overnightHold?: boolean; openOnly?: boolean; skipNotReady?: boolean } = {},
+  opts: { fastLane?: boolean; overnightHold?: boolean; openOnly?: boolean; skipNotReady?: boolean; companyCap?: boolean } = {},
 ): Promise<QueueMatchesResult> {
-  const result: QueueMatchesResult = { queued: [], skipped: 0, capped: 0, noProfile: false };
+  const result: QueueMatchesResult = { queued: [], skipped: 0, capped: 0, companyCapped: 0, noProfile: false };
   if (matchIds.length === 0) return result;
 
   const found = await db
@@ -441,7 +445,13 @@ export async function queueJobMatches(
   // Automatic callers never fill the queue with jobs that would not be started.
   const notReady = opts.skipNotReady ? await notReadyCheck(db, userId, now).catch(() => null) : null;
 
+  const allowance = opts.companyCap ? companyAllowance(await recentCompanies(db, userId, now), await getCompanyCap(db, userId)) : null;
+
   for (const row of rows) {
+    if (allowance && !allowance.take(row.company)) {
+      result.companyCapped += 1;
+      continue;
+    }
     if (notReady?.(row.url)) {
       result.skipped += 1;
       continue;
@@ -464,8 +474,10 @@ export async function queueJobMatches(
       continue;
     }
     await db.update(jobMatches).set({ status: "QUEUED", applicationId: app.id }).where(and(eq(jobMatches.id, row.matchId), eq(jobMatches.userId, userId)));
-    if (app.kind === "created") result.queued.push({ applicationId: app.id, attemptCount: app.attemptCount, created: true });
-    else result.skipped += 1;
+    if (app.kind === "created") {
+      result.queued.push({ applicationId: app.id, attemptCount: app.attemptCount, created: true });
+      allowance?.add(row.company);
+    } else result.skipped += 1;
   }
   return result;
 }

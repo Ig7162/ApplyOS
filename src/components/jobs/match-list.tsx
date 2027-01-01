@@ -31,6 +31,8 @@ export interface MatchItem {
   places: readonly PlaceTag[];
   /** Contacts the user has at this company. */
   known: number;
+  /** "You applied here before · 3 days ago", or null. */
+  before: string | null;
   score: number;
   reasons: readonly FitReason[];
   /** Not seen before. */
@@ -104,6 +106,7 @@ export function MatchList({ items, empty, emptyAction, overnight }: {
         </h3>
         <p className="text-[0.8125rem] text-muted">
           {[m.company, m.location, m.posted].filter(Boolean).join(" · ")}
+          {m.before ? <span className="text-warn-ink"> · {m.before}</span> : null}
           {m.reasons.filter((r) => r.tone === "bad").map((r) => <span key={r.text} className="text-danger-ink"> · {r.text}</span>)}
         </p>
       </div>

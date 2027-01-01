@@ -118,14 +118,14 @@ describe("releasing", () => {
     const match = (matchId: string, fit: number, url = "https://boards.greenhouse.io/acme/jobs/1") =>
       ({ matchId, postingId: matchId, status: "NEW" as const, company: "Acme", title: "Engineer", url, fit, freshness: { at: NIGHT, fromAts: true } });
     const find = vi.spyOn(feed, "matchFreshPostings").mockResolvedValue([match("low", 79), match("li", 99, "https://www.linkedin.com/jobs/view/1"), match("good", 90)]);
-    const queue = vi.spyOn(jobs, "queueJobMatches").mockResolvedValue({ queued: [], skipped: 0, capped: 1, noProfile: false });
+    const queue = vi.spyOn(jobs, "queueJobMatches").mockResolvedValue({ queued: [], skipped: 0, capped: 1, companyCapped: 0, noProfile: false });
     expect((await runOvernight(deps(NIGHT))).released).toBe(0);
     expect(queue.mock.calls.map((c) => c[2])).toEqual([["good"]]);
     const [night] = await db.select().from(overnightRuns).where(eq(overnightRuns.userId, a.user.id));
     expect(night.released).toBe(0); // the place was given back
 
     const [id] = await more(a.user.id, a.profile.id, 1);
-    queue.mockResolvedValue({ queued: [{ applicationId: id, attemptCount: 0, created: true }], skipped: 0, capped: 0, noProfile: false });
+    queue.mockResolvedValue({ queued: [{ applicationId: id, attemptCount: 0, created: true }], skipped: 0, capped: 0, companyCapped: 0, noProfile: false });
     expect((await runOvernight(deps(NIGHT))).released).toBe(1);
     expect(await row(id)).toMatchObject({ overnightHold: true, overnightNight: "2026-12-23" });
     find.mockRestore();

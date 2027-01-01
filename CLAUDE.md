@@ -496,6 +496,11 @@ A run never waits on an absent user: it saves its place, closes, and the next jo
 - `shelfOf`: a Submit press on record = "waiting" (never moved); posting closed = "closed" (folded, View posting / Discard, no "Open & finish"); archived = "archived"; CANT = "cant". Only "waiting" is counted.
 - **Archive** (`domain/archive.ts`): a saved application with no user activity for 14 days (`failed_at` or `applications.user_active_at`, migration 0043: viewing its live / ask / ready page, answering, opening, Restore). Worked out on read, never written; nothing is deleted; retention unchanged. Archived ones do not return by themselves and are not in the question deck. Never one with a `submissions` row.
 
+## Per-company cap
+
+- `user_settings.company_auto_cap` (default 3, 1-20, migration 0044; `/profile` Automation). Applications at one company (`companyKey`) started in the last 30 days, discarded ones included. It stops only what ApplyOS starts in bulk or on its own: `queueJobMatches(..., { companyCap: true })` from auto-queue, first-hour, overnight matches, "Queue the best K" and a selection of several on `/jobs`. A single Queue or a pasted link is never refused. Any new automatic caller must pass it.
+- Jobs rows say "You applied here before · N ago" (or "You have another application here") from the user's other applications.
+
 ## Proof before Ready
 
 A form is "Ready to submit" only with a proof of THIS attempt in which everything is proven (`domain/proof.ts` `isProven`). No proof = "Filled, not checked yet" / "Open & check". Migration 0035 (`form_proofs`).
