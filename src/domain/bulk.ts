@@ -1,6 +1,8 @@
 /** Wording and limits for discarding, undoing and retrying several applications at once. Pure. */
 export const UNDO_DISCARD_MINUTES = 10;
 export const BULK_LIMIT = 200;
+/** The form the rows' tick boxes belong to. Here, not in the client component: a server component reads it too. */
+export const BULK_FORM_ID = "bulk-applications";
 
 export const undoCutoff = (now: Date): Date => new Date(now.getTime() - UNDO_DISCARD_MINUTES * 60_000);
 

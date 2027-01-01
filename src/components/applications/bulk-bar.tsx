@@ -3,8 +3,7 @@
 import { useActionState } from "react";
 import { bulkApplicationsAction, type QueueFormState } from "@/app/applications/actions";
 import { buttonClass } from "@/components/ui/button";
-
-export const BULK_FORM_ID = "bulk-applications";
+import { BULK_FORM_ID } from "@/domain/bulk";
 
 /** The rows' tick boxes belong to this form (`form={BULK_FORM_ID}`). Both actions ask first. */
 export function BulkBar() {
