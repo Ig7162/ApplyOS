@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { use, useRef, type ReactNode } from "react";
 import { SignOutButton } from "@/components/auth/sign-out-button";
+import { SearchBox, SearchTrigger } from "@/components/search/search-box";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { activeSection, hasOwnBottomBar, hasShell, isUnderMore, MORE_LINKS, PUBLIC_DOCS, SECTIONS, type SectionId } from "./nav";
 
@@ -110,6 +111,7 @@ export function AppNav({ signedIn, badge, admin, status, demoPill, demoToggle }:
             <Mark />
             {demoPill}
           </div>
+          <SearchTrigger className={`${item} justify-between`} />
           <nav aria-label="Main" className="flex flex-col gap-0.5">
             {SECTIONS.map((s) => (
               <Link key={s.id} href={s.href} aria-current={s.id === active ? "page" : undefined} className={`${item} justify-between`}>
@@ -135,8 +137,12 @@ export function AppNav({ signedIn, badge, admin, status, demoPill, demoToggle }:
       <div className="sticky top-[env(safe-area-inset-top)] z-30 flex h-14 items-center justify-between border-b border-line bg-page pl-4 pr-16 md:hidden">
         <Mark />
         {demoPill}
-        {hasOwnBottomBar(pathname) ? <MoreMenu pathname={pathname} admin={admin} demoToggle={demoToggle} /> : <span />}
+        <div className="flex items-center gap-1">
+          <SearchTrigger compact className="flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted" />
+          {hasOwnBottomBar(pathname) ? <MoreMenu pathname={pathname} admin={admin} demoToggle={demoToggle} /> : null}
+        </div>
       </div>
+      <SearchBox />
 
       <nav
         aria-label="Main"

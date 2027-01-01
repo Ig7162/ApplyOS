@@ -61,6 +61,8 @@ const viewParams = z.object({
   sort: z.enum(["fit", "newest"]).catch("fit"),
   hide: z.literal("1").optional().catch(undefined),
   fast: z.literal("1").optional().catch(undefined),
+  /** One job, as the search box links to it. */
+  match: z.string().uuid().optional().catch(undefined),
 });
 
 const jobsHref = (tab: View, sort: "fit" | "newest", hide: boolean, stale: boolean, fast: boolean) =>
@@ -102,9 +104,10 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
     getRunsUsedToday(db, userId, now),
   ]);
   const byView: Record<View, (typeof lists)[number]> = { fresh: lists[0], all: lists[1], startups: lists[2], saved: lists[3] };
-  const tab = jobView(view.tab, byView.fresh.length);
+  const one = view.match ? await listJobMatches(db, userId, ["NEW", "SAVED", "QUEUED"], 1, { matchId: view.match }) : null;
+  const tab = one ? "all" : jobView(view.tab, byView.fresh.length);
   const fresh = tab === "fresh";
-  const matches = byView[tab];
+  const matches = one ?? byView[tab];
   const scored = matches.map((m) => {
     const signals = jobSignalsSchema.safeParse(m.signals);
     return { match: m, fit: scoreFit({ ...m, signals: signals.success ? signals.data : null }, criteria, profile) };
@@ -284,6 +287,11 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
           count: byView[v].length >= SCORED_LIMIT ? `${SCORED_LIMIT}+` : byView[v].length,
         }))}
       >
+        {one ? (
+          <p className="text-sm text-muted">
+            {one.length > 0 ? "Showing one job." : "That job is no longer listed."} <Link href="/jobs?tab=all" className="tap text-link underline">Show all</Link>
+          </p>
+        ) : null}
         {fastOnly ? <p className="text-sm text-muted">Fast loop: from your results, or a small-team guess.</p> : null}
         <h2 className="sr-only">{VIEW_LABEL[tab]}</h2>
         <MarkSeen ids={items.filter((i) => i.isNew).map((i) => i.id)} />

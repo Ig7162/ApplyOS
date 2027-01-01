@@ -349,7 +349,7 @@ export async function listJobMatches(
   userId: string,
   statuses: readonly JobMatchStatus[] = ["NEW", "SAVED"],
   limit = 200,
-  options: { freshSince?: Date; newestFirst?: boolean; startupOnly?: boolean } = {},
+  options: { freshSince?: Date; newestFirst?: boolean; startupOnly?: boolean; matchId?: string } = {},
 ): Promise<MatchRow[]> {
   const rows = await db
     .select({
@@ -387,6 +387,7 @@ export async function listJobMatches(
     .leftJoin(startupCompanies, eq(startupCompanies.sourceId, jobSources.id))
     .where(and(eq(jobMatches.userId, userId), inArray(jobMatches.status, [...statuses]), isNull(jobPostings.closedAt),
       options.startupOnly ? isNotNull(startupCompanies.id) : undefined,
+      options.matchId ? eq(jobMatches.id, options.matchId) : undefined,
       options.freshSince ? sql`${freshnessSql} >= ${options.freshSince.toISOString()}::timestamptz` : undefined))
     .orderBy(...(options.newestFirst ? [sql`${freshnessSql} desc`, asc(jobMatches.id)] : [desc(jobMatches.score), sql`${jobPostings.postedAt} desc nulls last`, asc(jobMatches.id)]))
     .limit(limit);
