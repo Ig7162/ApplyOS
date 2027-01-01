@@ -6,6 +6,7 @@ import { LinkTabs } from "@/components/ui/link-tabs";
 import { PageHeader } from "@/components/ui/page-header";
 import { pageClass, pillClass } from "@/components/ui/page";
 import { placeTags } from "@/domain/job-tags";
+import { JOB_VIEWS, jobView, type JobView } from "@/domain/job-view";
 import { startupTag } from "@/domain/startups";
 import { z } from "zod";
 import { db } from "@/db";
@@ -45,12 +46,12 @@ function ago(d: Date | null): string {
   return `${Math.round(mins / 1440)} days ago`;
 }
 
-const VIEWS = ["fresh", "all", "startups", "saved"] as const;
-type View = (typeof VIEWS)[number];
+type View = JobView;
 const VIEW_LABEL: Readonly<Record<View, string>> = { fresh: "Fresh", all: "All", startups: "Startups", saved: "Saved" };
 
 const viewParams = z.object({
-  tab: z.enum(VIEWS).catch("fresh"),
+  // Checked by jobView: with no choice the tab depends on what is fresh.
+  tab: z.unknown(),
   stale: z.literal("1").optional().catch(undefined),
   sort: z.enum(["fit", "newest"]).catch("fit"),
   hide: z.literal("1").optional().catch(undefined),
@@ -74,9 +75,8 @@ const EMPTY: Readonly<Record<View, string>> = {
 async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">["searchParams"] }) {
   const { userId } = await verifySession();
   const view = viewParams.parse(await searchParams);
-  const { sort, tab } = view;
+  const { sort } = view;
   const hide = view.hide === "1";
-  const fresh = tab === "fresh";
   const showStale = view.stale === "1";
   const fastOnly = view.fast === "1";
   const now = new Date();
@@ -97,6 +97,8 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
     getRunsUsedToday(db, userId, now),
   ]);
   const byView: Record<View, (typeof lists)[number]> = { fresh: lists[0], all: lists[1], startups: lists[2], saved: lists[3] };
+  const tab = jobView(view.tab, byView.fresh.length);
+  const fresh = tab === "fresh";
   const matches = byView[tab];
   const scored = matches.map((m) => {
     const signals = jobSignalsSchema.safeParse(m.signals);
@@ -256,7 +258,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
         label="Job views"
         active={tab}
         extra={filters}
-        tabs={VIEWS.map((v) => ({
+        tabs={JOB_VIEWS.map((v) => ({
           id: v,
           label: VIEW_LABEL[v],
           href: jobsHref(v, sort, hide, showStale, fastOnly),
