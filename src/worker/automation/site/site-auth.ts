@@ -255,18 +255,18 @@ class SiteAuthActor {
     await this.guarded(() => this.page.locator(marked("submit")).click().catch(movedIsDone));
   }
 
-  /** From the sign-in form to the create form, by the one control that says so. */
-  async toCreate(): Promise<boolean> {
+  /** From one password form to the other, by the one control that says so. */
+  async switchTo(mode: "SIGN_IN" | "CREATE"): Promise<boolean> {
     let look = await this.read();
-    if (look.mode === "CREATE") return true;
-    if (look.mode !== "SIGN_IN" || look.switches !== 1) return false;
+    if (look.mode === mode) return true;
+    if (look.mode !== (mode === "CREATE" ? "SIGN_IN" : "CREATE") || look.switches !== 1) return false;
     await this.guarded(() => this.page.locator(marked("switch")).click().catch(movedIsDone));
     await this.ctx.settle();
-    for (let i = 0; i < 10 && look.mode !== "CREATE"; i++) {
+    for (let i = 0; i < 10 && look.mode !== mode; i++) {
       await this.ctx.sleep(500);
       look = (await this.tryRead()) ?? look;
     }
-    return look.mode === "CREATE";
+    return look.mode === mode;
   }
 
   /** Null while the page cannot be read because it is navigating. Leaving the host still throws. */
@@ -341,6 +341,7 @@ export async function signInToSite(ctx: SitePage, credentials: SiteCredentials):
   const actor = new SiteAuthActor(ctx);
   const pressed = await attempt<SiteSignInResult | null>(async () => {
     if ((await actor.read()).captcha) return "CAPTCHA";
+    if (!(await actor.switchTo("SIGN_IN"))) return "UNAVAILABLE";
     await actor.fill("SIGN_IN", credentials.email, credentials.password);
     await actor.submit("SIGN_IN");
     return null;
@@ -378,7 +379,7 @@ export async function createSiteAccountOnPage(
 ): Promise<SiteCreateResult> {
   const actor = new SiteAuthActor(ctx);
   const maxLength = await attempt<number | null>(async () => {
-    if (!(await actor.toCreate())) return null;
+    if (!(await actor.switchTo("CREATE"))) return null;
     const look = await actor.require("CREATE");
     return look.maxLength > 0 && look.maxLength < MIN_PASSWORD_BOX ? null : look.maxLength;
   }, null);

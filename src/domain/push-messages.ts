@@ -78,6 +78,10 @@ export function finishWorkdayMessage(app: ApplicationRef): PushMessage {
   return { title: `${clip(app.company)}: finish the Workday account`, body: clip(app.role), url: livePath(app.applicationId) };
 }
 
+export function finishAccountMessage(app: ApplicationRef): PushMessage {
+  return { title: `${clip(app.company)}: finish the account`, body: clip(app.role), url: livePath(app.applicationId) };
+}
+
 const readyPath = (applicationId: string) => `/applications/${encodeURIComponent(applicationId)}/ready`;
 
 /** Filled, but the proof check (domain/proof.ts) could not prove it: never called ready. */

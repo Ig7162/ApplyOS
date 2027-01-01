@@ -64,7 +64,6 @@ export const ICIMS_SIGN_IN = doc(`<h1>Welcome back</h1>
 
 export const APPLICATION = doc(`<h1>Software Engineer</h1><form>
   <label for="f">First Name</label><input id="f" name="first" required>
-  <label for="l">Last Name</label><input id="l" name="last" required>
   <label for="m">Email</label><input id="m" name="mail" type="email" required>
   <button type="submit">Submit Application</button></form>`);
 

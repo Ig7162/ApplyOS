@@ -63,7 +63,7 @@ import { applicationPreferencesSchema, commonAnswersSchema, resumeDataSchema, ty
 import { buildCandidateAnswers } from "@/domain/candidate-answers";
 import { getAppliedCompanyKeys, getJobOrigin, getJobOutsideUS } from "@/db/screening-facts";
 import { buildAiContext, knownFacts } from "@/domain/ai-answer";
-import { finishWorkdayMessage, needsYouMessage, preparedMessage, readyMessage, refilledMessage, submittedMessage, uncheckedMessage, type PushMessage } from "@/domain/push-messages";
+import { finishAccountMessage, finishWorkdayMessage, needsYouMessage, preparedMessage, readyMessage, refilledMessage, submittedMessage, uncheckedMessage, type PushMessage } from "@/domain/push-messages";
 import type { SendPush } from "@/lib/push";
 import type { AiRuntime } from "../ai/session";
 import type { RunTailoring } from "./resume-tailor";
@@ -88,6 +88,7 @@ import { focusFieldForUser } from "./field-focus";
 import { setCoverLetterForUser } from "./cover-letter-set";
 import type { RunCoverLetters } from "./cover-letter";
 import { createWorkdayVault } from "./workday-vault";
+import { createSiteVault } from "@/db/site-accounts";
 import { watchInbox, type InboxWatch, type RunMail, gaveUpWords, SKIP_WORDS } from "./mail-verification";
 import { compareWithSeen, furthestEarlierEntries, getRunReport } from "@/db/run-reports";
 import type { FillReportEntry } from "@/domain/fill-report";
@@ -1150,6 +1151,10 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       company: app.company, profileEmail: basics.email,
       takeChoice: (tenantHost) => takePendingChoice(d.redis, app.userId, id, tenantHost),
     }, vaultKeys) : null;
+    const accounts = vaultKeys ? createSiteVault(d.db, app.userId, {
+      company: app.company, profileEmail: basics.email,
+      takeChoice: (host) => takePendingChoice(d.redis, app.userId, id, host),
+    }, vaultKeys) : null;
 
     const coverLetter = await d.coverLetters
       ?.forRun(app.userId, id, {
@@ -1224,6 +1229,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
       ...(ai ? { ai } : {}),
       ...(autoSubmitOn ? { autoSubmit: true } : {}),
       ...(workday ? { workday } : {}),
+      ...(accounts ? { accounts } : {}),
       ...(coverLetter ? { coverLetter } : {}),
       ...(inbox ? { mailbox: true } : {}),
       onDescription,
@@ -1409,6 +1415,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         ...(detail ? { message: detail } : {}),
         ...(step.code ? { metadata: { reasonCode: step.code } } : {}),
         ...(step.workday ? { metadata: { workdayTenant: step.workday.tenantHost } } : {}),
+        ...(step.account ? { metadata: { accountHost: step.account.host, accountSystem: step.account.system } } : {}),
         // The ready page offers "Submit" only when this run can press it and photograph the form first.
         ...(step.reason === "FINAL_REVIEW" && step.submit && d.storage
           ? { metadata: codeStep ? { [SECURITY_CODE_KEY]: true } : { [CAN_SUBMIT_KEY]: true, ...(noButton ? { [SUBMIT_BUTTON_KEY]: noButton } : {}) } }
@@ -1444,7 +1451,7 @@ export async function processApplicationRun(job: Job, token: string | undefined,
         }
         notify(
           step.reason === "FINAL_REVIEW" ? (isProven(proofNow) ? readyMessage(pushRef, app.fastLane) : uncheckedMessage(pushRef))
-          : isWorkdayFinishDetail(step.detail) ? finishWorkdayMessage(pushRef)
+          : isWorkdayFinishDetail(step.detail) ? (step.account ? finishAccountMessage(pushRef) : finishWorkdayMessage(pushRef))
           : needsYouMessage(pushRef, step.reason === "UNKNOWN_FIELD" && answerableHere(report.entries())),
         );
       };
@@ -1710,11 +1717,12 @@ export async function processApplicationRun(job: Job, token: string | undefined,
           onFillField,
           onFocusField,
           onSubmitNow,
-          ...(step.workday
+          ...(step.workday || step.account
             ? {
                 onAccountChoice: (c: { kind: "CREATE_ACCOUNT" | "USE_SAVED_ACCOUNT"; tenantHost: string; userId: string }) => {
-                  if (c.userId !== app.userId || c.tenantHost !== step.workday?.tenantHost) return false;
-                  step.workday.choose(c.kind);
+                  const card = step.workday ? { host: step.workday.tenantHost, choose: step.workday.choose } : step.account;
+                  if (c.userId !== app.userId || !card || c.tenantHost !== card.host) return false;
+                  card.choose(c.kind);
                   return true;
                 },
               }

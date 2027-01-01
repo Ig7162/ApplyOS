@@ -10,6 +10,7 @@ import { findDisabilityBoxes } from "./disability-form";
 import { isOneTimeCodeLabel } from "@/domain/label-safety";
 import { addSigns, isApplication, NO_SIGNS } from "@/domain/application-like";
 import { isIdentifierSignIn, isSignInHost, signInMessage } from "@/domain/sign-in-page";
+import { accountSystem, excludedAccountWords, SITE_ACCOUNT_MESSAGES } from "@/domain/site-account";
 import { HandoffCapError } from "./form-not-found";
 import { isSiteBlocked, siteBlockedStep } from "./site-blocked";
 import { intentLabels } from "../ai/intent";
@@ -60,13 +61,18 @@ import type { AutomationLog, FileUpload, FillerContext, FormFiller, PageLike, St
 import { WorkdayActor } from "./workday/actor";
 import { assignEntries, entryNameFields, mapWorkdayField } from "./workday/rules";
 import { isCreateAccountFormShowing, createWorkdayAccountOnPage, isSignedInToWorkday, resendWorkdayVerification, signInToWorkday, type WorkdayPage } from "./workday-auth";
+import {
+  createSiteAccountOnPage, identifyOnSite, lookAtSiteWall, signInToSite, siteCreateFormShowing, wallOffered,
+  type SitePage, type SiteWallKind,
+} from "./site/site-auth";
 import { bindReadSignal, steadyRead } from "./steady-read";
 
 /**
  * The page-agnostic agent ("AI filler v2"), for any job page no dedicated adapter claims. A bounded loop: snapshot the
  * page, apply the deterministic rules, ask the model about what is left, click only what clicks.ts allows, repeat until
  * the page to review. HARD RULES (see CLAUDE.md "AI filler v2"): it never submits, never signs in or creates an account
- * (the ONE exception is a Workday tenant's wall, through workday-auth.ts, with the user's approved account),
+ * (the exceptions are an account wall with the user's approved account: a Workday tenant's through workday-auth.ts,
+ * another supported site's through site/site-auth.ts),
  * never touches a CAPTCHA, never accepts terms or cookies, and always ends at a FINAL_REVIEW handoff.
  */
 
@@ -169,6 +175,8 @@ const AUTOFILL_BOX =
 
 /** "This site needs an account", naming the site. */
 function accountMessage(url: string): string {
+  const excluded = excludedAccountWords(url);
+  if (excluded) return excluded;
   const host = URL.canParse(url) ? new URL(url).hostname : "";
   return `This site needs an account${host ? ` (${host})` : ""}. ${MSG.login}`;
 }
@@ -615,6 +623,15 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       const entered = new Map<string, string>();
       let returns = 0;
       let accountHere = false;
+      // Accounts on other sites (site/site-auth.ts), by exact host: the user's tap, and what this run already did there.
+      const siteApproved = new Set<string>();
+      const siteCreated = new Set<string>();
+      const siteSignedIn = new Set<string>();
+      const siteIdentified = new Set<string>();
+      const siteVerifyAgain = new Set<string>();
+      /** Hosts where the account is the user's after all: never offered or tried again in this run. */
+      const siteGaveUp = new Set<string>();
+      let siteSignIns = 0;
       const returnUrl = (tenantHost: string) => workdayReturnUrl(tenantHost, [jobUrl, entered.get(tenantHost)]);
       /** Opens the job again (same tenant, https). False when there is nowhere to go or the trips are used up. */
       const returnToJob = async (tenantHost: string): Promise<boolean> => {
@@ -633,8 +650,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         log("agent.step", { n, page_state: pageState, actions, clicked, outcome });
       const reachHandoff = () => {
         handoffs += 1;
-        // Workday is long: an account, an address, the self-identify signature and questions can each need the user.
-        if (handoffs > maxHandoffs + (workdayTenantHost(page.url()) ? 4 : 0)) throw new HandoffCapError("Generic filler could not reach an application form after repeated human handoffs");
+        // Workday and account flows are long: an account, an address, the self-identify signature and questions can each need the user.
+        if (handoffs > maxHandoffs + (workdayTenantHost(page.url()) || siteApproved.size > 0 ? 4 : 0)) throw new HandoffCapError("Generic filler could not reach an application form after repeated human handoffs");
       };
       // Once something is filled an "Apply" button may well be what sends it, however small the form looks.
       /** The page is the application's form (hasForm), not a posting with an upload tool on it. */
@@ -1002,6 +1019,185 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         }
       }
 
+      type SiteSystem = NonNullable<ReturnType<typeof accountSystem>>["system"];
+      /** The email step and the password boxes are gone. */
+      const siteWallGone = async (p: PageLike) => (await lookAtSiteWall(p))?.mode === "NONE";
+      /** The account card of another site. `choice.value` is what the user tapped. */
+      const askSite = (host: string, system: SiteSystem, detail: string, isResolved: (p: PageLike) => Promise<boolean>, mail?: Extract<StepResult, { kind: "NEEDS_HUMAN" }>["mail"]) => {
+        reachHandoff();
+        loginHandedOff = true;
+        step("login_required", 0, "none", "handoff");
+        const choice: { value: WorkdayChoice | null } = { value: null };
+        const handoff: StepResult = {
+          kind: "NEEDS_HUMAN", reason: "LOGIN_REQUIRED", detail, isResolved,
+          account: { host, system, choose: (c) => { choice.value = c; } },
+          ...(mail ? { mail } : {}),
+        };
+        return { handoff, choice };
+      };
+      /** The account is the user's from here: an ordinary handoff, with no card. */
+      const siteYours = (host: string, detail: string, reason: "LOGIN_REQUIRED" | "CAPTCHA" = "LOGIN_REQUIRED"): StepResult => {
+        siteGaveUp.add(host);
+        reachHandoff();
+        loginHandedOff = true;
+        step("login_required", 0, "none", "handoff");
+        return human(reason, detail, siteWallGone);
+      };
+      /** The job again, after an account step left the run elsewhere. Same cap as Workday's way back. */
+      const siteBackToJob = async (): Promise<void> => {
+        used.clear();
+        if (returns >= MAX_RETURN_ATTEMPTS) return;
+        returns += 1;
+        log("account.return", { attempt: returns });
+        await open(jobUrl);
+      };
+
+      /** The account was made (or is the user's to finish): wait for the email to be verified. */
+      async function* siteVerification(host: string, system: SiteSystem, detail: string): AsyncGenerator<StepResult> {
+        const found: { secret?: MailSecret } = {};
+        const mail =
+          ctx.mailbox && detail === SITE_ACCOUNT_MESSAGES.verify
+            ? { want: "LINK_OR_CODE" as const, pageUrl: page.url(), requestedAt: lastPressAt, give: (secret: MailSecret) => { found.secret = secret; } }
+            : undefined;
+        yield askSite(host, system, detail, async () => false, mail).handoff;
+        if (found.secret) {
+          if (!(await applySecret(found.secret))) yield askSite(host, system, detail, async () => false).handoff;
+          handoffs -= 1;
+        }
+        const finish = detail.startsWith("Almost done: ") ? detail : SITE_ACCOUNT_MESSAGES.finishTerms;
+        for (let asks = 0; await siteCreateFormShowing(page); asks++) {
+          if (asks >= MAX_FINISH_REASKS) {
+            yield siteYours(host, SITE_ACCOUNT_MESSAGES.unrecognised);
+            return;
+          }
+          const again = askSite(host, system, finish, async () => false);
+          handoffs -= 1;
+          yield again.handoff;
+        }
+        siteApproved.add(host);
+        if ((await lookAtSiteWall(page))?.mode === "NONE") await siteBackToJob();
+      }
+
+      /** An account wall on a supported site. Only site/site-auth.ts types or clicks here. */
+      async function* siteWall(plan: { system: SiteSystem; host: string }, kind: SiteWallKind): AsyncGenerator<StepResult> {
+        const accounts = ctx.accounts;
+        if (!accounts) return;
+        const { host, system } = plan;
+        const wall: SitePage = { page, host, signal, sleep, settle };
+        const account = system === "oracle" ? null : await accounts.find(host);
+        // Answered already, on the card of the prepared application.
+        const pending = (await accounts.takeChoice?.(host)) ?? null;
+        if (pending === "CREATE_ACCOUNT" || (pending === "USE_SAVED_ACCOUNT" && account)) siteApproved.add(host);
+        const want: WorkdayChoice = account ? "USE_SAVED_ACCOUNT" : "CREATE_ACCOUNT";
+        const allowed = () => siteApproved.has(host) || account?.status === "ACTIVE";
+
+        if (!allowed()) {
+          const words = account ? SITE_ACCOUNT_MESSAGES.saved : kind === "IDENTIFY" ? SITE_ACCOUNT_MESSAGES.identify : SITE_ACCOUNT_MESSAGES.approve;
+          const ask = askSite(host, system, words, siteWallGone);
+          yield ask.handoff;
+          if (ask.choice.value !== want) {
+            siteGaveUp.add(host);
+            return;
+          }
+          siteApproved.add(host);
+          // The page may not be the one the card was shown on.
+          const now = await lookAtSiteWall(page);
+          const next = now ? wallOffered(now, system, account !== null) : null;
+          if (!next) return;
+          kind = next;
+        }
+
+        if (kind === "IDENTIFY") {
+          if (siteIdentified.has(host)) {
+            yield siteYours(host, SITE_ACCOUNT_MESSAGES.unrecognised);
+            return;
+          }
+          siteIdentified.add(host);
+          const email = (account ? (await accounts.credentials(host))?.email : undefined) ?? accounts.email;
+          lastPressAt = Date.now();
+          const result = await identifyOnSite(wall, email, profile.answers);
+          log("account.identify", { system, outcome: result });
+          if (result === "OK") {
+            used.clear();
+            return;
+          }
+          // The user finishes this step; what follows on this host is still approved.
+          reachHandoff();
+          loginHandedOff = true;
+          step("login_required", 0, "none", "handoff");
+          yield human(
+            result === "CAPTCHA" ? "CAPTCHA" : "LOGIN_REQUIRED",
+            result === "TERMS" ? SITE_ACCOUNT_MESSAGES.identifyTerms : result === "CAPTCHA" ? SITE_ACCOUNT_MESSAGES.identifyCaptcha : SITE_ACCOUNT_MESSAGES.unrecognised,
+            siteWallGone,
+          );
+          return;
+        }
+
+        if (account) {
+          if (siteSignIns >= MAX_SIGN_IN_ATTEMPTS) {
+            yield siteYours(host, SITE_ACCOUNT_MESSAGES.unrecognised);
+            return;
+          }
+          const credentials = await accounts.credentials(host);
+          const result = credentials ? await signInToSite(wall, credentials) : "UNAVAILABLE";
+          log("account.sign_in", { system, outcome: result });
+          if (result === "OK" || result === "FAILED" || result === "UNVERIFIED") siteSignIns += 1;
+          if (result === "OK") {
+            await accounts.setStatus(host, "ACTIVE");
+            siteSignedIn.add(host);
+            // Sites often land on a candidate home page: back to the job unless the form is already here.
+            const now = await scan(page, true);
+            if (hasForm(now) || now.controls.some((c) => c.region === "main" && classify(now, c) !== null)) used.clear();
+            else await siteBackToJob();
+            return;
+          }
+          if (result === "LEFT") {
+            used.clear();
+            return;
+          }
+          siteApproved.delete(host);
+          // Our own new account, not verified yet, looks like a wrong password: ask once more before giving up on it.
+          const unverified = result === "FAILED" && siteCreated.has(host) && !siteVerifyAgain.has(host);
+          if (result === "UNVERIFIED" || unverified) {
+            siteVerifyAgain.add(host);
+            await accounts.setStatus(host, "PENDING_VERIFICATION");
+            yield* siteVerification(host, system, SITE_ACCOUNT_MESSAGES.verify);
+            return;
+          }
+          if (result === "FAILED") await accounts.setStatus(host, "NEEDS_USER");
+          if (result === "CAPTCHA") yield siteYours(host, SITE_ACCOUNT_MESSAGES.captcha, "CAPTCHA");
+          else yield siteYours(host, result === "FAILED" ? SITE_ACCOUNT_MESSAGES.signInFailed : SITE_ACCOUNT_MESSAGES.unrecognised);
+          return;
+        }
+
+        lastPressAt = Date.now();
+        const result = await createSiteAccountOnPage(wall, (maxLength) => accounts.create(host, system, maxLength), profile.answers);
+        log("account.create", { system, outcome: result });
+        if (result === "UNAVAILABLE") {
+          yield siteYours(host, SITE_ACCOUNT_MESSAGES.unrecognised);
+        } else if (result === "EXISTS" || result === "REJECTED") {
+          await accounts.setStatus(host, "NEEDS_USER");
+          yield siteYours(host, result === "EXISTS" ? SITE_ACCOUNT_MESSAGES.exists : SITE_ACCOUNT_MESSAGES.rejected);
+        } else {
+          siteCreated.add(host);
+          if (result === "CREATED") {
+            // Some sites carry straight on: an emailed code is the code branch's, a form is filled with no wait.
+            const now = await scan(page, true);
+            if (asksForCode(now)) return;
+            if (hasForm(now) && (await lookAtSiteWall(page))?.verify === false) {
+              await accounts.setStatus(host, "ACTIVE");
+              siteSignedIn.add(host);
+              used.clear();
+              return;
+            }
+          }
+          yield* siteVerification(
+            host, system,
+            result === "TERMS" ? SITE_ACCOUNT_MESSAGES.finishTerms : result === "CAPTCHA" ? SITE_ACCOUNT_MESSAGES.finishCaptcha : SITE_ACCOUNT_MESSAGES.verify,
+          );
+        }
+      }
+
       signal.throwIfAborted();
       await open(jobUrl);
       await capture();
@@ -1039,9 +1235,11 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           return;
         }
         const site = accountSite(here);
+        // iCIMS with accounts on: the wall is handled further down, and anything else with fields still waits there.
+        const icimsOurs = site === "iCIMS" && ctx.accounts !== undefined && accountSystem(here) !== null;
         // LinkedIn and Indeed forbid automation: nothing is ever filled or clicked there.
         // A Workday tenant with a vault is not handed over on arrival: the wall itself is, further down.
-        if (site && !tenantHere() && (isForbidden(here) || !used.has(`account:${site}`))) {
+        if (site && !tenantHere() && !icimsOurs && (isForbidden(here) || !used.has(`account:${site}`))) {
           used.add(`account:${site}`);
           reachHandoff();
           loginHandedOff = true;
@@ -1247,13 +1445,49 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
         }
         const tenant = tenantHere();
         accountHere = tenant !== null && (await ctx.workday?.find(tenant)) != null;
+        // An account wall on a supported site: the card, or the saved account. Everything else is as before.
+        const plan = ctx.accounts && !tenant ? accountSystem(page.url()) : null;
+        if (plan && !siteGaveUp.has(plan.host)) {
+          const emailStep = plan.system !== "generic" && !s.password && s.fields.filter((f) => f.kind !== "checkbox").length === 1;
+          const passwordWall = s.password && !(loginHandedOff && hasForm(s) && !siteCreated.has(plan.host)) && !(s.newPassword === true && filledAny);
+          const look = emailStep || passwordWall ? await lookAtSiteWall(page) : null;
+          const saved = look && plan.system !== "oracle" ? (await ctx.accounts?.find(plan.host)) != null : false;
+          const kind = look ? wallOffered(look, plan.system, saved) : null;
+          if (kind) {
+            const banner = find(s, "cookie_reject");
+            if (banner && !used.has(`cookie:${here}`)) {
+              used.add(`cookie:${here}`);
+              await press(banner);
+              continue;
+            }
+            yield* siteWall(plan, kind);
+            continue;
+          }
+        }
+        // An email step the card was declined on is never typed into: nothing is made without the tap.
+        if (plan && siteGaveUp.has(plan.host) && plan.system !== "generic" && !s.password && s.fields.filter((f) => f.kind !== "checkbox").length === 1 && (await lookAtSiteWall(page))?.mode === "IDENTIFY") {
+          reachHandoff();
+          loginHandedOff = true;
+          step("login_required", 0, "none", "handoff");
+          yield human("LOGIN_REQUIRED", accountMessage(page.url()), siteWallGone);
+          continue;
+        }
+        if (icimsOurs && s.fields.length > 0 && !used.has(`account:${site}`) && !(plan && (siteSignedIn.has(plan.host) || siteApproved.has(plan.host)))) {
+          used.add(`account:${site}`);
+          reachHandoff();
+          loginHandedOff = true;
+          log("generic.account_site", { site });
+          step("login_required", 0, "none", "handoff");
+          yield human("LOGIN_REQUIRED", `${site} needs your own account. ${MSG.login}`, async () => false);
+          continue;
+        }
         // Nothing is typed, ticked or pressed on a sign-in page: not the account name, not Continue.
         if (!tenant && (identifierSignIn(s, page.url()) || isSignInHost(page.url()))) {
           reachHandoff();
           loginHandedOff = true;
           afterSignIn = true;
           step("login_required", 0, "none", "handoff");
-          yield human("LOGIN_REQUIRED", signInMessage(page.url()), async (p) => {
+          yield human("LOGIN_REQUIRED", excludedAccountWords(page.url()) ?? signInMessage(page.url()), async (p) => {
             const now = await scan(p, false);
             // Past the account name to an emailed code: the inbox can be asked for it (the code page's own handoff).
             if (ctx.mailbox && codeFailed === null && !isGreenhouseHost(p.url()) && codeEntry(now) !== null && (await emailedCodeAsked(p, now))) return true;
