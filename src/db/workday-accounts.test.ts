@@ -11,7 +11,7 @@ import { createTestDb, seedApplication, type TestDb } from "@/test/pglite";
 import { createWorkdayVault } from "@/worker/processors/workday-vault";
 import {
   deleteWorkdayAccount, getPreparedWorkdayPrompt, getWorkdayAccount, getWorkdayPrompt, listWorkdayAccounts, readWorkdayPassword,
-  reencryptWorkdayAccounts, setWorkdayAliasEmail,
+  reencryptWorkdayAccounts, getWorkdayAutoCreate, setWorkdayAliasEmail, setWorkdayAutoCreate,
 } from "./workday-accounts";
 
 let ctx: Awaited<ReturnType<typeof createTestDb>>;
@@ -255,5 +255,36 @@ describe("approving several employers at once", () => {
     const redis = fakeRedis();
     expect(await approveWorkdayAccounts(db, redis as never, { userId: user.id, applicationIds: [parked], keyring: null })).toEqual({ approved: 0, failed: 1, reopened: [] });
     expect(await statusOf(parked)).toBe("FAILED");
+  });
+});
+
+describe("creating accounts without the tap", () => {
+  it("is off until switched on, dated by the server once, and the user's own", async () => {
+    const { user } = await seedApplication(db);
+    const other = await seedApplication(db);
+    expect(await getWorkdayAutoCreate(db, user.id)).toEqual({ enabled: false, since: null });
+    await setWorkdayAutoCreate(db, user.id, true, new Date("2026-01-01T00:00:00Z"));
+    await setWorkdayAutoCreate(db, user.id, true, new Date("2026-02-01T00:00:00Z"));
+    expect(await getWorkdayAutoCreate(db, user.id)).toEqual({ enabled: true, since: new Date("2026-01-01T00:00:00Z") });
+    expect(await getWorkdayAutoCreate(db, other.user.id)).toEqual({ enabled: false, since: null });
+    expect(await vaultFor(user.id).autoCreate!()).toBe(true);
+    await setWorkdayAutoCreate(db, user.id, false);
+    expect(await getWorkdayAutoCreate(db, user.id)).toEqual({ enabled: false, since: null });
+    expect(await vaultFor(user.id).autoCreate!()).toBe(false);
+  });
+
+  it("'I'll sign in myself' is then kept for the reopened run, and fails without Redis", async () => {
+    const s = await seedApplication(db);
+    await transitionApplication(db, { id: s.app.id, from: "QUEUED", to: "RUNNING", actor: "WORKER" });
+    await savePrepared(db, { userId: s.user.id, applicationId: s.app.id, attempt: 0, reason: "WORKDAY_ACCOUNT", humanTouched: false, tailoredResumeId: null, answers: [], needs: [], notes: [] }, null);
+    await transitionApplication(db, { id: s.app.id, from: "RUNNING", to: "FAILED", actor: "WORKER", failureCode: "PREPARED", failureReason: "Prepared", metadata: { workdayTenant: HOST } });
+    await setWorkdayAutoCreate(db, s.user.id, true);
+    const redis = fakeRedis();
+    redis.set.mockRejectedValueOnce(new Error("down"));
+    const tap = () => reopenForOwnSignIn(db, redis as never, { userId: s.user.id, applicationId: s.app.id });
+    expect((await tap()).ok).toBe(false);
+    expect((await db.select().from(applications).where(eq(applications.id, s.app.id)))[0]!.status).toBe("FAILED");
+    expect((await tap()).ok).toBe(true);
+    expect(redis.set).toHaveBeenLastCalledWith(`applyos:workday:choice:${s.user.id}:${s.app.id}:${HOST}`, "OWN_SIGN_IN", "EX", 7200);
   });
 });

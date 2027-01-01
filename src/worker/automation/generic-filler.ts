@@ -605,6 +605,8 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
       let signIns = 0;
       // Tenants where this run filled the create form, and those already asked a second time to verify.
       const createdHere = new Set<string>();
+      /** Tenants this run must not create an account for without asking. */
+      const noAutoCreate = new Set<string>();
       const verifyAgain = new Set<string>();
       // Getting back to the job after a sign-in: tenants signed in to, and the first page seen on each.
       const signedIn = new Set<string>();
@@ -936,13 +938,17 @@ export function createGenericFiller(opts: GenericOptions = {}): FormFiller {
           yield ownSignIn(WORKDAY_MESSAGES.unrecognised);
           return;
         }
-        if (pending !== "CREATE_ACCOUNT" || account) {
+        if (pending === "OWN_SIGN_IN") noAutoCreate.add(tenantHost);
+        // The user's own switch stands in for the tap: only where no account is saved, and once per tenant in a run.
+        const auto = !account && !noAutoCreate.has(tenantHost) && ((await vault.autoCreate?.()) ?? false);
+        if (!auto && (pending !== "CREATE_ACCOUNT" || account)) {
           const ask = askAccount(tenantHost, account ? WORKDAY_MESSAGES.saved : WORKDAY_MESSAGES.approve, wallGone);
           yield ask.handoff;
           if (ask.choice.value === "USE_SAVED_ACCOUNT") approved.add(tenantHost);
           if (ask.choice.value !== "CREATE_ACCOUNT" || account) return;
         }
 
+        noAutoCreate.add(tenantHost);
         lastPressAt = Date.now();
         const result = await createWorkdayAccountOnPage(wall, () => vault.create(tenantHost), profile.answers);
         log("workday.create", { outcome: result });

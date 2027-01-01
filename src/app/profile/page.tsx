@@ -19,7 +19,7 @@ import { ProfileForm } from "@/components/profile/profile-form";
 import { PROFILE_TABS } from "@/components/profile/profile-tabs";
 import { ResumeUpload } from "@/components/profile/resume-upload";
 import { WorkdayAccounts } from "@/components/workday/workday-accounts";
-import { getWorkdayAliasEmail, listWorkdayAccounts } from "@/db/workday-accounts";
+import { getWorkdayAliasEmail, getWorkdayAutoCreate, listWorkdayAccounts } from "@/db/workday-accounts";
 import { usableVaultKeyring } from "@/lib/workday-crypto";
 import { ResumeDetails } from "@/components/resume/profile-tailoring";
 import { TailorSettings } from "@/components/resume/tailor-settings";
@@ -133,6 +133,7 @@ async function ProfileContent() {
   const firstHour = await getFirstHourSettings(db, session.userId);
   const workdayAccounts = await listWorkdayAccounts(db, session.userId);
   const workdayAlias = await getWorkdayAliasEmail(db, session.userId);
+  const workdayAuto = await getWorkdayAutoCreate(db, session.userId);
   const mail = await getMailConnection(db, session.userId);
   const held = await countHeld(db, session.userId);
   const lastNight = await getLastSummary(db, session.userId);
@@ -253,6 +254,7 @@ async function ProfileContent() {
                 alias={demo.on ? null : workdayAlias}
                 profileEmail={demo.mask(profile?.resumeData.basics.email ?? session.email)}
                 demo={demo.on}
+                auto={workdayAuto}
                 vaultReady={usableVaultKeyring() !== null}
               />
               <VerificationInbox

@@ -977,6 +977,9 @@ export const userSettings = pgTable(
     firstHourMaxPerDay: integer("first_hour_max_per_day").notNull().default(5),
     /** The email new Workday accounts use. Null = the profile's email. */
     workdayAliasEmail: text("workday_alias_email"),
+    /** Opt-in: a Workday account wall creates the account without the user's tap. Dated when switched on. */
+    workdayAutoCreate: boolean("workday_auto_create").notNull().default(false),
+    workdayAutoCreateAt: timestamp("workday_auto_create_at", { withTimezone: true }),
     /** Demo mode (domain/demo-mask.ts): masks personal data on screen only. Stored data is never changed. */
     demoMode: boolean("demo_mode").notNull().default(false),
     demoHideSchool: boolean("demo_hide_school").notNull().default(false),

@@ -8,7 +8,7 @@ import type { RecheckField } from "@/domain/fill-recheck";
 import type { FillReportEntry } from "@/domain/fill-report";
 import type { LearnedAnswer, LearnedHit, LearnedQuestion } from "@/domain/learned-answers";
 import type { MailSecret, MailWant } from "@/domain/verification-mail";
-import type { WorkdayAccountStatus, WorkdayChoice } from "@/domain/workday-account";
+import type { PendingWorkdayChoice, WorkdayAccountStatus, WorkdayChoice } from "@/domain/workday-account";
 import type { AiSession } from "../ai/session";
 import type { Eyes } from "./eyes/eyes";
 import type { FailedForms } from "./form-copy-failed";
@@ -96,7 +96,9 @@ export interface WorkdayVault {
   /** For the user's messages. */
   company?: string;
   /** The answer the user gave on a prepared application's card, for this run; consumed by the read. */
-  takeChoice?(tenantHost: string): Promise<WorkdayChoice | null>;
+  takeChoice?(tenantHost: string): Promise<PendingWorkdayChoice | null>;
+  /** The user's "create accounts without asking" switch, read at the wall. Absent = off. */
+  autoCreate?(): Promise<boolean>;
   find(tenantHost: string): Promise<{ status: WorkdayAccountStatus } | null>;
   credentials(tenantHost: string): Promise<WorkdayCredentials | null>;
   /** Generates a password and stores the account as PENDING_VERIFICATION. Null when one already exists. */

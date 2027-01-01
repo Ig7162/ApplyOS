@@ -2,7 +2,7 @@ import type { Redis } from "ioredis";
 import type { Db } from "@/db/application-transitions";
 import { listPrepared, resumePrepared } from "@/db/prepared";
 import { getReviewQueue } from "@/db/review-queue";
-import { getPreparedWorkdayPrompt, getWorkdayPrompt, type WorkdayPrompt } from "@/db/workday-accounts";
+import { getPreparedWorkdayPrompt, getWorkdayAutoCreate, getWorkdayPrompt, type WorkdayPrompt } from "@/db/workday-accounts";
 import type { WorkdayChoice } from "@/domain/workday-account";
 import { sendRunSignal } from "@/queue/enqueue";
 import type { VaultKeyring } from "./workday-crypto";
@@ -57,13 +57,24 @@ export async function approveWorkdayChoice(
   return { ok: true, reopened: { id: app.id, attempt: app.attemptCount } };
 }
 
-/** "I'll sign in myself" on a prepared application: it is simply reopened, with no choice carried over. */
+/**
+ * "I'll sign in myself" on a prepared application: it is reopened with no account choice. With accounts created
+ * automatically, the answer is carried to that run so it creates none.
+ */
 export async function reopenForOwnSignIn(db: Db, redis: Redis, input: { userId: string; applicationId: string }): Promise<WorkdayApproval> {
   const { userId, applicationId } = input;
   const prompt = await getPreparedWorkdayPrompt(db, userId, applicationId);
   if (!prompt) return { ok: false, error: UNAVAILABLE };
-  // An earlier tap's answer must not act now. Without Redis there is none to clear that could be read either.
-  await clearPendingChoice(redis, userId, applicationId, prompt.tenantHost).catch(() => {});
+  if ((await getWorkdayAutoCreate(db, userId)).enabled) {
+    try {
+      await savePendingChoice(redis, userId, applicationId, prompt.tenantHost, "OWN_SIGN_IN");
+    } catch {
+      return { ok: false, error: "Couldn't save your choice. Try again." };
+    }
+  } else {
+    // An earlier tap's answer must not act now. Without Redis there is none to clear that could be read either.
+    await clearPendingChoice(redis, userId, applicationId, prompt.tenantHost).catch(() => {});
+  }
   const app = await resumePrepared(db, userId, applicationId);
   if (!app) return { ok: false, error: UNAVAILABLE };
   return { ok: true, reopened: { id: app.id, attempt: app.attemptCount } };

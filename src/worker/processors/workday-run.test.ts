@@ -13,7 +13,8 @@ import { getRunTimeline } from "@/db/run-timeline";
 import { getPreparedWorkdayPrompt, getWorkdayAccount, getWorkdayPrompt, readWorkdayPassword } from "@/db/workday-accounts";
 import { buildDiagnosticsBundle, filterLogLines } from "@/lib/diagnostics-bundle";
 import { parseEeoKey } from "@/lib/eeo-crypto";
-import { approveWorkdayChoice } from "@/lib/workday-approval";
+import { setWorkdayAutoCreate } from "@/db/workday-accounts";
+import { approveWorkdayChoice, reopenForOwnSignIn } from "@/lib/workday-approval";
 import { loadVaultKeyring } from "@/lib/workday-crypto";
 import { takePendingChoice } from "@/lib/workday-pending-choice";
 import { sendRunSignal } from "@/queue/enqueue";
@@ -146,9 +147,10 @@ const docker: DockerClient = {
   listManaged: async () => [],
 };
 
-async function start(site: ReturnType<typeof employer>, opts: { autoAcknowledge?: boolean; waitMs?: number; inbox?: { connect: MailConnect; appPassword: string } } = {}) {
+async function start(site: ReturnType<typeof employer>, opts: { autoAcknowledge?: boolean; autoCreate?: boolean; waitMs?: number; inbox?: { connect: MailConnect; appPassword: string } } = {}) {
   const seeded = await seedApplication(db, { jobUrl: JOB });
   await db.update(candidateProfiles).set({ commonAnswers: { autoAcknowledge: opts.autoAcknowledge ?? true } as never }).where(eq(candidateProfiles.id, seeded.profile.id));
+  if (opts.autoCreate) await setWorkdayAutoCreate(db, seeded.user.id, true);
   if (opts.inbox) await saveMailConnection(db, seeded.user.id, { address: seeded.user.email, appPassword: opts.inbox.appPassword }, keyring);
   const context = await browser.newContext();
   await site.serve(context);
@@ -365,6 +367,39 @@ describe.skipIf(!executablePath)("a Workday run", () => {
     expect(await r.waitFor("WORKDAY_ACCOUNT", 2)).toMatch(/Check your email/);
     expect(site.state.creates).toBe(1);
     expect(await takePendingChoice(redis, r.user.id, r.app.id, HOST)).toBeNull();
+    await r.finish();
+  }, 90_000);
+
+  it("with the setting on, creates the account without a tap and still waits for the user to verify", async () => {
+    const site = employer();
+    const r = await start(site, { autoCreate: true });
+    expect(await r.waitFor("WORKDAY_ACCOUNT", 1)).toMatch(/Check your email/);
+    expect(site.state.creates).toBe(1);
+    const account = (await getWorkdayAccount(db, r.user.id, HOST))!;
+    expect(account.status).toBe("PENDING_VERIFICATION");
+    const password = (await readWorkdayPassword(db, r.user.id, account.id, keyring))!;
+    expect(await dumpDatabase()).not.toContain(password);
+    expect(r.lines.join("")).not.toContain(password);
+    await r.finish();
+  }, 90_000);
+
+  it("with the setting on, the terms box is still the user's without that opt-in", async () => {
+    const site = employer();
+    const r = await start(site, { autoCreate: true, autoAcknowledge: false });
+    expect(await r.waitFor("WORKDAY_ACCOUNT", 1)).toMatch(/^Almost done: /);
+    expect(site.state.creates).toBe(0);
+    await r.finish();
+  }, 90_000);
+
+  it("with the setting on, \"I'll sign in myself\" on a parked application creates nothing", async () => {
+    const site = employer();
+    const r = await start(site, { waitMs: 3000 });
+    await r.done();
+    await setWorkdayAutoCreate(db, r.user.id, true);
+    expect((await reopenForOwnSignIn(db, redis, { userId: r.user.id, applicationId: r.app.id })).ok).toBe(true);
+    await r.reopen(1);
+    await r.waitFor("WORKDAY_ACCOUNT", 2);
+    expect(site.state.creates).toBe(0);
     await r.finish();
   }, 90_000);
 });

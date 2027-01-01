@@ -4,6 +4,8 @@ export const WORKDAY_ACCOUNT_STATUSES = ["PENDING_VERIFICATION", "ACTIVE", "NEED
 export type WorkdayAccountStatus = (typeof WORKDAY_ACCOUNT_STATUSES)[number];
 
 export type WorkdayChoice = "CREATE_ACCOUNT" | "USE_SAVED_ACCOUNT";
+/** What the card of a parked application leaves for the reopened run. */
+export type PendingWorkdayChoice = WorkdayChoice | "OWN_SIGN_IN";
 
 /** Sign-in presses per run. Workday locks an account after a few failures. */
 export const MAX_SIGN_IN_ATTEMPTS = 2;

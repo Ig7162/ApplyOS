@@ -1,21 +1,22 @@
 import type { Db } from "@/db/application-transitions";
 import {
-  createWorkdayAccount, getWorkdayAccount, getWorkdayAliasEmail, readWorkdayPassword, setWorkdayAccountStatus,
+  createWorkdayAccount, getWorkdayAccount, getWorkdayAutoCreate, getWorkdayAliasEmail, readWorkdayPassword, setWorkdayAccountStatus,
 } from "@/db/workday-accounts";
 import { generateWorkdayPassword, type VaultKeyring } from "@/lib/workday-crypto";
-import type { WorkdayChoice } from "@/domain/workday-account";
+import type { PendingWorkdayChoice } from "@/domain/workday-account";
 import type { WorkdayVault } from "../automation/types";
 
 /** The worker's view of one user's vault, for one run. */
 export function createWorkdayVault(
   db: Db,
   userId: string,
-  run: { company: string; profileEmail: string; takeChoice?: (tenantHost: string) => Promise<WorkdayChoice | null> },
+  run: { company: string; profileEmail: string; takeChoice?: (tenantHost: string) => Promise<PendingWorkdayChoice | null> },
   keyring: VaultKeyring,
 ): WorkdayVault {
   return {
     company: run.company,
     ...(run.takeChoice ? { takeChoice: run.takeChoice } : {}),
+    autoCreate: async () => (await getWorkdayAutoCreate(db, userId)).enabled,
     find: (tenantHost) => getWorkdayAccount(db, userId, tenantHost),
     credentials: async (tenantHost) => {
       const account = await getWorkdayAccount(db, userId, tenantHost);

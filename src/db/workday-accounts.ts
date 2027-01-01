@@ -113,6 +113,24 @@ export async function setWorkdayAliasEmail(db: Db, userId: string, raw: unknown)
     .onConflictDoUpdate({ target: userSettings.userId, set: { workdayAliasEmail, updatedAt: new Date() } });
 }
 
+/** "Create accounts without asking". Off until the user switches it on; `since` is the server's clock. */
+export async function getWorkdayAutoCreate(db: Db, userId: string): Promise<{ enabled: boolean; since: Date | null }> {
+  const [row] = await db
+    .select({ enabled: userSettings.workdayAutoCreate, since: userSettings.workdayAutoCreateAt })
+    .from(userSettings)
+    .where(eq(userSettings.userId, userId));
+  return row?.enabled ? { enabled: true, since: row.since } : { enabled: false, since: null };
+}
+
+export async function setWorkdayAutoCreate(db: Db, userId: string, on: boolean, now = new Date()): Promise<void> {
+  // Saving it again keeps the first date.
+  const since = on ? sql`coalesce(${userSettings.workdayAutoCreateAt}, ${now.toISOString()}::timestamptz)` : null;
+  await db
+    .insert(userSettings)
+    .values({ userId, workdayAutoCreate: on, workdayAutoCreateAt: on ? now : null })
+    .onConflictDoUpdate({ target: userSettings.userId, set: { workdayAutoCreate: on, workdayAutoCreateAt: since, updatedAt: now } });
+}
+
 /** Re-encrypts rows still under a previous key. Counts only. */
 export async function reencryptWorkdayAccounts(db: Db, keyring: VaultKeyring): Promise<{ rotated: number; current: number; unreadable: number }> {
   const out = { rotated: 0, current: 0, unreadable: 0 };

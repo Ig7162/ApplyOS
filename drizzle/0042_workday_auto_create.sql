@@ -1,0 +1,2 @@
+ALTER TABLE "user_settings" ADD COLUMN "workday_auto_create" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "user_settings" ADD COLUMN "workday_auto_create_at" timestamp with time zone;

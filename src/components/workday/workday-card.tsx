@@ -8,7 +8,7 @@ import type { WorkdayPrompt } from "@/db/workday-accounts";
 import { WORKDAY_MESSAGES, type WorkdayChoice } from "@/domain/workday-account";
 import { RevealPassword } from "./reveal-password";
 
-/** "Create a Workday account for <Company>?" Nothing is created without the tap on "Create it for me". */
+/** "Create a Workday account for <Company>?" Shown where nothing is created without the tap on "Create it for me". */
 export function WorkdayCard({ applicationId, prompt, canCreate, demo, flat }: {
   applicationId: string;
   prompt: WorkdayPrompt;

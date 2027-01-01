@@ -7,12 +7,15 @@ import type { WorkdayAccountRow } from "@/db/workday-accounts";
 import { WORKDAY_STATUS_LABEL } from "@/domain/workday-account";
 import { RevealPassword } from "./reveal-password";
 import { WorkdayAliasForm } from "./workday-alias-form";
+import { WorkdayAutoForm } from "./workday-auto-form";
 
-export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, demo }: {
+export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, auto, demo }: {
   accounts: readonly WorkdayAccountRow[];
   alias: string | null;
   profileEmail: string;
   vaultReady: boolean;
+  /** "Create accounts without asking". */
+  auto: { enabled: boolean; since: Date | null };
   /** Demo mode: emails arrive masked; the alias form and passwords are not shown. */
   demo?: boolean;
 }) {
@@ -24,7 +27,7 @@ export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, dem
       status={!vaultReady ? "Not available on this server" : accounts.length === 0 ? "No accounts yet" : `${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`}
     >
       <p className="text-sm text-muted">
-        ApplyOS asks before making each account, then signs in itself. You verify the email.
+        {auto.enabled ? "ApplyOS makes each account as it is needed" : "ApplyOS asks before making each account"}, then signs in itself. You verify the email.
       </p>
       <Explain label="Who can see these passwords?">
         <p>You can, with your ApplyOS password. They are saved encrypted, but whoever runs this server could read them. Each one is made up for that site and used nowhere else.</p>
@@ -34,6 +37,11 @@ export function WorkdayAccounts({ accounts, alias, profileEmail, vaultReady, dem
           This server isn&apos;t set up to store account passwords, so no account can be created or used.
         </p>
       ) : null}
+      {demo ? (
+        <p className="text-sm">Create accounts without asking: {auto.enabled ? "on" : "off"}.</p>
+      ) : (
+        <WorkdayAutoForm key={String(auto.enabled)} enabled={auto.enabled} since={auto.since?.toISOString().slice(0, 10) ?? null} ready={vaultReady} />
+      )}
       {demo ? null : <WorkdayAliasForm alias={alias} profileEmail={profileEmail} />}
       {accounts.length === 0 ? (
         <p className="text-sm text-muted">No accounts yet.</p>

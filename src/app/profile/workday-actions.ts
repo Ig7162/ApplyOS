@@ -4,7 +4,8 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
 import { db } from "@/db";
-import { deleteWorkdayAccount, setWorkdayAliasEmail } from "@/db/workday-accounts";
+import { loadDemo } from "@/db/demo-mode";
+import { deleteWorkdayAccount, setWorkdayAliasEmail, setWorkdayAutoCreate } from "@/db/workday-accounts";
 import { getAuth } from "@/lib/auth";
 import { getRedis } from "@/lib/queue-server";
 import { verifySession } from "@/lib/session";
@@ -50,4 +51,13 @@ export async function saveWorkdayAliasAction(_prev: AliasFormState, formData: Fo
   }
   revalidatePath("/profile");
   return { ok: true };
+}
+
+/** The "create accounts without asking" switch. The date it was turned on is the server's. */
+export async function saveWorkdayAutoCreateAction(_prev: { error?: string }, formData: FormData): Promise<{ error?: string }> {
+  const { userId } = await verifySession();
+  if ((await loadDemo(db, userId)).on) return { error: "Demo mode is on: this is read only." };
+  await setWorkdayAutoCreate(db, userId, formData.get("on") === "on");
+  revalidatePath("/profile");
+  return {};
 }
