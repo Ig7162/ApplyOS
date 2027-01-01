@@ -20,11 +20,15 @@ export const MORE_LINKS: readonly { label: string; href: string }[] = [
   { label: "ATS mirror", href: "/ats-mirror" },
   { label: "Portfolio", href: "/portfolio" },
   { label: "Your data", href: "/your-data" },
+  { label: "Help", href: "/help" },
   { label: "Phone app", href: "/profile?tab=automation#phone" },
 ];
 
 export const activeSection = (pathname: string): SectionId | null =>
   SECTIONS.find((s) => pathname === s.href || pathname.startsWith(`${s.href}/`))?.id ?? null;
+
+/** Readable signed out. Signed in they keep the shell. */
+export const PUBLIC_DOCS: readonly string[] = ["/help", "/terms", "/privacy"];
 
 /** Signed-out pages and the redirect at "/" have no shell. */
 export const hasShell = (pathname: string): boolean => !["/", "/login", "/signup", "/forgot-password", "/reset-password"].includes(pathname);
@@ -33,4 +37,4 @@ export const hasShell = (pathname: string): boolean => !["/", "/login", "/signup
 export const hasOwnBottomBar = (pathname: string): boolean => pathname === "/review/batch" || /^\/applications\/[^/]+\/(live|ready)$/.test(pathname);
 
 /** Whether the sidebar's More group holds the page being shown. */
-export const isUnderMore = (pathname: string): boolean => pathname === "/system" || MORE_LINKS.some((l) => l.href === pathname);
+export const isUnderMore = (pathname: string): boolean => pathname === "/system" || PUBLIC_DOCS.includes(pathname) || MORE_LINKS.some((l) => l.href === pathname);

@@ -6,6 +6,7 @@ import { RegisterServiceWorker } from "@/components/pwa/register-sw";
 import { AppNav } from "@/components/shell/app-nav";
 import { DemoMenuToggle, DemoPill, NeedsYouBadge, StatusChip, SubmitLockPill, SystemLink } from "@/components/shell/shell-slots";
 import { THEME_SCRIPT } from "@/domain/theme";
+import { getSession } from "@/lib/session";
 import "./globals.css";
 
 const geist = Geist({
@@ -53,6 +54,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="flex min-h-full flex-col md:flex-row">
         <Suspense fallback={<div aria-hidden className="hidden w-54 shrink-0 border-r border-line md:block" />}>
           <AppNav
+            // Never redirects. While prerendering there is no request, which reads as signed out.
+            signedIn={getSession().then(Boolean, () => false)}
             badge={<Suspense fallback={null}><NeedsYouBadge /></Suspense>}
             admin={<Suspense fallback={null}><SystemLink /></Suspense>}
             status={<Suspense fallback={null}><StatusChip /></Suspense>}

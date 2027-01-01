@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { activeSection, hasOwnBottomBar, hasShell, isUnderMore } from "./nav";
+import { config } from "@/proxy";
+import { activeSection, hasOwnBottomBar, hasShell, isUnderMore, PUBLIC_DOCS } from "./nav";
 
 describe("app shell", () => {
   it("marks the section a path belongs to", () => {
@@ -28,5 +29,15 @@ describe("app shell", () => {
     // Network is no longer a tab of its own: More holds it.
     expect(activeSection("/network")).toBeNull();
     expect(isUnderMore("/review")).toBe(false);
+  });
+});
+
+describe("public pages", () => {
+  it("keeps the shell for help, terms and privacy, which the shell hides from visitors", () => {
+    for (const path of PUBLIC_DOCS) {
+      expect(hasShell(path)).toBe(true);
+      expect(isUnderMore(path)).toBe(true);
+      expect(config.matcher.some((m) => m.startsWith(path))).toBe(false);
+    }
   });
 });

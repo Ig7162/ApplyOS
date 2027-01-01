@@ -3,12 +3,14 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useRef, type ReactNode } from "react";
+import { use, useRef, type ReactNode } from "react";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
-import { activeSection, hasOwnBottomBar, hasShell, isUnderMore, MORE_LINKS, SECTIONS, type SectionId } from "./nav";
+import { activeSection, hasOwnBottomBar, hasShell, isUnderMore, MORE_LINKS, PUBLIC_DOCS, SECTIONS, type SectionId } from "./nav";
 
 interface Slots {
+  /** Read only on the public pages, which have no shell for a visitor. */
+  signedIn: Promise<boolean>;
   /** Needs-you count, streamed from the server. Rendered twice (sidebar and tab bar). */
   badge: ReactNode;
   /** The System link, for admins only. */
@@ -93,9 +95,10 @@ function MoreMenu({ pathname, admin, demoToggle, asTab }: { pathname: string; ad
 }
 
 /** Sidebar from `md` up; a top bar and a five-item tab bar on phones. */
-export function AppNav({ badge, admin, status, demoPill, demoToggle }: Slots) {
+export function AppNav({ signedIn, badge, admin, status, demoPill, demoToggle }: Slots) {
   const pathname = usePathname();
   if (!hasShell(pathname)) return null;
+  if (PUBLIC_DOCS.includes(pathname) && !use(signedIn)) return null;
   const active = activeSection(pathname);
   const underMore = isUnderMore(pathname);
 
