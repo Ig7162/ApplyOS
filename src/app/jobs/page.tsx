@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { flagsByUrl } from "@/db/posting-flags";
 import { listSearches, MAX_SEARCHES } from "@/db/job-searches";
 import { PageSkeleton } from "@/components/page-skeleton";
 import Link from "next/link";
@@ -147,6 +148,13 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
     return own.get(job.ok ? job.url : url) ?? null;
   };
   const demo = await loadDemo(db, userId);
+  // Matches carry the posting's link, not its normalized form.
+  const norm = (url: string) => {
+    const job = normalizeJobUrl(url);
+    return job.ok ? job.url : url;
+  };
+  const found = await flagsByUrl(db, scored.map((x) => norm(x.match.url)), now);
+  const flags = new Map(scored.map((x) => [x.match.url, found.get(norm(x.match.url))]));
   const byHistory = (m: (typeof matches)[number]) => Number(speedOf(m).basis === "your history");
   const items: MatchItem[] = [...(fresh ? scored : visible)]
     .filter((x) => !fastOnly || speedOf(x.match).speed === "fast")
@@ -162,6 +170,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       title: m.title,
       company: m.company,
       known: known.get(m.company) ?? 0,
+      flags: flags.get(m.url) ?? null,
       foundBy: searches.length > 1 ? demo.mask(foundBy(m, searches, now)) : [],
       before: appliedBefore(mine, m.company, ownId(m.url), (at) => relativeTime(at, now)),
       location: m.location,

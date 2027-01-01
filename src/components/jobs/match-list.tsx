@@ -9,6 +9,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { menuItemClass } from "@/components/ui/menu-item";
 import { RowMenu } from "@/components/ui/row-menu";
 import { TagRow } from "@/components/ui/tag-row";
+import { FlagLines } from "@/components/jobs/posting-flags";
+import type { PostingFlags } from "@/domain/posting-caution";
 import type { PlaceTag } from "@/domain/job-tags";
 import type { FitReason } from "@/domain/job-match";
 import { groupRepeats, repeatKey, selectPicks } from "@/domain/repeats";
@@ -31,6 +33,8 @@ export interface MatchItem {
   /** Names of the other GitHub lists naming this role. */
   lists: string[];
   theirStack: boolean;
+  /** Ghost-job and scam warnings. */
+  flags?: PostingFlags | null;
   /** Saved searches that find it; empty with only one search. */
   foundBy?: string[];
   places: readonly PlaceTag[];
@@ -114,6 +118,7 @@ export function MatchList({ items, empty, emptyAction, overnight }: {
           {m.before ? <span className="text-warn-ink"> · {m.before}</span> : null}
           {m.reasons.filter((r) => r.tone === "bad").map((r) => <span key={r.text} className="text-danger-ink"> · {r.text}</span>)}
         </p>
+        <FlagLines flags={m.flags} />
       </div>
       <div className="flex items-center gap-3 max-md:basis-full max-md:pl-[3.75rem]">
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 md:max-w-72 md:justify-end">

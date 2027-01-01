@@ -4,6 +4,8 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { cancelApplicationAction, queueForTonightAction, retryApplicationAction } from "@/app/applications/actions";
 import { discardPreparedAction } from "@/app/review/actions";
+import { FlagLines } from "@/components/jobs/posting-flags";
+import type { PostingFlags } from "@/domain/posting-caution";
 import { KnownLink } from "@/components/network/known-link";
 import { OpenPreparedForm, RestoreForm } from "@/components/review/prepared-list";
 import { Badge } from "@/components/ui/badge";
@@ -60,6 +62,8 @@ export interface ApplicationRowProps {
   proof?: StoredProof | undefined;
   /** Something the posting asks for that the user said they do not have. */
   warning?: string | undefined;
+  /** Ghost-job and scam warnings; left out once submitted. */
+  flags?: PostingFlags | undefined;
   /** A queued application's "Form read" line. */
   formLine?: ReactNode;
   /** Why a queued job is being held as not ready. */
@@ -81,7 +85,7 @@ function IdForm({ id, action, children, className, confirm }: { id: string; acti
 export const selectable = (at: ReturnType<typeof pipelineStage>, pressed: boolean): boolean => !pressed && (at === "prepared" || at === "failed");
 
 /** One application: who, where it stands, at most two tags, one action, and the rest behind a menu. */
-export function ApplicationRow({ row: r, shelf = "waiting", report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proof, notReady, demo, savedAccount, calendar }: ApplicationRowProps) {
+export function ApplicationRow({ row: r, shelf = "waiting", report, submission, resumeId, known, closing, fast, upcoming, overnight, outcome, parked, warning, formLine, proof, notReady, demo, savedAccount, calendar, flags }: ApplicationRowProps) {
   const at = pipelineStage(r);
   const live = `/applications/${r.id}/live` as const;
   const status = statusLine({
@@ -119,6 +123,7 @@ export function ApplicationRow({ row: r, shelf = "waiting", report, submission, 
         </Link>
         {resumeId ? <p className="text-xs text-faint">Tailored automatically</p> : null}
         {warning ? <p className="text-xs text-warn-ink">{warning}</p> : null}
+        <FlagLines flags={flags} />
         </div>
       </div>
       {/* A held job's reason is a sentence: it takes the whole row, under the rest on a wide screen. */}

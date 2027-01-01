@@ -3,6 +3,7 @@
  * Pure and conservative heuristics.
  */
 import { z } from "zod";
+import { CAUTION_CODES, cautionsIn } from "./posting-caution";
 
 export const jobSignalsSchema = z.object({
   noSponsorship: z.boolean(),
@@ -10,6 +11,8 @@ export const jobSignalsSchema = z.object({
   usCitizenOnly: z.boolean().optional(),
   entryLevel: z.boolean(),
   tech: z.array(z.string().max(30)).max(60),
+  /** Warning signs found (domain/posting-caution.ts); left out when there are none. */
+  caution: z.array(z.enum(CAUTION_CODES)).max(CAUTION_CODES.length).optional(),
 });
 export type JobSignals = z.infer<typeof jobSignalsSchema>;
 
@@ -44,7 +47,9 @@ const NO_SPONSOR: readonly RegExp[] = [
 const ENTRY_LEVEL = /\b(?:new[- ]grad(?:uate)?s?|recent (?:college )?grad(?:uate)?s?|entry[- ]level|early[- ]career)\b/i;
 
 export function extractJobSignals(text: string): JobSignals {
+  const caution = cautionsIn(text);
   return {
+    ...(caution.length > 0 ? { caution } : {}),
     noSponsorship: NO_SPONSOR.some((re) => re.test(text)),
     entryLevel: ENTRY_LEVEL.test(text),
     tech: extractTech(text),

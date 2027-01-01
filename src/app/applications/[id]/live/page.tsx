@@ -34,6 +34,8 @@ import { storageSigningSecret } from "@/lib/storage-server";
 import { OutcomeSection } from "@/components/applications/outcome-section";
 import { SentCard } from "@/components/applications/sent-card";
 import { ResumeChoiceCard } from "@/components/applications/resume-choice-card";
+import { FlagLines } from "@/components/jobs/posting-flags";
+import { flagsForApplications } from "@/db/posting-flags";
 import { NotesCard } from "@/components/applications/notes-card";
 import { DiscardPreparedItem, OpenPostingLink, OpenPreparedForm, PreparedDetails } from "@/components/review/prepared-list";
 import { retryApplicationAction } from "@/app/applications/actions";
@@ -132,6 +134,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
   const submitLocked = app.status === "AWAITING_HUMAN" && (await isSubmitLocked(db, userId));
   const submitBlocked = noButton ? noButtonMessage(noButton) : null;
   const clearanceAsked = (await listClearanceWarnings(db, userId, [app.id], reportKeyring())).has(app.id);
+  const flags = app.status === "SUBMITTED" ? undefined : (await flagsForApplications(db, userId, [app.id], new Date())).get(app.id);
   const needsNow = app.status === "AWAITING_HUMAN" || prepared !== undefined;
   const saves = !demo.on && needsNow && report?.readable ? await loadSaveOffers(db, userId, report.view.needsYou, reportKeyring()) : {};
   const fix = !demo.on && needsNow ? { applicationId: app.id, prepared: prepared !== undefined, saves } : undefined;
@@ -178,6 +181,7 @@ async function LiveContent({ params }: { params: Promise<{ id: string }> }) {
       {app.autoReturn && (app.status === "QUEUED" || app.status === "RUNNING") ? <p role="status" className="mb-3 rounded-lg bg-inset p-3 text-sm">{FINISHING}</p> : null}
       {app.status === "QUEUED" && !notReady ? <XrayQueuedNote userId={userId} applicationId={app.id} /> : null}
       {clearanceAsked ? <p role="alert" className="mb-3 rounded-lg bg-warn p-3 text-sm text-warn-ink">{CLEARANCE_WARNING}.</p> : null}
+      {flags ? <div className="mb-3"><FlagLines flags={flags} /></div> : null}
       <RunStepsProvider
         key={app.attemptCount}
         applicationId={app.id}

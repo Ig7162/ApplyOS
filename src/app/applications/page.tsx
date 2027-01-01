@@ -19,6 +19,7 @@ import { countContactsByCompany } from "@/db/contacts";
 import { loadDemo } from "@/db/demo-mode";
 import { HeldGroups, XrayLineView, xrayLines } from "@/components/xray/notices";
 import { listApplications } from "@/db/applications";
+import { flagsForApplications } from "@/db/posting-flags";
 import { estimateForApplications } from "@/db/closing-soon";
 import { getOvernightSettings } from "@/db/overnight";
 import { listReportCounts } from "@/db/run-reports";
@@ -76,6 +77,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
   const upcoming = await loadForecasts(db, userId, waitingIds, reportKeyring());
   const formLines = await xrayLines(userId, rows.filter((r) => r.status === "QUEUED").map((r) => r.id));
   const notReady = await heldForReadiness(db, userId);
+  const flags = await flagsForApplications(db, userId, rows.filter((r) => r.status !== "SUBMITTED").map((r) => r.id), new Date());
   const shelfFor = (r: (typeof rows)[number]): Shelf => {
     const p = pipelineStage(r) === "prepared" ? parked.get(r.id) : undefined;
     return p ? shelfOf({ ...p, ending: preparedEnding(p).ending }) : "waiting";
@@ -111,6 +113,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
         submission={submitted.get(r.id)}
         resumeId={autoTailored.get(r.id)}
         known={known.get(r.company)}
+        flags={flags.get(r.id)}
         warning={clearance.has(r.id) ? CLEARANCE_WARNING : undefined}
         closing={closing.get(r.id)}
         fast={speed ? movesFastTag(speed) : null}
