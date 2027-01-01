@@ -19,19 +19,25 @@ export interface StoredItem {
 
 const some = (n: number, one: string, many = `${one}s`) => (n === 0 ? `No ${many} yet.` : `${n} ${n === 1 ? one : many}.`);
 
-export function storedItems(c: DataCounts): StoredItem[] {
+/** With `null` (the public privacy page) each line says what is kept without counting anyone's. */
+export function storedItems(c: DataCounts | null): StoredItem[] {
+  const counted = (n: (c: DataCounts) => number, one: string, general: string, many?: string) => (c ? some(n(c), one, many) : general);
   return [
     { what: "Your profile", detail: "Name, email, phone, work, school, skills, and pay and work permit answers.", encrypted: false },
-    { what: "Resumes and cover letters", detail: some(c.documents, "file"), encrypted: false },
-    { what: "Answers you typed on past forms", detail: some(c.savedAnswers, "answer"), encrypted: false },
-    { what: "Applications", detail: `${some(c.applications, "job", "jobs")} The company, role, link and what happened.`, encrypted: false },
+    { what: "Resumes and cover letters", detail: counted((c) => c.documents, "file", "The files you upload and the ones written for a job."), encrypted: false },
+    { what: "Answers you typed on past forms", detail: counted((c) => c.savedAnswers, "answer", "Reused on later forms. You can edit or delete them."), encrypted: false },
+    {
+      what: "Applications",
+      detail: `${c ? `${some(c.applications, "job", "jobs")} ` : ""}The company, role, link and what happened.`,
+      encrypted: false,
+    },
     { what: "Pictures of filled forms", detail: "Deleted after 90 days at most.", encrypted: false },
-    { what: "People you added and messages to them", detail: some(c.contacts, "person", "people"), encrypted: false },
+    { what: "People you added and messages to them", detail: counted((c) => c.contacts, "person", "Contacts, recruiter details and drafts.", "people"), encrypted: false },
     { what: "What was filled on each form", detail: "Deleted after 30 days.", encrypted: true },
     { what: "Gender, race, veteran and disability answers", detail: "Only what you chose to save.", encrypted: true },
     { what: "Street address and other private setup answers", detail: "Only what you chose to save.", encrypted: true },
-    { what: "Workday passwords", detail: some(c.workdayAccounts, "account"), encrypted: true },
-    { what: "Gmail app password", detail: c.mailConnected ? "Connected." : "Not connected.", encrypted: true },
+    { what: "Workday passwords", detail: counted((c) => c.workdayAccounts, "account", "For accounts ApplyOS made for you on Workday sites."), encrypted: true },
+    { what: "Gmail app password", detail: c ? (c.mailConnected ? "Connected." : "Not connected.") : "Only if you connect your inbox.", encrypted: true },
   ];
 }
 
@@ -69,6 +75,7 @@ export function otherRecipients(set: { fieldPictures: boolean; jobReader: boolea
     ...(set.resetMail ? [{ to: "The Gmail account of this server's owner", what: "Your email address and a one-time link, when you ask for a new password. That mail stays in their Sent folder." }] : []),
     { to: "Your phone's notification service", what: "Notifications, encrypted, if you turned them on." },
     { to: "People you write to", what: "Outreach emails, only the ones you approve." },
+    { to: "The mail service this server's owner set up, if any", what: "Those outreach emails, and job alerts sent to you by email if you turn them on." },
     { to: "The ApplyOS project on GitHub", what: "If this server's owner turned it on: a nightly list of sites and questions that failed, without your answers." },
   ];
 }
@@ -84,5 +91,5 @@ export const NOT_DELETED = [
   "Applications companies already received",
   "Accounts made for you on Workday sites. Save those passwords first, or you'd have to reset them.",
   "The app password in your Google account, if you made one. Remove it there.",
-  "Backup copies made by this server's owner, for up to about a month",
+  "Backup copies made by this server's owner. The standard ones last up to about a month. Copies sent to other storage can last longer.",
 ] as const;
