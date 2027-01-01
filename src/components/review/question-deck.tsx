@@ -8,7 +8,8 @@ import { getInlineFixStateAction } from "@/app/applications/[id]/live/inline-fix
 import { answerDeckAction, getDeckProgressAction, tickDeckAction, type DeckProgress, type DeckSent } from "@/app/review/questions/actions";
 import { FixControl } from "@/components/live/inline-fix";
 import { SaveOffer } from "@/components/live/save-offer";
-import { BUTTONS_MAX, OptionButtons } from "@/components/review/option-buttons";
+import { BUTTONS_MAX, KeyHint, OptionButtons } from "@/components/review/option-buttons";
+import { numberPick, showsNumbers } from "@/domain/answer-chips";
 import { QuestionList } from "@/components/review/question-list";
 import { buttonClass } from "@/components/ui/button";
 import type { DeckCardView, DeckView, DeckWallView } from "@/lib/deck-view";
@@ -147,6 +148,24 @@ export function QuestionDeck({ view, back = TO_REVIEW }: { view: DeckView; back?
   const done = current?.state === "saved";
   const locked = saving || done || demo;
   const filled = values.some((v) => v.trim() !== "");
+  // What the number keys stand for on this card: its buttons, else its chips.
+  const answerable = card !== undefined && (card.type === "answer" || card.type === "fact");
+  const buttons = answerable && card.input === "select" && card.options.length <= BUTTONS_MAX;
+  const keyed = !answerable || listed || locked ? [] : buttons ? card.options : (card.chips ?? []);
+  const keyedId = card?.id ?? "";
+  const keys = keyed.join("\n");
+  useEffect(() => {
+    if (!keys) return;
+    const pick = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.defaultPrevented) return;
+      if ((e.target as Element | null)?.closest("input, textarea, select, [contenteditable], dialog")) return;
+      const chosen = numberPick(e.key, keys.split("\n"));
+      if (chosen !== null) setDrafts((all) => ({ ...all, [keyedId]: [chosen] }));
+    };
+    window.addEventListener("keydown", pick);
+    return () => window.removeEventListener("keydown", pick);
+  }, [keys, keyedId]);
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!card || locked) return;
@@ -199,6 +218,24 @@ export function QuestionDeck({ view, back = TO_REVIEW }: { view: DeckView; back?
                 onChange={(v) => setDrafts((all) => ({ ...all, [card.id]: v }))}
                 disabled={locked}
               />
+            ) : null}
+            {!buttons && card.chips && !done ? (
+              <div role="group" aria-label="Your saved answers" className="flex flex-wrap items-center gap-2">
+                <span className="text-sm text-muted">Saved before:</span>
+                {card.chips.map((chip, i) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    aria-pressed={values[0] === chip}
+                    disabled={locked}
+                    onClick={() => setDrafts((all) => ({ ...all, [card.id]: [chip] }))}
+                    className="min-h-11 max-w-full break-words rounded-full border border-line-strong px-4 py-2 text-left text-sm disabled:opacity-60 aria-pressed:border-accent aria-pressed:bg-indigo aria-pressed:text-indigo-ink"
+                  >
+                    {showsNumbers(card.chips!) ? <KeyHint n={i + 1} /> : null}
+                    {chip}
+                  </button>
+                ))}
+              </div>
             ) : null}
             {card.type === "consent" ? <p className="text-sm text-muted">Read the whole statement above. This ticks the box on this one form only.</p> : null}
             {card.type === "form" ? (

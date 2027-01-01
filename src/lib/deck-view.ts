@@ -6,7 +6,10 @@ import type { Db } from "@/db/application-transitions";
 import { loadDemo } from "@/db/demo-mode";
 import { cardId, countFinishing, loadDeck, type LoadedDeck } from "@/db/question-deck";
 import type { InlineFix } from "@/domain/inline-fix";
-import { saveTargetFor, currentValue } from "@/domain/profile-save";
+import { listLearnedAnswers } from "@/db/learned-answers";
+import { answerChips } from "@/domain/answer-chips";
+import { saveTargetFor, currentValue, type SaveTarget } from "@/domain/profile-save";
+import { catalogEntry } from "@/domain/setup-catalog";
 import { cardReach, SCOPE_TEXT, type DeckCard, type DeckMode } from "@/domain/question-deck";
 import type { EeoKeyring } from "@/lib/eeo-crypto";
 
@@ -35,6 +38,8 @@ export interface DeckCardView {
   formHref?: string | undefined;
   /** It has a place in the profile: offer to save it, unticked. */
   offer?: { gap: boolean } | undefined;
+  /** One-tap suggestions the user typed or saved before (domain/answer-chips.ts). */
+  chips?: string[] | undefined;
 }
 
 export interface DeckWallView {
@@ -60,13 +65,37 @@ function offerFor(card: DeckCard, sources: LoadedDeck["sources"]): { gap: boolea
   return target ? { gap: currentValue(target, sources) === null } : undefined;
 }
 
+/** Never private screening data or an address. */
+const showable = (t: SaveTarget): boolean =>
+  t.store === "gpa" || t.store === "degree" || t.store === "eduDate" || (t.store === "setup" && t.ids.every((id) => catalogEntry(id)?.store !== "private"));
+
+function profileValue(card: DeckCard, sources: LoadedDeck["sources"]): string | null {
+  const entry = card.members.find((m) => m.item.entry)?.item.entry;
+  if (!entry || !sources) return null;
+  const target = saveTargetFor(entry, [entry], sources);
+  return target && showable(target) ? currentValue(target, sources) : null;
+}
+
+function chipsFor(card: DeckCard, sources: LoadedDeck["sources"], saved: Parameters<typeof answerChips>[1]): string[] {
+  if (card.type !== "answer" && card.type !== "fact") return [];
+  return answerChips(
+    {
+      input: card.input, options: card.options, profileValue: profileValue(card, sources),
+      questions: card.members.map((m) => ({ label: m.item.label, kind: m.item.kind })),
+    },
+    saved,
+  );
+}
+
 export async function loadDeckView(db: Db, userId: string, keyring: EeoKeyring | null): Promise<DeckView> {
-  const [{ deck, sources }, demo, finishing] = await Promise.all([
-    loadDeck(db, userId, keyring), loadDemo(db, userId), countFinishing(db, userId),
+  const [{ deck, sources }, demo, finishing, saved] = await Promise.all([
+    loadDeck(db, userId, keyring), loadDemo(db, userId), countFinishing(db, userId), listLearnedAnswers(db, userId),
   ]);
   const cards = deck.cards.map((c): DeckCardView => {
     const first = c.members[0]!;
     const offer = demo.on ? undefined : offerFor(c, sources);
+    // Answering is off in demo mode, so nothing saved is shown there.
+    const chips = demo.on ? [] : chipsFor(c, sources, saved);
     return {
       // Never masked: the id only names the card to the server.
       id: cardId(c.key),
@@ -78,6 +107,7 @@ export async function loadDeckView(db: Db, userId: string, keyring: EeoKeyring |
       ...(c.type === "consent" ? { role: demo.mask(first.role) } : {}),
       ...(c.type === "form" ? { formHref: jobHref(first.applicationId, first.mode) } : {}),
       ...(offer ? { offer } : {}),
+      ...(chips.length > 0 ? { chips } : {}),
     };
   });
   const walls = deck.walls.map((w) => ({

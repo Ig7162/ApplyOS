@@ -2,10 +2,17 @@
 
 /** The choices of a short list as tall buttons: one tap picks, and nothing is sent until Save. */
 
+import { showsNumbers } from "@/domain/answer-chips";
+
 /** More than this is a menu. */
 export const BUTTONS_MAX = 8;
 
 const base = "flex !min-h-12 w-full items-center rounded-lg border px-4 py-2.5 text-left text-base disabled:opacity-60";
+
+/** The key that picks a choice, shown only where there is a mouse and so, likely, a keyboard. */
+export function KeyHint({ n }: { n: number }) {
+  return <kbd aria-hidden className="mr-2 hidden font-mono text-xs opacity-60 [@media(pointer:fine)]:inline">{n}</kbd>;
+}
 
 export function OptionButtons({ options, value, onPick, labelledBy, disabled }: {
   options: readonly string[];
@@ -27,6 +34,7 @@ export function OptionButtons({ options, value, onPick, labelledBy, disabled }: 
           onClick={() => onPick(o)}
           className={`${base} ${inRow ? "justify-center !px-2" : ""} ${value === o ? "border-accent bg-indigo font-semibold text-indigo-ink" : "border-line-strong bg-card"}`}
         >
+          {showsNumbers(options) ? <KeyHint n={i + 1} /> : null}
           {o}
         </button>
       ))}

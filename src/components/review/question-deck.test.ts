@@ -69,3 +69,16 @@ describe("the deck screen", () => {
     ]);
   });
 });
+
+describe("one-tap suggestions", () => {
+  it("shows saved answers as chips under a typed question, with no second filled button", () => {
+    const out = html([card("a", { chips: ["Figma", "vim"] })]);
+    expect(out).toContain("Saved before:");
+    expect(out).toContain("Figma");
+    expect(out.match(/bg-primary text-on-primary/g)).toHaveLength(1);
+  });
+
+  it("does not repeat a short list that is already buttons", () => {
+    expect(html([card("a", { input: "select", options: ["Yes", "No"], chips: ["Yes"] })])).not.toContain("Saved before:");
+  });
+});
