@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Writes the server-specific settings into .env and leaves every secret already there alone. Safe to run again.
-# Used by setup-server.sh and restore-on-server.sh. Never prints values from .env.
+# Used by setup-server.sh and restore-on-server.sh. Never prints values from .env. setup-push.sh and
+# setup-theirstack.sh also source it for its helpers.
 set -euo pipefail
 
 die() {
@@ -112,4 +113,5 @@ main() {
   echo "Server settings written to .env (URL: $site)"
 }
 
-main "$@"
+# Sourced for its helpers = run nothing.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi
