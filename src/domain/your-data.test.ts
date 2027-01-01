@@ -32,6 +32,12 @@ describe("your data", () => {
     expect(Object.keys(PROVIDER_BASE_URLS).sort()).toEqual(["gemini", "gemini-lite", "groq", "openrouter"]);
   });
 
+  it("says what TheirStack is sent", () => {
+    const line = otherRecipients({ fieldPictures: false, jobReader: false, mailConnected: false, resetMail: false }).find((r) => r.to.startsWith("TheirStack"));
+    expect(line?.what).toContain("job titles");
+    expect(line?.what).toContain("Not your name");
+  });
+
   it("lists the other places only when they are used", () => {
     const names = (set: Parameters<typeof otherRecipients>[0]) => otherRecipients(set).map((r) => r.to);
     expect(names({ fieldPictures: false, jobReader: false, mailConnected: false, resetMail: false })).not.toContain("Gmail");

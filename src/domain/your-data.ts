@@ -73,6 +73,7 @@ export function otherRecipients(set: { fieldPictures: boolean; jobReader: boolea
     ...(set.jobReader ? [{ to: "Jina Reader", what: "Links to jobs and company sites, to read their text. Nothing about you." }] : []),
     ...(set.mailConnected ? [{ to: "Gmail", what: "ApplyOS signs in to find the code or link a job site just sent you." }] : []),
     ...(set.resetMail ? [{ to: "The Gmail account of this server's owner", what: "Your email address and a one-time link, when you ask for a new password. That mail stays in their Sent folder." }] : []),
+    { to: "TheirStack, a job search service", what: "If this server's owner set it up: the job titles, words to skip and states in saved searches, to find openings. Not your name or contact details." },
     { to: "Your phone's notification service", what: "Notifications, encrypted, if you turned them on." },
     { to: "People you write to", what: "Outreach emails, only the ones you approve." },
     { to: "The mail service this server's owner set up, if any", what: "Those outreach emails, and job alerts sent to you by email if you turn them on." },

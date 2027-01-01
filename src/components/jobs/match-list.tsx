@@ -28,6 +28,7 @@ export interface MatchItem {
   startup: string | null;
   /** On the SimplifyJobs new-grad list. */
   simplify: boolean;
+  theirStack: boolean;
   places: readonly PlaceTag[];
   /** Contacts the user has at this company. */
   known: number;
@@ -126,6 +127,7 @@ export function MatchList({ items, empty, emptyAction, overnight }: {
             m.startup !== null && { key: "startup", label: m.startup, node: <Badge variant="active">{m.startup}</Badge> },
             ...m.places.map((p) => ({ key: p, label: p, node: <Badge variant={p === "NC" ? "submitted" : "prepared"}>{p}</Badge> })),
             m.simplify && { key: "simplify", label: "SimplifyJobs", node: <Badge variant="prepared">SimplifyJobs</Badge> },
+            m.theirStack && { key: "theirstack", label: "TheirStack", node: <Badge variant="prepared">TheirStack</Badge> },
           ]}
         />
       </div>

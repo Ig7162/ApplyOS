@@ -10,6 +10,8 @@ import { JOB_VIEWS, jobView, type JobView } from "@/domain/job-view";
 import { startupTag } from "@/domain/startups";
 import { z } from "zod";
 import { db } from "@/db";
+import { getTheirStackStatus } from "@/db/theirstack";
+import { theirStackLine } from "@/domain/theirstack";
 import { estimateForMatches } from "@/db/closing-soon";
 import { listApplications } from "@/db/applications";
 import { countContactsByCompany } from "@/db/contacts";
@@ -153,6 +155,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       reasons: fit.reasons,
       startup: m.startup ? startupTag(m.startup) : null,
       simplify: m.source === "simplify",
+      theirStack: m.theirStack,
       places: placeTags(m),
       isNew: m.seenAt === null && m.status === "NEW",
       autoQueued: m.autoQueuedAt !== null,
@@ -167,6 +170,7 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
       experience: m.minYears === null ? (m.ats === "WORKDAY" || m.ats === "SIMPLIFY" ? "experience not checked" : "no experience requirement found") : `asks ${m.minYears}+ years`,
     }));
   const demo = await loadDemo(db, userId);
+  const theirStack = await getTheirStackStatus(db, now);
   // Search links are built from preferred cities, which may be the user's own.
   const links = demo.mask(buildSearchLinks(criteria));
   const subtitle = [
@@ -246,6 +250,10 @@ async function JobsContent({ searchParams }: { searchParams: PageProps<"/jobs">[
         <div className={part}>
           <h2 className={partTitle}>Daily limit</h2>
           <RunCapForm cap={cap} used={used} />
+        </div>
+        <div className={part}>
+          <h2 className={partTitle}>TheirStack</h2>
+          <p className="text-sm text-muted">{theirStackLine(theirStack)}</p>
         </div>
         <div className={part}>
           <h2 className={partTitle}>LinkedIn and Indeed</h2>
