@@ -13,6 +13,7 @@ import {
   type StoredSubscription,
 } from "@/db/push-subscriptions";
 import { getOvernightSettings } from "@/db/overnight-settings";
+import { getVacation } from "@/db/vacation";
 import { nightOf } from "@/domain/overnight";
 import { isAllowedPushEndpoint } from "@/domain/push-subscription";
 import { isAppPath, type PushMessage } from "@/domain/push-messages";
@@ -58,6 +59,7 @@ export function createPushSender({ db, vapid, log, transport = webPushTransport,
     if (!vapid) return { ...none, skipped: "not_configured" };
     try {
       if (!(await getPushEnabled(db, userId))) return { ...none, skipped: "disabled" };
+      if (!message.test && (await getVacation(db, userId, now())).on) return { ...none, skipped: "disabled" };
       if (!message.urgent) {
         const night = await getOvernightSettings(db, userId);
         if (night.enabled && nightOf(night, now()) !== null) return { ...none, skipped: "disabled" };

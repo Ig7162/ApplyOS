@@ -3,6 +3,7 @@
  * queues top fresh matches) up to the nightly limit; after the window it writes the morning summary. It only releases:
  * run capacity, the daily cap and the submit gate apply to every released run unchanged.
  */
+import { listVacationers } from "@/db/vacation";
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
 import { matchFreshPostings, topMatchIds } from "@/db/feed";
@@ -134,7 +135,8 @@ async function summarize(deps: OvernightDeps, userId: string, night: string, rel
 /** One tick. Safe to run again at any time. Logs counts only. */
 export async function runOvernight(deps: OvernightDeps): Promise<{ released: number; summaries: number }> {
   const report = { released: 0, summaries: 0 };
-  for (const userId of await listOvernightUsers(deps.db)) {
+  const away = await listVacationers(deps.db, deps.now());
+  for (const userId of (await listOvernightUsers(deps.db)).filter((id) => !away.has(id))) {
     try {
       const s = await getOvernightSettings(deps.db, userId);
       const night = nightOf(s, deps.now());

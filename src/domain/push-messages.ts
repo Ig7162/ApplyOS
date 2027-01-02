@@ -12,6 +12,8 @@ export interface PushMessage {
   url: string;
   /** Delivered even during overnight quiet hours (lib/push.ts). Never sent to the push service. */
   urgent?: boolean;
+  /** The test button: sent even in vacation mode. */
+  test?: boolean;
 }
 
 const MAX_NAME = 80;
@@ -124,7 +126,7 @@ export function jobAlertMessage(matches: readonly { title: string; company: stri
 }
 
 export function testMessage(): PushMessage {
-  return { title: "ApplyOS", body: "Test notification. Notifications work on this device.", url: "/profile", urgent: true };
+  return { title: "ApplyOS", body: "Test notification. Notifications work on this device.", url: "/profile", urgent: true, test: true };
 }
 
 /** The morning summary. Counts only (domain/overnight.ts). */

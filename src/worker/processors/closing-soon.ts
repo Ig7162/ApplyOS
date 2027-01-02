@@ -2,6 +2,7 @@
  * Every 15 minutes: re-rank the run jobs still waiting by how soon their posting is likely to close, and fail the ones
  * whose posting closed a day or more ago before they ever started. Running jobs are not touched. Logs counts only.
  */
+import { listVacationers } from "@/db/vacation";
 import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
@@ -46,11 +47,12 @@ export async function runClosingSoon(deps: ClosingSoonDeps): Promise<{ repriorit
     for (const [id, s] of speeds) if (s.speed === "fast") fast.add(id);
   }
 
+  const away = await listVacationers(deps.db, now);
   for (const app of queued) {
     try {
       const estimate = estimates.get(app.url) ?? null;
       const job = await deps.queue.getJob(app.id);
-      if (failsAsClosed(app, estimate, now)) {
+      if (!away.has(app.userId) && failsAsClosed(app, estimate, now)) {
         if (!(await failAsClosed(deps.db, app.id))) continue;
         report.closed += 1;
         // Left behind, the job would block a retry under the same id until it woke up.

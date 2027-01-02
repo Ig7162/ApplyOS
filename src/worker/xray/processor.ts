@@ -3,6 +3,7 @@
  * ready; after LOOK_DUE_AFTER_MS it takes the next free one ahead of ordinary runs (domain/look-turns.ts), never ahead of
  * fast lane and never during a drain. Published questions need no runner and never wait. It writes one form_xrays row (question wording and kinds, never a value) and nothing about the application itself.
  */
+import { listVacationers } from "@/db/vacation";
 import { DelayedError, type Job } from "bullmq";
 import { eq } from "drizzle-orm";
 import type { Redis } from "ioredis";
@@ -284,7 +285,8 @@ export async function processXrayLook(job: Pick<Job, "data" | "moveToDelayed">, 
 /** Finds queued applications nobody has read (held for tonight, queued before a restart) and queues their reads. */
 export async function sweepXrays(d: Pick<XrayDeps, "db" | "now"> & { enqueueLook(applicationId: string): Promise<void> }): Promise<void> {
   const now = d.now?.() ?? new Date();
-  for (const app of await xrayUnread(d.db)) {
+  const away = await listVacationers(d.db, now);
+  for (const app of (await xrayUnread(d.db)).filter((a) => !away.has(a.userId))) {
     if (await requestXray(d.db, app.userId, app.id, now)) await d.enqueueLook(app.id);
   }
   for (const id of await xrayUnfinished(d.db, new Date(now.getTime() - 2 * 60_000))) await d.enqueueLook(id);

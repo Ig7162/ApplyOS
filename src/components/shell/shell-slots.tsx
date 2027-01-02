@@ -7,6 +7,7 @@ import { countPreparedForUser } from "@/db/prepared";
 import { countAwaitingReview } from "@/db/review-queue";
 import { getAutoSubmitSettings } from "@/db/submissions";
 import { isSubmitLocked } from "@/db/submit-lock";
+import { getVacation } from "@/db/vacation";
 import { isOpsAdmin } from "@/lib/ops-access";
 import { parseStored, WORKER_STALE_MS, WORKER_STATUS_KEY, workerStatusSchema } from "@/lib/ops-protocol";
 import { getRedis } from "@/lib/queue-server";
@@ -55,6 +56,16 @@ export async function SubmitLockPill() {
   return (
     <Link href="/profile?tab=automation" className="inline-flex min-h-11 items-center">
       <span className="rounded-full border border-warn-solid bg-warn px-2.5 py-0.5 text-xs font-medium text-warn-ink">Submit locked</span>
+    </Link>
+  );
+}
+
+export async function VacationPill() {
+  const session = await getSession();
+  if (!session || !(await getVacation(db, session.userId)).on) return null;
+  return (
+    <Link href="/profile?tab=automation#vacation" className="inline-flex min-h-11 items-center">
+      <span className="rounded-full border border-warn-solid bg-warn px-2.5 py-0.5 text-xs font-medium text-warn-ink">Vacation</span>
     </Link>
   );
 }

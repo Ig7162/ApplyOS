@@ -19,6 +19,8 @@ import { VerificationInbox } from "@/components/profile/verification-inbox";
 import { getMailConnection } from "@/db/mail-connections";
 import { ProfileForm } from "@/components/profile/profile-form";
 import { PROFILE_TABS } from "@/components/profile/profile-tabs";
+import { VacationForm } from "@/components/profile/vacation-form";
+import { getVacation } from "@/db/vacation";
 import { ResumeUpload } from "@/components/profile/resume-upload";
 import { OtherResumes } from "@/components/profile/other-resumes";
 import { listBaseResumes } from "@/db/base-resumes";
@@ -170,6 +172,7 @@ async function ProfileContent() {
     ? `/api/files/${signStorageKey(storageSigningSecret(), profile.baseResumeKey, 300)}`
     : null;
 
+  const vacation = await getVacation(db, session.userId);
   // Only once there is a main resume to stand beside.
   const otherResumes = profile?.baseResumeKey && !demo.on ? (await listBaseResumes(db, session.userId)).map((r) => ({ id: r.id, label: r.label })) : null;
 
@@ -221,6 +224,7 @@ async function ProfileContent() {
             </div>
           )}
           <TabSection tab="automation" className="flex max-w-3xl flex-col gap-6">
+            <VacationForm key={`${vacation.on}-${vacation.until ?? ""}`} on={vacation.on} until={vacation.until} />
             <SettingsGroup title="Applying for you">
               <SubmitLockForm key={String(submitLock)} locked={submitLock} />
               <AutoSubmitForm {...autoSubmit} neverSubmitted={NEVER_AUTO_SUBMITTED} />

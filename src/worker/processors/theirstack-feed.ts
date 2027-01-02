@@ -7,6 +7,7 @@
  * same starting point is asked again without the ids already paid for, so older jobs follow on a day with room and
  * nothing is bought twice. The request's posting-age limit is what finally drops the ones never reached.
  */
+import { listVacationers } from "@/db/vacation";
 import { getJobSearches } from "@/db/job-searches";
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
@@ -57,7 +58,9 @@ export async function runTheirStackFeed(deps: TheirStackFeedDeps): Promise<Their
   if (state.backoffUntil && state.backoffUntil > now) return { ...report, outcome: "backing_off" };
 
   const users = await listUsersWithSearch(deps.db);
-  const queries = planQueries((await Promise.all(users.map((id) => getJobSearches(deps.db, id)))).flat());
+  // Searches cost credits: nobody's who is on vacation.
+  const away = await listVacationers(deps.db, now);
+  const queries = planQueries((await Promise.all(users.filter((id) => !away.has(id)).map((id) => getJobSearches(deps.db, id)))).flat());
   if (queries.length === 0) return { ...report, outcome: "no_search" };
 
   const cursors = { ...state.cursors };

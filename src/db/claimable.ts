@@ -2,6 +2,7 @@ import { and, eq, ne } from "drizzle-orm";
 import type { Db } from "@/db/application-transitions";
 import { overnightHoldDelay } from "@/db/overnight";
 import { heldForReadiness } from "@/db/site-readiness";
+import { listVacationers } from "@/db/vacation";
 import { heldGroups, xrayWaitingIds } from "@/db/xray-batch";
 import { applications } from "@/db/schema";
 
@@ -16,6 +17,8 @@ export async function hasClaimableQueued(db: Db, applicationId: string, now: Dat
     .where(and(eq(applications.status, "QUEUED"), ne(applications.id, applicationId)));
   // Waiting on answers about its form, or held back: not claimable now.
   const waiting = await xrayWaitingIds(db, now);
+  const away = await listVacationers(db, now);
+  for (const r of rows) if (away.has(r.userId)) waiting.add(r.id);
   for (const userId of new Set(rows.map((r) => r.userId))) {
     for (const g of await heldGroups(db, userId, now)) for (const id of g.applicationIds) waiting.add(id);
     // Not ready: it will not be started either.

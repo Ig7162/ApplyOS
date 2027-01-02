@@ -35,6 +35,7 @@ import { listClearanceWarnings } from "@/db/posting-warnings";
 import { CLEARANCE_WARNING } from "@/domain/posting-requirements";
 import { dailyCapMessage, getDailyRunCap } from "@/db/run-quota";
 import { AddApplicationForm } from "@/components/applications/add-application-form";
+import { VacationNote } from "@/components/shell/vacation-note";
 import { NudgeCard } from "@/components/applications/nudge-card";
 import { calendarEvents, outcomeSummary } from "@/components/applications/outcome-section";
 import { listOutcomes, speedForApplications } from "@/db/outcomes";
@@ -149,6 +150,7 @@ async function ApplicationsContent({ searchParams }: { searchParams: PageProps<"
       <PageHeader title="Applications" subtitle={rows.length >= LIST_LIMIT ? `Your ${LIST_LIMIT} most recent applications` : undefined} />
       {capHit ? <p role="alert" className="text-sm text-danger-ink">{dailyCapMessage(cap)}</p> : null}
       <AddApplicationForm overnight={overnight} compact />
+      <VacationNote userId={userId} />
       <NudgeCard userId={userId} />
       <HeldGroups userId={userId} />
       {rows.length > 0 ? (

@@ -23,6 +23,7 @@ import { loadForecasts } from "@/db/question-forecast";
 import { getAutoSubmitAttempt, getAutoSubmitSettings, recordSubmitOutcome } from "@/db/submissions";
 import { recordSent } from "@/db/sent-records";
 import { resumeForJob } from "@/db/base-resumes";
+import { getVacation } from "@/db/vacation";
 import { resumeText } from "@/lib/resume-text";
 import { estimateByUrl, failAsClosed, NO_HISTORY } from "@/db/closing-soon";
 import { fastLaneAhead } from "@/db/fast-lane";
@@ -268,6 +269,8 @@ async function isNotReady(d: Pick<RunDeps, "db" | "now">, userId: string, id: st
   }
 }
 
+const VACATION_RECHECK_MS = 5 * 60_000;
+
 export async function processApplicationRun(job: Job, token: string | undefined, d: RunDeps): Promise<void> {
   const payload = applicationRunPayload.parse(job.data);
   const { applicationId: id, attempt, autoRetries } = payload;
@@ -288,6 +291,12 @@ export async function processApplicationRun(job: Job, token: string | undefined,
   if (!app || app.status !== "QUEUED" || app.attemptCount !== attempt) {
     log.info({ status: app?.status }, "stale job; skipping");
     return;
+  }
+
+  // On vacation: nothing runs and nothing is failed. The job looks again shortly, so it starts when the user is back.
+  if ((await getVacation(d.db, app.userId, d.now?.() ?? new Date())).on) {
+    await job.moveToDelayed(Date.now() + VACATION_RECHECK_MS, token);
+    throw new DelayedError();
   }
 
   // A posting that closed a day or more ago is not started on its own; the user can still retry.

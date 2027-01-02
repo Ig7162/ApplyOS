@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { getVacation } from "@/db/vacation";
 import type { Logger } from "pino";
 import type { Db } from "@/db/application-transitions";
 import {
@@ -147,6 +148,8 @@ export type ActDeps = Pick<JobFeedDeps, "db" | "log" | "now" | "alertScore" | "a
 /** Match, alert, first-hour (opt-in), auto-queue (opt-in) and digest (opt-in) for one user. Shared with the SimplifyJobs list poll. */
 export async function actForUser(deps: ActDeps, userId: string, report: Pick<JobFeedReport, "alerts" | "autoQueued" | "firstHour" | "digests">): Promise<void> {
   const matches = await matchFreshPostings(deps.db, userId, deps.now());
+  // On vacation the list stays current, and nothing is sent or queued.
+  if ((await getVacation(deps.db, userId, deps.now())).on) return;
   const alerts = await createAlerts(deps.db, userId, matches, deps.alertScore);
   report.alerts += alerts.length;
   // One notification per poll, however many are new.

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { VacationNote } from "@/components/shell/vacation-note";
 import { getJobSearches } from "@/db/job-searches";
 import { Suspense } from "react";
 import { AutoRefresh } from "@/components/outreach/auto-refresh";
@@ -177,6 +178,7 @@ async function ReviewContent() {
   return (
     <main className={pageClass}>
       <VisitMark />
+      <VacationNote userId={userId} />
       <AutoRefresh active intervalMs={10_000} />
       <PageHeader
         title="Today"

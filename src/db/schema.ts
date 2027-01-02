@@ -949,6 +949,9 @@ export const userSettings = pgTable(
       .primaryKey()
       .references(() => users.id, { onDelete: "cascade" }),
     dailyRunCap: integer("daily_run_cap").notNull().default(25),
+    /** Vacation mode (domain/vacation.ts). `until` is the last day off, in the user's zone; null = until switched off. */
+    vacationOn: boolean("vacation_on").notNull().default(false),
+    vacationUntil: date("vacation_until", { mode: "string" }),
     /** Most applications ApplyOS starts on its own at one company in 30 days (domain/company-cap.ts). */
     companyAutoCap: integer("company_auto_cap").notNull().default(3),
     tailorResume: boolean("tailor_resume").notNull().default(false),
