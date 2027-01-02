@@ -25,7 +25,7 @@ afterAll(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-async function submitted(withReport = true) {
+async function submitted(withReport = true, reportKey: typeof keyring | null = keyring) {
   const s = await seedApplication(t.db);
   const userId = s.user.id;
   const key = newResumeKey(userId, "pdf");
@@ -40,7 +40,7 @@ async function submitted(withReport = true) {
         reportEntry({ label: "Gender", kind: "select", required: false, outcome: "FILLED", source: "eeo", value: "x" }),
         reportEntry({ label: "Resume", kind: "file", required: true, outcome: "FILLED", source: "profile", value: "r.pdf", from: { file: { tailored: false, key } } }),
       ],
-    }, keyring);
+    }, reportKey);
   }
   return { userId, id: s.app.id, key };
 }
@@ -86,7 +86,10 @@ describe("sent records", () => {
     const old = await submitted(false);
     await sweepSentRecords(t.db, storage, keyring);
     expect(await getSentRecord(t.db, old.userId, old.id, keyring)).toEqual({ state: "none" });
-    const a = await submitted();
+    const later = await submitted();
+    // The report is encrypted and cannot be read here: left for a sweep that has the key.
+    expect(await recordSent(t.db, storage, null, later.userId, later.id)).toBe(false);
+    const a = await submitted(true, null);
     await recordSent(t.db, storage, null, a.userId, a.id);
     const view = await getSentRecord(t.db, a.userId, a.id, null);
     expect(view.state === "kept" && view.answers).toBeNull();

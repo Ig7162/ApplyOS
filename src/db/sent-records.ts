@@ -47,6 +47,8 @@ export async function recordSent(db: Db, storage: ObjectStorage, keyring: EeoKey
       ? decryptReport(envelope.data, { userId, applicationId, attempt: app.attempt }, keyring)
       : (fillReportEntriesSchema.safeParse(report.entries).data ?? null);
     valuesStored = envelope.success;
+    // Encrypted and no key here to read it: not made now, so a later sweep with the key still can.
+    if (envelope.success && entries === null) return false;
   }
   const [captured] = await db
     .select({ text: applicationTailoring.postingText })
